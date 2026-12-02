@@ -15,8 +15,19 @@
     <ContinuousIntegrationBuild Condition="'$(CI)' == 'true'">true</ContinuousIntegrationBuild>
     <!-- The stable Sundex packages use OpenTK 5 prereleases until OpenTK 5 ships. -->
     <NoWarn>$(NoWarn);NU5104</NoWarn>
+    <BeforePack>$(BeforePack);SundexPackageReadme</BeforePack>
   </PropertyGroup>
-  <ItemGroup>
-    <None Include="$(MSBuildThisFileDirectory)README.md" Pack="true" PackagePath="/"/>
-  </ItemGroup>
+  <!-- A package's README is the library's own README followed by the repository README. -->
+  <Target Name="SundexPackageReadme" Condition="'$(IsPackable)' == 'true'">
+    <PropertyGroup>
+      <_SundexReadme>$(IntermediateOutputPath)README.md</_SundexReadme>
+      <_SundexReadmeText>$([System.IO.File]::ReadAllText('$(MSBuildProjectDirectory)/README.md').TrimEnd())&#10;&#10;---&#10;&#10;$([System.IO.File]::ReadAllText('$(MSBuildThisFileDirectory)README.md'))</_SundexReadmeText>
+      <!-- Relative links don't resolve on nuget.org, so they point to the repository. -->
+      <_SundexReadmeText>$([System.Text.RegularExpressions.Regex]::Replace($(_SundexReadmeText), '\]\((?!https?:|#|mailto:)[^)]*\)', ']($(RepositoryUrl))'))</_SundexReadmeText>
+    </PropertyGroup>
+    <WriteLinesToFile File="$(_SundexReadme)" Lines="$([MSBuild]::Escape($(_SundexReadmeText)))" Overwrite="true" WriteOnlyWhenDifferent="true"/>
+    <ItemGroup>
+      <None Include="$(_SundexReadme)" Pack="true" PackagePath="/"/>
+    </ItemGroup>
+  </Target>
 </Project>
