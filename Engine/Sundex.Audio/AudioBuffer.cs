@@ -1,4 +1,4 @@
-namespace Sundex.Engine.Audio;
+namespace Sundex.Audio;
 
 /// <summary>How a buffer's samples are stored. The values are miniaudio's own.</summary>
 public enum SampleFormat

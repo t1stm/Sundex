@@ -1,4 +1,4 @@
-namespace Sundex.Engine.Audio;
+namespace Sundex.Audio;
 
 /// <summary>
 ///     A playhead of its own on an <see cref="AudioBuffer" />: position, pause, volume and pan,

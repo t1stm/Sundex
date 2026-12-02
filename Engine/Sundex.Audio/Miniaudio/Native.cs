@@ -1,7 +1,7 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
 
-namespace Sundex.Engine.Audio.Miniaudio;
+namespace Sundex.Audio.Miniaudio;
 
 /// <summary>The C surface in Audio/Native/sundex_audio.c.</summary>
 internal static partial class Native

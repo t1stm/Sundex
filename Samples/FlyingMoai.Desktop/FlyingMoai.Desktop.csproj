@@ -9,5 +9,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../FlyingMoai/FlyingMoai.csproj"/>
+    <ProjectReference Include="../../Engine/Sundex.Audio/Sundex.Audio.csproj"/>
   </ItemGroup>
 </Project>

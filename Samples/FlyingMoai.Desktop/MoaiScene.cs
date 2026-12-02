@@ -4,7 +4,7 @@ using OpenTK.Windowing.GraphicsLibraryFramework;
 using Sundex.Engine.Input;
 using Sundex.Components.Abstractions;
 using Sundex.Engine;
-using Sundex.Engine.Audio;
+using Sundex.Audio;
 using Sundex.Engine.Scenes;
 using Sundex.Engine.Scenes.Arguments;
 

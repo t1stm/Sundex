@@ -1,4 +1,4 @@
-using Sundex.Engine.Audio;
+using Sundex.Audio;
 
 namespace FlyingMoai.WASM;
 

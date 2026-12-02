@@ -9,7 +9,7 @@ dotnet build Sundex.slnx
 dotnet test --solution Sundex.slnx
 ```
 
-`Sundex.Engine` builds its native audio library, miniaudio and the `sundex_audio` shim, for the host machine. On Linux and macOS the build runs `build/audio-native.sh` with `cc`, or `$CC` if set. On Windows the build skips it. Run `sh build/audio-native.sh win-x64 clang` from Git Bash, or take `sundex_audio.dll` from a CI build. Pass `-p:SundexSkipAudioNative=true` to skip the native build.
+`Sundex.Audio` builds its native audio library, miniaudio and the `sundex_audio` shim, for the host machine. On Linux and macOS the build runs `build/audio-native.sh` with `cc`, or `$CC` if set. On Windows the build skips it. Run `sh build/audio-native.sh win-x64 clang` from Git Bash, or take `sundex_audio.dll` from a CI build. Pass `-p:SundexSkipAudioNative=true` to skip the native build.
 
 Debug builds need nothing else. Release builds validate the ImageSharp license, so set `SIXLABORS_LICENSE_KEY` in the environment or add a `sixlabors.lic` file.
 
@@ -19,7 +19,7 @@ To test an app against local changes, pack the libraries to a folder and use it 
 dotnet pack Sundex.slnx -c Release -o artifacts -p:Version=0.0.1-local.1
 ```
 
-A local pack ships only the audio libraries present under `Engine/Sundex.Engine/Audio/Native/runtimes`. Usually that is just the host's.
+A local pack ships only the audio libraries present under `Engine/Sundex.Audio/Native/runtimes`. Usually that is just the host's.
 
 ## Start a new app
 
@@ -54,7 +54,7 @@ game.Runtime.Enqueue(runtime => runtime.SceneManager.TransitionTo("main"));
 game.Run();
 ```
 
-`MainScene` derives from `Sundex.Engine.Scenes.Scene`, which takes the window's `GameRuntime`. Build its contents in `Initialize`, and draw them in `Render`. [Flying Moai's scene](Samples/FlyingMoai.Desktop/MoaiScene.cs) is a complete example. Keep textures, fonts and shaders as `EmbeddedResource` items.
+`MainScene` derives from `Sundex.Engine.Scenes.Scene`, which takes the window's `GameRuntime`. Build its contents in `Initialize`, and draw them in `Render`. [Flying Moai's scene](Samples/FlyingMoai.Desktop/MoaiScene.cs) is a complete example. Keep textures, fonts and shaders as `EmbeddedResource` items. Add `Sundex.Audio` for sound.
 
 ### UI and markup
 

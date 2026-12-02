@@ -1,13 +1,11 @@
 # Sundex.Engine
 
-The base of Sundex: the window and scene loop, a backend-neutral renderer, Slug text, assets and audio. 
+The base of Sundex: the window and scene loop, a backend-neutral renderer, Slug text and assets.
 Every other Sundex package except Slug, Reactive and the markup generator builds on it.
 
 ```sh
 dotnet add package Sundex.Engine --prerelease
 ```
-
-The build compiles the native audio library on Linux and macOS. See [BUILDING.md](../BUILDING.md) for Windows.
 
 ## Game and scenes
 
@@ -31,9 +29,3 @@ The build compiles the native audio library on Linux and macOS. See [BUILDING.md
 - `AssetManagement/AssetProvider` loads embedded resources from every assembly marked `[assembly: SundexAssets]`, and preloads graphics for `IGamePreloadable` types.
 - Debug builds load assets from the project directory first, and reload stylesheets automatically when saved.
 - `buildTransitive/Sundex.Engine.props` stamps the asset and source roots into an app's assembly. Project references must import it themselves.
-
-## Audio
-
-- `Audio/AudioDevice` opens an output through miniaudio. With no output, it returns a silent device that keeps time.
-- `AudioBuffer` holds samples that any number of `AudioVoice`s play. `AudioStream` plays frames the app feeds it.
-- `Audio/Native/` holds miniaudio and the `sundex_audio` shim, built by `build/audio-native.sh`.

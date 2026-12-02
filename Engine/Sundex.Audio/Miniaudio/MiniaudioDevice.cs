@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
 using Serilog;
 
-namespace Sundex.Engine.Audio.Miniaudio;
+namespace Sundex.Audio.Miniaudio;
 
 internal enum MiniaudioBackend
 {

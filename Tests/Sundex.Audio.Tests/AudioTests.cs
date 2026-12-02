@@ -1,10 +1,9 @@
 using System.Diagnostics;
 using Serilog.Core;
-using Sundex.Engine.Audio;
-using Sundex.Engine.Audio.Miniaudio;
-using Sundex.Engine.Audio.Null;
+using Sundex.Audio.Miniaudio;
+using Sundex.Audio.Null;
 
-namespace Sundex.Engine.Tests;
+namespace Sundex.Audio.Tests;
 
 /// <summary>
 ///     The same checks against both backends: the managed null device, and miniaudio through the

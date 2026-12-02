@@ -41,7 +41,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: audio-native-${{ matrix.rid }}
-          path: Engine/Sundex.Engine/Audio/Native/runtimes/
+          path: Engine/Sundex.Audio/Native/runtimes/
           if-no-files-found: error
 
   build:
@@ -67,13 +67,13 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           pattern: audio-native-*
-          path: Engine/Sundex.Engine/Audio/Native/runtimes/
+          path: Engine/Sundex.Audio/Native/runtimes/
           merge-multiple: true
       - name: Check the native audio libraries
         run: |
           for library in linux-x64/native/libsundex_audio.so linux-arm64/native/libsundex_audio.so \
             win-x64/native/sundex_audio.dll osx-arm64/native/libsundex_audio.dylib osx-x64/native/libsundex_audio.dylib; do
-            test -f "Engine/Sundex.Engine/Audio/Native/runtimes/$library"
+            test -f "Engine/Sundex.Audio/Native/runtimes/$library"
           done
       - name: Check OpenGL backend boundary
         run: |
@@ -85,8 +85,8 @@ jobs:
           dotnet build Sundex.slnx -c "$CONFIGURATION" -p:Version="$VERSION"
           dotnet test --solution Sundex.slnx -c "$CONFIGURATION" --no-build
           dotnet pack Sundex.slnx -c "$CONFIGURATION" --no-build -p:Version="$VERSION" -o artifacts
-          test "$(find artifacts -maxdepth 1 -name '*.nupkg' | wc -l)" -eq 11
-          test "$(find artifacts -maxdepth 1 -name '*.snupkg' | wc -l)" -eq 11
+          test "$(find artifacts -maxdepth 1 -name '*.nupkg' | wc -l)" -eq 12
+          test "$(find artifacts -maxdepth 1 -name '*.snupkg' | wc -l)" -eq 12
       - uses: actions/upload-artifact@v4
         with:
           name: sundex-packages

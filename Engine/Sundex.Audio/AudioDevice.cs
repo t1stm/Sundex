@@ -1,8 +1,8 @@
 using Serilog;
-using Sundex.Engine.Audio.Miniaudio;
-using Sundex.Engine.Audio.Null;
+using Sundex.Audio.Miniaudio;
+using Sundex.Audio.Null;
 
-namespace Sundex.Engine.Audio;
+namespace Sundex.Audio;
 
 /// <summary>
 ///     An output device and everything playing on it: buffers with their voices, and push streams.

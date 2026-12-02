@@ -1,4 +1,4 @@
-namespace Sundex.Engine.Audio;
+namespace Sundex.Audio;
 
 /// <summary>
 ///     A channel fed interleaved float frames a block at a time. <see cref="Put" /> queues them in

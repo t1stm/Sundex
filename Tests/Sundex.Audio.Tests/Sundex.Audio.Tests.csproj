@@ -9,7 +9,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\Engine\Sundex.Engine\Sundex.Engine.csproj"/>
+    <ProjectReference Include="..\..\Engine\Sundex.Audio\Sundex.Audio.csproj"/>
   </ItemGroup>
 
   <ItemGroup>

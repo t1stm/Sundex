@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using Serilog;
 
-namespace Sundex.Engine.Audio.Null;
+namespace Sundex.Audio.Null;
 
 /// <summary>
 ///     Plays nothing but keeps time like a device would, so a clock read off a voice or a stream

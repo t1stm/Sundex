@@ -1,13 +1,13 @@
 #!/bin/sh
-# Builds Sundex.Engine's native audio library (miniaudio and the sundex_audio shim) for one RID.
+# Builds Sundex.Audio's native audio library (miniaudio and the sundex_audio shim) for one RID.
 #   build/audio-native.sh [rid] [compiler]
 # The RID defaults to this machine's; the compiler defaults to $CC, then cc. The library lands in
-# Engine/Sundex.Engine/Audio/Native/runtimes/<rid>/native/, which the engine package ships and the
-# engine's resolver finds next to the app.
+# Engine/Sundex.Audio/Native/runtimes/<rid>/native/, which the Sundex.Audio package ships and its
+# resolver finds next to the app.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-src=$root/Engine/Sundex.Engine/Audio/Native
+src=$root/Engine/Sundex.Audio/Native
 
 if [ -n "${1:-}" ]; then
     rid=$1
