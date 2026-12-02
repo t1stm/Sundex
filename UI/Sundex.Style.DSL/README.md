@@ -7,4 +7,4 @@ The parser for Sundex `.snx.ss` stylesheets: rules for components, classes and i
 - `Abstract/` holds the style value types.
 - `Examples/` holds sample sheets.
 
-[Sundex Style](../editors/sundex-style/README.md) adds highlighting and live checks in VS Code and Rider.
+[Sundex Style](../../editors/sundex-style/README.md) adds highlighting and live checks in VS Code and Rider.
