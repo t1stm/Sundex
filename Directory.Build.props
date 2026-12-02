@@ -1,5 +1,5 @@
 <Project>
-  <Import Project="Sundex.Engine/buildTransitive/Sundex.Engine.props"/>
+  <Import Project="Engine/Sundex.Engine/buildTransitive/Sundex.Engine.props"/>
   <PropertyGroup>
     <IsPackable>false</IsPackable>
     <Authors>Sundex contributors</Authors>

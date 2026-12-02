@@ -1,6 +1,6 @@
 # Sundex.Style.LanguageServer
 
-`sundex-style-ls`, a language server that reports `.snx.ss` errors the way an app would hit them on load. [Sundex Style](../editors/sundex-style/README.md) runs it in VS Code and Rider.
+`sundex-style-ls`, a language server that reports `.snx.ss` errors the way an app would hit them on load. [Sundex Style](../../editors/sundex-style/README.md) runs it in VS Code and Rider.
 
 ```sh
 dotnet tool install --global Sundex.Style.LanguageServer --prerelease

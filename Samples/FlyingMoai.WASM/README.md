@@ -6,8 +6,8 @@ Run from the repository root with the .NET 10 SDK. `dotnet build Sundex.slnx` sk
 
 ```sh
 dotnet workload install wasm-tools
-dotnet publish samples/FlyingMoai.WASM -c Release
-python -m http.server 8766 --bind 127.0.0.1 --directory samples/FlyingMoai.WASM/bin/Release/net10.0/publish/wwwroot
+dotnet publish Samples/FlyingMoai.WASM -c Release
+python -m http.server 8766 --bind 127.0.0.1 --directory Samples/FlyingMoai.WASM/bin/Release/net10.0/publish/wwwroot
 ```
 
 Open `http://127.0.0.1:8766/` in a WebGL 2 browser. Other servers must serve `.wasm` as `application/wasm`.
@@ -21,7 +21,7 @@ Open `http://127.0.0.1:8766/` in a WebGL 2 browser. Other servers must serve `.w
 - `ToneTest.cs` runs the `?audiotest` tone.
 - `wwwroot/main.js` loads the runtime, forwards input, runs the frame loop and keeps the best score in `localStorage`.
 
-Audio plays through miniaudio's Web Audio backend and is a test target for now. The project links `Sundex.Engine/Audio/Native/sundex_audio.c`, which the engine package doesn't ship, so a browser app needs it from a Sundex checkout.
+Audio plays through miniaudio's Web Audio backend and is a test target for now. The project links `Engine/Sundex.Engine/Audio/Native/sundex_audio.c`, which the engine package doesn't ship, so a browser app needs it from a Sundex checkout.
 
 ## Page options
 

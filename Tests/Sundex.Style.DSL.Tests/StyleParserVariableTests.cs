@@ -266,7 +266,7 @@ public class StyleParserVariableTests
     public void Parse_VariablesSnxsExample_ParsesWithoutErrors()
     {
         var styleDslRoot = AppContext.BaseDirectory;
-        var dsl = File.ReadAllText(Path.Combine(styleDslRoot, "Sundex.Style.DSL/Examples/variables.snx.ss"));
+        var dsl = File.ReadAllText(Path.Combine(styleDslRoot, "Examples/variables.snx.ss"));
 
         var sheet = StyleParser.Parse(dsl, path => File.ReadAllText(Path.Combine(styleDslRoot, path)));
         var card = sheet.Classes["card"];

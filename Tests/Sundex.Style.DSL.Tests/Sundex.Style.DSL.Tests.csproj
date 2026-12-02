@@ -11,8 +11,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\Sundex.Style.DSL\Sundex.Style.DSL.csproj"/>
-    <ProjectReference Include="..\..\Sundex.Style.LanguageServer\Sundex.Style.LanguageServer.csproj"/>
+    <ProjectReference Include="..\..\UI\Sundex.Style.DSL\Sundex.Style.DSL.csproj"/>
+    <ProjectReference Include="..\..\UI\Sundex.Style.LanguageServer\Sundex.Style.LanguageServer.csproj"/>
   </ItemGroup>
 
   <ItemGroup>
@@ -31,7 +31,7 @@
 
   <ItemGroup>
     <Using Include="NUnit.Framework"/>
-    <Content Include="../../Sundex.Style.DSL/Examples/*.snx.ss" Link="Sundex.Style.DSL/Examples/%(Filename)%(Extension)"
+    <Content Include="../../UI/Sundex.Style.DSL/Examples/*.snx.ss" Link="Examples/%(Filename)%(Extension)"
              CopyToOutputDirectory="PreserveNewest"/>
   </ItemGroup>
 

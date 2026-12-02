@@ -25,7 +25,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Sundex.Slug\Sundex.Slug.csproj"/>
-    <ProjectReference Include="..\Sundex.Reactive\Sundex.Reactive.csproj"/>
+    <ProjectReference Include="..\..\UI\Sundex.Reactive\Sundex.Reactive.csproj"/>
   </ItemGroup>
 
   <ItemGroup>
@@ -79,7 +79,7 @@
           Condition="'$(_SundexHostOs)' != '' And '$(SundexSkipAudioNative)' != 'true'"
           Inputs="$(SundexAudioNative)sundex_audio.c;$(SundexAudioNative)miniaudio.h"
           Outputs="$(SundexAudioNative)runtimes/$(_SundexHostOs)-$(_SundexHostArch)/native/$(_SundexAudioLibrary)">
-    <Exec Command="sh &quot;$(MSBuildThisFileDirectory)../build/audio-native.sh&quot; $(_SundexHostOs)-$(_SundexHostArch)"/>
+    <Exec Command="sh &quot;$(MSBuildThisFileDirectory)../../build/audio-native.sh&quot; $(_SundexHostOs)-$(_SundexHostArch)"/>
     <ItemGroup>
       <_SundexAudioNative Include="Audio/Native/runtimes/**/*"/>
       <None Remove="@(_SundexAudioNative)"/>

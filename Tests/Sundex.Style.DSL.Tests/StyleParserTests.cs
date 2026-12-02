@@ -103,7 +103,7 @@ public class StyleParserTests
     [Test]
     public void Parse_DefaultSnxsExample_ParsesWithoutErrors()
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "Sundex.Style.DSL/Examples/default.snx.ss");
+        var path = Path.Combine(AppContext.BaseDirectory, "Examples/default.snx.ss");
         var dsl = File.ReadAllText(path);
         var sheet = StyleParser.Parse(dsl);
         using (Assert.EnterMultipleScope())
@@ -126,7 +126,7 @@ public class StyleParserTests
     [Test]
     public void Parse_ImportSnxsExample_ParsesWithoutErrors()
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "Sundex.Style.DSL/Examples/import.snx.ss");
+        var path = Path.Combine(AppContext.BaseDirectory, "Examples/import.snx.ss");
         var dsl = File.ReadAllText(path);
 
         var sheet = StyleParser.Parse(dsl, relativePath => File.ReadAllText(Path.Combine(AppContext.BaseDirectory, relativePath)));

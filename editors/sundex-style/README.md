@@ -20,7 +20,7 @@ server reads them from the `.cs` files of every project in the solution.
 dotnet tool install --global Sundex.Style.LanguageServer
 ```
 
-From a Sundex checkout, `dotnet pack Sundex.Style.LanguageServer -o artifacts` and add
+From a Sundex checkout, `dotnet pack UI/Sundex.Style.LanguageServer -o artifacts` and add
 `--add-source artifacts` instead.
 
 `sundex-style-ls --check <files…>` checks sheets from a terminal or CI and prints problems in

@@ -1,21 +1,16 @@
 <Solution>
-  <Project Path="Sundex.Components/Sundex.Components.csproj" />
-  <Project Path="Sundex.Core/Sundex.Core.csproj" />
-  <Project Path="Sundex.Engine/Sundex.Engine.csproj" />
-  <Project Path="Sundex.Markup/Sundex.Markup.csproj" />
-  <Project Path="Sundex.Markup.Generator/Sundex.Markup.Generator.csproj" />
-  <Project Path="Sundex.Markup.Legacy/Sundex.Markup.Legacy.csproj" />
-  <Project Path="Sundex.Reactive/Sundex.Reactive.csproj" />
-  <Project Path="Sundex.Slug/Sundex.Slug.csproj" />
-  <Project Path="Sundex.Style.DSL/Sundex.Style.DSL.csproj" />
-  <Project Path="Sundex.Style.LanguageServer/Sundex.Style.LanguageServer.csproj" />
-  <Project Path="Sundex.Testing/Sundex.Testing.csproj" />
+  <Folder Name="/Engine/">
+    <Project Path="Engine/Sundex.Core/Sundex.Core.csproj" />
+    <Project Path="Engine/Sundex.Engine/Sundex.Engine.csproj" />
+    <Project Path="Engine/Sundex.Slug/Sundex.Slug.csproj" />
+  </Folder>
+  <Folder Name="/Engine/Render Backends/" />
   <Folder Name="/Samples/">
-    <Project Path="samples/FlyingMoai.Desktop/FlyingMoai.Desktop.csproj" />
-    <Project Path="samples/FlyingMoai.WASM/FlyingMoai.WASM.csproj">
+    <Project Path="Samples/FlyingMoai.Desktop/FlyingMoai.Desktop.csproj" />
+    <Project Path="Samples/FlyingMoai.WASM/FlyingMoai.WASM.csproj">
       <Build Project="false" />
     </Project>
-    <Project Path="samples/FlyingMoai/FlyingMoai.csproj" />
+    <Project Path="Samples/FlyingMoai/FlyingMoai.csproj" />
   </Folder>
   <Folder Name="/Tests/">
     <Project Path="Tests/Sundex.Components.Tests/Sundex.Components.Tests.csproj" />
@@ -24,5 +19,15 @@
     <Project Path="Tests/Sundex.Reactive.Tests/Sundex.Reactive.Tests.csproj" />
     <Project Path="Tests/Sundex.Slug.Tests/Sundex.Slug.Tests.csproj" />
     <Project Path="Tests/Sundex.Style.DSL.Tests/Sundex.Style.DSL.Tests.csproj" />
+    <Project Path="Tests/Sundex.Testing/Sundex.Testing.csproj" />
+  </Folder>
+  <Folder Name="/UI/">
+    <Project Path="UI/Sundex.Components/Sundex.Components.csproj" />
+    <Project Path="UI/Sundex.Markup/Sundex.Markup.csproj" />
+    <Project Path="UI/Sundex.Markup.Generator/Sundex.Markup.Generator.csproj" />
+    <Project Path="UI/Sundex.Markup.Legacy/Sundex.Markup.Legacy.csproj" />
+    <Project Path="UI/Sundex.Reactive/Sundex.Reactive.csproj" />
+    <Project Path="UI/Sundex.Style.DSL/Sundex.Style.DSL.csproj" />
+    <Project Path="UI/Sundex.Style.LanguageServer/Sundex.Style.LanguageServer.csproj" />
   </Folder>
 </Solution>

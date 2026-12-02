@@ -19,7 +19,7 @@ To test an app against local changes, pack the libraries to a folder and use it 
 dotnet pack Sundex.slnx -c Release -o artifacts -p:Version=0.0.1-local.1
 ```
 
-A local pack ships only the audio libraries present under `Sundex.Engine/Audio/Native/runtimes`. Usually that is just the host's.
+A local pack ships only the audio libraries present under `Engine/Sundex.Engine/Audio/Native/runtimes`. Usually that is just the host's.
 
 ## Start a new app
 
@@ -54,7 +54,7 @@ game.Runtime.Enqueue(runtime => runtime.SceneManager.TransitionTo("main"));
 game.Run();
 ```
 
-`MainScene` derives from `Sundex.Engine.Scenes.Scene`, which takes the window's `GameRuntime`. Build its contents in `Initialize`, and draw them in `Render`. [Flying Moai's scene](samples/FlyingMoai.Desktop/MoaiScene.cs) is a complete example. Keep textures, fonts and shaders as `EmbeddedResource` items.
+`MainScene` derives from `Sundex.Engine.Scenes.Scene`, which takes the window's `GameRuntime`. Build its contents in `Initialize`, and draw them in `Render`. [Flying Moai's scene](Samples/FlyingMoai.Desktop/MoaiScene.cs) is a complete example. Keep textures, fonts and shaders as `EmbeddedResource` items.
 
 ### UI and markup
 
@@ -64,21 +64,21 @@ Add the packages for the parts you use. `Sundex.Style.DSL` adds styling. `Sundex
 dotnet add package Sundex.Markup --prerelease
 ```
 
-The generator compiles every `.snx.xml` in the project into a component class in `$(RootNamespace).Markup`. Set `SundexMarkupContext` in the project file to the type the documents bind to. Override the namespace with `SundexMarkupNamespace`. [Flying Moai](samples/FlyingMoai/FlyingMoai.csproj) has documents with styles and logic under `Markup/`.
+The generator compiles every `.snx.xml` in the project into a component class in `$(RootNamespace).Markup`. Set `SundexMarkupContext` in the project file to the type the documents bind to. Override the namespace with `SundexMarkupNamespace`. [Flying Moai](Samples/FlyingMoai/FlyingMoai.csproj) has documents with styles and logic under `Markup/`.
 
 ### Develop against a Sundex checkout
 
 To change Sundex and the app together, reference the projects instead of the packages. Project references don't apply the packages' `buildTransitive` props, so import them yourself. The samples do the same.
 
 ```xml
-<Import Project="../Sundex/Sundex.Engine/buildTransitive/Sundex.Engine.props"/>
-<Import Project="../Sundex/Sundex.Markup.Generator/buildTransitive/Sundex.Markup.Generator.props"/>
+<Import Project="../Sundex/Engine/Sundex.Engine/buildTransitive/Sundex.Engine.props"/>
+<Import Project="../Sundex/UI/Sundex.Markup.Generator/buildTransitive/Sundex.Markup.Generator.props"/>
 
 <ItemGroup>
-  <ProjectReference Include="../Sundex/Sundex.Markup/Sundex.Markup.csproj"/>
-  <ProjectReference Include="../Sundex/Sundex.Markup.Generator/Sundex.Markup.Generator.csproj"
+  <ProjectReference Include="../Sundex/UI/Sundex.Markup/Sundex.Markup.csproj"/>
+  <ProjectReference Include="../Sundex/UI/Sundex.Markup.Generator/Sundex.Markup.Generator.csproj"
                     OutputItemType="Analyzer" ReferenceOutputAssembly="false"/>
 </ItemGroup>
 ```
 
-For a browser build, start from [the WASM sample](samples/FlyingMoai.WASM/README.md).
+For a browser build, start from [the WASM sample](Samples/FlyingMoai.WASM/README.md).

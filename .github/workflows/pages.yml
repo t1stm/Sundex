@@ -26,8 +26,8 @@ jobs:
           dotnet-version: 10.x
       - name: Publish Flying Moai for the browser
         run: |
-          (cd samples/FlyingMoai.WASM && dotnet workload restore)
-          dotnet publish samples/FlyingMoai.WASM -c Release -o publish \
+          (cd Samples/FlyingMoai.WASM && dotnet workload restore)
+          dotnet publish Samples/FlyingMoai.WASM -c Release -o publish \
             -p:SundexSkipAudioNative=true -p:CompressionEnabled=false
       - name: Render the README
         env:
@@ -37,7 +37,7 @@ jobs:
         run: |
           mkdir site
           cp -r publish/wwwroot site/play
-          cp samples/FlyingMoai/Assets/Textures/moai.png site/
+          cp Samples/FlyingMoai/Assets/Textures/moai.png site/
           python3 - <<'EOF'
           import os, re
           sha = os.environ['GITHUB_SHA']

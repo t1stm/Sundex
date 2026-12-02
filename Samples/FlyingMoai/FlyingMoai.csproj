@@ -1,9 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
-  <!-- samples/Directory.Build.props keeps the repository's props out, so this sample imports
+  <!-- Samples/Directory.Build.props keeps the repository's props out, so this sample imports
        what a Sundex package would bring in through buildTransitive. -->
-  <Import Project="../../Sundex.Engine/buildTransitive/Sundex.Engine.props"/>
-  <Import Project="../../Sundex.Markup.Generator/buildTransitive/Sundex.Markup.Generator.props"/>
+  <Import Project="../../Engine/Sundex.Engine/buildTransitive/Sundex.Engine.props"/>
+  <Import Project="../../UI/Sundex.Markup.Generator/buildTransitive/Sundex.Markup.Generator.props"/>
 
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
@@ -15,8 +15,8 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="../../Sundex.Markup/Sundex.Markup.csproj"/>
-    <ProjectReference Include="../../Sundex.Markup.Generator/Sundex.Markup.Generator.csproj"
+    <ProjectReference Include="../../UI/Sundex.Markup/Sundex.Markup.csproj"/>
+    <ProjectReference Include="../../UI/Sundex.Markup.Generator/Sundex.Markup.Generator.csproj"
                       OutputItemType="Analyzer" ReferenceOutputAssembly="false"/>
     <EmbeddedResource Include="Assets/Textures/*.png"/>
   </ItemGroup>

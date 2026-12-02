@@ -41,7 +41,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: audio-native-${{ matrix.rid }}
-          path: Sundex.Engine/Audio/Native/runtimes/
+          path: Engine/Sundex.Engine/Audio/Native/runtimes/
           if-no-files-found: error
 
   build:
@@ -67,17 +67,17 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           pattern: audio-native-*
-          path: Sundex.Engine/Audio/Native/runtimes/
+          path: Engine/Sundex.Engine/Audio/Native/runtimes/
           merge-multiple: true
       - name: Check the native audio libraries
         run: |
           for library in linux-x64/native/libsundex_audio.so linux-arm64/native/libsundex_audio.so \
             win-x64/native/sundex_audio.dll osx-arm64/native/libsundex_audio.dylib osx-x64/native/libsundex_audio.dylib; do
-            test -f "Sundex.Engine/Audio/Native/runtimes/$library"
+            test -f "Engine/Sundex.Engine/Audio/Native/runtimes/$library"
           done
       - name: Check OpenGL backend boundary
         run: |
-          if git grep -n -F 'OpenTK.Graphics.OpenGL' -- '*.cs' ':(exclude)Sundex.Engine/Renderer/OpenGL/**'; then
+          if git grep -n -F 'OpenTK.Graphics.OpenGL' -- '*.cs' ':(exclude)Engine/Sundex.Engine/Renderer/OpenGL/**'; then
             exit 1
           fi
       - name: Build, test and pack

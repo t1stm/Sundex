@@ -5,7 +5,7 @@ Runs [Flying Moai](../FlyingMoai/README.md) in an OpenTK window through Sundex's
 Run from the repository root with the .NET 10 SDK. On Windows, build the native audio library first, as [BUILDING.md](../../BUILDING.md) describes.
 
 ```sh
-dotnet run --project samples/FlyingMoai.Desktop
+dotnet run --project Samples/FlyingMoai.Desktop
 ```
 
 ## Contents

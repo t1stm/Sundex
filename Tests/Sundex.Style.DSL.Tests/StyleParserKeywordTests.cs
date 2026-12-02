@@ -8,7 +8,7 @@ public class StyleParserKeywordTests
     [Test]
     public void KeyframesValue_TypedAccess_Works()
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "Sundex.Style.DSL/Examples/default.snx.ss");
+        var path = Path.Combine(AppContext.BaseDirectory, "Examples/default.snx.ss");
         var dsl = File.ReadAllText(path);
         var sheet = StyleParser.Parse(dsl);
 
@@ -28,7 +28,7 @@ public class StyleParserKeywordTests
     [Test]
     public void GradientValue_Linear_TypedAccess_Works()
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "Sundex.Style.DSL/Examples/default.snx.ss");
+        var path = Path.Combine(AppContext.BaseDirectory, "Examples/default.snx.ss");
         var dsl = File.ReadAllText(path);
         var sheet = StyleParser.Parse(dsl);
 
@@ -59,7 +59,7 @@ public class StyleParserKeywordTests
     [Test]
     public void GradientValue_Radial_TypedAccess_Works()
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "Sundex.Style.DSL/Examples/default.snx.ss");
+        var path = Path.Combine(AppContext.BaseDirectory, "Examples/default.snx.ss");
         var dsl = File.ReadAllText(path);
         var sheet = StyleParser.Parse(dsl);
 
@@ -89,7 +89,7 @@ public class StyleParserKeywordTests
     [Test]
     public void OverrideValue_TypedAccess_Works()
     {
-        var path = Path.Combine(AppContext.BaseDirectory, "Sundex.Style.DSL/Examples/default.snx.ss");
+        var path = Path.Combine(AppContext.BaseDirectory, "Examples/default.snx.ss");
         var dsl = File.ReadAllText(path);
         var sheet = StyleParser.Parse(dsl);
 
