@@ -1,6 +1,6 @@
 using OpenTK.Graphics.OpenGL;
 
-namespace Sundex.Engine.Renderer.OpenGL;
+namespace Sundex.Engine.Backends.OpenGL;
 
 internal sealed class GLVertexArray : GLResource
 {
@@ -21,7 +21,7 @@ internal sealed class GLVertexArray : GLResource
         _hash = hash;
 
         GL.BindVertexArray(Handle);
-        if (device.Capabilities.SupportsDirectStateAccess)
+        if (device.SupportsDirectStateAccess)
             GL.VertexArrayElementBuffer(Handle, indices.Handle);
         else
             GL.BindBuffer(BufferTarget.ElementArrayBuffer, indices.Handle);

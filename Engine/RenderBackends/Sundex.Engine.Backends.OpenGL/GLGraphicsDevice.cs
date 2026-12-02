@@ -6,7 +6,7 @@ using OpenTK.Mathematics;
 using Serilog;
 using Sundex.Reactive;
 
-namespace Sundex.Engine.Renderer.OpenGL;
+namespace Sundex.Engine.Backends.OpenGL;
 
 public sealed class GLGraphicsDevice : IGraphicsDevice
 {
@@ -38,12 +38,14 @@ public sealed class GLGraphicsDevice : IGraphicsDevice
         return device;
     }
 
-    public GraphicsBackend Backend => GraphicsBackend.OpenGL;
     public DeviceCapabilities Capabilities { get; private set; } = new();
+    public bool CopiedFromTargetLastFrame => _commands.CopiedLastFrame;
     internal bool IsDisposed => _disposed;
     internal bool IsWebGL { get; }
     internal FrameHazards? Hazards { get; }
-    internal bool CopiedFromTargetLastFrame => _commands.CopiedLastFrame;
+
+    /// <summary>OpenGL's direct state access, from GL 4.5 or GL_ARB_direct_state_access.</summary>
+    internal bool SupportsDirectStateAccess { get; private set; }
     internal int Width { get; private set; }
     internal int Height { get; private set; }
 
@@ -69,11 +71,12 @@ public sealed class GLGraphicsDevice : IGraphicsDevice
             MaxTexture2DSize = GL.GetInteger(GetPName.MaxTextureSize),
             MaxTexture2DLayers = GL.GetInteger(GetPName.MaxArrayTextureLayers),
             SupportsCompute = version >= 43,
-            SupportsDebug = version >= 43 || extensions.Contains("GL_KHR_debug"),
-            SupportsDirectStateAccess = version >= 45 || extensions.Contains("GL_ARB_direct_state_access")
+            SupportsDebug = version >= 43 || extensions.Contains("GL_KHR_debug")
         };
+        SupportsDirectStateAccess = version >= 45 || extensions.Contains("GL_ARB_direct_state_access");
 
-        _logger.Information("{@Capabilities}, extensions {@Extensions}", Capabilities, extensions);
+        _logger.Information("{@Capabilities}, direct state access {DirectStateAccess}, extensions {@Extensions}",
+            Capabilities, SupportsDirectStateAccess, extensions);
         GL.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
         if (!IsWebGL) GL.Enable(EnableCap.Multisample);
 

@@ -4,8 +4,10 @@ namespace Sundex.Engine.Renderer;
 
 public interface IGraphicsDevice : IDisposable
 {
-    GraphicsBackend Backend { get; }
     DeviceCapabilities Capabilities { get; }
+
+    /// <summary>Whether the last frame copied from its pass target. The runtime then draws the next frame offscreen.</summary>
+    bool CopiedFromTargetLastFrame { get; }
 
     /// <summary>Releases retired resources and starts a frame on the render thread.</summary>
     ICommandList BeginFrame();
@@ -20,8 +22,6 @@ public interface IGraphicsDevice : IDisposable
     GpuTimer CreateGpuTimer();
 }
 
-public enum GraphicsBackend { OpenGL }
-
 public sealed record DeviceCapabilities
 {
     public string Vendor { get; init; } = "";
@@ -31,7 +31,4 @@ public sealed record DeviceCapabilities
     public int MaxTexture2DLayers { get; init; }
     public bool SupportsCompute { get; init; }
     public bool SupportsDebug { get; init; }
-
-    /// <summary>OpenGL's direct state access, from GL 4.5 or GL_ARB_direct_state_access; false on other backends.</summary>
-    public bool SupportsDirectStateAccess { get; init; }
 }

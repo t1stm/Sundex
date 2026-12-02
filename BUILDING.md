@@ -23,31 +23,31 @@ A local pack ships only the audio libraries present under `Engine/Sundex.Audio/N
 
 ## Start a new app
 
-Sundex is published to nuget.org as prerelease packages. Create a console app and add `Sundex.Core`, which brings in Engine, Slug and Reactive.
+Sundex is published to nuget.org as prerelease packages. Create a console app and add `Sundex.Core`, which brings in Engine, Slug and Reactive, and a render backend.
 
 ```sh
 dotnet new console -n MyGame
 cd MyGame
 dotnet add package Sundex.Core --prerelease
+dotnet add package Sundex.Engine.Backends.OpenGL --prerelease
 ```
 
-`Game` opens the window and runs the scene loop. Pass it the assemblies that hold your embedded assets, then load a scene once the window is up.
+`Game` opens the window and runs the scene loop. Pass it the assemblies that hold your embedded assets and the render backends in order of preference, then load a scene once the window is up. The window opens with the first backend the machine runs.
 
 ```csharp
 using OpenTK.Windowing.Common;
 using OpenTK.Windowing.Desktop;
 using Serilog;
 using Sundex.Engine;
+using Sundex.Engine.Backends.OpenGL;
 
 using var logger = new LoggerConfiguration().WriteTo.Console().CreateLogger();
 using var game = new Game(logger, [typeof(Program).Assembly], new GameWindowSettings(), new NativeWindowSettings
 {
     ClientSize = (1280, 720),
-    APIVersion = new Version(3, 3),
-    Flags = ContextFlags.ForwardCompatible,
     Title = "My Game",
     Vsync = VSyncMode.On
-}, "MyGame");
+}, "MyGame", [new OpenGLBackend()]);
 
 game.Runtime.Enqueue(runtime => runtime.SceneManager.LoadScene("main", _ => new MainScene(runtime)));
 game.Runtime.Enqueue(runtime => runtime.SceneManager.TransitionTo("main"));
@@ -75,6 +75,7 @@ To change Sundex and the app together, reference the projects instead of the pac
 <Import Project="../Sundex/UI/Sundex.Markup.Generator/buildTransitive/Sundex.Markup.Generator.props"/>
 
 <ItemGroup>
+  <ProjectReference Include="../Sundex/Engine/RenderBackends/Sundex.Engine.Backends.OpenGL/Sundex.Engine.Backends.OpenGL.csproj"/>
   <ProjectReference Include="../Sundex/UI/Sundex.Markup/Sundex.Markup.csproj"/>
   <ProjectReference Include="../Sundex/UI/Sundex.Markup.Generator/Sundex.Markup.Generator.csproj"
                     OutputItemType="Analyzer" ReferenceOutputAssembly="false"/>

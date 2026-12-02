@@ -10,7 +10,6 @@ using Serilog;
 using Serilog.Extensions.Logging;
 using Sundex.Engine.Input;
 using Sundex.Engine.Renderer;
-using Sundex.Engine.Renderer.OpenGL;
 using Sundex.Reactive;
 
 using MILogger =  Microsoft.Extensions.Logging.ILogger;
@@ -21,7 +20,7 @@ namespace Sundex.Engine;
 public class Game : GameWindow, IGameHost
 {
     private readonly string _id;
-    private readonly GLGraphicsDevice _device;
+    private readonly IGraphicsDevice _device;
     private readonly Action _afterRenderPass;
 
     private static readonly (MouseButton Button, string Name)[] TracedButtons =
@@ -43,15 +42,28 @@ public class Game : GameWindow, IGameHost
     private WindowState _preFullscreenState = WindowState.Normal;
 
     private readonly SourceWatcher? _sourceWatcher;
+    private bool _runtimeDisposed;
 
+    /// <summary>
+    ///     Opens the window with the first of <paramref name="backends" /> this machine runs, or the one
+    ///     <see cref="GraphicsBackend.ForceVariable" /> names.
+    /// </summary>
     public Game(ILogger serilogLogger, Assembly[] assemblies, GameWindowSettings gameSettings,
-        NativeWindowSettings nativeWindowSettings, string id) :
-        base(gameSettings, nativeWindowSettings)
+        NativeWindowSettings nativeWindowSettings, string id, IReadOnlyList<GraphicsBackend> backends) :
+        this(serilogLogger, assemblies, gameSettings, nativeWindowSettings, id,
+            GraphicsBackend.Select(backends, Environment.GetEnvironmentVariable(GraphicsBackend.ForceVariable),
+                serilogLogger.ForContext("SourceContext", "Setup")))
+    {
+    }
+
+    private Game(ILogger serilogLogger, Assembly[] assemblies, GameWindowSettings gameSettings,
+        NativeWindowSettings nativeWindowSettings, string id, GraphicsBackend backend) :
+        base(gameSettings, Configure(backend, nativeWindowSettings))
     {
         _id = id;
 
         Logger = serilogLogger.ForContext<Game>();
-        _device = new GLGraphicsDevice(Logger, () => Context.SwapBuffers());
+        _device = backend.CreateDevice(this, Logger);
         _inputLogger = new SerilogLoggerFactory(serilogLogger).CreateLogger("Input");
 
         Runtime = new GameRuntime(Logger, assemblies, _device, this);
@@ -91,10 +103,15 @@ public class Game : GameWindow, IGameHost
     public bool TryGetScreenScale(out float horizontalScale, out float verticalScale) =>
         Runtime.TryGetScreenScale(out horizontalScale, out verticalScale);
 
+    private static NativeWindowSettings Configure(GraphicsBackend backend, NativeWindowSettings settings)
+    {
+        backend.ConfigureWindow(settings);
+        return settings;
+    }
+
     protected override void OnLoad()
     {
         base.OnLoad();
-        _device.Initialize();
         LogSetup();
 
         // Enter/leave only report changes, so the state at startup has to be asked for.
@@ -119,8 +136,8 @@ public class Game : GameWindow, IGameHost
     /// <summary>
     ///     Writes the user's setup to the log once the window is up: every display with its
     ///     resolution, refresh rate and scale, the window's own size and pixel scale, the OS,
-    ///     runtime and culture, and the GL driver with its extensions. Enough to tell a layout or
-    ///     scaling fault in a bug report's log from a setup that is only unusual.
+    ///     runtime and culture. The graphics device logs its driver when it is created. Enough to
+    ///     tell a layout or scaling fault in a bug report's log from a setup that is only unusual.
     /// </summary>
     private void LogSetup()
     {
@@ -171,7 +188,8 @@ public class Game : GameWindow, IGameHost
     protected override void OnUpdateFrame(FrameEventArgs args)
     {
         base.OnUpdateFrame(args);
-        MakeCurrent();
+        // A window without a GL context has nothing to bind.
+        Context?.MakeCurrent();
 
         CursorState = CursorState.Normal;
         Runtime.Update(args.Time, ReadPointer(), ReadKeyboard());
@@ -344,9 +362,10 @@ public class Game : GameWindow, IGameHost
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing && _device is { IsDisposed: false })
+        if (disposing && !_runtimeDisposed)
         {
-            MakeCurrent();
+            _runtimeDisposed = true;
+            Context?.MakeCurrent();
             Runtime.Dispose();
         }
         base.Dispose(disposing);

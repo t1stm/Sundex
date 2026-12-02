@@ -2,7 +2,7 @@ using OpenTK.Graphics.OpenGL;
 using Sundex.Engine.AssetManagement.Types.Shader;
 using Sundex.Engine.Renderer.Shaders;
 
-namespace Sundex.Engine.Renderer.OpenGL;
+namespace Sundex.Engine.Backends.OpenGL;
 
 /// <summary>A native program for OpenGL code running inside GLGraphicsDevice.RunNative.</summary>
 public sealed class GLProgram(params ShaderSource[] sources) : IDisposable

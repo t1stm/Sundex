@@ -1,7 +1,7 @@
 using OpenTK.Graphics.OpenGL;
 using SixLabors.ImageSharp.PixelFormats;
 
-namespace Sundex.Engine.Renderer.OpenGL;
+namespace Sundex.Engine.Backends.OpenGL;
 
 internal static class UploadInfoProvider<TPixel> where TPixel : unmanaged, IPixel, IPixel<TPixel>
 {

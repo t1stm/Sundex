@@ -9,7 +9,7 @@ using Sundex.Engine.Renderer.Textures;
 using GLBufferUsage = OpenTK.Graphics.OpenGL.BufferUsage;
 using BufferUsage = Sundex.Engine.Renderer.Buffers.BufferUsage;
 
-namespace Sundex.Engine.Renderer.OpenGL;
+namespace Sundex.Engine.Backends.OpenGL;
 
 internal sealed class GLCommandList(GLGraphicsDevice device, ILogger logger) : ICommandList
 {

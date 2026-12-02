@@ -16,7 +16,8 @@ dotnet add package Sundex.Engine --prerelease
 ## Rendering
 
 - `Renderer/` is the backend-neutral API: `IGraphicsDevice` starts and ends frames, and `ICommandList` records passes, pipelines and draws.
-- `Renderer/OpenGL/` implements it on OpenGL 3.3 and WebGL 2 (`GLGraphicsDevice.CreateWebGL2`). Only this folder may use `OpenTK.Graphics.OpenGL`. CI fails the build otherwise.
+- `Renderer/GraphicsBackend` is what a backend package implements. `Game` takes backends in order of preference and opens the window with the first one the machine runs. Set `SUNDEX_RENDER_BACKEND` to a backend's name to force it.
+- [Sundex.Engine.Backends.OpenGL](../RenderBackends/Sundex.Engine.Backends.OpenGL/README.md) is the OpenGL backend.
 - `Renderer/Cameras/`, `Renderer/Textures/` and `Renderer/Shaders/` hold cameras, textures with atlases, and shader loading.
 
 ## Text

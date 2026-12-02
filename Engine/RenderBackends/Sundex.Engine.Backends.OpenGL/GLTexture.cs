@@ -3,7 +3,7 @@ using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
 using Sundex.Engine.Renderer.Textures;
 
-namespace Sundex.Engine.Renderer.OpenGL;
+namespace Sundex.Engine.Backends.OpenGL;
 
 internal sealed class GLTexture(GLGraphicsDevice device)
     : GLResource(device, GL.GenTexture(), GL.DeleteTexture), ITextureUploader

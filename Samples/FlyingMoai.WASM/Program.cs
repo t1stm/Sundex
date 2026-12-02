@@ -6,7 +6,7 @@ using Sundex.Audio;
 using Sundex.Components.Abstractions;
 using Sundex.Engine.AssetManagement;
 using Sundex.Engine.Renderer;
-using Sundex.Engine.Renderer.OpenGL;
+using Sundex.Engine.Backends.OpenGL;
 using Sundex.Reactive;
 
 namespace FlyingMoai.WASM;

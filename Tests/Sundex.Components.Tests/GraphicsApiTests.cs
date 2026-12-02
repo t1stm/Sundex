@@ -46,6 +46,11 @@ public class GraphicsApiTests
         Assert.Empty(leaks);
     }
 
+    [Fact]
+    public void EngineDoesNotReferenceAGraphicsApi() =>
+        Assert.DoesNotContain(typeof(Game).Assembly.GetReferencedAssemblies(),
+            name => name.Name!.StartsWith("OpenTK.Graphics", StringComparison.Ordinal));
+
     private static bool Visible(MethodBase method) => method.IsPublic || method.IsFamily || method.IsFamilyOrAssembly;
 
     private static bool Visible(Type type) => type.IsVisible ||

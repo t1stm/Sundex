@@ -1,6 +1,6 @@
 using OpenTK.Graphics.OpenGL;
 
-namespace Sundex.Engine.Renderer.OpenGL;
+namespace Sundex.Engine.Backends.OpenGL;
 
 internal sealed class GLGpuTimer(GLCommandList commands, GLResource[] queries) : GpuTimer
 {

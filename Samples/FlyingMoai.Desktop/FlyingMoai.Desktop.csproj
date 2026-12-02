@@ -10,5 +10,6 @@
   <ItemGroup>
     <ProjectReference Include="../FlyingMoai/FlyingMoai.csproj"/>
     <ProjectReference Include="../../Engine/Sundex.Audio/Sundex.Audio.csproj"/>
+    <ProjectReference Include="../../Engine/RenderBackends/Sundex.Engine.Backends.OpenGL/Sundex.Engine.Backends.OpenGL.csproj"/>
   </ItemGroup>
 </Project>

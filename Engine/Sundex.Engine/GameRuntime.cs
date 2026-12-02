@@ -5,7 +5,6 @@ using Serilog;
 using Sundex.Engine.AssetManagement;
 using Sundex.Engine.Input;
 using Sundex.Engine.Renderer;
-using Sundex.Engine.Renderer.OpenGL;
 using Sundex.Engine.Renderer.Textures;
 using Sundex.Engine.Scenes;
 using Sundex.Engine.Scenes.Arguments;
@@ -19,7 +18,7 @@ namespace Sundex.Engine;
 ///     the graphics context and calls <see cref="Update" /> and <see cref="Render" /> once a frame,
 ///     on the thread that context is current on.
 /// </summary>
-public sealed class GameRuntime(ILogger logger, Assembly[] assemblies, GLGraphicsDevice device, IGameHost host)
+public sealed class GameRuntime(ILogger logger, Assembly[] assemblies, IGraphicsDevice device, IGameHost host)
     : IDisposable
 {
     private readonly Queue<Action<GameRuntime>> _enqueuedEvents = new();
