@@ -3,6 +3,16 @@ using Serilog;
 
 namespace Sundex.Engine.Renderer;
 
+[Flags]
+public enum DeviceRequirements
+{
+    None = 0,
+    Renderer3D = 1,
+    MeshShaders = 2,
+    RayQuery = 4,
+    AsyncCompute = 8
+}
+
 /// <summary>
 ///     A graphics API that a <see cref="Game" /> window can run on. Backend packages provide these, and an app
 ///     lists them in order of preference.

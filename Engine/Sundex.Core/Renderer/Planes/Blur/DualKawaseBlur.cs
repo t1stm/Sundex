@@ -41,9 +41,8 @@ internal sealed class DualKawaseBlur : IBlurMethod, IGamePreloadable
     [UsedImplicitly]
     public static void Preload(AssetProvider assetProvider)
     {
-        var shader = assetProvider.ShaderPool.GetOrLoad("Assets/Shaders/Blur/kawase",
-            new ShaderLayout(ShaderLayout.Draw, new ShaderBinding("uSource", 2, ShaderBindingType.Texture)));
-        _pipeline = new Pipeline(new PipelineDescription(shader, [new VertexBufferLayout().PushFloat(3)], BlendMode.Opaque));
+        var shader = assetProvider.ShaderPool.GetOrLoad("Assets/Shaders/Blur/kawase");
+        _pipeline = new Pipeline(new PipelineDescription(shader, [new VertexBufferLayout().Push(VertexFormat.Float, 3)], BlendMode.Opaque));
         Halvings.Clear();
     }
 

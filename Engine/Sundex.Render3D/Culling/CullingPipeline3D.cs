@@ -1,0 +1,242 @@
+using System.Runtime.InteropServices;
+using OpenTK.Mathematics;
+using Sundex.Engine.Renderer;
+using Sundex.Engine.Renderer.Buffers;
+using Sundex.Engine.Renderer.Scene;
+using Sundex.Engine.Renderer.Textures;
+using BufferUsage = Sundex.Engine.Renderer.Buffers.BufferUsage;
+
+namespace Sundex.Render3D;
+
+/// <summary>
+///     Two-phase GPU occlusion culling. Phase 1 draws what was visible last frame; the Hi-Z pyramid is built
+///     from its depth; phase 2 tests every instance against it, records visibility for the next frame, and draws
+///     what became visible. The cull writes indirect draws per batch, one mesh in one bucket, so each bucket
+///     draws with one indirect-count call.
+/// </summary>
+internal sealed class CullingPipeline3D : IDisposable
+{
+    public const int CullPhase1 = 0;
+    public const int CullPhase2 = 1;
+    public const int CullFrustum = 2;
+    public const int CullFrustumAndHiZ = 3;
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct CullData
+    {
+        public Matrix4 View;
+        public Vector4 Plane0, Plane1, Plane2, Plane3, Plane4, Plane5;
+        public Vector4 Proj;
+        public Vector4 HiZ;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CullPush
+    {
+        public uint Mode;
+        public uint InstanceCount;
+        public uint MeshPath;
+        public uint Pad;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct HiZPush
+    {
+        public Vector2i DestinationSize;
+        public Vector2i SourceSize;
+    }
+
+    private readonly ComputePipeline _cull;
+    private readonly ComputePipeline _cullFinalize;
+    private readonly ComputePipeline _hizDepth;
+    private readonly ComputePipeline _hizReduce;
+    private readonly GpuOnlyBuffer?[] _visibility = new GpuOnlyBuffer?[2];
+    private readonly GpuOnlyBuffer _stats = new(BufferUsage.Storage, 32);
+    // One readback per frame in flight plus one, so a frame reads the statistics of the frame whose fence it waited on.
+    private readonly ReadbackBuffer[] _statsReadback = [new(32), new(32), new(32)];
+    private int _visibilityCapacity;
+    private int _frame;
+
+    public CullingPipeline3D(Render3DShaders shaders, bool meshShaders)
+    {
+        MeshShaders = meshShaders;
+        _cull = new ComputePipeline(shaders.Cull);
+        _cullFinalize = new ComputePipeline(shaders.CullFinalize);
+        _hizDepth = new ComputePipeline(shaders.HiZDepth);
+        _hizReduce = new ComputePipeline(shaders.HiZReduce);
+        Opaque = new SceneBatches(2);
+        TransparentBatches = new SceneBatches(1);
+        Phase1 = new DrawList();
+        Phase2 = new DrawList();
+        Transparent = new DrawList();
+        for (var c = 0; c < Cascades.Length; c++) Cascades[c] = new DrawList();
+    }
+
+    public bool MeshShaders { get; }
+    public CullingStats LastStats { get; private set; }
+    public SceneBatches Opaque { get; }
+    public SceneBatches TransparentBatches { get; }
+    public DrawList Phase1 { get; }
+    public DrawList Phase2 { get; }
+    public DrawList Transparent { get; }
+    public DrawList[] Cascades { get; } = new DrawList[ShadowCascades.CascadeCount];
+    public GPUTexture? HiZ { get; private set; }
+    public GpuOnlyBuffer PreviousVisibility => _visibility[_frame & 1]!;
+    public GpuOnlyBuffer CurrentVisibility => _visibility[(_frame + 1) & 1]!;
+
+    /// <summary>Rebuilds the batches and lists for changed scenes and sizes the Hi-Z pyramid to the frame.</summary>
+    public void Prepare(ICommandList commands, Scene3DData scene, int width, int height)
+    {
+        _frame++;
+        if (Opaque.Update(commands, scene.OpaqueScene, scene.MeshPool, scene.Materials, transparent: false))
+        {
+            Phase1.Resize(Opaque, MeshShaders);
+            Phase2.Resize(Opaque, MeshShaders);
+            foreach (var list in Cascades) list.Resize(Opaque, MeshShaders);
+        }
+        // Transparent geometry always draws through the vertex path.
+        if (TransparentBatches.Update(commands, scene.TransparentScene, scene.MeshPool, scene.Materials, transparent: true))
+            Transparent.Resize(TransparentBatches, meshPath: false);
+
+        var instances = Math.Max(1, scene.OpaqueScene.InstanceCount);
+        if (instances > _visibilityCapacity)
+        {
+            for (var i = 0; i < 2; i++)
+            {
+                _visibility[i]?.Dispose();
+                var buffer = new GpuOnlyBuffer(BufferUsage.Storage, instances * sizeof(uint));
+                _visibility[i] = buffer;
+                commands.FillBuffer(buffer, 0, instances * sizeof(uint), 0);
+            }
+            _visibilityCapacity = instances;
+        }
+
+        // Power-of-two levels, so each level halves the one above exactly.
+        var hizWidth = 1 << Math.Max(0, (int)Math.Log2(Math.Max(1, width)));
+        var hizHeight = 1 << Math.Max(0, (int)Math.Log2(Math.Max(1, height)));
+        if (HiZ is not null && HiZ.Width == hizWidth && HiZ.Height == hizHeight) return;
+        HiZ?.Dispose();
+        HiZ = new GPUTexture
+        {
+            Width = hizWidth,
+            Height = hizHeight,
+            Format = TextureFormat.R32Float,
+            Usage = TextureUsage.Storage | TextureUsage.Sampled,
+            MipLevels = (int)Math.Log2(Math.Max(hizWidth, hizHeight)) + 1,
+            MipmapMode = MipmapMode.Disabled
+        };
+    }
+
+    /// <summary>Clears every list's draws and the statistics for a new frame.</summary>
+    public void ResetLists(ICommandList commands)
+    {
+        commands.FillBuffer(_stats, 0, 32, 0);
+        Phase1.Reset(commands, Opaque);
+        Phase2.Reset(commands, Opaque);
+        foreach (var list in Cascades) list.Reset(commands, Opaque);
+        Transparent.Reset(commands, TransparentBatches);
+    }
+
+    public void Cull(ICommandList commands, int mode, GpuScene scene, SceneBatches batches, DrawList list, in CullData data)
+    {
+        if (scene.InstanceCount == 0 || batches.BatchCount == 0) return;
+        commands.SetComputePipeline(_cull);
+        commands.PushUniforms(8, data);
+        commands.SetStorageBuffer(2, scene.BoundsBuffer, writable: false);
+        commands.SetStorageBuffer(3, batches.InstanceBatch, writable: false);
+        commands.SetStorageBuffer(4, batches.Batches, writable: false);
+        commands.SetStorageBuffer(5, PreviousVisibility, writable: false);
+        commands.SetStorageBuffer(6, CurrentVisibility, writable: true);
+        commands.SetStorageBuffer(7, list.Commands!, writable: true);
+        commands.SetStorageBuffer(9, list.InstanceIds!, writable: true);
+        commands.SetStorageBuffer(10, list.Counters!, writable: true);
+        commands.SetTexture(11, HiZ!, Sampler.MinReduction);
+        commands.SetStorageBuffer(12, _stats, writable: true);
+        commands.PushConstants(new CullPush
+        {
+            Mode = (uint)mode,
+            InstanceCount = (uint)scene.InstanceCount,
+            MeshPath = list.MeshPath ? 1u : 0u
+        });
+        commands.Dispatch((scene.InstanceCount + 63) / 64);
+
+        if (!list.MeshPath) return;
+        commands.SetComputePipeline(_cullFinalize);
+        commands.SetStorageBuffer(4, batches.Batches, writable: false);
+        commands.SetStorageBuffer(7, list.Commands!, writable: true);
+        commands.SetStorageBuffer(10, list.Counters!, writable: false);
+        commands.PushConstants((uint)batches.BatchCount);
+        commands.Dispatch((batches.BatchCount + 63) / 64);
+    }
+
+    public void BuildHiZ(ICommandList commands, GPUTexture depth)
+    {
+        var hiz = HiZ!;
+        commands.SetComputePipeline(_hizDepth);
+        commands.SetTexture(2, depth, Sampler.NearestClamp);
+        commands.SetStorageTexture(3, hiz, 0);
+        commands.PushConstants(new HiZPush
+        {
+            DestinationSize = new Vector2i(hiz.Width, hiz.Height),
+            SourceSize = new Vector2i(depth.Width, depth.Height)
+        });
+        commands.Dispatch((hiz.Width + 7) / 8, (hiz.Height + 7) / 8);
+
+        commands.SetComputePipeline(_hizReduce);
+        for (var mip = 1; mip < hiz.MipLevels; mip++)
+        {
+            var source = new Vector2i(Math.Max(1, hiz.Width >> (mip - 1)), Math.Max(1, hiz.Height >> (mip - 1)));
+            var destination = new Vector2i(Math.Max(1, hiz.Width >> mip), Math.Max(1, hiz.Height >> mip));
+            commands.SetStorageTexture(2, hiz, mip - 1);
+            commands.SetStorageTexture(3, hiz, mip);
+            commands.PushConstants(new HiZPush { DestinationSize = destination, SourceSize = source });
+            commands.Dispatch((destination.X + 7) / 8, (destination.Y + 7) / 8);
+        }
+    }
+
+    public void ReadStats(ICommandList commands) =>
+        commands.CopyToReadback(_stats, 0, _statsReadback[_frame % _statsReadback.Length], 20);
+
+    public bool TryUpdateStats()
+    {
+        Span<byte> bytes = stackalloc byte[32];
+        if (!_statsReadback[(_frame + 1) % _statsReadback.Length].TryRead(bytes, out _)) return false;
+        LastStats = MemoryMarshal.Read<CullingStats>(bytes);
+        return true;
+    }
+
+    /// <summary>Planes for <see cref="CullData" /> from a row-vector view-projection: left, right, bottom, top, far, near.</summary>
+    public static void ExtractPlanes(in Matrix4 vp, ref CullData data)
+    {
+        var c0 = vp.Column0;
+        var c1 = vp.Column1;
+        var c2 = vp.Column2;
+        var c3 = vp.Column3;
+        data.Plane0 = Normalize(c3 + c0);
+        data.Plane1 = Normalize(c3 - c0);
+        data.Plane2 = Normalize(c3 + c1);
+        data.Plane3 = Normalize(c3 - c1);
+        data.Plane4 = Normalize(c2);       // reversed Z: z >= 0
+        data.Plane5 = Normalize(c3 - c2);  // z <= w
+    }
+
+    private static Vector4 Normalize(Vector4 plane)
+    {
+        var length = plane.Xyz.Length;
+        return length > 1e-6f ? plane / length : plane;
+    }
+
+    public void Dispose()
+    {
+        Opaque.Dispose();
+        TransparentBatches.Dispose();
+        Phase1.Dispose();
+        Phase2.Dispose();
+        Transparent.Dispose();
+        foreach (var list in Cascades) list.Dispose();
+        foreach (var buffer in _visibility) buffer?.Dispose();
+        _stats.Dispose();
+        foreach (var readback in _statsReadback) readback.Dispose();
+        HiZ?.Dispose();
+    }
+}

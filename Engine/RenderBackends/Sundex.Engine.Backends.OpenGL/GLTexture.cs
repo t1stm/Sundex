@@ -83,6 +83,9 @@ internal sealed class GLTexture(GLGraphicsDevice device)
             info.Format, info.Type, handle.Pointer);
     }
 
+    public void UploadRaw(int mip, int layer, ReadOnlySpan<byte> data) =>
+        throw new NotSupportedException("Raw mip/layer texture uploads require the 3D tier (Vulkan).");
+
     private static InternalFormat Format(TextureFormat format) => format switch
     {
         TextureFormat.Rgba8Unorm => InternalFormat.Rgba8,

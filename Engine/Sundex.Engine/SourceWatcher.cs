@@ -27,6 +27,7 @@ public sealed class SourceWatcher : IDisposable
     private readonly Lock _lock = new();
 
     private Timer? _timer;
+    private Timer? _shaderTimer;
     private ReloadScope _pending = ReloadScope.Styles;
 
     public SourceWatcher(ILogger logger, string[] sourceRoots)
@@ -47,10 +48,23 @@ public sealed class SourceWatcher : IDisposable
             watcher.Renamed += OnChanged;
             watcher.EnableRaisingEvents = true;
             _watchers.Add(watcher);
+
+            var shaderWatcher = new FileSystemWatcher(root)
+            {
+                Filter = "*.slang",
+                IncludeSubdirectories = true,
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size
+            };
+
+            shaderWatcher.Changed += OnShaderChanged;
+            shaderWatcher.Created += OnShaderChanged;
+            shaderWatcher.Renamed += OnShaderChanged;
+            shaderWatcher.EnableRaisingEvents = true;
+            _watchers.Add(shaderWatcher);
         }
 
         if (_watchers.Count > 0)
-            _logger.Debug("[Hot Reload] Watching {Count} source root(s) for UI changes", _watchers.Count);
+            _logger.Debug("[Hot Reload] Watching {Count} source root(s) for UI and shader changes", _watchers.Count / 2);
     }
 
     public void Dispose()
@@ -67,6 +81,8 @@ public sealed class SourceWatcher : IDisposable
         {
             _timer?.Dispose();
             _timer = null;
+            _shaderTimer?.Dispose();
+            _shaderTimer = null;
         }
     }
 
@@ -101,5 +117,26 @@ public sealed class SourceWatcher : IDisposable
 
         _logger.Debug("[Hot Reload] Source changed, requesting a {Scope} reload", scope);
         HotReload.Request(scope);
+    }
+
+    private void OnShaderChanged(object sender, FileSystemEventArgs args)
+    {
+        lock (_lock)
+        {
+            _shaderTimer?.Dispose();
+            _shaderTimer = new Timer(FireShaders, null, Debounce, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void FireShaders(object? state)
+    {
+        lock (_lock)
+        {
+            _shaderTimer?.Dispose();
+            _shaderTimer = null;
+        }
+
+        _logger.Debug("[Hot Reload] Shader changed, requesting a {Scope} reload", ReloadScope.Shaders);
+        HotReload.Request(ReloadScope.Shaders);
     }
 }

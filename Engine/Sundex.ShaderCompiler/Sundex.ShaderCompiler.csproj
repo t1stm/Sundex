@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Sundex.Engine\Renderer\Shaders\ShaderBundle.cs" Link="ShaderBundle.cs"/>
+    <Compile Include="..\Sundex.Engine\Renderer\Shaders\ShaderBundleCompiler*.cs" Link="%(Filename)%(Extension)"/>
+    <Compile Include="..\Sundex.Engine\Renderer\Shaders\ShaderCompileOptions.cs" Link="ShaderCompileOptions.cs"/>
+    <Compile Include="..\Sundex.Engine\Renderer\Shaders\SxStreamGenerator.cs" Link="SxStreamGenerator.cs"/>
+  </ItemGroup>
+
+</Project>

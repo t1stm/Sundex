@@ -18,7 +18,10 @@ public enum ReloadScope
     ///     Rebuild the element trees from their markup. Needed for anything a stylesheet
     ///     cannot express, and the only thing that picks up an edited layout or logic block.
     /// </summary>
-    Full
+    Full,
+
+    /// <summary>Recompile and swap Slang shaders on disk.</summary>
+    Shaders
 }
 
 /// <summary>

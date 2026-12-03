@@ -1,6 +1,5 @@
 using Serilog;
-using Sundex.Engine.AssetManagement.Extensions;
-using Sundex.Engine.AssetManagement.Types.Shader;
+using Sundex.Engine.AssetManagement.Types.Asset;
 using Sundex.Engine.Renderer.Shaders;
 using Sundex.Reactive;
 
@@ -17,43 +16,23 @@ public class ShaderPool(ILogger logger, AssetProvider assetProvider)
     private readonly List<(string shaderName, Func<AssetProvider, Shader> createFunction)> _shadersToPreload = [];
 
     /// <summary>
-    ///     Gets or loads a shader with the specified location.
-    ///     When loading uses the shader name and appends both .vert and .frag to the name for loading.
+    ///     Gets or loads a compiled <c>.sxshader</c> bundle from <paramref name="shaderLocation" />.
     /// </summary>
-    /// <param name="shaderLocation">
-    ///     The pure location of the shader without the extension. Assumes that the shaders are named
-    ///     with .vert and .frag
-    /// </param>
-    /// <param name="layout">
-    ///     The layout of the shader
-    /// </param>
-    /// <returns>A shader object loaded from the specified location</returns>
-    public Shader GetOrLoad(string shaderLocation, ShaderLayout layout)
+    public Shader GetOrLoad(string shaderLocation)
     {
-        return GetOrLoad(shaderLocation, provider => new Shader(assetProvider, layout,
-            provider.LoadShaders(
-                ShaderInfo.CreateFromUnknownStorage(ShaderStage.Vertex, shaderLocation + ".vert"),
-                ShaderInfo.CreateFromUnknownStorage(ShaderStage.Fragment, shaderLocation + ".frag")
-            )
-        ));
+        return GetOrLoad(shaderLocation, provider =>
+        {
+            var asset = provider.Load<AssetStream, AssetInfo>(
+                new AssetInfo { Location = shaderLocation + ".sxshader" });
+            using var stream = asset.Stream;
+            return new Shader(provider, shaderLocation, ShaderBundle.Read(stream));
+        });
     }
 
     /// <summary>
     ///     Retrieves a cached shader by name if available; otherwise, loads a new instance
     ///     of the shader using the provided function and caches it.
     /// </summary>
-    /// <param name="shaderLocation">
-    ///     The name of the shader to retrieve or load. This is used as the key
-    ///     for searching and storing shaders in the shader pool.
-    /// </param>
-    /// <param name="missingFunction">
-    ///     A function to create a new shader instance in case the shader with the given
-    ///     name is not found in the pool.
-    /// </param>
-    /// <returns>
-    ///     The shader instance retrieved from the pool or the newly loaded shader if it
-    ///     was not previously cached.
-    /// </returns>
     public Shader GetOrLoad(string shaderLocation,
         Func<AssetProvider, Shader> missingFunction)
     {
@@ -71,11 +50,6 @@ public class ShaderPool(ILogger logger, AssetProvider assetProvider)
         return result;
     }
 
-    /// <summary>
-    ///     Adds the specified shader to a preload queue that executes on each draw call where OpenGL is currently bound.
-    /// </summary>
-    /// <param name="shaderName">The name of the shader to preload.</param>
-    /// <param name="function">Function to create a new shader instance.</param>
     public void PreloadShader(string shaderName, Func<AssetProvider, Shader> function)
     {
         _preloadLock.Wait();
@@ -89,20 +63,6 @@ public class ShaderPool(ILogger logger, AssetProvider assetProvider)
         }
     }
 
-    /// <summary>
-    ///     Retrieves a named shader from the shader pool. If the shader is not found,
-    ///     an exception is thrown.
-    /// </summary>
-    /// <param name="shaderName">
-    ///     The name of the shader to retrieve. This is used as the key for
-    ///     searching shaders in the shader pool.
-    /// </param>
-    /// <returns>
-    ///     The shader instance associated with the specified name.
-    /// </returns>
-    /// <exception cref="ArgumentNullException">
-    ///     Thrown if the shader with the specified name is not found in the pool.
-    /// </exception>
     public Shader GetNamedShader(ReadOnlySpan<char> shaderName)
     {
         var alternativeLookup = _namedShaders.GetAlternateLookup<ReadOnlySpan<char>>();
@@ -111,11 +71,6 @@ public class ShaderPool(ILogger logger, AssetProvider assetProvider)
         return shader;
     }
 
-    /// <summary>
-    ///     Reloads all shaders currently cached in the shader pool. This involves re-compiling
-    ///     and re-initializing the shaders to ensure they are up to date and synchronized
-    ///     with any changes in their definitions or associated resources.
-    /// </summary>
     public void Reload()
     {
         foreach (var shader in _namedShaders.Values) shader.ReloadShader();

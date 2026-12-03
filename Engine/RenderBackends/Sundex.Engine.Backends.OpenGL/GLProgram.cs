@@ -1,11 +1,10 @@
 using OpenTK.Graphics.OpenGL;
-using Sundex.Engine.AssetManagement.Types.Shader;
 using Sundex.Engine.Renderer.Shaders;
 
 namespace Sundex.Engine.Backends.OpenGL;
 
 /// <summary>A native program for OpenGL code running inside GLGraphicsDevice.RunNative.</summary>
-public sealed class GLProgram(params ShaderSource[] sources) : IDisposable
+public sealed class GLProgram(Shader shader) : IDisposable
 {
     private int _handle;
     private bool _disposed;
@@ -13,7 +12,7 @@ public sealed class GLProgram(params ShaderSource[] sources) : IDisposable
     public void Use()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_handle == 0) _handle = Link(sources);
+        if (_handle == 0) _handle = Link(shader.Bundle);
         GL.UseProgram(_handle);
     }
 
@@ -33,33 +32,31 @@ public sealed class GLProgram(params ShaderSource[] sources) : IDisposable
         _disposed = true;
     }
 
-    internal static int Link(ReadOnlySpan<ShaderSource> sources, bool webGL = false)
+    internal static int Link(ShaderBundle bundle, bool webGL = false)
     {
-        var shaders = new int[sources.Length];
+        var entries = bundle.EntryPoints;
+        var shaders = new int[entries.Count];
         var program = GL.CreateProgram();
         try
         {
-            for (var index = 0; index < sources.Length; index++)
+            for (var index = 0; index < entries.Count; index++)
             {
-                var source = sources[index];
-                var shader = shaders[index] = GL.CreateShader(source.Type switch
+                var entry = entries[index];
+                var shader = shaders[index] = GL.CreateShader(entry.Stage switch
                 {
                     ShaderStage.Vertex => ShaderType.VertexShader,
                     ShaderStage.Fragment => ShaderType.FragmentShader,
                     ShaderStage.Compute => ShaderType.ComputeShader,
-                    _ => throw new ArgumentOutOfRangeException(nameof(sources))
+                    _ => throw new ArgumentOutOfRangeException(nameof(bundle))
                 });
-                var code = source.SourceCode;
-                const string desktopHeader = "#version 330 core";
-                if (webGL && code.StartsWith(desktopHeader, StringComparison.Ordinal))
-                    code = "#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;" + code[desktopHeader.Length..];
+                var code = webGL ? entry.GlslEs : entry.GlslDesktop;
                 GL.ShaderSource(shader, code);
                 GL.CompileShader(shader);
                 GL.GetShaderi(shader, ShaderParameterName.CompileStatus, out var compiled);
                 if (compiled == 0)
                 {
                     GL.GetShaderInfoLog(shader, out var error);
-                    throw new InvalidOperationException($"Failed to compile {source.Info.AssetInfo.Location}: {error}");
+                    throw new InvalidOperationException($"Failed to compile {entry.Name} ({entry.Stage}): {error}");
                 }
                 GL.AttachShader(program, shader);
             }

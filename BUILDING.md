@@ -2,7 +2,7 @@
 
 ## Build the libraries
 
-You need the .NET 10 SDK. Run these from the repository root.
+You need the .NET 10 SDK, `slangc` (`v2026.18.2`), and `spirv-cross` (`vulkan-sdk-1.4.363.0`). Put `slangc` and `spirv-cross` on `PATH`, or pass `-p:SundexSlangc=...` and `-p:SundexSpirvCross=...`. Run these from the repository root.
 
 ```sh
 dotnet build Sundex.slnx
@@ -55,6 +55,8 @@ game.Run();
 ```
 
 `MainScene` derives from `Sundex.Engine.Scenes.Scene`, which takes the window's `GameRuntime`. Build its contents in `Initialize`, and draw them in `Render`. [Flying Moai's scene](Samples/FlyingMoai.Desktop/MoaiScene.cs) is a complete example. Keep textures, fonts and shaders as `EmbeddedResource` items. Add `Sundex.Audio` for sound.
+
+For 3D, pass `new VulkanBackend(DeviceRequirements.Renderer3D)` and add `Sundex.Render3D`. Work that runs outside the frame pass, such as `ReferenceRenderer3D.RenderFrame`, goes in the scene's `RenderOffscreen`. [Lantern Grove](Samples/LanternGrove/README.md) renders into a texture there and copies it to the window in `Render`.
 
 ### UI and markup
 

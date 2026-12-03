@@ -43,6 +43,7 @@ public class Game : GameWindow, IGameHost
 
     private readonly SourceWatcher? _sourceWatcher;
     private bool _runtimeDisposed;
+    private VSyncMode _vsync;
 
     /// <summary>
     ///     Opens the window with the first of <paramref name="backends" /> this machine runs, or the one
@@ -61,6 +62,7 @@ public class Game : GameWindow, IGameHost
         base(gameSettings, Configure(backend, nativeWindowSettings))
     {
         _id = id;
+        _vsync = nativeWindowSettings.Vsync;
 
         Logger = serilogLogger.ForContext<Game>();
         _device = backend.CreateDevice(this, Logger);
@@ -72,7 +74,11 @@ public class Game : GameWindow, IGameHost
         if (!SundexDevelopment.Enabled) return;
         // The IDE callback and file watcher run on their own threads. Rebuilding the UI
         // touches GL objects, so reloads land on the render thread's frame queue.
-        HotReload.Requested = scope => Runtime.Enqueue(runtime => runtime.SceneManager.Reload(scope));
+        HotReload.Requested = scope => Runtime.Enqueue(runtime =>
+        {
+            if (scope == ReloadScope.Shaders) runtime.AssetProvider.ShaderPool.Reload();
+            else runtime.SceneManager.Reload(scope);
+        });
         _sourceWatcher = new SourceWatcher(Logger, Runtime.AssetProvider.SourceRoots);
     }
 
@@ -92,6 +98,17 @@ public class Game : GameWindow, IGameHost
     public const string WaylandFullscreenMessage =
         "On Wayland, apps can't switch themselves to fullscreen.\n" +
         "Use your window manager's shortcut instead, often Super+F or F11.";
+
+    /// <inheritdoc cref="IGameHost.VSync" />
+    public new VSyncMode VSync
+    {
+        get => Context is not null ? base.VSync : _vsync;
+        set
+        {
+            _vsync = value;
+            if (Context is not null) base.VSync = value;
+        }
+    }
 
     /// <inheritdoc />
     public bool IsCursorInWindow { get; private set; }

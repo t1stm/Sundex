@@ -3,10 +3,13 @@
     <Project Path="Engine/Sundex.Audio/Sundex.Audio.csproj" />
     <Project Path="Engine/Sundex.Core/Sundex.Core.csproj" />
     <Project Path="Engine/Sundex.Engine/Sundex.Engine.csproj" />
+    <Project Path="Engine/Sundex.Render3D/Sundex.Render3D.csproj" />
+    <Project Path="Engine/Sundex.ShaderCompiler/Sundex.ShaderCompiler.csproj" />
     <Project Path="Engine/Sundex.Slug/Sundex.Slug.csproj" />
   </Folder>
   <Folder Name="/Engine/Render Backends/">
     <Project Path="Engine/RenderBackends/Sundex.Engine.Backends.OpenGL/Sundex.Engine.Backends.OpenGL.csproj" />
+    <Project Path="Engine/RenderBackends/Sundex.Engine.Backends.Vulkan/Sundex.Engine.Backends.Vulkan.csproj" />
   </Folder>
   <Folder Name="/Samples/">
     <Project Path="Samples/FlyingMoai.Desktop/FlyingMoai.Desktop.csproj" />
@@ -14,6 +17,7 @@
       <Build Project="false" />
     </Project>
     <Project Path="Samples/FlyingMoai/FlyingMoai.csproj" />
+    <Project Path="Samples/LanternGrove/LanternGrove.csproj" />
   </Folder>
   <Folder Name="/Tests/">
     <Project Path="Tests/Sundex.Audio.Tests/Sundex.Audio.Tests.csproj" />
@@ -33,5 +37,8 @@
     <Project Path="UI/Sundex.Reactive/Sundex.Reactive.csproj" />
     <Project Path="UI/Sundex.Style.DSL/Sundex.Style.DSL.csproj" />
     <Project Path="UI/Sundex.Style.LanguageServer/Sundex.Style.LanguageServer.csproj" />
+  </Folder>
+  <Folder Name="/Tools/">
+    <Project Path="Tools/Sundex.Cook/Sundex.Cook.csproj" />
   </Folder>
 </Solution>

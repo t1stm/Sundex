@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Collections.Concurrent;
 using System.Text;
 using OpenTK.Graphics.OpenGL;
@@ -39,7 +38,6 @@ public sealed class GLGraphicsDevice : IGraphicsDevice
     }
 
     public DeviceCapabilities Capabilities { get; private set; } = new();
-    public bool CopiedFromTargetLastFrame => _commands.CopiedLastFrame;
     internal bool IsDisposed => _disposed;
     internal bool IsWebGL { get; }
     internal FrameHazards? Hazards { get; }
@@ -78,6 +76,8 @@ public sealed class GLGraphicsDevice : IGraphicsDevice
         _logger.Information("{@Capabilities}, direct state access {DirectStateAccess}, extensions {@Extensions}",
             Capabilities, SupportsDirectStateAccess, extensions);
         GL.BlendFunc(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha);
+        // Generated GLSL flips clip-space Y, which reverses triangle winding.
+        GL.FrontFace(FrontFaceDirection.Cw);
         if (!IsWebGL) GL.Enable(EnableCap.Multisample);
 
         if (!Capabilities.SupportsDebug) return;
@@ -130,27 +130,8 @@ public sealed class GLGraphicsDevice : IGraphicsDevice
         GL.PixelStorei(PixelStoreParameter.PackAlignment, 4);
         GL.BindFramebuffer(FramebufferTarget.ReadFramebuffer, _commands.ReadFramebuffer);
         fixed (byte* pixels = rgba8)
-            GL.ReadPixels(rectangle.Min.X, target.Y - rectangle.Max.Y, width, height,
+            GL.ReadPixels(rectangle.Min.X, rectangle.Min.Y, width, height,
                 PixelFormat.Rgba, PixelType.UnsignedByte, pixels);
-
-        if (height < 2 || rowBytes == 0) return;
-        var scratch = ArrayPool<byte>.Shared.Rent(rowBytes);
-        try
-        {
-            var row = scratch.AsSpan(0, rowBytes);
-            for (var top = 0; top < height / 2; top++)
-            {
-                var topRow = rgba8.Slice(top * rowBytes, rowBytes);
-                var bottomRow = rgba8.Slice((height - 1 - top) * rowBytes, rowBytes);
-                topRow.CopyTo(row);
-                bottomRow.CopyTo(topRow);
-                row.CopyTo(bottomRow);
-            }
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(scratch);
-        }
     }
 
     public GpuTimer CreateGpuTimer()

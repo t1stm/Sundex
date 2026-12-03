@@ -5,6 +5,7 @@ using FlyingMoai;
 using FlyingMoai.Desktop;
 using Sundex.Engine;
 using Sundex.Engine.Backends.OpenGL;
+using Sundex.Engine.Backends.Vulkan;
 
 using var logger = new LoggerConfiguration().WriteTo.Console().CreateLogger();
 using var game = new Game(logger, [typeof(MoaiGame).Assembly], new GameWindowSettings(), new NativeWindowSettings
@@ -12,7 +13,7 @@ using var game = new Game(logger, [typeof(MoaiGame).Assembly], new GameWindowSet
     ClientSize = (480, 720),
     Title = "Flying Moai",
     Vsync = VSyncMode.On
-}, "FlyingMoai", [new OpenGLBackend()]);
+}, "FlyingMoai", [new VulkanBackend(), new OpenGLBackend()]);
 
 // Scenes touch the graphics device when they build, so they load once the window is up.
 game.Runtime.Enqueue(runtime => runtime.SceneManager.LoadScene("moai", _ => new MoaiScene(runtime)));

@@ -78,7 +78,7 @@ internal sealed class FrameHazards(ILogger logger)
 
     public void Report(object resource, Pipeline? pipeline, string? label)
     {
-        var shader = pipeline?.Shader.Sources.FirstOrDefault()?.Info.AssetInfo.Location ?? "no pipeline";
+        var shader = pipeline?.Shader.Location is { Length: > 0 } loc ? loc : "no pipeline";
         logger.Error("{Resource} was written after a draw in the same frame read it ({FirstRead}). " +
                      "Move the write out of rendering, into Update.{NewLine}{StackTrace}",
             Describe(resource), label is null ? shader : $"{label}, {shader}", Environment.NewLine,

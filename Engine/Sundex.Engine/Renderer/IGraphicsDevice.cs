@@ -6,8 +6,8 @@ public interface IGraphicsDevice : IDisposable
 {
     DeviceCapabilities Capabilities { get; }
 
-    /// <summary>Whether the last frame copied from its pass target. The runtime then draws the next frame offscreen.</summary>
-    bool CopiedFromTargetLastFrame { get; }
+    /// <summary>Each heap's size, budget and usage, refreshed at BeginFrame. Empty on GL.</summary>
+    ReadOnlySpan<MemoryHeapStats> MemoryStats => ReadOnlySpan<MemoryHeapStats>.Empty;
 
     /// <summary>Releases retired resources and starts a frame on the render thread.</summary>
     ICommandList BeginFrame();
@@ -20,7 +20,20 @@ public interface IGraphicsDevice : IDisposable
     /// </summary>
     void ReadPixels(Box2i rectangle, Span<byte> rgba8);
     GpuTimer CreateGpuTimer();
+    void WarmPipeline(Pipeline pipeline, in AttachmentSignature signature) { }
+    int RegisterBindless(Textures.GPUTexture texture) => -1;
+    void Preload(Textures.GPUTexture texture) { }
+    bool IsResident(Textures.GPUTexture texture) => true;
+    IReadOnlyList<(string Name, double GpuMs)> LastPassTimings => [];
 }
+
+public readonly record struct AttachmentSignature(
+    Textures.TextureFormat ColorFormat = Textures.TextureFormat.Rgba8Unorm,
+    bool HasDepth = false,
+    int SampleCount = 1,
+    Textures.TextureFormat DepthFormat = Textures.TextureFormat.Depth32Float);
+
+public readonly record struct MemoryHeapStats(bool DeviceLocal, long Size, long Budget, long Usage, long SundexUsage);
 
 public sealed record DeviceCapabilities
 {
@@ -31,4 +44,9 @@ public sealed record DeviceCapabilities
     public int MaxTexture2DLayers { get; init; }
     public bool SupportsCompute { get; init; }
     public bool SupportsDebug { get; init; }
+    public bool Supports3D { get; init; }
+    public bool SupportsMeshShaders { get; init; }
+    public bool SupportsRayQuery { get; init; }
+    public bool SupportsAsyncCompute { get; init; }
+    public bool SupportsAccelerationStructure { get; init; }
 }

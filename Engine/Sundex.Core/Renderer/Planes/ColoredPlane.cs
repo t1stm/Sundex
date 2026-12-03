@@ -64,12 +64,11 @@ public class ColoredPlane : Renderable, IGamePreloadable, IBorderRadius
     [UsedImplicitly]
     public static void Preload(AssetProvider assetProvider)
     {
-        var layout = new ShaderLayout(ShaderLayout.View, ShaderLayout.Draw);
-        _pipeline = CreatePipeline(assetProvider.ShaderPool.GetOrLoad("Assets/Shaders/Planes/Colored/colored", layout));
+        _pipeline = CreatePipeline(assetProvider.ShaderPool.GetOrLoad("Assets/Shaders/Planes/Colored/colored"));
     }
 
     private static Pipeline CreatePipeline(Shader shader) =>
-        new(new PipelineDescription(shader, [new VertexBufferLayout().PushFloat(3)]));
+        new(new PipelineDescription(shader, [new VertexBufferLayout().Push(VertexFormat.Float, 3)]));
 
     public override void Render(in RenderContext context)
     {

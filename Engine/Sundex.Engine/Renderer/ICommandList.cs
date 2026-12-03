@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using OpenTK.Mathematics;
 using Sundex.Engine.Renderer.Buffers;
@@ -24,19 +25,41 @@ public interface ICommandList
 
     /// <summary>Copies the uniform bytes now so subsequent writes cannot change this draw's data.</summary>
     void PushUniforms(int binding, ReadOnlySpan<byte> data);
+    void PushConstants(ReadOnlySpan<byte> data);
     void SetUniformBuffer(int binding, GpuBuffer buffer);
     void SetTexture(int binding, GPUTexture texture, Sampler sampler);
-    void SetVertexBuffer(int slot, GpuBuffer buffer);
+    void SetVertexBuffer(int slot, GpuBuffer buffer, int byteOffset = 0);
     void SetIndexBuffer(GpuBuffer<int> buffer);
+    void SetIndexBuffer(GpuBuffer<ushort> buffer);
+    void SetIndexBuffer(GpuBuffer buffer, bool index16 = false);
 
     /// <summary>Sets a scissor in top-left physical pixels. Null uses the whole target.</summary>
     void SetScissor(Box2i? physicalPixels);
-    void DrawIndexed(int indexCount, int instanceCount = 1, int firstIndex = 0);
+    void SetViewport(Box2 physicalPixels, float minDepth = 0f, float maxDepth = 1f);
+    void SetDepthBias(float constant, float slope, float clamp = 0f);
+
+    void Draw(int vertexCount, int instanceCount = 1, int firstVertex = 0, int firstInstance = 0);
+    void DrawIndexed(int indexCount, int instanceCount = 1, int firstIndex = 0, int vertexOffset = 0, int firstInstance = 0);
+    void DrawIndexedIndirect(GpuBuffer arguments, int byteOffset, int drawCount, int stride = 20);
+    void DrawIndexedIndirectCount(GpuBuffer arguments, int byteOffset, GpuBuffer count, int countOffset, int maxDrawCount, int stride = 20);
+    void DrawMeshTasksIndirectCount(GpuBuffer arguments, int byteOffset, GpuBuffer count, int countOffset, int maxDrawCount, int stride = 12);
+
+    // Compute, between passes only.
+    void SetComputePipeline(ComputePipeline pipeline);
+    void Dispatch(int groupsX, int groupsY = 1, int groupsZ = 1);
+    void DispatchIndirect(GpuBuffer arguments, int byteOffset);
+    void SetStorageBuffer(int binding, GpuBuffer buffer, bool writable);
+    void SetStorageTexture(int binding, GPUTexture texture, int mip = 0);
+
+    // Copies, between passes only.
+    void CopyBuffer(GpuBuffer source, int sourceOffset, GpuBuffer destination, int destinationOffset, int byteCount);
+    void CopyToReadback(GpuBuffer source, int sourceOffset, ReadbackBuffer destination, int byteCount);
+    void FillBuffer(GpuBuffer buffer, int byteOffset, int byteCount, uint value);
 
     /// <summary>
     ///     Copies a region of the active target into the destination's level 0 at texel 0, 0, keeping the
     ///     target's contents and the pass state. The region uses top-left physical pixels, lies inside the
-    ///     target and fits in the destination. Texel row 0 receives the bottom row of the region.
+    ///     target and fits in the destination. Texel row 0 receives the top row of the region.
     /// </summary>
     void CopyFromTarget(Box2i physicalPixels, GPUTexture destination);
 
@@ -48,10 +71,44 @@ public interface ICommandList
     void PopLabel();
 }
 
-public readonly record struct PassDescription(GPUTexture? Target = null, Vector4? ClearColor = null);
+public readonly record struct ColorAttachment(
+    GPUTexture Texture,
+    Vector4? Clear = null,
+    GPUTexture? Resolve = null,
+    int Mip = 0,
+    int Layer = 0);
+
+public readonly record struct DepthAttachment(
+    GPUTexture Texture,
+    float? Clear = null,
+    bool Store = true,
+    int Layer = 0);
+
+[InlineArray(8)]
+public struct ColorAttachments
+{
+    private ColorAttachment _first;
+}
+
+public readonly record struct PassDescription(GPUTexture? Target = null, Vector4? ClearColor = null)
+{
+    public ColorAttachments Colors { get; init; }
+    public int ColorCount { get; init; }
+    public DepthAttachment? Depth { get; init; }
+}
+
 public readonly record struct RenderContext(ICommandList Commands, Camera Camera);
 
-public enum Sampler { LinearClamp, LinearMipmapClamp, NearestClamp }
+public enum Sampler
+{
+    LinearClamp,
+    LinearMipmapClamp,
+    NearestClamp,
+    LinearMipmapRepeat,
+    AnisotropicRepeat,
+    ShadowCompare,
+    MinReduction
+}
 
 public static class CommandListExtensions
 {
@@ -59,6 +116,9 @@ public static class CommandListExtensions
     {
         public void PushUniforms<T>(int binding, in T data)
             where T : unmanaged => commands.PushUniforms(binding, MemoryMarshal.AsBytes(new ReadOnlySpan<T>(in data)));
+
+        public void PushConstants<T>(in T data)
+            where T : unmanaged => commands.PushConstants(MemoryMarshal.AsBytes(new ReadOnlySpan<T>(in data)));
 
         public RenderContext WithCamera(Camera camera)
         {

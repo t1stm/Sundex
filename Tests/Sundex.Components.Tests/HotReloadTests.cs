@@ -105,6 +105,12 @@ public class HotReloadTests
     }
 
     [Fact]
+    public async Task SavingASlangShaderAsksForAShaderReload()
+    {
+        Assert.Equal(ReloadScope.Shaders, await ScopeAfterSaving("colored.slang"));
+    }
+
+    [Fact]
     public async Task ASaveTouchingBothIsOneFullReload()
     {
         // Save-all writes several files in a burst. It has to come out as a single reload,

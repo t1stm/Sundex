@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../../Engine/Sundex.Engine/buildTransitive/Sundex.Engine.props"/>
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../Engine/Sundex.Render3D/Sundex.Render3D.csproj"/>
+    <ProjectReference Include="../../Engine/RenderBackends/Sundex.Engine.Backends.Vulkan/Sundex.Engine.Backends.Vulkan.csproj"/>
+  </ItemGroup>
+</Project>

@@ -1,0 +1,149 @@
+using OpenTK.Graphics.Vulkan;
+
+namespace Sundex.Engine.Backends.Vulkan;
+
+public unsafe partial class VkGraphicsDevice
+{
+    public ICommandList BeginFrame()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_inFrame) throw new InvalidOperationException("A frame is already open.");
+
+        if (_window is IGameHost host && host.VSync != _vsync)
+        {
+            _vsync = host.VSync;
+            _swapchainDirty = true;
+        }
+
+        var frame = CurrentFrame;
+        WaitForTimeline(frame.TimelineValue);
+        frame.Reset();
+
+        while (_crossThreadRetire.TryDequeue(out var action))
+            frame.AddRetired(action);
+
+        if (Allocator is not null)
+            _memoryStats = Allocator.RefreshMemoryStats();
+
+        HasAcquiredSwapchainImage = false;
+        SwapchainWaitConsumedThisFrame = false;
+        HasRecordedUploadsThisFrame = false;
+        SwapchainImageLayout = VkImageLayout.ImageLayoutUndefined;
+        SwapchainLastStage = VkPipelineStageFlagBits2.PipelineStage2ColorAttachmentOutputBit;
+        SwapchainLastAccess = 0;
+
+        _inFrame = true;
+        FrameCounter++;
+        _commands.BeginFrame();
+        while (_pendingBindlessUploads.TryDequeue(out var pending))
+            lock (pending.Backing)
+                pending.Backing.Get<VkTextureResource>(this)?.Prepare(pending, _commands);
+        FlushCompletedStreams();
+        return _commands;
+    }
+
+    public void EndFrame()
+    {
+        if (!_inFrame) throw new InvalidOperationException("No frame is open.");
+        _commands.EndFrame();
+
+        if (HasAcquiredSwapchainImage && Swapchain.IsValid)
+        {
+            if (UsesFallbackWindowTarget && _fallbackImage != VkImage.Zero)
+                CopyFallbackToSwapchain(_commands.MainCommandBuffer);
+            TransitionSwapchainToPresent(_commands.MainCommandBuffer);
+        }
+
+        SubmitCurrentCommandBuffers();
+
+        if (HasAcquiredSwapchainImage && Swapchain.IsValid)
+        {
+            var presentRes = Swapchain.Present(_graphicsQueue, AcquiredImageIndex);
+            if (presentRes is VkResult.ErrorOutOfDateKhr or VkResult.SuboptimalKhr)
+                _swapchainDirty = true;
+            else if (presentRes != VkResult.Success)
+                Check(presentRes, "vkQueuePresentKHR");
+        }
+
+        _inFrame = false;
+        CurrentFrameIndex = (CurrentFrameIndex + 1) % FramesInFlight;
+    }
+
+    internal void TrackPendingReadback(VkReadbackResource rb) => _pendingReadbacks.Add(rb);
+
+    private ulong SubmitCurrentCommandBuffers()
+    {
+        _commands.FinishCommandBuffers();
+
+        var frame = CurrentFrame;
+        var nextTimeline = ++_timelineCounter;
+        frame.TimelineValue = nextTimeline;
+        foreach (var rb in _pendingReadbacks)
+        {
+            rb.ReadyTimeline = nextTimeline;
+            rb.ReadyFrame = FrameCounter;
+            rb.HasPendingCopy = true;
+        }
+        _pendingReadbacks.Clear();
+
+        var cmdInfos = stackalloc VkCommandBufferSubmitInfo[2];
+        uint cmdCount = 0;
+        if (HasRecordedUploadsThisFrame)
+        {
+            cmdInfos[cmdCount++] = new VkCommandBufferSubmitInfo
+            {
+                sType = VkStructureType.StructureTypeCommandBufferSubmitInfo,
+                commandBuffer = frame.UploadCommandBuffer
+            };
+        }
+        cmdInfos[cmdCount++] = new VkCommandBufferSubmitInfo
+        {
+            sType = VkStructureType.StructureTypeCommandBufferSubmitInfo,
+            commandBuffer = frame.MainCommandBuffer
+        };
+
+        var waitAcquire = HasAcquiredSwapchainImage && !SwapchainWaitConsumedThisFrame;
+        if (waitAcquire) SwapchainWaitConsumedThisFrame = true;
+
+        var waitSem = new VkSemaphoreSubmitInfo
+        {
+            sType = VkStructureType.StructureTypeSemaphoreSubmitInfo,
+            semaphore = frame.AcquireSemaphore,
+            stageMask = VkPipelineStageFlagBits2.PipelineStage2ColorAttachmentOutputBit
+                      | VkPipelineStageFlagBits2.PipelineStage2CopyBit
+                      | VkPipelineStageFlagBits2.PipelineStage2BlitBit
+        };
+
+        var sigSems = stackalloc VkSemaphoreSubmitInfo[2];
+        uint sigCount = 0;
+        sigSems[sigCount++] = new VkSemaphoreSubmitInfo
+        {
+            sType = VkStructureType.StructureTypeSemaphoreSubmitInfo,
+            semaphore = _timeline,
+            value = nextTimeline,
+            stageMask = VkPipelineStageFlagBits2.PipelineStage2AllCommandsBit
+        };
+        if (HasAcquiredSwapchainImage && Swapchain.IsValid && _commands.InFrameEndSubmit)
+        {
+            sigSems[sigCount++] = new VkSemaphoreSubmitInfo
+            {
+                sType = VkStructureType.StructureTypeSemaphoreSubmitInfo,
+                semaphore = Swapchain.RenderFinishedSemaphore(AcquiredImageIndex),
+                stageMask = VkPipelineStageFlagBits2.PipelineStage2AllCommandsBit
+            };
+        }
+
+        var submitInfo = new VkSubmitInfo2
+        {
+            sType = VkStructureType.StructureTypeSubmitInfo2,
+            waitSemaphoreInfoCount = waitAcquire ? 1u : 0u,
+            pWaitSemaphoreInfos = waitAcquire ? &waitSem : null,
+            commandBufferInfoCount = cmdCount,
+            pCommandBufferInfos = cmdInfos,
+            signalSemaphoreInfoCount = sigCount,
+            pSignalSemaphoreInfos = sigSems
+        };
+        Check(Vk.QueueSubmit2(_graphicsQueue, 1, &submitInfo, VkFence.Zero), "vkQueueSubmit2");
+        return nextTimeline;
+    }
+}

@@ -1,0 +1,257 @@
+// Shared by the reference renderer's geometry shaders: frame data, the mesh pool and GPU scene addresses,
+// materials, vertex fetch and meshlet culling.
+module r3d_common;
+
+import sundex;
+import sundex_bindless;
+
+// Material texture fields hold a bindless index plus one; zero means no texture.
+public static const uint NoTexture = 0u;
+public static const uint NoCascade = 0xFFFFFFFFu;
+public static const uint ClusterX = 16u;
+public static const uint ClusterY = 9u;
+public static const uint ClusterZ = 24u;
+public static const uint MaxLightsPerCluster = 64u;
+// sxSamplers follows the Sampler enum: 4 is AnisotropicRepeat.
+public static const uint RepeatSampler = 4u;
+
+public struct FrameData
+{
+    public float4x4 PrevViewProj;
+    public float4x4 ViewMatrix;
+    public float4x4 CascadeVP[4];
+    public float4 CascadeBias;
+    public float4 CameraPosNear;      // xyz, near plane
+    public float4 SunDirIntensity;    // direction light travels, intensity
+    public float4 SunColor;           // rgb
+    public float4 AmbientSky;         // rgb, intensity
+    public float4 AmbientGround;      // rgb
+    public float4 ScreenProj;         // width, height, P00, P11
+    public float4 Cluster;            // far, 1 / log(far / near)
+    public uint4 Counts;              // light count
+};
+[[vk::binding(8, 0)]] public ConstantBuffer<FrameData> Frame;
+
+// The buffers one draw list reads, all by device address.
+public struct GeometryData
+{
+    public uint64_t Positions;
+    public uint64_t Attributes;
+    public uint64_t Transforms;
+    public uint64_t PrevTransforms;
+    public uint64_t MaterialIndices;
+    public uint64_t InstanceIds;
+    public uint64_t Meshlets;
+    public uint64_t MeshletVertices;
+    public uint64_t MeshletTriangles;
+    public uint64_t Batches;
+    public uint64_t Counters;
+    public uint64_t Pad;
+};
+[[vk::binding(9, 0)]] public ConstantBuffer<GeometryData> Geo;
+
+public struct MaterialRecord
+{
+    public float4 BaseColorFactor;
+    public float4 EmissiveAndRoughness;
+    public uint BaseColorTex;
+    public uint NormalTex;
+    public uint MrTex;
+    public uint EmissiveTex;
+    public float MetallicFactor;
+    public float AlphaCutoff;
+    public uint AlphaMode;
+    public uint Pad;
+};
+[[vk::binding(2, 0)]] public StructuredBuffer<MaterialRecord> Materials;
+
+public struct DrawPush
+{
+    public uint FirstBatch;
+    public uint Cascade;
+};
+[[vk::push_constant]] public ConstantBuffer<DrawPush> Push;
+
+public float4x4 CurrentViewProj()
+{
+    return Push.Cascade == NoCascade ? View.ViewProjection : Frame.CascadeVP[Push.Cascade];
+}
+
+public float3 LoadPosition(uint vertex)
+{
+    float* p = (float*)Geo.Positions;
+    return float3(p[vertex * 3u], p[vertex * 3u + 1u], p[vertex * 3u + 2u]);
+}
+
+public float3 DecodeOctahedral(uint packed)
+{
+    float2 e = max(float2(float(int(packed << 16) >> 16), float(int(packed) >> 16)) / 32767.0, -1.0);
+    float3 n = float3(e, 1.0 - abs(e.x) - abs(e.y));
+    if (n.z < 0.0)
+        n.xy = (1.0 - abs(n.yx)) * select(n.xy >= 0.0, float2(1.0), float2(-1.0));
+    return normalize(n);
+}
+
+// Decodes an IEEE half by hand, so the shader needs no 16-bit capability.
+public float HalfToFloat(uint h)
+{
+    uint sign = (h & 0x8000u) << 16;
+    uint exponent = (h >> 10) & 0x1Fu;
+    uint mantissa = h & 0x3FFu;
+    if (exponent == 0u) return asfloat(sign) + (sign != 0u ? -1.0 : 1.0) * float(mantissa) * 5.9604645e-8;
+    if (exponent == 31u) return asfloat(sign | 0x7F800000u | (mantissa << 13));
+    return asfloat(sign | ((exponent + 112u) << 23) | (mantissa << 13));
+}
+
+public struct VertexAttributes
+{
+    public float3 Normal;
+    public float4 Tangent;
+    public float2 Uv;
+};
+
+public VertexAttributes LoadAttributes(uint vertex)
+{
+    uint* a = (uint*)Geo.Attributes + vertex * 4u;
+    VertexAttributes v;
+    v.Normal = DecodeOctahedral(a[0]);
+    v.Tangent = float4(DecodeOctahedral(a[1]), asfloat(a[3]));
+    v.Uv = float2(HalfToFloat(a[2] & 0xFFFFu), HalfToFloat(a[2] >> 16));
+    return v;
+}
+
+public float4x4 LoadTransform(uint instance) { return ((float4x4*)Geo.Transforms)[instance]; }
+public float4x4 LoadPrevTransform(uint instance) { return ((float4x4*)Geo.PrevTransforms)[instance]; }
+public uint LoadMaterialIndex(uint instance) { return ((uint*)Geo.MaterialIndices)[instance]; }
+public uint LoadInstanceId(uint slot) { return ((uint*)Geo.InstanceIds)[slot]; }
+
+// Normals transform by the cofactor matrix, which stays right under non-uniform scale.
+public float3 TransformNormal(float3 n, float4x4 m)
+{
+    float3 r0 = m[0].xyz, r1 = m[1].xyz, r2 = m[2].xyz;
+    return normalize(mul(n, float3x3(cross(r1, r2), cross(r2, r0), cross(r0, r1))));
+}
+
+public float3 TransformDirection(float3 d, float4x4 m)
+{
+    return normalize(mul(d, (float3x3)m));
+}
+
+public float4 SampleBindless(uint texture, float2 uv)
+{
+    return sxTextures[NonUniformResourceIndex(texture - 1u)].Sample(sxSamplers[RepeatSampler], uv);
+}
+
+public float MaterialAlpha(MaterialRecord mat, float2 uv)
+{
+    float alpha = mat.BaseColorFactor.a;
+    if (mat.BaseColorTex != NoTexture) alpha *= SampleBindless(mat.BaseColorTex, uv).a;
+    return alpha;
+}
+
+// ---- Meshlets ----
+
+public struct Meshlet
+{
+    public uint VertexOffset;
+    public uint VertexCount;
+    public uint TriangleOffset;
+    public uint TriangleCount;
+    public float3 Center;
+    public float Radius;
+    public float3 ConeAxis;
+    public float ConeCutoff;
+};
+
+public Meshlet LoadMeshlet(uint index)
+{
+    // MeshletDescriptor is 15 words: offsets and counts, bounds, cone apex, axis and cutoff.
+    uint* w = (uint*)Geo.Meshlets + index * 15u;
+    Meshlet m;
+    m.VertexOffset = w[0];
+    m.VertexCount = w[1];
+    m.TriangleOffset = w[2];
+    m.TriangleCount = w[3];
+    m.Center = float3(asfloat(w[4]), asfloat(w[5]), asfloat(w[6]));
+    m.Radius = asfloat(w[7]);
+    m.ConeAxis = float3(asfloat(w[11]), asfloat(w[12]), asfloat(w[13]));
+    m.ConeCutoff = asfloat(w[14]);
+    return m;
+}
+
+public uint LoadMeshletVertex(uint index) { return ((uint*)Geo.MeshletVertices)[index]; }
+
+public uint3 LoadMeshletTriangle(Meshlet m, uint triangle)
+{
+    uint* words = (uint*)Geo.MeshletTriangles;
+    uint b = m.TriangleOffset + triangle * 3u;
+    return uint3(
+        (words[b >> 2u] >> ((b & 3u) * 8u)) & 0xFFu,
+        (words[(b + 1u) >> 2u] >> (((b + 1u) & 3u) * 8u)) & 0xFFu,
+        (words[(b + 2u) >> 2u] >> (((b + 2u) & 3u) * 8u)) & 0xFFu);
+}
+
+// Per batch: first slot in the instance list, unused, first meshlet, meshlet count.
+public uint4 LoadBatch(uint batch) { return ((uint4*)Geo.Batches)[batch]; }
+public uint LoadBatchInstanceCount(uint batch) { return ((uint*)Geo.Counters)[batch]; }
+
+public static const uint TaskGroupSize = 32u;
+
+// The meshlets a task group keeps, each with its instance.
+public struct TaskPayload
+{
+    public uint Instances[32];
+    public uint Meshlets[32];
+};
+
+// Frustum test of a world-space sphere against the current view-projection's side and far planes, plus the
+// near plane unless this draws a shadow cascade, which keeps casters behind the light's near plane.
+public bool SphereInView(float3 center, float radius)
+{
+    float4x4 vp = CurrentViewProj();
+    float4 c0 = float4(vp[0][0], vp[1][0], vp[2][0], vp[3][0]);
+    float4 c1 = float4(vp[0][1], vp[1][1], vp[2][1], vp[3][1]);
+    float4 c2 = float4(vp[0][2], vp[1][2], vp[2][2], vp[3][2]);
+    float4 c3 = float4(vp[0][3], vp[1][3], vp[2][3], vp[3][3]);
+    float4 planes[5] = { c3 + c0, c3 - c0, c3 + c1, c3 - c1, c2 };
+    for (uint p = 0u; p < 5u; p++)
+    {
+        float4 pl = planes[p];
+        if (dot(pl.xyz, center) + pl.w < -radius * length(pl.xyz)) return false;
+    }
+    if (Push.Cascade == NoCascade)
+    {
+        float4 pl = c3 - c2;
+        if (dot(pl.xyz, center) + pl.w < -radius * length(pl.xyz)) return false;
+    }
+    return true;
+}
+
+// Task shader body for one lane. A batch's visible instances times its meshlets make a list of (instance,
+// meshlet) pairs, and each task group takes 32 of them, so small meshes don't leave lanes idle. Culls the
+// lane's meshlet by frustum, and by normal cone for the camera.
+public bool CullMeshlet(uint3 groupId, uint lane, uint drawIndex, out uint meshlet, out uint instance)
+{
+    uint batch = Push.FirstBatch + drawIndex;
+    uint4 b = LoadBatch(batch);
+    // Groups wrap into rows of 65535 (cull_finalize); the last row's tail is past the end.
+    uint pair = (groupId.x + groupId.y * 65535u) * TaskGroupSize + lane;
+    meshlet = 0u;
+    instance = 0u;
+    if (b.w == 0u || pair >= LoadBatchInstanceCount(batch) * b.w) return false;
+    instance = LoadInstanceId(b.x + pair / b.w);
+    meshlet = b.z + pair % b.w;
+
+    Meshlet m = LoadMeshlet(meshlet);
+    float4x4 world = LoadTransform(instance);
+    float scale = sqrt(max(dot(world[0].xyz, world[0].xyz), max(dot(world[1].xyz, world[1].xyz), dot(world[2].xyz, world[2].xyz))));
+    float3 center = mul(float4(m.Center, 1.0), world).xyz;
+    float radius = m.Radius * scale;
+    if (!SphereInView(center, radius)) return false;
+    if (m.ConeCutoff >= 1.0 || Push.Cascade != NoCascade) return true;
+
+    // Bounding-sphere form of the cone test, so the apex isn't needed.
+    float3 axis = TransformDirection(m.ConeAxis, world);
+    float3 toCenter = center - Frame.CameraPosNear.xyz;
+    return dot(toCenter, axis) < m.ConeCutoff * length(toCenter) + radius;
+}

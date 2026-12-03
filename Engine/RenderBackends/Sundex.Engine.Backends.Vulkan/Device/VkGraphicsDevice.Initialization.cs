@@ -1,0 +1,334 @@
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using OpenTK.Graphics;
+using OpenTK.Graphics.Vulkan;
+using OpenTK.Windowing.Desktop;
+using OpenTK.Windowing.GraphicsLibraryFramework;
+using Sundex.Engine.Renderer.Debug;
+using Sundex.Reactive;
+
+namespace Sundex.Engine.Backends.Vulkan;
+
+public unsafe partial class VkGraphicsDevice
+{
+    internal void Initialize()
+    {
+        GLFWProvider.EnsureInitialized();
+        VKLoader.Init();
+
+        DisabledFeatures = VulkanBackend.ParseDisabled();
+        CreateInstance();
+        CreateSurface();
+
+        if (!VkPhysicalDeviceSelector.TrySelect(_instance, _surface, _requirements, DisabledFeatures,
+                out var candidate, out var reason))
+        {
+            throw new NotSupportedException($"No suitable Vulkan device: {reason}");
+        }
+
+        PhysicalDevice = candidate.Device;
+        GraphicsFamily = candidate.GraphicsFamily;
+        HasAsyncComputeQueue = candidate.ComputeFamily.HasValue && !DisabledFeatures.Contains("async-compute");
+        ComputeFamily = HasAsyncComputeQueue ? candidate.ComputeFamily!.Value : GraphicsFamily;
+        HasTransferQueue = candidate.TransferFamily.HasValue && !DisabledFeatures.Contains("transfer-queue");
+        TransferFamily = HasTransferQueue ? candidate.TransferFamily!.Value : GraphicsFamily;
+        IsVulkan14 = candidate.Is14;
+        SupportsDivisor = candidate.SupportsDivisor;
+        SupportsInt64 = candidate.SupportsInt64;
+        SupportsMemoryBudget = candidate.Extensions.Contains("VK_EXT_memory_budget");
+
+        CreateDevice(candidate);
+        ReadDeviceProperties(candidate);
+        CreateTimelineSemaphores();
+        CreateCommandResources();
+
+        SetAllocator(new VkMemoryAllocator(this, _logger));
+        CreateSamplers();
+        Bindless = _requirements.HasFlag(DeviceRequirements.Renderer3D) ? new VkBindless(this) : null;
+        _pipelineCache = new VkPipelineCacheStore(this, _logger);
+        Pipelines = new VkPipelineManager(this, _pipelineCache);
+        Swapchain = new VkSwapchain(PhysicalDevice, _device, _surface);
+        _commands = new VkCommandList(this, _logger);
+        RenderGraph = new VkRenderGraph(this, _logger);
+    }
+
+    private void CreateInstance()
+    {
+        var validationMode = Environment.GetEnvironmentVariable("SUNDEX_VULKAN_VALIDATION") ?? "";
+
+        var loaderVersion = Vk.MAKE_API_VERSION(0, 1, 0, 0);
+        Vk.EnumerateInstanceVersion(&loaderVersion);
+        var apiVersion = loaderVersion >= Vk.MAKE_API_VERSION(0, 1, 4, 0)
+            ? Vk.MAKE_API_VERSION(0, 1, 4, 0)
+            : Vk.MAKE_API_VERSION(0, 1, 3, 0);
+
+        var instanceExts = new List<string>(GLFW.GetRequiredInstanceExtensions());
+        var instanceLayers = new List<string>();
+
+        if (SundexDevelopment.Enabled)
+        {
+            if (HasInstanceExtension("VK_EXT_debug_utils"))
+            {
+                instanceExts.Add("VK_EXT_debug_utils");
+                SupportsDebugUtils = true;
+            }
+            if (HasInstanceLayer("VK_LAYER_KHRONOS_validation"))
+                instanceLayers.Add("VK_LAYER_KHRONOS_validation");
+        }
+
+        var appName = Marshal.StringToHGlobalAnsi("Sundex");
+        var engineName = Marshal.StringToHGlobalAnsi("Sundex");
+        var extPtrs = instanceExts.Select(Marshal.StringToHGlobalAnsi).ToArray();
+        var layerPtrs = instanceLayers.Select(Marshal.StringToHGlobalAnsi).ToArray();
+
+        try
+        {
+            var appInfo = new VkApplicationInfo
+            {
+                sType = VkStructureType.StructureTypeApplicationInfo,
+                pApplicationName = (byte*)appName,
+                applicationVersion = 1,
+                pEngineName = (byte*)engineName,
+                engineVersion = 1,
+                apiVersion = apiVersion
+            };
+
+            delegate* unmanaged[Cdecl]<VkDebugUtilsMessageSeverityFlagBitsEXT, VkDebugUtilsMessageTypeFlagBitsEXT,
+                VkDebugUtilsMessengerCallbackDataEXT*, void*, int> cb = &DebugCallback;
+
+            var debugCreateInfo = new VkDebugUtilsMessengerCreateInfoEXT
+            {
+                sType = VkStructureType.StructureTypeDebugUtilsMessengerCreateInfoExt,
+                messageSeverity = VkDebugUtilsMessageSeverityFlagBitsEXT.DebugUtilsMessageSeverityWarningBitExt
+                                | VkDebugUtilsMessageSeverityFlagBitsEXT.DebugUtilsMessageSeverityErrorBitExt
+                                | VkDebugUtilsMessageSeverityFlagBitsEXT.DebugUtilsMessageSeverityInfoBitExt,
+                messageType = VkDebugUtilsMessageTypeFlagBitsEXT.DebugUtilsMessageTypeGeneralBitExt
+                            | VkDebugUtilsMessageTypeFlagBitsEXT.DebugUtilsMessageTypeValidationBitExt
+                            | VkDebugUtilsMessageTypeFlagBitsEXT.DebugUtilsMessageTypePerformanceBitExt,
+                pfnUserCallback = cb,
+                pUserData = (void*)GCHandle.ToIntPtr(_selfHandle)
+            };
+
+            var enables = new List<VkValidationFeatureEnableEXT>();
+            if (validationMode.Contains("sync", StringComparison.OrdinalIgnoreCase))
+                enables.Add(VkValidationFeatureEnableEXT.ValidationFeatureEnableSynchronizationValidationExt);
+            if (validationMode.Contains("gpu", StringComparison.OrdinalIgnoreCase))
+                enables.Add(VkValidationFeatureEnableEXT.ValidationFeatureEnableGpuAssistedExt);
+
+            var enableArr = enables.ToArray();
+            fixed (nint* pExts = extPtrs)
+            fixed (nint* pLayers = layerPtrs)
+            fixed (VkValidationFeatureEnableEXT* pEnables = enableArr)
+            {
+                var valFeatures = new VkValidationFeaturesEXT
+                {
+                    sType = VkStructureType.StructureTypeValidationFeaturesExt,
+                    pNext = SupportsDebugUtils ? &debugCreateInfo : null,
+                    enabledValidationFeatureCount = (uint)enableArr.Length,
+                    pEnabledValidationFeatures = pEnables
+                };
+
+                void* pNext = enableArr.Length > 0
+                    ? &valFeatures
+                    : SupportsDebugUtils ? &debugCreateInfo : null;
+
+                var instInfo = new VkInstanceCreateInfo
+                {
+                    sType = VkStructureType.StructureTypeInstanceCreateInfo,
+                    pNext = pNext,
+                    pApplicationInfo = &appInfo,
+                    enabledLayerCount = (uint)layerPtrs.Length,
+                    ppEnabledLayerNames = (byte**)pLayers,
+                    enabledExtensionCount = (uint)extPtrs.Length,
+                    ppEnabledExtensionNames = (byte**)pExts
+                };
+                fixed (VkInstance* pInst = &_instance)
+                    Check(Vk.CreateInstance(&instInfo, null, pInst), "vkCreateInstance");
+            }
+
+            VKLoader.SetInstance(_instance);
+
+            if (!SupportsDebugUtils) return;
+            fixed (VkDebugUtilsMessengerEXT* pMsg = &_debugMessenger)
+                Check(Vk.CreateDebugUtilsMessengerEXT(_instance, &debugCreateInfo, null, pMsg),
+                    "vkCreateDebugUtilsMessengerEXT");
+            RenderMarker.Sink = _markerSink;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(appName);
+            Marshal.FreeHGlobal(engineName);
+            foreach (var p in extPtrs) Marshal.FreeHGlobal(p);
+            foreach (var p in layerPtrs) Marshal.FreeHGlobal(p);
+        }
+    }
+
+    private void CreateSurface()
+    {
+        var surfRes = GLFW.CreateWindowSurface(
+            new VkHandle((ulong)_instance.Handle), _window.WindowPtr, null, out var surfHandle);
+        if (surfRes != (int)VkResult.Success)
+            throw new InvalidOperationException($"GLFW.CreateWindowSurface failed: {surfRes}");
+        _surface = new VkSurfaceKHR(surfHandle.Handle);
+    }
+
+    private void ReadDeviceProperties(PhysicalDeviceCandidate candidate)
+    {
+        var props = candidate.Properties;
+        VendorId = props.vendorID;
+        DeviceId = props.deviceID;
+        DriverVersion = props.driverVersion;
+        MinUniformBufferOffsetAlignment = Math.Max(16UL, props.limits.minUniformBufferOffsetAlignment);
+        TimestampPeriod = props.limits.timestampPeriod;
+        MaxVertexInputBindings = props.limits.maxVertexInputBindings;
+        Capabilities = new DeviceCapabilities
+        {
+            Vendor = $"0x{props.vendorID:X4}",
+            Renderer = candidate.Name,
+            Version = $"Vulkan {VulkanBackend.FormatVersion(props.apiVersion)}",
+            MaxTexture2DSize = (int)props.limits.maxImageDimension2D,
+            MaxTexture2DLayers = (int)props.limits.maxImageArrayLayers,
+            SupportsCompute = true,
+            SupportsDebug = SupportsDebugUtils,
+            Supports3D = _requirements.HasFlag(DeviceRequirements.Renderer3D),
+            SupportsMeshShaders = MeshShadersEnabled,
+            SupportsRayQuery = _requirements.HasFlag(DeviceRequirements.RayQuery),
+            SupportsAsyncCompute = HasAsyncComputeQueue,
+            SupportsAccelerationStructure = SupportsAccelerationStructure
+        };
+
+        _logger.Information("Vulkan device: {Renderer} ({Version}), 1.4={Is14}, divisor={Divisor}, budget={Budget}",
+            Capabilities.Renderer, Capabilities.Version, candidate.Is14, SupportsDivisor, SupportsMemoryBudget);
+    }
+
+    private void CreateTimelineSemaphores()
+    {
+        var semTypeInfo = new VkSemaphoreTypeCreateInfo
+        {
+            sType = VkStructureType.StructureTypeSemaphoreTypeCreateInfo,
+            semaphoreType = VkSemaphoreType.SemaphoreTypeTimeline,
+            initialValue = 0
+        };
+        var semInfo = new VkSemaphoreCreateInfo
+        {
+            sType = VkStructureType.StructureTypeSemaphoreCreateInfo,
+            pNext = &semTypeInfo
+        };
+        fixed (VkSemaphore* pTl = &_timeline)
+            Check(Vk.CreateSemaphore(_device, &semInfo, null, pTl), "vkCreateSemaphore(timeline)");
+        fixed (VkSemaphore* pCtl = &_computeTimeline)
+            Check(Vk.CreateSemaphore(_device, &semInfo, null, pCtl), "vkCreateSemaphore(computeTimeline)");
+        fixed (VkSemaphore* pTtl = &_transferTimeline)
+            Check(Vk.CreateSemaphore(_device, &semInfo, null, pTtl), "vkCreateSemaphore(transferTimeline)");
+    }
+
+    private void CreateCommandResources()
+    {
+        for (var i = 0; i < FramesInFlight; i++)
+            _frames[i] = new FrameSlot(_device, GraphicsFamily, ComputeFamily);
+
+        var tPoolInfo = new VkCommandPoolCreateInfo
+        {
+            sType = VkStructureType.StructureTypeCommandPoolCreateInfo,
+            flags = VkCommandPoolCreateFlagBits.CommandPoolCreateResetCommandBufferBit,
+            queueFamilyIndex = TransferFamily
+        };
+        fixed (VkCommandPool* pTp = &_transferPool)
+            Check(Vk.CreateCommandPool(_device, &tPoolInfo, null, pTp), "vkCreateCommandPool(transfer)");
+    }
+
+    private void CreateSamplers()
+    {
+        for (var i = 0; i < _samplers.Length; i++)
+        {
+            var s = (Sampler)i;
+            var filter = s == Sampler.NearestClamp ? VkFilter.FilterNearest : VkFilter.FilterLinear;
+            var mipMode = s is Sampler.LinearMipmapClamp or Sampler.LinearMipmapRepeat or Sampler.AnisotropicRepeat or Sampler.MinReduction
+                ? VkSamplerMipmapMode.SamplerMipmapModeLinear
+                : VkSamplerMipmapMode.SamplerMipmapModeNearest;
+            var addr = s switch
+            {
+                Sampler.LinearMipmapRepeat or Sampler.AnisotropicRepeat => VkSamplerAddressMode.SamplerAddressModeRepeat,
+                Sampler.ShadowCompare => VkSamplerAddressMode.SamplerAddressModeClampToBorder,
+                _ => VkSamplerAddressMode.SamplerAddressModeClampToEdge
+            };
+
+            var reduction = new VkSamplerReductionModeCreateInfo
+            {
+                sType = VkStructureType.StructureTypeSamplerReductionModeCreateInfo,
+                reductionMode = VkSamplerReductionMode.SamplerReductionModeMin
+            };
+
+            var info = new VkSamplerCreateInfo
+            {
+                sType = VkStructureType.StructureTypeSamplerCreateInfo,
+                pNext = s == Sampler.MinReduction && _requirements.HasFlag(DeviceRequirements.Renderer3D) ? &reduction : null,
+                magFilter = filter,
+                minFilter = filter,
+                mipmapMode = mipMode,
+                addressModeU = addr,
+                addressModeV = addr,
+                addressModeW = addr,
+                anisotropyEnable = s == Sampler.AnisotropicRepeat ? 1 : 0,
+                maxAnisotropy = s == Sampler.AnisotropicRepeat ? 16.0f : 1.0f,
+                compareEnable = s == Sampler.ShadowCompare ? 1 : 0,
+                compareOp = VkCompareOp.CompareOpGreaterOrEqual,
+                borderColor = VkBorderColor.BorderColorFloatOpaqueBlack,
+                maxLod = mipMode == VkSamplerMipmapMode.SamplerMipmapModeLinear ? 16.0f : 0.0f
+            };
+            fixed (VkSampler* pSamp = &_samplers[i])
+                Check(Vk.CreateSampler(_device, &info, null, pSamp), "vkCreateSampler");
+        }
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int DebugCallback(
+        VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+        VkDebugUtilsMessageTypeFlagBitsEXT types,
+        VkDebugUtilsMessengerCallbackDataEXT* data,
+        void* userData)
+    {
+        if (userData == null) return 0;
+        var handle = GCHandle.FromIntPtr((nint)userData);
+        if (handle.Target is not VkGraphicsDevice dev) return 0;
+
+        var msg = Marshal.PtrToStringAnsi((nint)data->pMessage) ?? "";
+        if (severity.HasFlag(VkDebugUtilsMessageSeverityFlagBitsEXT.DebugUtilsMessageSeverityErrorBitExt))
+            dev._logger.Warning("[VK] {Message}", msg);
+        else
+            dev._logger.Debug("[VK {Severity}] {Message}", severity, msg);
+        return 0;
+    }
+
+    private static bool HasInstanceExtension(string name)
+    {
+        uint count = 0;
+        Vk.EnumerateInstanceExtensionProperties(null, &count, null);
+        var props = new VkExtensionProperties[count];
+        fixed (VkExtensionProperties* p = props)
+            Vk.EnumerateInstanceExtensionProperties(null, &count, p);
+        for (var i = 0; i < count; i++)
+        {
+            fixed (VkExtensionProperties* pExt = &props[i])
+                if (Marshal.PtrToStringAnsi((nint)(&pExt->extensionName)) == name)
+                    return true;
+        }
+        return false;
+    }
+
+    private static bool HasInstanceLayer(string name)
+    {
+        uint count = 0;
+        Vk.EnumerateInstanceLayerProperties(&count, null);
+        var props = new VkLayerProperties[count];
+        fixed (VkLayerProperties* p = props)
+            Vk.EnumerateInstanceLayerProperties(&count, p);
+        for (var i = 0; i < count; i++)
+        {
+            fixed (VkLayerProperties* pLay = &props[i])
+                if (Marshal.PtrToStringAnsi((nint)(&pLay->layerName)) == name)
+                    return true;
+        }
+        return false;
+    }
+}

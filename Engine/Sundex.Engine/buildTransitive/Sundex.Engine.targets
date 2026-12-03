@@ -1,0 +1,50 @@
+<Project>
+  <Target Name="SundexCompileShaders" BeforeTargets="AssignTargetPaths"
+          Condition="'$(SundexSkipShaderCompile)' != 'true'">
+    <ItemGroup>
+      <_SundexSlangShaders Include="@(EmbeddedResource)" Condition="'%(Extension)' == '.slang'"/>
+    </ItemGroup>
+
+    <PropertyGroup Condition="'@(_SundexSlangShaders)' != ''">
+      <_SundexShaderCompilerPackaged>$(MSBuildThisFileDirectory)shader-compiler/Sundex.ShaderCompiler.dll</_SundexShaderCompilerPackaged>
+      <_SundexShaderCompilerRepo>$(MSBuildThisFileDirectory)../../Sundex.ShaderCompiler/bin/$(Configuration)/net10.0/Sundex.ShaderCompiler.dll</_SundexShaderCompilerRepo>
+      <_SundexShaderCompiler Condition="Exists('$(_SundexShaderCompilerPackaged)')">$(_SundexShaderCompilerPackaged)</_SundexShaderCompiler>
+      <_SundexShaderCompiler Condition="'$(_SundexShaderCompiler)' == ''">$(_SundexShaderCompilerRepo)</_SundexShaderCompiler>
+      <_SundexShaderOutDir>$(IntermediateOutputPath)sxshaders/</_SundexShaderOutDir>
+      <_SundexShaderManifest>$(IntermediateOutputPath)sundex-shaders.manifest</_SundexShaderManifest>
+    </PropertyGroup>
+
+    <MSBuild Condition="'@(_SundexSlangShaders)' != '' And !Exists('$(_SundexShaderCompiler)')"
+             Projects="$(MSBuildThisFileDirectory)../../Sundex.ShaderCompiler/Sundex.ShaderCompiler.csproj"
+             Targets="Build"
+             Properties="Configuration=$(Configuration)"/>
+
+    <ItemGroup Condition="'@(_SundexSlangShaders)' != ''">
+      <_SundexSlangShaders Update="@(_SundexSlangShaders)">
+        <_OutPath Condition="'%(_SundexSlangShaders.Link)' != ''">$(_SundexShaderOutDir)$([System.IO.Path]::ChangeExtension('%(_SundexSlangShaders.Link)', '.sxshader'))</_OutPath>
+        <_OutPath Condition="'%(_SundexSlangShaders.Link)' == ''">$(_SundexShaderOutDir)%(RelativeDir)%(Filename).sxshader</_OutPath>
+        <_LinkPath Condition="'%(_SundexSlangShaders.Link)' != ''">$([System.IO.Path]::ChangeExtension('%(_SundexSlangShaders.Link)', '.sxshader'))</_LinkPath>
+        <_LinkPath Condition="'%(_SundexSlangShaders.Link)' == ''">%(RelativeDir)%(Filename).sxshader</_LinkPath>
+      </_SundexSlangShaders>
+    </ItemGroup>
+
+    <WriteLinesToFile Condition="'@(_SundexSlangShaders)' != ''"
+                      File="$(_SundexShaderManifest)"
+                      Lines="@(_SundexSlangShaders->'%(FullPath)|%(_OutPath)')"
+                      Overwrite="true"/>
+
+    <PropertyGroup Condition="'@(_SundexSlangShaders)' != ''">
+      <_SundexShaderCmd>dotnet "$(_SundexShaderCompiler)" --manifest "$(_SundexShaderManifest)" --include "$(MSBuildThisFileDirectory)"</_SundexShaderCmd>
+      <_SundexShaderCmd Condition="'$(SundexSlangc)' != ''">$(_SundexShaderCmd) --slangc "$(SundexSlangc)"</_SundexShaderCmd>
+      <_SundexShaderCmd Condition="'$(SundexSpirvCross)' != ''">$(_SundexShaderCmd) --spirv-cross "$(SundexSpirvCross)"</_SundexShaderCmd>
+      <_SundexShaderCmd Condition="'$(SundexSpirvVal)' != ''">$(_SundexShaderCmd) --spirv-val "$(SundexSpirvVal)"</_SundexShaderCmd>
+    </PropertyGroup>
+
+    <Exec Condition="'@(_SundexSlangShaders)' != ''" Command="$(_SundexShaderCmd)"/>
+
+    <ItemGroup Condition="'@(_SundexSlangShaders)' != ''">
+      <EmbeddedResource Remove="@(_SundexSlangShaders)"/>
+      <EmbeddedResource Include="@(_SundexSlangShaders->'%(_OutPath)')" Link="%(_SundexSlangShaders._LinkPath)"/>
+    </ItemGroup>
+  </Target>
+</Project>

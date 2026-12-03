@@ -32,6 +32,12 @@ public abstract class Scene(GameRuntime runtime)
     public abstract void Render(RenderArguments renderArgs);
 
     /// <summary>
+    ///     Runs each frame before the frame pass opens, for compute work, render graphs and passes into
+    ///     other targets. <see cref="Render" /> runs afterwards, inside the frame pass.
+    /// </summary>
+    public virtual void RenderOffscreen(RenderArguments renderArgs) { }
+
+    /// <summary>
     ///     Method called when the scene is transitioned to.
     /// </summary>
     public abstract void TransitionedTo();

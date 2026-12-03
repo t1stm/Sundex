@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsPackable>true</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Sundex.Engine\Sundex.Engine.csproj"/>
+    <!-- The bloom chain reuses the 2D path's dual Kawase shader. -->
+    <ProjectReference Include="..\Sundex.Core\Sundex.Core.csproj"/>
+    <!-- r3d_*.slang are modules the entry shaders import, not shaders of their own. -->
+    <EmbeddedResource Include="Assets\Shaders\*.slang" Exclude="Assets\Shaders\r3d_*.slang"/>
+    <None Include="Assets\Shaders\r3d_*.slang"/>
+  </ItemGroup>
+
+</Project>

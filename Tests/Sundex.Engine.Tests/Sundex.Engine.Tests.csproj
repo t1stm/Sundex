@@ -5,11 +5,23 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\Engine\Sundex.Engine\Sundex.Engine.csproj"/>
+    <ProjectReference Include="..\..\Engine\Sundex.Render3D\Sundex.Render3D.csproj"/>
+    <ProjectReference Include="..\..\Engine\Sundex.Core\Sundex.Core.csproj"/>
+    <ProjectReference Include="..\..\Engine\RenderBackends\Sundex.Engine.Backends.Vulkan\Sundex.Engine.Backends.Vulkan.csproj"/>
+    <ProjectReference Include="..\..\Engine\RenderBackends\Sundex.Engine.Backends.OpenGL\Sundex.Engine.Backends.OpenGL.csproj"/>
+    <ProjectReference Include="..\Sundex.Testing\Sundex.Testing.csproj"/>
+    <ProjectReference Include="..\..\Tools\Sundex.Cook\Sundex.Cook.csproj"/>
+  </ItemGroup>
+
+  <!-- Development mode turns on the Vulkan validation layer that the GPU tests assert is silent. -->
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="Sundex.Development" Value="true"/>
   </ItemGroup>
 
   <ItemGroup>

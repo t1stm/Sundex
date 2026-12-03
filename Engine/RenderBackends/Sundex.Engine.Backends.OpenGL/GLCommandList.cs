@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using System.Text;
 using OpenTK.Graphics.OpenGL;
@@ -6,6 +7,7 @@ using Serilog;
 using Sundex.Engine.Renderer.Buffers;
 using Sundex.Engine.Renderer.Shaders;
 using Sundex.Engine.Renderer.Textures;
+using Sundex.Reactive;
 using GLBufferUsage = OpenTK.Graphics.OpenGL.BufferUsage;
 using BufferUsage = Sundex.Engine.Renderer.Buffers.BufferUsage;
 
@@ -20,6 +22,7 @@ internal sealed class GLCommandList(GLGraphicsDevice device, ILogger logger) : I
     private readonly Dictionary<int, int> _boundSamplers = [];
     private readonly List<string> _labels = [];
     private GLResource?[] _vertices = [];
+    private int[] _vertexOffsets = [];
     private GLResource? _indices;
     private GLResource? _program;
     private Pipeline? _pipeline;
@@ -40,27 +43,38 @@ internal sealed class GLCommandList(GLGraphicsDevice device, ILogger logger) : I
     // Passes suspended by a pass begun inside them, innermost on top.
     private readonly Stack<(GPUTexture? Target, Box2i? Scissor)> _suspended = [];
     private int _framebuffer;
-    private bool _copied;
+    private GLResource? _frameTexture;
+    private GLResource? _frameFbo;
+    private int _frameWidth;
+    private int _frameHeight;
+    private bool _loggedShaderGenerated;
 
     public Vector2i TargetSize { get; private set; }
 
     /// <summary>The framebuffer and size of the last pass, which ReadPixels reads.</summary>
     internal int ReadFramebuffer { get; private set; }
     internal Vector2i ReadSize { get; private set; }
-    internal bool CopiedLastFrame { get; private set; }
 
     public void BeginFrame()
     {
         if (_frame) throw new InvalidOperationException("A frame is already open.");
         _frame = true;
-        CopiedLastFrame = _copied;
-        _copied = false;
         InvalidateBindings();
     }
 
     public void EndFrame()
     {
         ValidateReadback();
+        if (device is { Width: > 0, Height: > 0 } && _frameFbo is not null)
+        {
+            GL.Disable(EnableCap.ScissorTest);
+            GL.BindFramebuffer(FramebufferTarget.ReadFramebuffer, _frameFbo.Handle);
+            GL.BindFramebuffer(FramebufferTarget.DrawFramebuffer, 0);
+            GL.BlitFramebuffer(0, 0, device.Width, device.Height,
+                0, device.Height, device.Width, 0,
+                ClearBufferMask.ColorBufferBit, BlitFramebufferFilter.Nearest);
+            GL.BindFramebuffer(FramebufferTarget.Framebuffer, 0);
+        }
         _frame = false;
         InvalidateBindings();
     }
@@ -68,6 +82,8 @@ internal sealed class GLCommandList(GLGraphicsDevice device, ILogger logger) : I
     public void BeginPass(in PassDescription pass)
     {
         if (!_pass) ValidateReadback();
+        if (pass.ColorCount > 0 || pass.Depth.HasValue)
+            throw new NotSupportedException("MRT and depth attachments require the 3D tier (Vulkan).");
         if (pass.Target is { } target && !target.Usage.HasFlag(TextureUsage.RenderTarget))
             throw new ArgumentException("The pass target needs TextureUsage.RenderTarget.", nameof(pass));
         if (_pass)
@@ -87,17 +103,50 @@ internal sealed class GLCommandList(GLGraphicsDevice device, ILogger logger) : I
 
     private void BindTarget()
     {
-        _framebuffer = 0;
-        TargetSize = new Vector2i(device.Width, device.Height);
         if (_target is { } target)
         {
             ActivateTexture(0);
             lock (target.Backing) _framebuffer = GetTexture(target).GetFramebuffer(target);
             TargetSize = new Vector2i(target.Width, target.Height);
         }
+        else
+        {
+            EnsureFrameTarget();
+            _framebuffer = _frameFbo!.Handle;
+            TargetSize = new Vector2i(_frameWidth, _frameHeight);
+        }
 
         GL.BindFramebuffer(FramebufferTarget.Framebuffer, _framebuffer);
         GL.Viewport(0, 0, TargetSize.X, TargetSize.Y);
+    }
+
+    private void EnsureFrameTarget()
+    {
+        var width = Math.Max(1, device.Width);
+        var height = Math.Max(1, device.Height);
+        if (_frameFbo is not null && _frameWidth == width && _frameHeight == height) return;
+
+        if (_frameFbo is not null) device.Destroy(_frameFbo);
+        if (_frameTexture is not null) device.Destroy(_frameTexture);
+
+        ActivateTexture(0);
+        _frameTexture = device.Track(new GLResource(device, GL.GenTexture(), GL.DeleteTexture));
+        GL.BindTexture(TextureTarget.Texture2D, _frameTexture.Handle);
+        GL.TexImage2D(TextureTarget.Texture2D, 0, InternalFormat.Rgba8, width, height,
+            0, PixelFormat.Rgba, PixelType.UnsignedByte, nint.Zero);
+        GL.TexParameteri(TextureTarget.Texture2D, TextureParameterName.TextureMinFilter, (int)TextureMinFilter.Nearest);
+        GL.TexParameteri(TextureTarget.Texture2D, TextureParameterName.TextureMagFilter, (int)TextureMagFilter.Nearest);
+
+        _frameFbo = device.Track(new GLResource(device, GL.GenFramebuffer(), GL.DeleteFramebuffer));
+        GL.BindFramebuffer(FramebufferTarget.Framebuffer, _frameFbo.Handle);
+        GL.FramebufferTexture2D(FramebufferTarget.Framebuffer, FramebufferAttachment.ColorAttachment0,
+            TextureTarget.Texture2D, _frameTexture.Handle, 0);
+        var status = GL.CheckFramebufferStatus(FramebufferTarget.Framebuffer);
+        if (status != FramebufferStatus.FramebufferComplete)
+            throw new InvalidOperationException($"The offscreen frame framebuffer is incomplete: {status}.");
+
+        _frameWidth = width;
+        _frameHeight = height;
     }
 
     private void ForgetPipeline()
@@ -154,10 +203,19 @@ internal sealed class GLCommandList(GLGraphicsDevice device, ILogger logger) : I
         if (_pipeline != pipeline)
         {
             _pipeline = pipeline;
+            if (pipeline.Fetch == VertexFetch.ShaderGenerated && !_loggedShaderGenerated)
+            {
+                _loggedShaderGenerated = true;
+                logger.Information("OpenGL backend does not support VertexFetch.ShaderGenerated; using PreferFixedFunction");
+            }
             _vertexArrays = _arrays.GetValue(pipeline, static _ => new VertexArrayCache());
             if (_vertices.Length < pipeline.VertexBuffers.Length)
+            {
                 Array.Resize(ref _vertices, pipeline.VertexBuffers.Length);
+                Array.Resize(ref _vertexOffsets, pipeline.VertexBuffers.Length);
+            }
             Array.Clear(_vertices);
+            Array.Clear(_vertexOffsets);
             _indices = null;
         }
 
@@ -166,32 +224,40 @@ internal sealed class GLCommandList(GLGraphicsDevice device, ILogger logger) : I
 
     private GLShader Link(Shader shader)
     {
-        var handle = GLProgram.Link(shader.Sources, device.IsWebGL);
+        var handle = GLProgram.Link(shader.Bundle, device.IsWebGL);
         GL.UseProgram(handle);
         _boundProgram = handle;
 
-        foreach (var entry in shader.Layout.Bindings)
+        foreach (var entry in shader.Reflection.Bindings)
         {
-            if (entry.Type == ShaderBindingType.UniformBuffer)
+            switch (entry.Type)
             {
-                var index = GL.GetUniformBlockIndex(handle, entry.Name);
-                if (index != uint.MaxValue)
+                case ShaderBindingType.UniformBuffer:
                 {
-                    GL.UniformBlockBinding(handle, index, (uint)entry.Binding);
-                    continue;
+                    var index = GL.GetUniformBlockIndex(handle, entry.GlslName);
+                    if (index != uint.MaxValue)
+                    {
+                        GL.UniformBlockBinding(handle, index, (uint)entry.Binding);
+                        continue;
+                    }
+
+                    break;
+                }
+                case ShaderBindingType.Texture:
+                {
+                    var index = GL.GetUniformLocation(handle, entry.GlslName);
+                    if (index != -1)
+                    {
+                        GL.Uniform1i(index, entry.Binding);
+                        continue;
+                    }
+
+                    break;
                 }
             }
-            else
-            {
-                var index = GL.GetUniformLocation(handle, entry.Name);
-                if (index != -1)
-                {
-                    GL.Uniform1i(index, entry.Binding);
-                    continue;
-                }
-            }
+
             logger.Debug("Shader {Shader} has no active binding named {Name}",
-                shader.Sources[0].Info.AssetInfo.Location, entry.Name);
+                shader.Location, entry.GlslName);
         }
 
         return device.Track(new GLShader(device, handle, shader.Version));
@@ -239,8 +305,12 @@ internal sealed class GLCommandList(GLGraphicsDevice device, ILogger logger) : I
     {
         RequirePass();
         ArgumentOutOfRangeException.ThrowIfLessThan(binding, 1);
+        ValidateBinding(binding, ShaderBindingType.UniformBuffer);
         UploadUniforms(binding, data);
     }
+
+    public void PushConstants(ReadOnlySpan<byte> data) =>
+        throw new NotSupportedException("PushConstants requires the 3D tier (Vulkan).");
 
     private void UploadUniforms(int binding, ReadOnlySpan<byte> data)
     {
@@ -270,6 +340,7 @@ internal sealed class GLCommandList(GLGraphicsDevice device, ILogger logger) : I
     {
         RequirePass();
         ArgumentOutOfRangeException.ThrowIfLessThan(binding, 2);
+        ValidateBinding(binding, ShaderBindingType.UniformBuffer);
         BindUniformBuffer(binding, UseBuffer(buffer, BufferUsage.Uniform));
     }
 
@@ -277,6 +348,7 @@ internal sealed class GLCommandList(GLGraphicsDevice device, ILogger logger) : I
     {
         RequirePass();
         ArgumentOutOfRangeException.ThrowIfLessThan(binding, 2);
+        ValidateBinding(binding, ShaderBindingType.Texture);
         ActivateTexture(binding);
         lock (texture.Backing)
         {
@@ -318,13 +390,15 @@ internal sealed class GLCommandList(GLGraphicsDevice device, ILogger logger) : I
     private GLTexture GetTexture(GPUTexture texture) =>
         texture.Backing.Get<GLTexture>(device) ?? texture.Backing.Set(device, device.Track(new GLTexture(device)));
 
-    public void SetVertexBuffer(int slot, GpuBuffer buffer)
+    public void SetVertexBuffer(int slot, GpuBuffer buffer, int byteOffset = 0)
     {
         RequirePass();
         if (_pipeline is null) throw new InvalidOperationException("Select a pipeline before binding vertices.");
         ArgumentOutOfRangeException.ThrowIfNegative(slot);
         ArgumentOutOfRangeException.ThrowIfGreaterThanOrEqual(slot, _pipeline.VertexBuffers.Length);
+        ArgumentOutOfRangeException.ThrowIfNegative(byteOffset);
         _vertices[slot] = UseBuffer(buffer, BufferUsage.Vertex);
+        _vertexOffsets[slot] = byteOffset;
     }
 
     public void SetIndexBuffer(GpuBuffer<int> buffer)
@@ -333,11 +407,21 @@ internal sealed class GLCommandList(GLGraphicsDevice device, ILogger logger) : I
         _indices = UseBuffer(buffer, BufferUsage.Index);
     }
 
+    public void SetIndexBuffer(GpuBuffer<ushort> buffer) =>
+        throw new NotSupportedException("16-bit index buffers require the 3D tier (Vulkan).");
+
+    public void SetIndexBuffer(GpuBuffer buffer, bool index16 = false)
+    {
+        if (index16) throw new NotSupportedException("16-bit index buffers require the 3D tier (Vulkan).");
+        RequirePass();
+        _indices = UseBuffer(buffer, BufferUsage.Index);
+    }
+
     private GLResource NewBuffer() => device.Track(new GLResource(device, GL.GenBuffer(), GL.DeleteBuffer));
 
     private GLResource UseBuffer(GpuBuffer buffer, BufferUsage usage)
     {
-        if (buffer.Usage != usage) throw new ArgumentException($"Expected a {usage} buffer.", nameof(buffer));
+        if (!buffer.Usage.HasFlag(usage)) throw new ArgumentException($"Expected a {usage} buffer.", nameof(buffer));
         lock (buffer.Backing)
         {
             var native = buffer.Backing.Get<GLResource>(device);
@@ -355,15 +439,89 @@ internal sealed class GLCommandList(GLGraphicsDevice device, ILogger logger) : I
                 }
             }
             if (device.Hazards is { } hazards) buffer.Backing.MarkRead(hazards, _pipeline, CurrentLabel);
-            var bytes = buffer.GetUpload(out var offset, out var capacity);
-            if (capacity < 0 && bytes.IsEmpty) return native;
-
-            // Uploading via COPY_WRITE_BUFFER leaves the active VAO's index binding alone.
-            GL.BindBuffer(BufferTarget.CopyWriteBuffer, native.Handle);
-            if (capacity >= 0) GL.BufferData(BufferTarget.CopyWriteBuffer, capacity, bytes, GLBufferUsage.StreamDraw);
-            else GL.BufferSubData(BufferTarget.CopyWriteBuffer, offset, bytes.Length, bytes);
+            if (buffer.StreamLayout is { Arrangement: not VertexArrangement.AoS } layout)
+            {
+                UploadRepacked(native.Handle, buffer, layout, GlUsage(buffer.Placement));
+            }
+            else
+            {
+                var sink = new GLUploadSink(native.Handle, GlUsage(buffer.Placement));
+                buffer.CollectUploads(ref sink);
+            }
             buffer.Uploaded();
             return native;
+        }
+    }
+
+    private static GLBufferUsage GlUsage(MemoryPlacement placement) => placement switch
+    {
+        MemoryPlacement.Device => GLBufferUsage.StaticDraw,
+        MemoryPlacement.HostCached => GLBufferUsage.StreamRead,
+        _ => GLBufferUsage.StreamDraw
+    };
+
+    // ponytail: GL repacks non-AoS streams to AoS; bind SoA columns directly if GL profiling shows the repack
+    private static void UploadRepacked(int handle, GpuBuffer buffer, VertexBufferLayout layout, GLBufferUsage usage)
+    {
+        buffer.CollectDirtyElementRange(out var fullReplace, out var fromElement, out var toElement);
+        if (!fullReplace && fromElement >= toElement) return;
+
+        var stride = layout.GetStride();
+        var count = toElement - fromElement;
+        var byteCount = count * stride;
+        var src = buffer.RawBytes;
+        var capacity = buffer.ElementCapacity;
+        var elements = layout.GetElements();
+
+        var scratch = ArrayPool<byte>.Shared.Rent(Math.Max(1, byteCount));
+        try
+        {
+            var dst = scratch.AsSpan(0, byteCount);
+            for (var i = 0; i < count; i++)
+            {
+                var elemIdx = fromElement + i;
+                var dstBase = i * stride;
+                for (var attr = 0; attr < elements.Count; attr++)
+                {
+                    var attrSize = layout.AttributeSize(attr);
+                    var srcOff = layout.AddressOf(attr, elemIdx, capacity);
+                    src.Slice(srcOff, attrSize).CopyTo(dst.Slice(dstBase + elements[attr].Offset, attrSize));
+                }
+            }
+
+            GL.BindBuffer(BufferTarget.CopyWriteBuffer, handle);
+            if (fullReplace)
+                GL.BufferData(BufferTarget.CopyWriteBuffer, byteCount, dst, usage);
+            else
+                GL.BufferSubData(BufferTarget.CopyWriteBuffer, fromElement * stride, byteCount, dst);
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(scratch);
+        }
+    }
+
+    private struct GLUploadSink(int handle, GLBufferUsage usage) : IUploadSink
+    {
+        private bool _bound;
+
+        private void EnsureBound()
+        {
+            if (_bound) return;
+            GL.BindBuffer(BufferTarget.CopyWriteBuffer, handle);
+            _bound = true;
+        }
+
+        public void Replace(ReadOnlySpan<byte> data, int byteCapacity)
+        {
+            EnsureBound();
+            GL.BufferData(BufferTarget.CopyWriteBuffer, byteCapacity, data, usage);
+        }
+
+        public void Update(int byteOffset, ReadOnlySpan<byte> data)
+        {
+            EnsureBound();
+            GL.BufferSubData(BufferTarget.CopyWriteBuffer, byteOffset, data.Length, data);
         }
     }
 
@@ -385,11 +543,55 @@ internal sealed class GLCommandList(GLGraphicsDevice device, ILogger logger) : I
         }
 
         if (!wasEnabled) GL.Enable(EnableCap.ScissorTest);
-        GL.Scissor(box.Min.X, TargetSize.Y - box.Max.Y, box.Size.X, box.Size.Y);
+        GL.Scissor(box.Min.X, box.Min.Y, box.Size.X, box.Size.Y);
     }
 
-    public void DrawIndexed(int indexCount, int instanceCount = 1, int firstIndex = 0)
+    public void SetViewport(Box2 physicalPixels, float minDepth = 0f, float maxDepth = 1f) =>
+        throw new NotSupportedException("SetViewport requires the 3D tier (Vulkan).");
+
+    public void SetDepthBias(float constant, float slope, float clamp = 0f) =>
+        throw new NotSupportedException("SetDepthBias requires the 3D tier (Vulkan).");
+
+    public void Draw(int vertexCount, int instanceCount = 1, int firstVertex = 0, int firstInstance = 0) =>
+        throw new NotSupportedException("Non-indexed Draw requires the 3D tier (Vulkan).");
+
+    public void DrawIndexedIndirect(GpuBuffer arguments, int byteOffset, int drawCount, int stride = 20) =>
+        throw new NotSupportedException("Indirect draws require the 3D tier (Vulkan).");
+
+    public void DrawIndexedIndirectCount(GpuBuffer arguments, int byteOffset, GpuBuffer count, int countOffset, int maxDrawCount, int stride = 20) =>
+        throw new NotSupportedException("Indirect count draws require the 3D tier (Vulkan).");
+
+    public void DrawMeshTasksIndirectCount(GpuBuffer arguments, int byteOffset, GpuBuffer count, int countOffset, int maxDrawCount, int stride = 12) =>
+        throw new NotSupportedException("Mesh task indirect draws require the 3D tier (Vulkan).");
+
+    public void SetComputePipeline(ComputePipeline pipeline) =>
+        throw new NotSupportedException("Compute pipelines require the 3D tier (Vulkan).");
+
+    public void Dispatch(int groupsX, int groupsY = 1, int groupsZ = 1) =>
+        throw new NotSupportedException("Compute dispatch requires the 3D tier (Vulkan).");
+
+    public void DispatchIndirect(GpuBuffer arguments, int byteOffset) =>
+        throw new NotSupportedException("Compute dispatch requires the 3D tier (Vulkan).");
+
+    public void SetStorageBuffer(int binding, GpuBuffer buffer, bool writable) =>
+        throw new NotSupportedException("Storage buffers require the 3D tier (Vulkan).");
+
+    public void SetStorageTexture(int binding, GPUTexture texture, int mip = 0) =>
+        throw new NotSupportedException("Storage textures require the 3D tier (Vulkan).");
+
+    public void CopyBuffer(GpuBuffer source, int sourceOffset, GpuBuffer destination, int destinationOffset, int byteCount) =>
+        throw new NotSupportedException("CopyBuffer requires the 3D tier (Vulkan).");
+
+    public void CopyToReadback(GpuBuffer source, int sourceOffset, ReadbackBuffer destination, int byteCount) =>
+        throw new NotSupportedException("CopyToReadback requires the 3D tier (Vulkan).");
+
+    public void FillBuffer(GpuBuffer buffer, int byteOffset, int byteCount, uint value) =>
+        throw new NotSupportedException("FillBuffer requires the 3D tier (Vulkan).");
+
+    public void DrawIndexed(int indexCount, int instanceCount = 1, int firstIndex = 0, int vertexOffset = 0, int firstInstance = 0)
     {
+        if (vertexOffset != 0 || firstInstance != 0)
+            throw new NotSupportedException("vertexOffset and firstInstance require the 3D tier (Vulkan).");
         ArgumentOutOfRangeException.ThrowIfNegative(indexCount);
         ArgumentOutOfRangeException.ThrowIfNegative(instanceCount);
         ArgumentOutOfRangeException.ThrowIfNegative(firstIndex);
@@ -398,20 +600,22 @@ internal sealed class GLCommandList(GLGraphicsDevice device, ILogger logger) : I
         if (_pipeline is not { } pipeline || _indices is not { } indices)
             throw new InvalidOperationException("Select a pipeline and index buffer before drawing.");
         var vertices = _vertices.AsSpan(0, pipeline.VertexBuffers.Length);
+        var offsets = _vertexOffsets.AsSpan(0, pipeline.VertexBuffers.Length);
         var hash = indices.Handle;
-        foreach (var vertex in vertices)
+        for (var i = 0; i < vertices.Length; i++)
         {
+            var vertex = vertices[i];
             if (vertex is null) throw new InvalidOperationException("Bind all pipeline vertex buffers before drawing.");
-            hash = unchecked(hash * 31 + vertex.Handle);
+            hash = unchecked((hash * 31 + vertex.Handle) * 31 + offsets[i]);
         }
 
         ApplyPipeline();
         BindView();
-        var array = _vertexArrays!.Get(hash, indices, vertices);
+        var array = _vertexArrays!.Get(hash, indices, vertices, offsets);
         if (array is null)
         {
-            array = device.Track(new GLVertexArray(device, _program!, indices, vertices, pipeline.VertexBuffers,
-                _vertexArrays, hash));
+            array = device.Track(new GLVertexArray(device, _program!, indices, vertices, offsets,
+                pipeline.VertexBuffers, _vertexArrays, hash));
             _boundArray = array.Handle;
         }
         else if (_boundArray != array.Handle)
@@ -443,10 +647,9 @@ internal sealed class GLCommandList(GLGraphicsDevice device, ILogger logger) : I
         if (ReferenceEquals(destination, _target))
             throw new ArgumentException("A pass cannot copy into its own target.", nameof(destination));
 
-        _copied = true;
         ActivateTexture(0);
         lock (destination.Backing)
-            GetTexture(destination).CopyFromTarget(destination, min.X, TargetSize.Y - max.Y, size.X, size.Y);
+            GetTexture(destination).CopyFromTarget(destination, min.X, min.Y, size.X, size.Y);
     }
 
     public void CopyToTarget(GPUTexture source)
@@ -501,6 +704,15 @@ internal sealed class GLCommandList(GLGraphicsDevice device, ILogger logger) : I
     {
         if (_labels.Count > 0) _labels.RemoveAt(_labels.Count - 1);
         if (device.Capabilities.SupportsDebug) GL.PopDebugGroup();
+    }
+
+    private void ValidateBinding(int binding, ShaderBindingType expected)
+    {
+        if (!SundexDevelopment.Enabled || _pipeline is null) return;
+        if (!_pipeline.Shader.Reflection.TryGetBinding(binding, out var info))
+            throw new ArgumentException($"Shader '{_pipeline.Shader.Location}' has no binding at slot {binding}.", nameof(binding));
+        if (info.Type != expected)
+            throw new ArgumentException($"Shader '{_pipeline.Shader.Location}' binding {binding} is {info.Type}, not {expected}.", nameof(binding));
     }
 
     private void RequirePass()

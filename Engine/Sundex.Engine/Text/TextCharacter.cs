@@ -47,10 +47,10 @@ public struct TextCharacter() : IVertexData, IPositionable
 
     public static void DescribeLayout(VertexBufferLayout layout)
     {
-        layout.PushFloat(3); // Position
-        layout.PushFloat(2); // Scale
-        layout.PushByte(4, normalized: true); // Color
-        layout.PushFloat(4); // ClipRect
-        layout.PushUInt(1); // Glyph
+        layout.Push(VertexFormat.Float, 3); // Position
+        layout.Push(VertexFormat.Float, 2); // Scale
+        layout.Push(VertexFormat.NormalizedByte, 4); // Color
+        layout.Push(VertexFormat.Float, 4); // ClipRect
+        layout.Push(VertexFormat.UInt, 1); // Glyph
     }
 }

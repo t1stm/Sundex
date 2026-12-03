@@ -5,7 +5,6 @@ using Sundex.Engine.AssetManagement;
 using Sundex.Engine.Renderer.Abstract;
 using Sundex.Engine.Renderer.Attributes;
 using Sundex.Engine.Renderer;
-using Sundex.Engine.Renderer.Shaders;
 using Sundex.Engine.Renderer.Textures;
 using Sundex.Engine.Text.Fonts;
 using Sundex.Slug;
@@ -30,14 +29,10 @@ public class TextProvider(IAssetProvider provider, IFontProvider fontProvider, s
 
     public static void Preload(AssetProvider assetProvider)
     {
-        var layout = new ShaderLayout(ShaderLayout.View,
-            new ShaderBinding("uCurves", 2, ShaderBindingType.Texture),
-            new ShaderBinding("uBands", 3, ShaderBindingType.Texture),
-            new ShaderBinding("uGlyphs", 4, ShaderBindingType.Texture));
-        var shader = assetProvider.ShaderPool.GetOrLoad("Assets/Shaders/Text/Batched", layout);
+        var shader = assetProvider.ShaderPool.GetOrLoad("Assets/Shaders/Text/Batched");
         var glyphs = new VertexBufferLayout(VertexStepRate.Instance);
         TextCharacter.DescribeLayout(glyphs);
-        _pipeline = new Pipeline(new PipelineDescription(shader, [new VertexBufferLayout().PushFloat(3), glyphs]));
+        _pipeline = new Pipeline(new PipelineDescription(shader, [new VertexBufferLayout().Push(VertexFormat.Float, 3), glyphs]));
     }
 
     public IGlyphProvider GlyphProvider => _glyphProvider;

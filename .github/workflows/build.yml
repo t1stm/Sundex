@@ -75,13 +75,38 @@ jobs:
             win-x64/native/sundex_audio.dll osx-arm64/native/libsundex_audio.dylib osx-x64/native/libsundex_audio.dylib; do
             test -f "Engine/Sundex.Audio/Native/runtimes/$library"
           done
+      - name: Cache shader tools
+        id: cache-shader-tools
+        uses: actions/cache@v4
+        with:
+          path: ~/.sundex-shader-tools
+          key: shader-tools-slang-2026.18.2-spirvcross-1.4.363.0
+      - name: Install shader tools
+        run: |
+          TOOLS_DIR="$HOME/.sundex-shader-tools"
+          if [ ! -x "$TOOLS_DIR/bin/slangc" ] || [ ! -x "$TOOLS_DIR/bin/spirv-cross" ]; then
+            mkdir -p "$TOOLS_DIR/bin" "$TOOLS_DIR/lib"
+            curl -fsSL https://github.com/shader-slang/slang/releases/download/v2026.18.2/slang-2026.18.2-linux-x86_64.tar.gz \
+              | tar -xz -C /tmp
+            cp /tmp/slang-2026.18.2-linux-x86_64/bin/slangc "$TOOLS_DIR/bin/slangc"
+            cp -a /tmp/slang-2026.18.2-linux-x86_64/lib/*.so* "$TOOLS_DIR/lib/" 2>/dev/null || true
+            curl -fsSL https://github.com/KhronosGroup/SPIRV-Cross/archive/refs/tags/vulkan-sdk-1.4.363.0.tar.gz \
+              | tar -xz -C /tmp
+            cmake -S /tmp/SPIRV-Cross-vulkan-sdk-1.4.363.0 -B /tmp/spirv-cross-build \
+              -DCMAKE_BUILD_TYPE=Release -DSPIRV_CROSS_ENABLE_TESTS=OFF
+            cmake --build /tmp/spirv-cross-build -j"$(nproc)" --target spirv-cross
+            cp /tmp/spirv-cross-build/spirv-cross "$TOOLS_DIR/bin/spirv-cross"
+            rm -rf /tmp/slang-2026.18.2-linux-x86_64 /tmp/SPIRV-Cross-vulkan-sdk-1.4.363.0 /tmp/spirv-cross-build
+          fi
+          echo "$TOOLS_DIR/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$TOOLS_DIR/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
       - name: Build, test and pack
         run: |
           dotnet build Sundex.slnx -c "$CONFIGURATION" -p:Version="$VERSION"
           dotnet test --solution Sundex.slnx -c "$CONFIGURATION" --no-build
           dotnet pack Sundex.slnx -c "$CONFIGURATION" --no-build -p:Version="$VERSION" -o artifacts
-          test "$(find artifacts -maxdepth 1 -name '*.nupkg' | wc -l)" -eq 13
-          test "$(find artifacts -maxdepth 1 -name '*.snupkg' | wc -l)" -eq 13
+          test "$(find artifacts -maxdepth 1 -name '*.nupkg' | wc -l)" -eq 14
+          test "$(find artifacts -maxdepth 1 -name '*.snupkg' | wc -l)" -eq 14
       - uses: actions/upload-artifact@v4
         with:
           name: sundex-packages

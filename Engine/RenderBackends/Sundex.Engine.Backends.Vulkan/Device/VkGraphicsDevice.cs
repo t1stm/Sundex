@@ -1,0 +1,267 @@
+using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
+using OpenTK.Graphics.Vulkan;
+using OpenTK.Windowing.Common;
+using OpenTK.Windowing.Desktop;
+using Serilog;
+using Sundex.Engine.Renderer.Debug;
+using Sundex.Engine.Renderer.Textures;
+
+namespace Sundex.Engine.Backends.Vulkan;
+
+public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
+{
+    internal const int FramesInFlight = 2;
+
+    private readonly NativeWindow _window;
+    private readonly ILogger _logger;
+    private readonly DeviceRequirements _requirements;
+    private readonly FrameSlot[] _frames = new FrameSlot[FramesInFlight];
+    private readonly ConcurrentQueue<Action> _crossThreadRetire = new();
+    private readonly List<VkShaderResource> _shaderResources = [];
+    private readonly List<VkReadbackResource> _pendingReadbacks = [];
+    private readonly Lock _shaderLock = new();
+    private readonly RenderMarker.MarkerSink _markerSink;
+    private GCHandle _selfHandle;
+    private readonly VkSampler[] _samplers = new VkSampler[7];
+    private readonly ConcurrentQueue<GPUTexture> _pendingBindlessUploads = new();
+
+    private VkInstance _instance;
+    private VkDebugUtilsMessengerEXT _debugMessenger;
+    private VkSurfaceKHR _surface;
+    private VkDevice _device;
+    private VkQueue _graphicsQueue;
+    private VkQueue _computeQueue;
+    private VkQueue _transferQueue;
+    private VkSemaphore _timeline;
+    private VkSemaphore _computeTimeline;
+    private VkSemaphore _transferTimeline;
+    private VkCommandList _commands = null!;
+    private VkPipelineCacheStore _pipelineCache = null!;
+    private ulong _timelineCounter;
+    private ulong _computeTimelineValue;
+    private bool _inFrame;
+    private bool _swapchainDirty = true;
+    private VSyncMode _vsync;
+    private volatile bool _disposed;
+    private MemoryHeapStats[] _memoryStats = [];
+
+    internal VkGraphicsDevice(NativeWindow window, ILogger logger, DeviceRequirements requirements)
+    {
+        _window = window;
+        _logger = logger.ForContext("SourceContext", "Vulkan");
+        _requirements = requirements;
+        Width = Math.Max(0, window.FramebufferSize.X);
+        Height = Math.Max(0, window.FramebufferSize.Y);
+        _vsync = window is IGameHost host ? host.VSync : VSyncMode.On;
+        _markerSink = InsertMarker;
+        _selfHandle = GCHandle.Alloc(this);
+    }
+
+    // Populated in V3
+    internal VkMemoryAllocator? Allocator { get; private set; }
+
+    internal bool MeshShadersEnabled { get; private set; }
+
+    public DeviceCapabilities Capabilities { get; private set; } = new();
+    public ReadOnlySpan<MemoryHeapStats> MemoryStats => _memoryStats;
+    public IReadOnlyList<(string Name, double GpuMs)> LastPassTimings => RenderGraph.LastPassTimings;
+
+    internal VkDevice Device => _device;
+    internal VkPhysicalDevice PhysicalDevice { get; private set; }
+
+    internal VkQueue GraphicsQueue => _graphicsQueue;
+    internal VkQueue ComputeQueue => _computeQueue;
+    internal VkSemaphore TimelineSemaphore => _timeline;
+
+    internal VkSemaphore ComputeTimelineSemaphore => _computeTimeline;
+    internal ulong NextComputeTimelineValue() => ++_computeTimelineValue;
+    internal long FrameCounter { get; private set; }
+    internal uint GraphicsFamily { get; private set; }
+    internal uint ComputeFamily { get; private set; }
+    internal uint TransferFamily { get; private set; }
+    internal bool HasAsyncComputeQueue { get; private set; }
+    internal bool HasTransferQueue { get; private set; }
+    internal VkRenderGraph RenderGraph { get; private set; } = null!;
+
+    internal bool IsVulkan14 { get; private set; }
+    internal ulong MinUniformBufferOffsetAlignment { get; private set; }
+    internal float TimestampPeriod { get; private set; }
+    internal uint MaxVertexInputBindings { get; private set; }
+    internal uint VendorId { get; private set; }
+    internal uint DeviceId { get; private set; }
+    internal uint DriverVersion { get; private set; }
+    internal bool SupportsDivisor { get; private set; }
+    internal bool SupportsInt64 { get; private set; }
+    internal bool SupportsMemoryBudget { get; private set; }
+    internal bool SupportsAccelerationStructure { get; private set; }
+    internal VkBindless? Bindless { get; private set; }
+    internal bool SupportsDebugUtils { get; private set; }
+
+    internal HashSet<string> DisabledFeatures { get; private set; } = [];
+    internal int CurrentFrameIndex { get; private set; }
+
+    internal FrameSlot CurrentFrame => _frames[CurrentFrameIndex];
+    internal VkSwapchain Swapchain { get; private set; } = null!;
+
+    internal VkPipelineManager Pipelines { get; private set; } = null!;
+
+    internal VkSampler GetSampler(Sampler sampler) => _samplers[(int)sampler];
+    internal int Width { get; private set; }
+
+    internal int Height { get; private set; }
+
+
+    internal bool HasRecordedUploadsThisFrame { get; set; }
+
+    public void WarmPipeline(Pipeline pipeline, in AttachmentSignature signature)
+    {
+        var shaderRes = VkShaderResource.GetOrCreate(this, pipeline.Shader, _logger);
+        var colorFormat = signature.ColorFormat switch
+        {
+            TextureFormat.Rgba8Unorm => Swapchain.IsValid && Swapchain.Format != 0
+                ? Swapchain.Format
+                : VkFormat.FormatR8g8b8a8Unorm,
+            TextureFormat.Rgba32Float => VkFormat.FormatR32g32b32a32Sfloat,
+            _ => VkFormat.FormatR8g8b8a8Unorm
+        };
+        var sig = VkAttachmentFormats.Single(
+            colorFormat,
+            signature.HasDepth ? VkTextureResource.MapTextureFormat(signature.DepthFormat) : VkFormat.FormatUndefined,
+            (uint)Math.Max(1, signature.SampleCount));
+        Pipelines.GetOrCreate(pipeline, shaderRes, sig, pulled: false);
+    }
+
+    public int RegisterBindless(GPUTexture texture)
+    {
+        if (Bindless is null) return -1;
+        VkTextureResource texRes;
+        lock (texture.Backing)
+        {
+            texRes = texture.Backing.Get<VkTextureResource>(this)
+                  ?? texture.Backing.Set(this, new VkTextureResource(this));
+            if (_inFrame)
+            {
+                texRes.Prepare(texture, _commands);
+            }
+            else
+            {
+                // BeginFrame resets the upload command buffer, so an upload recorded now would be lost.
+                texRes.EnsureAllocated(texture);
+                _pendingBindlessUploads.Enqueue(texture);
+            }
+        }
+        var isCube = texture.Dimension is TextureDimension.Cube or TextureDimension.CubeArray;
+        var slot = Bindless.RegisterTexture(texRes, isCube);
+        texture.BindlessIndex = slot;
+        return slot;
+    }
+
+    internal void SetAllocator(VkMemoryAllocator allocator)
+    {
+        Allocator = allocator;
+        foreach (var frame in _frames)
+            frame.InitializeHostRing(allocator);
+    }
+
+    public void Resize(int framebufferWidth, int framebufferHeight)
+    {
+        Width = Math.Max(0, framebufferWidth);
+        Height = Math.Max(0, framebufferHeight);
+        _swapchainDirty = true;
+    }
+
+    public GpuTimer CreateGpuTimer() => new VkGpuTimer(this, _commands);
+
+    internal void TrackShaderResource(VkShaderResource res)
+    {
+        lock (_shaderLock) _shaderResources.Add(res);
+    }
+
+    internal void Retire(Action destroyAction)
+    {
+        if (_disposed)
+        {
+            destroyAction();
+            return;
+        }
+        _crossThreadRetire.Enqueue(destroyAction);
+    }
+
+    internal void WaitForTimeline(ulong value)
+    {
+        if (value == 0) return;
+        var tl = _timeline;
+        var waitInfo = new VkSemaphoreWaitInfo
+        {
+            sType = VkStructureType.StructureTypeSemaphoreWaitInfo,
+            semaphoreCount = 1,
+            pSemaphores = &tl,
+            pValues = &value
+        };
+        Check(Vk.WaitSemaphores(_device, &waitInfo, ulong.MaxValue), "vkWaitSemaphores");
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+
+        if (_device != VkDevice.Zero)
+        {
+            Vk.DeviceWaitIdle(_device);
+            lock (_shaderLock)
+            {
+                foreach (var sr in _shaderResources) sr.Dispose();
+                _shaderResources.Clear();
+            }
+            while (_crossThreadRetire.TryDequeue(out var action)) action();
+            foreach (var frame in _frames) frame.Dispose();
+            RenderGraph.Dispose();
+            Pipelines.Dispose();
+            _pipelineCache.Dispose();
+            for (var i = 0; i < _samplers.Length; i++)
+            {
+                if (_samplers[i] == VkSampler.Zero) continue;
+                Vk.DestroySampler(_device, _samplers[i], null);
+                _samplers[i] = VkSampler.Zero;
+            }
+            Bindless?.Dispose();
+            foreach (var ps in _pendingStreams)
+            {
+                if (ps.StagingBuffer != VkBuffer.Zero) Vk.DestroyBuffer(_device, ps.StagingBuffer, null);
+                Allocator?.Free(ps.StagingAlloc);
+            }
+            _pendingStreams.Clear();
+            if (_transferPool != VkCommandPool.Zero) Vk.DestroyCommandPool(_device, _transferPool, null);
+            Swapchain.Dispose();
+            if (_fallbackView != VkImageView.Zero) Vk.DestroyImageView(_device, _fallbackView, null);
+            if (_fallbackImage != VkImage.Zero) Vk.DestroyImage(_device, _fallbackImage, null);
+            if (_fallbackAlloc is not null) Allocator?.Free(_fallbackAlloc);
+            Allocator?.Dispose();
+            if (_transferTimeline != VkSemaphore.Zero) Vk.DestroySemaphore(_device, _transferTimeline, null);
+            if (_computeTimeline != VkSemaphore.Zero) Vk.DestroySemaphore(_device, _computeTimeline, null);
+            if (_timeline != VkSemaphore.Zero) Vk.DestroySemaphore(_device, _timeline, null);
+            Vk.DestroyDevice(_device, null);
+        }
+
+        if (_surface != VkSurfaceKHR.Zero) Vk.DestroySurfaceKHR(_instance, _surface, null);
+        if (_debugMessenger != VkDebugUtilsMessengerEXT.Zero)
+            Vk.DestroyDebugUtilsMessengerEXT(_instance, _debugMessenger, null);
+        if (_instance != VkInstance.Zero) Vk.DestroyInstance(_instance, null);
+        if (RenderMarker.Sink == _markerSink) RenderMarker.Sink = null;
+        if (_selfHandle.IsAllocated) _selfHandle.Free();
+    }
+
+    internal static void Check(VkResult result, string operation)
+    {
+        if (result != VkResult.Success)
+            throw new InvalidOperationException($"Vulkan call {operation} failed with {result}.");
+    }
+
+    private void InsertMarker(ReadOnlySpan<char> message, MarkerType type)
+    {
+        if (!SupportsDebugUtils || !_inFrame) return;
+        _commands.InsertMarker(message);
+    }
+}

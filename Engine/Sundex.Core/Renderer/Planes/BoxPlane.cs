@@ -69,15 +69,13 @@ public sealed class BoxPlane : Renderable, IGamePreloadable, IBorderRadius
     [UsedImplicitly]
     public static void Preload(AssetProvider assetProvider)
     {
-        var layout = new ShaderLayout(ShaderLayout.View, ShaderLayout.Draw,
-            new ShaderBinding("uBackdrop", 2, ShaderBindingType.Texture));
-        _pipeline = CreatePipeline(assetProvider.ShaderPool.GetOrLoad("Assets/Shaders/Box/box", layout));
+        _pipeline = CreatePipeline(assetProvider.ShaderPool.GetOrLoad("Assets/Shaders/Box/box"));
         Copies.Clear();
         Blurred.Clear();
     }
 
     private static Pipeline CreatePipeline(Shader shader) =>
-        new(new PipelineDescription(shader, [new VertexBufferLayout().PushFloat(3)]));
+        new(new PipelineDescription(shader, [new VertexBufferLayout().Push(VertexFormat.Float, 3)]));
 
     public override void Render(in RenderContext context)
     {
@@ -130,8 +128,8 @@ public sealed class BoxPlane : Renderable, IGamePreloadable, IBorderRadius
         commands.CopyFromTarget(new Box2i(x, y, x + size.X, y + size.Y), copy);
         method.Blur(commands, copy, blurred, BackgroundBlur);
 
-        // Texel row 0 holds the bottom row of the copy, and the shader flips V.
-        return (blurred, new Vector4((left - x) / (float)size.X, (y + size.Y - top - height) / (float)size.Y,
+        // Texel row 0 holds the top row of the copy.
+        return (blurred, new Vector4((left - x) / (float)size.X, (top - y) / (float)size.Y,
             width / (float)size.X, height / (float)size.Y));
 
         static int RoundUp(int pixels) => (pixels + BackdropStep - 1) / BackdropStep * BackdropStep;

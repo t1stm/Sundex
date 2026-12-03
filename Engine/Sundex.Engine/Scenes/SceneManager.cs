@@ -38,6 +38,12 @@ public class SceneManager(ILogger logger)
         return scene;
     }
 
+    public void RenderOffscreen(RenderArguments renderArgs)
+    {
+        foreach (var scene in CollectionsMarshal.AsSpan(ActiveScenes))
+            scene.RenderOffscreen(renderArgs);
+    }
+
     public void Render(RenderArguments renderArgs)
     {
         foreach (var scene in CollectionsMarshal.AsSpan(ActiveScenes))

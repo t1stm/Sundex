@@ -9,3 +9,4 @@ node_modules/
 *.vsix
 /docs/handover/
 /Engine/Sundex.Audio/Native/runtimes/
+Assets3D/

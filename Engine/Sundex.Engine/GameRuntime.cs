@@ -5,7 +5,6 @@ using Serilog;
 using Sundex.Engine.AssetManagement;
 using Sundex.Engine.Input;
 using Sundex.Engine.Renderer;
-using Sundex.Engine.Renderer.Textures;
 using Sundex.Engine.Scenes;
 using Sundex.Engine.Scenes.Arguments;
 using Sundex.Engine.Threading;
@@ -22,8 +21,6 @@ public sealed class GameRuntime(ILogger logger, Assembly[] assemblies, IGraphics
     : IDisposable
 {
     private readonly Queue<Action<GameRuntime>> _enqueuedEvents = new();
-    private GPUTexture? _frameTarget;
-    private bool _offscreen;
 
     public ILogger Logger { get; } = logger;
     public IGameHost Host { get; } = host;
@@ -99,18 +96,12 @@ public sealed class GameRuntime(ILogger logger, Assembly[] assemblies, IGraphics
         Resize(FramebufferSize);
     }
 
-    /// <summary>Sizes the viewport, the scenes and the offscreen frame to a new framebuffer.</summary>
+    /// <summary>Sizes the viewport and the scenes to a new framebuffer.</summary>
     public void Resize(Vector2i framebufferSize)
     {
         var (width, height) = framebufferSize;
         SceneManager.Resize(width, height);
         Device.Resize(width, height);
-        _frameTarget?.Dispose();
-        _frameTarget = new GPUTexture
-        {
-            Width = Math.Max(1, width), Height = Math.Max(1, height),
-            Usage = TextureUsage.RenderTarget, MipmapMode = MipmapMode.Disabled
-        };
     }
 
     /// <summary>Runs <paramref name="action" /> on the frame thread at the start of a later update.</summary>
@@ -161,29 +152,17 @@ public sealed class GameRuntime(ILogger logger, Assembly[] assemblies, IGraphics
     public void Render(double delta, Action? afterPass = null)
     {
         var commands = Device.BeginFrame();
-        // Offscreen while frames copy what they have drawn, as backdrop blur does, so a backend never
-        // copies from the window. Otherwise straight to the window, which saves a full-screen copy.
-        // ponytail: the first copying frame still reads the window, which OpenGL allows; a backend
-        // that can't must draw offscreen every frame.
-        _offscreen = device.CopiedFromTargetLastFrame;
-        commands.BeginPass(new PassDescription(_offscreen ? _frameTarget : null, Vector4.Zero));
+        SceneManager.RenderOffscreen(new RenderArguments { Commands = commands, Delta = delta });
+        commands.BeginPass(new PassDescription(null, Vector4.Zero));
         SceneManager.Render(new RenderArguments { Commands = commands, Delta = delta });
         commands.EndPass();
         afterPass?.Invoke();
-        if (_offscreen)
-        {
-            commands.BeginPass(new PassDescription());
-            commands.CopyToTarget(_frameTarget!);
-            commands.EndPass();
-        }
-
         Device.EndFrame();
     }
 
-    /// <summary>Releases the frame target and the device. Shut the scenes down first.</summary>
+    /// <summary>Releases the device. Shut the scenes down first.</summary>
     public void Dispose()
     {
-        _frameTarget?.Dispose();
         device.Dispose();
     }
 }

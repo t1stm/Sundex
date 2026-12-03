@@ -59,13 +59,11 @@ public sealed class TexturedPlane : Renderable, IGamePreloadable, IBorderRadius
     [UsedImplicitly]
     public static void Preload(AssetProvider assetProvider)
     {
-        var layout = new ShaderLayout(ShaderLayout.View, ShaderLayout.Draw,
-            new ShaderBinding("uTexture", 2, ShaderBindingType.Texture));
-        _pipeline = CreatePipeline(assetProvider.ShaderPool.GetOrLoad("Assets/Shaders/Planes/Textured/textured", layout));
+        _pipeline = CreatePipeline(assetProvider.ShaderPool.GetOrLoad("Assets/Shaders/Planes/Textured/textured"));
     }
 
     private static Pipeline CreatePipeline(Shader shader) =>
-        new(new PipelineDescription(shader, [new VertexBufferLayout().PushFloat(3).PushFloat(2)]));
+        new(new PipelineDescription(shader, [new VertexBufferLayout().Push(VertexFormat.Float, 3).Push(VertexFormat.Float, 2)]));
 
     public override void Render(in RenderContext context)
     {

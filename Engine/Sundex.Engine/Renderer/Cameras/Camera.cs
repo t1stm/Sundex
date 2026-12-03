@@ -101,7 +101,10 @@ public abstract class Camera
     /// <param name="top">The top side of the matrix.</param>
     protected virtual void SetMatrixValue(float left, float right, float bottom, float top)
     {
-        InnerVPMatrix = Matrix4.CreateOrthographicOffCenter(left, right, bottom, top, -1f, 1f);
+        var matrix = Matrix4.CreateOrthographicOffCenter(left, right, bottom, top, -1f, 1f);
+        matrix.M33 = -0.5f;
+        matrix.M43 = 0.5f;
+        InnerVPMatrix = matrix;
     }
 
     /// <summary>

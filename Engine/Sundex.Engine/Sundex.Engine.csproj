@@ -25,6 +25,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Sundex.ShaderCompiler\Sundex.ShaderCompiler.csproj" ReferenceOutputAssembly="false" PrivateAssets="all"/>
     <ProjectReference Include="..\Sundex.Slug\Sundex.Slug.csproj"/>
     <ProjectReference Include="..\..\UI\Sundex.Reactive\Sundex.Reactive.csproj"/>
   </ItemGroup>
@@ -36,8 +37,12 @@
     <EmbeddedResource Include="Assets\Fonts\README.md"/>
     <None Update="Assets/Fonts/LICENSE-*.txt" Pack="true" PackagePath="licenses/%(Filename)%(Extension)"/>
     <None Update="buildTransitive/Sundex.Engine.props" Pack="true" PackagePath="buildTransitive/Sundex.Engine.props"/>
-    <EmbeddedResource Include="Assets\Shaders\Text\Batched.frag"/>
-    <EmbeddedResource Include="Assets\Shaders\Text\Batched.vert"/>
+    <None Update="buildTransitive/Sundex.Engine.targets" Pack="true" PackagePath="buildTransitive/Sundex.Engine.targets"/>
+    <None Update="buildTransitive/sundex.slang" Pack="true" PackagePath="buildTransitive/sundex.slang"/>
+    <None Include="..\Sundex.ShaderCompiler\bin\$(Configuration)\net10.0\Sundex.ShaderCompiler.dll" Pack="true" PackagePath="buildTransitive/shader-compiler/"/>
+    <None Include="..\Sundex.ShaderCompiler\bin\$(Configuration)\net10.0\Sundex.ShaderCompiler.runtimeconfig.json" Pack="true" PackagePath="buildTransitive/shader-compiler/"/>
+    <None Include="..\Sundex.ShaderCompiler\bin\$(Configuration)\net10.0\Sundex.ShaderCompiler.deps.json" Pack="true" PackagePath="buildTransitive/shader-compiler/"/>
+    <EmbeddedResource Include="Assets\Shaders\Text\Batched.slang"/>
   </ItemGroup>
 
   <ItemGroup>
@@ -50,6 +55,7 @@
     <!-- ponytail: first-party backends ship in lockstep with the engine, so they use its internals.
          Make a public backend API when a third-party backend appears. -->
     <InternalsVisibleTo Include="Sundex.Engine.Backends.OpenGL"/>
+    <InternalsVisibleTo Include="Sundex.Engine.Backends.Vulkan"/>
   </ItemGroup>
 
 </Project>
