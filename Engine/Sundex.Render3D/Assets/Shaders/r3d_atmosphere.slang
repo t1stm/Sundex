@@ -1,0 +1,288 @@
+// Physical Rayleigh + Mie + Ozone atmospheric scattering, shared analytical 2D cloud weather map
+// (used identically by volumetric cloud raymarching and projected ground cloud shadows), and
+// aerial perspective distance haze.
+module r3d_atmosphere;
+
+static const float AtmoPi = 3.14159265359;
+static const float PlanetRadiusKm = 6360.0;
+static const float AtmoRadiusKm = 6460.0;
+static const float RayleighScaleH = 8.0;
+static const float MieScaleH = 1.2;
+
+// Earth sea-level scattering/absorption coefficients (1/km, after Hillaire 2020 / Bruneton).
+static const float3 BetaRayleigh = float3(5.802e-3, 13.558e-3, 33.100e-3);
+static const float3 BetaMieScatter = float3(3.996e-3, 3.996e-3, 3.996e-3);
+static const float3 BetaMieExtinct = float3(4.440e-3, 4.440e-3, 4.440e-3);
+static const float3 BetaOzone = float3(0.650e-3, 1.881e-3, 0.085e-3);
+
+public struct AtmosphereUniforms
+{
+    public float4x4 InvViewProj;
+    public float4x4 PrevViewProj;
+    public float4 CameraPosTime;     // xyz = camPos, w = time
+    public float4 SunDirIntensity;   // xyz = direction light travels (toward ground), w = sunIntensity
+    public float4 SunColorCoverage;  // rgb = sunColor, w = cloudCoverage
+    public float4 CloudLayer;        // x = altitude, y = thickness, z = density, w = shadowStrength
+    public float4 CloudWindOffset;   // xy = accumulated wind offset XZ (m), z = mieG, w = skyIntensity
+    public float4 ScreenAndFrame;    // xy = cloudTexSize, z = frameIndex, w = resetFlag (1 on first frame)
+};
+
+// Ray-sphere intersection from origin ro along unit rd against sphere centered at 0 with radius r.
+public float2 RaySphereIntersect(float3 ro, float3 rd, float r)
+{
+    float b = dot(ro, rd);
+    float c = dot(ro, ro) - r * r;
+    float d = b * b - c;
+    if (d < 0.0) return float2(-1.0, -1.0);
+    float s = sqrt(d);
+    return float2(-b - s, -b + s);
+}
+
+public float PhaseRayleigh(float cosTheta)
+{
+    return (3.0 / (16.0 * AtmoPi)) * (1.0 + cosTheta * cosTheta);
+}
+
+public float PhaseHG(float cosTheta, float g)
+{
+    float g2 = g * g;
+    float denom = max(1.0 + g2 - 2.0 * g * cosTheta, 1e-4);
+    return (1.0 - g2) / (4.0 * AtmoPi * denom * sqrt(denom));
+}
+
+// Evaluates optical depth from point p (km from planet center) toward sunDir (unit vector toward sun).
+float3 OpticalDepthToSun(float3 p, float3 toSun)
+{
+    float2 hit = RaySphereIntersect(p, toSun, AtmoRadiusKm);
+    if (hit.y <= 0.0) return float3(100.0);
+    float segLen = hit.y * 0.125; // 8 steps
+    float3 odR = 0.0;
+    float odM = 0.0;
+    float odO = 0.0;
+    for (int i = 0; i < 8; i++)
+    {
+        float3 sp = p + toSun * ((float(i) + 0.5) * segLen);
+        float h = max(length(sp) - PlanetRadiusKm, 0.0);
+        odR += exp(-h / RayleighScaleH) * segLen;
+        odM += exp(-h / MieScaleH) * segLen;
+        odO += max(0.0, 1.0 - abs(h - 25.0) / 15.0) * segLen;
+    }
+    return BetaRayleigh * odR + BetaMieExtinct * odM + BetaOzone * odO;
+}
+
+// Integrates physically-based single-scattering + multi-scattering approximation for a view ray.
+// toSun is the unit vector pointing TOWARD the sun.
+public float3 EvaluatePhysicalSky(float3 viewDir, float3 toSun, float3 sunColor, float sunIntensity, float mieG)
+{
+    float3 ro = float3(0.0, PlanetRadiusKm + 0.05, 0.0);
+    float3 rd = normalize(viewDir);
+    // Clamp slightly below horizon smoothly into warm ground bounce.
+    float belowMask = saturate(-rd.y * 8.0);
+    float3 skyRd = normalize(float3(rd.x, max(rd.y, 0.002), rd.z));
+
+    float2 atmoHit = RaySphereIntersect(ro, skyRd, AtmoRadiusKm);
+    float maxT = min(atmoHit.y, 260.0);
+    const int Steps = 16;
+    float dt = maxT / float(Steps);
+
+    float cosTheta = dot(skyRd, toSun);
+    float pR = PhaseRayleigh(cosTheta);
+    float pM = PhaseHG(cosTheta, mieG);
+
+    float3 transView = float3(1.0, 1.0, 1.0);
+    float3 scatter = float3(0.0, 0.0, 0.0);
+    // Approximate isotropic multiple scattering boost (Hillaire 2020 style) so zenith & twilight stay lush.
+    float3 multiScatterTint = float3(0.16, 0.24, 0.42);
+    float sunVis = smoothstep(-0.08, 0.06, toSun.y);
+
+    for (int i = 0; i < Steps; i++)
+    {
+        // Exponential step concentration near the horizon where density is highest.
+        float t0 = float(i) / float(Steps);
+        float t1 = float(i + 1) / float(Steps);
+        float d0 = t0 * t0 * maxT;
+        float d1 = t1 * t1 * maxT;
+        float seg = d1 - d0;
+        float3 sp = ro + skyRd * (0.5 * (d0 + d1));
+        float h = max(length(sp) - PlanetRadiusKm, 0.0);
+
+        float dR = exp(-h / RayleighScaleH);
+        float dM = exp(-h / MieScaleH);
+        float dO = max(0.0, 1.0 - abs(h - 25.0) / 15.0);
+
+        float3 sigmaT = BetaRayleigh * dR + BetaMieExtinct * dM + BetaOzone * dO;
+        float3 stepTrans = exp(-sigmaT * seg);
+
+        // Earth shadow test for low sun.
+        float2 planetHit = RaySphereIntersect(sp, toSun, PlanetRadiusKm - 0.5);
+        float inSun = (planetHit.x > 0.0) ? 0.0 : 1.0;
+
+        float3 sunTrans = exp(-OpticalDepthToSun(sp, toSun)) * inSun;
+        float3 inScatter = (BetaRayleigh * (dR * pR) + BetaMieScatter * (dM * pM)) * sunTrans
+                         + (BetaRayleigh * dR + BetaMieScatter * dM * 0.4) * (multiScatterTint * 0.08 * sunVis);
+
+        // Analytic integration across the step segment.
+        float3 integ = (inScatter - inScatter * stepTrans) / max(sigmaT, 1e-6);
+        scatter += transView * integ;
+        transView *= stepTrans;
+    }
+
+    float3 sky = scatter * (sunColor * sunIntensity * 5.2);
+    // Subtle deep-night ambient floor if sun goes below horizon.
+    sky += float3(0.012, 0.018, 0.036) * (1.0 - sunVis);
+
+    // Blend below-horizon rays smoothly into warm ground bounce.
+    float3 groundCol = lerp(float3(0.08, 0.08, 0.075), sky * 0.35, 0.45);
+    return lerp(sky, groundCol, belowMask);
+}
+
+// ---- Shared analytical 2D cloud weather/coverage field ----
+// Used identically by volumetric cloud raymarching (clouds.slang) and projected ground cloud shadows (r3d_lighting.slang).
+
+float weatherHash(float2 p)
+{
+    p = frac(p * float2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return frac(p.x * p.y);
+}
+
+float weatherNoise(float2 p)
+{
+    float2 i = floor(p);
+    float2 f = frac(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    float a = weatherHash(i);
+    float b = weatherHash(i + float2(1.0, 0.0));
+    float c = weatherHash(i + float2(0.0, 1.0));
+    float d = weatherHash(i + float2(1.0, 1.0));
+    return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
+}
+
+// Fast 2-octave macro FBM for cloud weather (called in both cloud raymarch and per-pixel cloud shadows).
+float weatherFbm2(float2 p)
+{
+    const float2x2 rot = float2x2(0.80, -0.60, 0.60, 0.80);
+    float n0 = weatherNoise(p);
+    float n1 = weatherNoise(mul(p, rot) * 2.07 + float2(13.7, -9.2));
+    return n0 * 0.64 + n1 * 0.36;
+}
+
+// Returns macro cloud coverage [0..1] (x) and cloud type / height [0..1] (y) at worldXZ (metres).
+public float2 EvaluateCloudWeather(float2 worldXZ, float2 windOffsetXZ, float globalCoverage)
+{
+    if (globalCoverage <= 0.01) return float2(0.0, 0.0);
+    // ~2.8 km macro cumulus field scale with lightweight single-octave domain warp.
+    float2 p = (worldXZ - windOffsetXZ) * 0.00032;
+    float w0 = weatherNoise(p * 0.65 + float2(4.1, 1.7)) - 0.5;
+    float w1 = weatherNoise(p * 0.65 + float2(-2.9, 6.3)) - 0.5;
+    float macro = weatherFbm2(p + float2(w0, w1) * 0.52);
+
+    // Remap by globalCoverage so 0 = clear, 0.56 = distinct puffy cumulus banks, 0.85 = heavy overcast.
+    float thresh = lerp(0.94, 0.14, saturate(globalCoverage));
+    float cov = smoothstep(thresh, min(thresh + 0.30, 0.99), macro);
+    float cloudType = saturate(w0 + 0.65);
+    return float2(cov, cloudType);
+}
+
+// Projects a world-space surface point along the sun ray to the cloud base and returns sun transmittance [0..1].
+public float EvaluateCloudShadow(
+    float3 worldPos,
+    float3 toSun,
+    float2 windOffsetXZ,
+    float cloudCoverage,
+    float cloudShadowStrength,
+    float cloudAltitude,
+    float contrast = 0.0)
+{
+    if (cloudCoverage <= 0.01 || cloudShadowStrength <= 0.001 || toSun.y <= 0.04)
+        return 1.0;
+
+    float tCloud = max(cloudAltitude - worldPos.y, 200.0) / max(toSun.y, 0.18);
+    float2 cloudXZ = worldPos.xz + toSun.xz * tCloud;
+    float2 weather = EvaluateCloudWeather(cloudXZ, windOffsetXZ, cloudCoverage);
+    // Soft broad cloud shadow (smoothly dims sunlight beneath thick cumulus cores).
+    float shadowMask = smoothstep(0.18, 0.72, weather.x);
+    if (contrast > 0.0)
+        shadowMask = lerp(shadowMask, smoothstep(0.12, 0.56, weather.x), contrast);
+    return 1.0 - shadowMask * cloudShadowStrength;
+}
+
+// Evaluates physically-inspired aerial perspective (exponential height haze + Mie forward sun glow).
+public float3 ApplyAerialPerspective(
+    float3 color,
+    float3 worldPos,
+    float3 camPos,
+    float3 toSun,
+    float3 sunColor,
+    float3 horizonColor,
+    float3 zenithColor,
+    float4 atmoFog, // x = density, y = heightFalloff, z = baseHeight, w = mieStrength
+    float4 valleyHaze = float4(0.0))
+{
+    float density = atmoFog.x;
+    if (density <= 1e-6 && valleyHaze.x <= 0.0) return color;
+
+    float3 toPoint = worldPos - camPos;
+    float dist = length(toPoint);
+    if (dist <= 0.5) return color;
+    float3 rayDir = toPoint / dist;
+
+    // Analytic exponential height fog optical depth along the ray.
+    float falloff = max(atmoFog.y, 1e-4);
+    float baseH = atmoFog.z;
+    float h0 = max(camPos.y - baseH, 0.0);
+    float dY = rayDir.y * dist;
+    float opticalDepth;
+    if (abs(dY) < 0.05)
+        opticalDepth = density * dist * exp(-falloff * h0);
+    else
+        opticalDepth = density * exp(-falloff * h0) * (1.0 - exp(-falloff * dY)) / (falloff * rayDir.y);
+
+    // Keep mid-distance hills crisp and rich while veiling far ridges (> 200 m) into atmospheric perspective.
+    float nearMask = smoothstep(45.0, 150.0, dist);
+    float fogFactor = density > 1e-6 ? saturate((1.0 - exp(-max(opticalDepth, 0.0))) * nearMask) : 0.0;
+
+    // Direction-matched in-scatter color: blends horizon -> zenith with warm Mie forward-scatter near the sun.
+    float cosTheta = dot(rayDir, toSun);
+    float sunGlow = pow(saturate(cosTheta), 8.0) * atmoFog.w * smoothstep(-0.05, 0.15, toSun.y);
+    float3 baseInScatter = lerp(horizonColor, zenithColor, saturate(max(rayDir.y, 0.0) * 1.4));
+    float3 fogColor = baseInScatter + sunColor * (sunGlow * 0.42);
+
+    color = lerp(color, fogColor, fogFactor);
+    if (valleyHaze.x > 0.0)
+    {
+        // Integrate a constant-density segment below the base, and an exponential segment above it.
+        float low = min(camPos.y, worldPos.y) - valleyHaze.z;
+        float high = max(camPos.y, worldPos.y) - valleyHaze.z;
+        float below = saturate(-low / max(high - low, 1e-4));
+        float lowAbove = max(low, 0.0);
+        float layerSpan = max(high - lowAbove, 0.0) * max(valleyHaze.y, 1e-4);
+        float averageAbove = (layerSpan < 1e-3 ? 1.0 - 0.5 * layerSpan : (1.0 - exp(-layerSpan)) / layerSpan)
+                           * exp(-lowAbove * valleyHaze.y);
+        float depth = valleyHaze.x * dist * lerp(averageAbove, 1.0, below);
+        float blend = (1.0 - exp(-depth)) * smoothstep(85.0, 260.0, dist);
+        float3 cool = lerp(horizonColor, zenithColor, saturate(valleyHaze.w));
+        color = lerp(color, cool, blend);
+    }
+    return color;
+}
+
+// Sky LUT parameterization (non-linear elevation encoding gives crisp horizon detail, after Hillaire 2020).
+public float2 DirectionToSkyLutUv(float3 dir)
+{
+    float azimuth = atan2(dir.z, dir.x); // [-pi, pi]
+    float u = azimuth / (2.0 * AtmoPi) + 0.5;
+    float elev = asin(clamp(dir.y, -1.0, 1.0)); // [-pi/2, pi/2]
+    float s = elev >= 0.0 ? 1.0 : -1.0;
+    float v = 0.5 + 0.5 * s * sqrt(abs(elev) / (0.5 * AtmoPi));
+    return float2(u, v);
+}
+
+public float3 SkyLutUvToDirection(float2 uv)
+{
+    float azimuth = (uv.x - 0.5) * (2.0 * AtmoPi);
+    float adjV = uv.y * 2.0 - 1.0;
+    float elev = sign(adjV) * (adjV * adjV) * (0.5 * AtmoPi);
+    float ce = cos(elev);
+    return float3(ce * cos(azimuth), sin(elev), ce * sin(azimuth));
+}
