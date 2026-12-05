@@ -1,10 +1,25 @@
-// A sky gradient with a sun disc, drawn at the far plane behind everything.
+// Physically-based sky dome (from precomputed 256x128 Rayleigh+Mie+Ozone LUT), limb-darkened sun disc,
+// and temporally-reprojected volumetric cloud composite drawn at the reversed-Z far plane.
 import sundex;
+import r3d_atmosphere;
 
-struct SkyPush { float4x4 InvViewProj; float3 SunDir; float Pad; };
+[[vk::binding(2, 0)]] Sampler2D SkyLut;
+[[vk::binding(3, 0)]] Sampler2D CloudsTex;
+
+struct SkyPush
+{
+    float4x4 InvViewProj;
+    float4 SunDirEnabled; // xyz = SunDir (toward ground), w = 1 if physical atmosphere enabled else 0
+    float4 SunColorInt;   // rgb = SunColor, w = SunIntensity
+};
 [[vk::push_constant]] ConstantBuffer<SkyPush> Push;
 
-struct SkyVertex { float4 Pos : SV_Position; float2 Ndc : TEXCOORD0; };
+struct SkyVertex
+{
+    float4 Pos : SV_Position;
+    float2 Ndc : TEXCOORD0;
+    float2 Uv  : TEXCOORD1;
+};
 
 [shader("vertex")]
 SkyVertex vertexMain(uint vid : SV_VertexID)
@@ -13,6 +28,7 @@ SkyVertex vertexMain(uint vid : SV_VertexID)
     SkyVertex o;
     o.Pos = float4(pts[vid], 0.0, 1.0); // depth 0 is the far plane in reversed Z
     o.Ndc = pts[vid];
+    o.Uv  = float2(pts[vid].x * 0.5 + 0.5, 0.5 - pts[vid].y * 0.5);
     return o;
 }
 
@@ -20,17 +36,37 @@ SkyVertex vertexMain(uint vid : SV_VertexID)
 float4 fragmentMain(SkyVertex i) : SV_Target0
 {
     float4 nearP = mul(float4(i.Ndc, 1.0, 1.0), Push.InvViewProj);
-    float4 farP = mul(float4(i.Ndc, 0.5, 1.0), Push.InvViewProj);
+    float4 farP  = mul(float4(i.Ndc, 0.5, 1.0), Push.InvViewProj);
     float3 dir = normalize(farP.xyz / farP.w - nearP.xyz / nearP.w);
+    float3 toSun = -normalize(Push.SunDirEnabled.xyz);
 
-    float3 horizon = float3(0.58, 0.72, 0.88);
-    float3 zenith  = float3(0.14, 0.30, 0.62);
-    float3 ground  = float3(0.20, 0.19, 0.18);
-    float3 sky = dir.y >= 0.0
-        ? lerp(horizon, zenith, pow(saturate(dir.y), 0.6))
-        : lerp(horizon, ground, saturate(-dir.y * 6.0));
+    if (Push.SunDirEnabled.w < 0.5)
+    {
+        // Lightweight fallback gradient when Atmosphere.Enabled == false.
+        float3 horizon = float3(0.58, 0.72, 0.88);
+        float3 zenith  = float3(0.14, 0.30, 0.62);
+        float3 ground  = float3(0.20, 0.19, 0.18);
+        float3 sky = dir.y >= 0.0
+            ? lerp(horizon, zenith, pow(saturate(dir.y), 0.6))
+            : lerp(horizon, ground, saturate(-dir.y * 6.0));
+        float sunDot = saturate(dot(dir, toSun));
+        sky += float3(1.0, 0.85, 0.6) * (pow(sunDot, 1500.0) * 40.0 + pow(sunDot, 12.0) * 0.25);
+        return float4(sky, 1.0);
+    }
 
-    float sunDot = saturate(dot(dir, -normalize(Push.SunDir)));
-    sky += float3(1.0, 0.85, 0.6) * (pow(sunDot, 1500.0) * 40.0 + pow(sunDot, 12.0) * 0.25);
-    return float4(sky, 1.0);
+    // 1. Physical Rayleigh + Mie + Ozone sky dome from precomputed 256x128 LUT.
+    float3 sky = SkyLut.SampleLevel(DirectionToSkyLutUv(dir), 0.0).rgb;
+
+    // 2. Crisp limb-darkened physical sun disc (~0.53 deg angular diameter, attenuated near horizon).
+    float sunDot = dot(dir, toSun);
+    float sunVis = smoothstep(-0.02, 0.04, toSun.y) * smoothstep(-0.005, 0.015, dir.y);
+    float disc = smoothstep(0.99975, 0.99992, sunDot);
+    float corona = pow(saturate(sunDot), 320.0) * 1.4;
+    float3 sunTint = lerp(float3(1.0, 0.55, 0.22), Push.SunColorInt.rgb, smoothstep(0.0, 0.35, toSun.y));
+    sky += sunTint * ((disc * 32.0 + corona) * Push.SunColorInt.w * 0.35 * sunVis);
+
+    // 3. Composite temporally-reprojected volumetric clouds (RGB = in-scattered light, A = transmittance).
+    float4 clouds = CloudsTex.SampleLevel(i.Uv, 0.0);
+    float3 finalSky = sky * clouds.a + clouds.rgb;
+    return float4(finalSky, 1.0);
 }

@@ -12,12 +12,13 @@ struct CullData
     float4 Planes[6];
     float4 Proj;   // P00, P11, near plane
     float4 HiZ;    // width, height, mip count
+    float4 LodCamera; // the main camera's position and P11, in every view
 };
 [[vk::binding(8, 0)]] ConstantBuffer<CullData> Cull;
 
 [[vk::binding(2, 0)]] StructuredBuffer<float4> Bounds;
 [[vk::binding(3, 0)]] StructuredBuffer<uint> InstanceBatch;
-[[vk::binding(4, 0)]] StructuredBuffer<uint4> Batches;   // first ID slot, task groups per instance, first meshlet, meshlets
+[[vk::binding(4, 0)]] StructuredBuffer<uint4> Batches;   // first ID slot, next level's batch + 1, first meshlet, meshlets
 [[vk::binding(5, 0)]] StructuredBuffer<uint> PrevVisible;
 [[vk::binding(6, 0)]] RWStructuredBuffer<uint> CurrVisible;
 [[vk::binding(7, 0)]] RWStructuredBuffer<uint> Commands;
@@ -25,6 +26,7 @@ struct CullData
 [[vk::binding(10, 0)]] RWStructuredBuffer<uint> Counters;
 [[vk::binding(11, 0)]] Sampler2D HiZ;
 [[vk::binding(12, 0)]] RWStructuredBuffer<uint> Stats;  // tested, frustum culled, occlusion culled, phase 1 drawn, phase 2 drawn
+[[vk::binding(13, 0)]] StructuredBuffer<float> LodSizes; // per batch, the smallest screen size it draws at; 0 for its last level
 
 struct CullPush
 {
@@ -67,6 +69,17 @@ bool Occluded(float4 sphere)
     float level = min(ceil(log2(max(max(size.x, size.y), 1.0))), Cull.HiZ.z - 1.0);
     float farthest = HiZ.SampleLevel((uvMin + uvMax) * 0.5, level).r;
     return near / zNear < farthest;
+}
+
+// Follows the instance's level-of-detail links while it looks smaller than its batch draws. Size is the bounding
+// sphere's diameter over the screen height, from the main camera even for a shadow cascade, so a shadow
+// matches what casts it.
+uint ChooseLod(uint batch, float4 sphere)
+{
+    float distance = max(length(sphere.xyz - Cull.LodCamera.xyz), 1e-3);
+    float size = sphere.w * Cull.LodCamera.w / distance;
+    for (uint level = 0u; level < 8u && size < LodSizes[batch]; level++) batch = Batches[batch].y - 1u;
+    return batch;
 }
 
 void Append(uint instance, uint batch)
@@ -138,7 +151,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
         }
     }
 
-    if (append) Append(i, InstanceBatch[i]);
+    if (append) Append(i, ChooseLod(InstanceBatch[i], Bounds[i]));
 
     if (Push.Mode == 0u) AddStat(3u, append);
     if (Push.Mode == 1u)

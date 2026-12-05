@@ -21,7 +21,7 @@ internal sealed class DrawList : IDisposable
         var batchCount = Math.Max(1, batches.BatchCount);
         var words = meshPath ? SceneBatches.MeshCommandWords : SceneBatches.VertexCommandWords;
         Commands = new GpuOnlyBuffer(BufferUsage.Storage | BufferUsage.Indirect, batchCount * words * sizeof(uint));
-        InstanceIds = new GpuOnlyBuffer(BufferUsage.Storage, Math.Max(1, batches.InstanceCount) * sizeof(uint));
+        InstanceIds = new GpuOnlyBuffer(BufferUsage.Storage, Math.Max(1, batches.SlotCount) * sizeof(uint));
         Counters = new GpuOnlyBuffer(BufferUsage.Storage, batchCount * sizeof(uint));
     }
 

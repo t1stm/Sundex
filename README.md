@@ -48,4 +48,11 @@ text shader is translated from his reference shaders (MIT, Copyright 2017 Eric L
 Copyright Yuxuan Shui). Its sample patterns come from `src/backend/gl/blur.c`, and its 20
 strength levels from `src/backend/backend_common.c`.
 
+`Sundex.Render3D`'s AgX tonemapping implements Troy Sobotka's [AgX](https://github.com/sobotka/AgX)
+view: its inset matrix and log range from `config.ocio`, and its contrast curve from the equations in
+[AgX-S2O3](https://github.com/sobotka/AgX-S2O3).
+
+`Sundex.Render3D` ships the LUT of [Tony McMapface](https://github.com/h3r2tic/tony-mc-mapface)
+(MIT, Copyright 2023 Tomasz Stachowiak) unchanged, and samples it as its `tony_mc_mapface.hlsl` does.
+
 Audio is played by a wrapper of [miniaudio](https://github.com/mackron/miniaudio) by David Reid

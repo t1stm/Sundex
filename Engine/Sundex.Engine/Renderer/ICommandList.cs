@@ -42,6 +42,8 @@ public interface ICommandList
     void DrawIndexed(int indexCount, int instanceCount = 1, int firstIndex = 0, int vertexOffset = 0, int firstInstance = 0);
     void DrawIndexedIndirect(GpuBuffer arguments, int byteOffset, int drawCount, int stride = 20);
     void DrawIndexedIndirectCount(GpuBuffer arguments, int byteOffset, GpuBuffer count, int countOffset, int maxDrawCount, int stride = 20);
+    void DrawMeshTasks(int groupsX, int groupsY = 1, int groupsZ = 1);
+    void DrawMeshTasksIndirect(GpuBuffer arguments, int byteOffset, int drawCount = 1, int stride = 12);
     void DrawMeshTasksIndirectCount(GpuBuffer arguments, int byteOffset, GpuBuffer count, int countOffset, int maxDrawCount, int stride = 12);
 
     // Compute, between passes only.
@@ -82,7 +84,10 @@ public readonly record struct DepthAttachment(
     GPUTexture Texture,
     float? Clear = null,
     bool Store = true,
-    int Layer = 0);
+    int Layer = 0,
+    // A single-sampled texture that a multisampled depth resolves into when the pass ends. It keeps each
+    // pixel's smallest depth: the farthest sample under reversed Z, as occlusion culling needs.
+    GPUTexture? Resolve = null);
 
 [InlineArray(8)]
 public struct ColorAttachments

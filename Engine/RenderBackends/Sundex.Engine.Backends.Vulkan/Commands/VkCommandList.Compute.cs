@@ -43,8 +43,14 @@ internal partial class VkCommandList
             throw new InvalidOperationException("Select a compute pipeline before DispatchIndirect.");
 
         var argRes = PrepareBuffer(arguments, BufferUsage.Indirect);
-        EnsureBufferReadable(argRes, VkPipelineStageFlagBits2.PipelineStage2DrawIndirectBit,
-            VkAccessFlagBits2.Access2IndirectCommandReadBit);
+        // Include compute storage access alongside indirect read so a buffer bound as both indirect
+        // arguments and storage buffer (e.g. atomic counters) stays synchronized before LastWriteAccess resets.
+        EnsureBufferReadable(argRes,
+            VkPipelineStageFlagBits2.PipelineStage2DrawIndirectBit
+            | VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit,
+            VkAccessFlagBits2.Access2IndirectCommandReadBit
+            | VkAccessFlagBits2.Access2ShaderStorageReadBit
+            | VkAccessFlagBits2.Access2ShaderStorageWriteBit);
         PushComputeDescriptorsAndBarriers(shaderRes);
         Vk.CmdDispatchIndirect(MainCommandBuffer, argRes.ActiveBuffer, (ulong)byteOffset);
         MarkWritableComputeBuffers(VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit);

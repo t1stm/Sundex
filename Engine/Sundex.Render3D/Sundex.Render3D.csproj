@@ -15,6 +15,7 @@
     <!-- r3d_*.slang are modules the entry shaders import, not shaders of their own. -->
     <EmbeddedResource Include="Assets\Shaders\*.slang" Exclude="Assets\Shaders\r3d_*.slang"/>
     <None Include="Assets\Shaders\r3d_*.slang"/>
+    <EmbeddedResource Include="Assets\Luts\*.dds"/>
   </ItemGroup>
 
 </Project>

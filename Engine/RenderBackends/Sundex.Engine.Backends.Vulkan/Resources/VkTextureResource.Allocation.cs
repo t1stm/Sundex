@@ -28,6 +28,7 @@ internal unsafe partial class VkTextureResource
         Layers = is3D ? 1u : (uint)Math.Max(1, texture.DepthOrLayers);
         if (texture.Dimension == TextureDimension.Cube && Layers < 6) Layers = 6;
         var depth = is3D ? (uint)Math.Max(1, texture.DepthOrLayers) : 1u;
+        Depth = depth;
 
         var samples = texture.Samples switch
         {

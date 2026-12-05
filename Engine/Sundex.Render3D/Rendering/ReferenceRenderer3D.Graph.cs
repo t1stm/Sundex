@@ -11,9 +11,16 @@ public sealed partial class ReferenceRenderer3D
     private void AddPasses(int width, int height)
     {
         var scene = _scene;
-        _hDepth = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Depth32Float, TextureUsage.DepthTarget | TextureUsage.Sampled));
-        _hHdr = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Rgba16Float));
-        _hVelocity = _graph.Import(LastVelocityTexture!);
+        const TextureUsage depthUsage = TextureUsage.DepthTarget | TextureUsage.Sampled;
+        _hDepth = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Depth32Float, depthUsage, Samples));
+        _hHdr = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Rgba16Float, Samples: Samples));
+        _hVelocityResolved = _graph.Import(LastVelocityTexture!);
+        // Multisampled depth resolves to a single sample for Hi-Z, and colour to one for post-processing.
+        _hHiZDepth = Multisampled ? _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Depth32Float, depthUsage)) : _hDepth;
+        _hHdrResolved = Multisampled ? _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Rgba16Float)) : _hHdr;
+        _hVelocity = Multisampled
+            ? _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Rg16Float, Samples: Samples))
+            : _hVelocityResolved;
         _hShadow = _graph.Import(_cascades.ShadowMapArray);
         for (var i = 0; i < BloomLevels; i++)
             _hBloom[i] = _graph.CreateTexture(new TransientTexture(Math.Max(1, width >> (i + 1)), Math.Max(1, height >> (i + 1)), TextureFormat.Rgba16Float));
@@ -40,23 +47,35 @@ public sealed partial class ReferenceRenderer3D
             },
             static (cmd, in _, in s) => s.Renderer.CullPhase1(cmd));
 
+        if (scene.CustomGeometry.Count > 0)
+        {
+            _graph.AddPass("CustomPrepare", state,
+                static (ref b, in _) => b.SideEffects(),
+                static (cmd, in _, in s) => s.Renderer.PrepareCustomGeometry(cmd));
+        }
+
         _graph.AddPass("DepthPrepass1", state,
             static (ref b, in s) =>
             {
                 b.Depth(s.Renderer._hDepth, clear: 0f);
+                if (s.Renderer.Multisampled) b.Depth(s.Renderer._hHiZDepth);
                 b.Read(s.Renderer._hPhase1, BufferAccess.Indirect);
             },
             static (cmd, in res, in s) =>
-                s.Renderer.DepthPrepass(cmd, res.GetTexture(s.Renderer._hDepth), s.Renderer._culling.Phase1, clear: true));
+            {
+                var r = s.Renderer;
+                var resolve = r.Multisampled ? res.GetTexture(r._hHiZDepth) : null;
+                r.DepthPrepass(cmd, res.GetTexture(r._hDepth), r._culling.Phase1, clear: true, resolve);
+            });
 
         _graph.AddPass("HiZBuild", state,
             static (ref b, in s) =>
             {
-                b.Read(s.Renderer._hDepth);
+                b.Read(s.Renderer._hHiZDepth);
                 b.SideEffects();
             },
             static (cmd, in res, in s) =>
-                s.Renderer._culling.BuildHiZ(cmd, res.GetTexture(s.Renderer._hDepth)));
+                s.Renderer._culling.BuildHiZ(cmd, res.GetTexture(s.Renderer._hHiZDepth)));
 
         _graph.AddPass("CullPhase2", state,
             static (ref b, in s) =>
@@ -105,12 +124,24 @@ public sealed partial class ReferenceRenderer3D
                 static (cmd, in _, in s) => s.Renderer.SimulateParticles(cmd));
         }
 
+        if (Atmosphere.Enabled)
+        {
+            _graph.AddPass("SkyLut", state,
+                static (ref b, in _) => b.SideEffects(),
+                static (cmd, in _, in s) => s.Renderer.UpdateSkyLut(cmd));
+
+            _graph.AddPass("VolumetricClouds", state,
+                static (ref b, in _) => b.SideEffects(),
+                static (cmd, in _, in s) => s.Renderer.UpdateVolumetricClouds(cmd));
+        }
+
         _graph.AddPass("OpaqueForward", state,
             static (ref b, in s) =>
             {
                 var r = s.Renderer;
                 b.Color(r._hHdr, new Vector4(0, 0, 0, 1));
                 b.Color(r._hVelocity, Vector4.Zero);
+                if (r.Multisampled) b.Color(r._hVelocityResolved);
                 b.Depth(r._hDepth, readOnly: true);
                 b.Read(r._hShadow);
                 b.Read(r._hClusterCounts);
@@ -125,6 +156,7 @@ public sealed partial class ReferenceRenderer3D
             {
                 var r = s.Renderer;
                 b.Color(r._hHdr);
+                if (r.Multisampled) b.Color(r._hHdrResolved);
                 b.Depth(r._hDepth, readOnly: true);
                 b.Read(r._hShadow);
                 b.Read(r._hClusterCounts);
@@ -137,7 +169,7 @@ public sealed partial class ReferenceRenderer3D
         _graph.AddPass("Bloom", state,
             static (ref b, in s) =>
             {
-                b.Read(s.Renderer._hHdr);
+                b.Read(s.Renderer._hHdrResolved);
                 foreach (var h in s.Renderer._hBloom) b.Color(h, Vector4.Zero);
             },
             static (cmd, in res, in s) => s.Renderer.Bloom(cmd, res));
@@ -145,7 +177,7 @@ public sealed partial class ReferenceRenderer3D
         _graph.AddPass("Tonemap", state,
             static (ref b, in s) =>
             {
-                b.Read(s.Renderer._hHdr);
+                b.Read(s.Renderer._hHdrResolved);
                 b.Read(s.Renderer._hBloom[0]);
                 b.SideEffects();
             },

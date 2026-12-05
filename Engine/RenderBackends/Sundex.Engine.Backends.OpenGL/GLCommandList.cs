@@ -561,6 +561,12 @@ internal sealed class GLCommandList(GLGraphicsDevice device, ILogger logger) : I
     public void DrawIndexedIndirectCount(GpuBuffer arguments, int byteOffset, GpuBuffer count, int countOffset, int maxDrawCount, int stride = 20) =>
         throw new NotSupportedException("Indirect count draws require the 3D tier (Vulkan).");
 
+    public void DrawMeshTasks(int groupsX, int groupsY = 1, int groupsZ = 1) =>
+        throw new NotSupportedException("Mesh task draws require the 3D tier (Vulkan).");
+
+    public void DrawMeshTasksIndirect(GpuBuffer arguments, int byteOffset, int drawCount = 1, int stride = 12) =>
+        throw new NotSupportedException("Mesh task indirect draws require the 3D tier (Vulkan).");
+
     public void DrawMeshTasksIndirectCount(GpuBuffer arguments, int byteOffset, GpuBuffer count, int countOffset, int maxDrawCount, int stride = 12) =>
         throw new NotSupportedException("Mesh task indirect draws require the 3D tier (Vulkan).");
 

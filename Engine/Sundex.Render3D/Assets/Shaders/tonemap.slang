@@ -1,8 +1,10 @@
-// HDR color plus bloom, exposed, through the ACES fit, with display gamma.
+// HDR color plus bloom, exposed, through the ACES fit, AgX or Tony McMapface, for an sRGB display.
 [[vk::binding(2, 0)]] Sampler2D Hdr;
 [[vk::binding(3, 0)]] Sampler2D Bloom;
+[[vk::binding(4, 0)]] Sampler3D TonyLut;
 
-struct TonemapPush { float Exposure; float BloomIntensity; float2 Pad; };
+// Curve: 0 for the ACES fit, 1 for AgX, 2 for AgX with its Punchy look, 3 for Tony McMapface.
+struct TonemapPush { float Exposure; float BloomIntensity; uint Curve; float Pad; };
 [[vk::push_constant]] ConstantBuffer<TonemapPush> Push;
 
 struct FullscreenVertex { float4 Pos : SV_Position; float2 Uv : TEXCOORD0; };
@@ -22,9 +24,70 @@ float3 AcesFilm(float3 x)
     return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
 }
 
+// Troy Sobotka's AgX "Default Contrast" curve (github.com/sobotka/AgX-S2O3, AgX.py's equation_full_curve):
+// two hyperbolic halves meeting at middle grey with slope 2, power 3 in the toe and 3.25 in the shoulder.
+// The scales are equation_scale's results for those parameters.
+float AgXCurve(float x)
+{
+    const float pivot = 10.0 / 16.5;
+    bool toe = x < pivot;
+    float power = toe ? 3.0 : 3.25;
+    float scale = toe ? -0.512277382 : 0.541464156;
+    float t = 2.0 * (x - pivot) / scale;
+    return scale * t / pow(1.0 + pow(t, power), 1.0 / power) + 0.5;
+}
+
+// AgX's "AgX" view for sRGB displays (github.com/sobotka/AgX, config.ocio). Its output is already
+// encoded for a 2.2-exponent display.
+float3 AgX(float3 rgb)
+{
+    // The inset pulls the primaries towards white, so bright saturated light bleaches instead of clipping.
+    const float3x3 inset = float3x3(
+        0.842479062253094, 0.0784335999999992, 0.0792237451477643,
+        0.0423282422610123, 0.878468636469772, 0.0791661274605434,
+        0.0423756549057051, 0.0784336, 0.879142973793104);
+    rgb = mul(inset, max(rgb, 0.0));
+    // 16.5 stops of log2, from 10 below middle grey (0.18) to 6.5 above.
+    float3 t = saturate((log2(max(rgb, 1e-10)) + 12.47393) / (4.026069 + 12.47393));
+    return float3(AgXCurve(t.r), AgXCurve(t.g), AgXCurve(t.b));
+}
+
+// AgX's Punchy look (config.ocio): an ASC CDL with power 1.35 and saturation 1.4 on the AgX output,
+// saturating around Rec. 709 luma.
+float3 AgXPunchy(float3 agx)
+{
+    agx = pow(max(agx, 0.0), 1.35);
+    float luma = dot(agx, float3(0.2126, 0.7152, 0.0722));
+    return luma + 1.4 * (agx - luma);
+}
+
+// Tony McMapface (github.com/h3r2tic/tony-mc-mapface, MIT, Copyright 2023 Tomasz Stachowiak), after its
+// tony_mc_mapface.hlsl: the LUT spans stimulus / (stimulus + 1), sampled at texel centres. Its output is
+// display-linear.
+float3 TonyMcMapface(float3 stimulus)
+{
+    float3 encoded = stimulus / (stimulus + 1.0);
+    float3 uvw = encoded * (47.0 / 48.0) + 0.5 / 48.0;
+    return TonyLut.SampleLevel(uvw, 0.0).rgb;
+}
+
+float3 SrgbOetf(float3 linear)
+{
+    return select(linear <= 0.0031308, linear * 12.92, 1.055 * pow(linear, 1.0 / 2.4) - 0.055);
+}
+
 [shader("fragment")]
 float4 fragmentMain(FullscreenVertex i) : SV_Target0
 {
     float3 hdr = Hdr.SampleLevel(i.Uv, 0.0).rgb + Bloom.SampleLevel(i.Uv, 0.0).rgb * Push.BloomIntensity;
-    return float4(pow(AcesFilm(hdr * Push.Exposure), 1.0 / 2.2), 1.0);
+    float3 exposed = max(hdr * Push.Exposure, 0.0);
+    float3 color;
+    switch (Push.Curve)
+    {
+    case 1u: color = AgX(exposed); break;
+    case 2u: color = AgXPunchy(AgX(exposed)); break;
+    case 3u: color = SrgbOetf(TonyMcMapface(exposed)); break;
+    default: color = pow(AcesFilm(exposed), 1.0 / 2.2); break;
+    }
+    return float4(color, 1.0);
 }

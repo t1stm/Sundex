@@ -14,8 +14,16 @@ public sealed class Scene3DData : IDisposable
     public required List<GPUTexture> Textures { get; init; }
     public ParticleSystem3D? Particles { get; init; }
 
+    /// <summary>The opaque meshes' levels of detail. Link them before the scene's first frame.</summary>
+    public MeshLods Lods { get; init; } = new();
+
+    /// <summary>Custom GPU-driven geometry hooks drawn alongside the opaque scene. Disposable entries are disposed with the scene.</summary>
+    public List<ICustomGeometry3D> CustomGeometry { get; } = [];
+
     public void Dispose()
     {
+        foreach (var custom in CustomGeometry)
+            (custom as IDisposable)?.Dispose();
         OpaqueScene.Dispose();
         TransparentScene.Dispose();
         MeshPool.Dispose();

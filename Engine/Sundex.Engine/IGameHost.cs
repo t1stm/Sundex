@@ -23,6 +23,12 @@ public interface IGameHost
     /// </summary>
     bool IsCursorInWindow { get; }
 
+    /// <summary>
+    ///     Whether the pointer is hidden and held by the window, as a first-person camera wants. The
+    ///     pointer then reports movement without being stopped at the window's edges.
+    /// </summary>
+    bool CursorCaptured { get; set; }
+
     /// <summary>Whether frames wait for the display.</summary>
     VSyncMode VSync { get; }
 

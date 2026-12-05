@@ -35,12 +35,14 @@
 
     <PropertyGroup Condition="'@(_SundexSlangShaders)' != ''">
       <_SundexShaderCmd>dotnet "$(_SundexShaderCompiler)" --manifest "$(_SundexShaderManifest)" --include "$(MSBuildThisFileDirectory)"</_SundexShaderCmd>
+      <_SundexShaderCmd Condition="'@(SundexShaderInclude)' != ''">$(_SundexShaderCmd) @(SundexShaderInclude->'--include "%(FullPath)"', ' ')</_SundexShaderCmd>
       <_SundexShaderCmd Condition="'$(SundexSlangc)' != ''">$(_SundexShaderCmd) --slangc "$(SundexSlangc)"</_SundexShaderCmd>
       <_SundexShaderCmd Condition="'$(SundexSpirvCross)' != ''">$(_SundexShaderCmd) --spirv-cross "$(SundexSpirvCross)"</_SundexShaderCmd>
       <_SundexShaderCmd Condition="'$(SundexSpirvVal)' != ''">$(_SundexShaderCmd) --spirv-val "$(SundexSpirvVal)"</_SundexShaderCmd>
     </PropertyGroup>
 
-    <Exec Condition="'@(_SundexSlangShaders)' != ''" Command="$(_SundexShaderCmd)"/>
+    <Exec Condition="'@(_SundexSlangShaders)' != ''" Command="$(_SundexShaderCmd)"
+          LogStandardErrorAsError="true"/>
 
     <ItemGroup Condition="'@(_SundexSlangShaders)' != ''">
       <EmbeddedResource Remove="@(_SundexSlangShaders)"/>

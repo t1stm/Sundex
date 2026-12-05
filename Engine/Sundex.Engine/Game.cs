@@ -113,6 +113,9 @@ public class Game : GameWindow, IGameHost
     /// <inheritdoc />
     public bool IsCursorInWindow { get; private set; }
 
+    /// <inheritdoc />
+    public bool CursorCaptured { get; set; }
+
     /// <summary>What the context supports; filled in once it exists, before any scene initializes.</summary>
     public IGraphicsDevice Device => _device;
 
@@ -208,7 +211,7 @@ public class Game : GameWindow, IGameHost
         // A window without a GL context has nothing to bind.
         Context?.MakeCurrent();
 
-        CursorState = CursorState.Normal;
+        CursorState = CursorCaptured ? CursorState.Grabbed : CursorState.Normal;
         Runtime.Update(args.Time, ReadPointer(), ReadKeyboard());
 
         if (QuitShortcut && KeyboardState.IsKeyDown(Keys.LeftControl) && KeyboardState.IsKeyDown(Keys.Q))

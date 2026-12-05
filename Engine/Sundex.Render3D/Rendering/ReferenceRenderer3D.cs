@@ -9,12 +9,28 @@ using Sundex.Reactive;
 
 namespace Sundex.Render3D;
 
+/// <summary>The curves <see cref="ReferenceRenderer3D" /> can tonemap with.</summary>
+public enum Tonemapper : uint
+{
+    /// <summary>Krzysztof Narkowicz's fit of the ACES filmic curve.</summary>
+    Aces,
+
+    /// <summary>Troy Sobotka's AgX view, which bleaches bright saturated light towards white.</summary>
+    AgX,
+
+    /// <summary>AgX with its Punchy look: more contrast and saturation.</summary>
+    AgXPunchy,
+
+    /// <summary>Tomasz Stachowiak's Tony McMapface, which compresses brightness and keeps hues, without adding contrast.</summary>
+    TonyMcMapface
+}
+
 /// <summary>
 ///     A GPU-driven clustered forward renderer. Each frame: two-phase occlusion culling around a depth prepass and
 ///     a Hi-Z pyramid, light clustering and particle simulation (on the async compute queue when asked), four
 ///     shadow cascades, metallic-roughness shading into HDR color and velocity, sky, transparency and particles,
-///     dual Kawase bloom, and ACES tonemapping. Geometry draws through task and mesh shaders when the device has
-///     them, otherwise through indirect-count draws with vertex pulling.
+///     dual Kawase bloom, and ACES or AgX tonemapping. Geometry draws through task and mesh shaders when the device
+///     has them, otherwise through indirect-count draws with vertex pulling.
 /// </summary>
 public sealed partial class ReferenceRenderer3D : IDisposable
 {
@@ -25,6 +41,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private readonly Render3DShaders _shaders = new();
     private readonly CullingPipeline3D _culling;
     private readonly ShadowCascades _cascades = new();
+    private readonly AtmosphereSystem _atmosphere;
     private readonly RenderGraph _graph = new();
     private readonly Pipeline[] _depth = new Pipeline[2];
     private readonly Pipeline[] _shadow = new Pipeline[2];
@@ -35,6 +52,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private readonly Pipeline _bloomPrefilter;
     private readonly Pipeline _kawase;
     private readonly Pipeline _tonemap;
+    private GPUTexture? _tonyMcMapfaceLut;
     private readonly ComputePipeline _cluster;
     private readonly ComputePipeline _particleSim;
     private readonly GpuBuffer<float> _quadPositions = new(BufferUsage.Vertex);
@@ -43,6 +61,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     // This frame's inputs, read by the pass callbacks.
     private Scene3DData _scene = null!;
     private FrameData _frameData;
+    private Render3DContext _customContext;
     private CullingPipeline3D.CullData _cullCamera;
     private readonly CullingPipeline3D.CullData[] _cullCascades = new CullingPipeline3D.CullData[ShadowCascades.CascadeCount];
     private Matrix4 _viewProj;
@@ -54,6 +73,8 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private GPUTexture? _target;
     private float _dt;
     private TextureHandle _hDepth, _hHdr, _hVelocity, _hShadow;
+    // What the multisampled targets resolve into. Without MSAA they are the targets themselves.
+    private TextureHandle _hHiZDepth, _hHdrResolved, _hVelocityResolved;
     private readonly TextureHandle[] _hBloom = new TextureHandle[BloomLevels];
     private BufferHandle _hClusterCounts, _hClusterIndices, _hParticles, _hPhase1, _hPhase2, _hTransparent;
     private readonly BufferHandle[] _hCascades = new BufferHandle[ShadowCascades.CascadeCount];
@@ -66,6 +87,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     public ReferenceRenderer3D(IGraphicsDevice device)
     {
         _culling = new CullingPipeline3D(_shaders, device.Capabilities.SupportsMeshShaders);
+        _atmosphere = new AtmosphereSystem(_shaders);
         var mask = default(ShaderConstants).With("AlphaMask", true);
         var geometryShader = _culling.MeshShaders ? _shaders.DepthMesh : _shaders.Depth;
         var forwardShader = _culling.MeshShaders ? _shaders.ForwardMesh : _shaders.Forward;
@@ -118,12 +140,28 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     public bool UseAsyncCompute { get; set; }
     public bool UseParallelShadows { get; set; }
 
+    /// <summary>MSAA samples per pixel in the main view: 1, 2, 4 or 8. Shadows stay single-sampled.</summary>
+    public int Samples { get; set; } = 1;
+
+    private bool Multisampled => Samples > 1;
+
     /// <summary>Offsets the projection by a Halton sub-pixel pattern each frame, for a temporal resolve to consume.</summary>
     public bool UseJitter { get; set; }
+
+    /// <summary>The curve that maps the HDR frame to the display.</summary>
+    public Tonemapper Tonemapper { get; set; } = Tonemapper.Aces;
 
     public float Exposure { get; set; } = 1f;
     public float BloomIntensity { get; set; } = 0.5f;
     public float BloomThreshold { get; set; } = 1.5f;
+
+    /// <summary>Physical sky scattering, volumetric clouds, cloud shadows, and aerial perspective settings.</summary>
+    public AtmosphereSettings Atmosphere { get; } = new();
+
+    public float LastCascadeFadeFraction { get; set; }
+    public float LastCascadePlaneBiasMeters { get; set; }
+    public float CloudShadowContrast { get; set; }
+    public uint CustomLightingFeatures { get; set; }
 
     /// <summary>Receives the culling statistics each frame in development builds.</summary>
     public ILogger? Logger { get; set; }
@@ -186,8 +224,23 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             particles.Cleared = true;
         }
         _culling.Prepare(commands, scene, width, height);
-        _cascades.Update(camera.Position, camera.Front, scene.Lights.SunDirection);
+        _atmosphere.BeginFrame(width, height, dt, Atmosphere);
+        _cascades.Update(camera.Position, camera.Front, scene.Lights.SunDirection, LastCascadePlaneBiasMeters > 0f);
         BuildFrameData(scene, camera, width, height);
+        _customContext = new Render3DContext
+        {
+            Camera = camera,
+            Scene = scene,
+            View = _view,
+            ViewProjection = _viewProj,
+            PrevViewProjection = _prevUnjitteredVP,
+            ScreenProj = _frameData.ScreenProj,
+            CascadeViewProjections = _cascades.LightViewProjections,
+            Time = _time,
+            DeltaTime = _dt,
+            FrameIndex = _frameIndex,
+            Samples = Samples
+        };
 
         if (_culling.TryUpdateStats() && Logger is not null && SundexDevelopment.Enabled)
         {
@@ -207,6 +260,10 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         var near = camera.NearPlane;
         var far = Math.Max(near * 2f, lights.ClusterFar);
         var cascades = _cascades.LightViewProjections;
+        var (horizonCol, zenithCol) = AtmosphereSystem.EstimateSkyColors(
+            lights.SunDirection, lights.SunColor, lights.SunIntensity, Atmosphere.SkyIntensity);
+        var atmoEnabled = Atmosphere.Enabled;
+
         _frameData = new FrameData
         {
             PrevViewProj = _prevUnjitteredVP,
@@ -219,20 +276,37 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             CameraPosNear = new Vector4(camera.Position, near),
             SunDirIntensity = new Vector4(lights.SunDirection, lights.SunIntensity),
             SunColor = new Vector4(lights.SunColor, 0f),
-            AmbientSky = new Vector4(lights.AmbientSky, lights.AmbientIntensity),
+            AmbientSky = new Vector4(atmoEnabled ? Vector3.Lerp(lights.AmbientSky, horizonCol * 0.55f + zenithCol * 0.55f, 0.25f) : lights.AmbientSky, lights.AmbientIntensity),
             AmbientGround = new Vector4(lights.AmbientGround, 0f),
             ScreenProj = new Vector4(width, height, _proj.X, _proj.Y),
             Cluster = new Vector4(far, 1f / MathF.Log(far / near), 0f, 0f),
-            LightCount = (uint)lights.Count
+            LightCount = (uint)lights.Count,
+            AtmosphereFog = atmoEnabled
+                ? new Vector4(Atmosphere.HazeDensity, Atmosphere.HazeHeightFalloff, Atmosphere.HazeBaseHeight, 0.75f)
+                : Vector4.Zero,
+            CloudShadowInfo = atmoEnabled
+                ? new Vector4(_atmosphere.WindOffset.X, _atmosphere.WindOffset.Y, Atmosphere.CloudCoverage, Atmosphere.CloudShadowStrength)
+                : Vector4.Zero,
+            HorizonColor = new Vector4(horizonCol, Atmosphere.CloudAltitude),
+            ZenithColor = new Vector4(zenithCol, _time),
+            ValleyHaze = atmoEnabled ? Atmosphere.ValleyHaze : Vector4.Zero,
+            CustomLightingFeatures = CustomLightingFeatures,
+            LastCascadeFadeFraction = Math.Clamp(LastCascadeFadeFraction, 0f, 1f),
+            LastCascadePlaneBias = Math.Max(0f, LastCascadePlaneBiasMeters) / (4f * _cascades.SplitDistances[^1] - 0.1f),
+            CloudShadowContrast = Math.Clamp(CloudShadowContrast, 0f, 1f)
         };
 
         var hiz = _culling.HiZ!;
         var hizInfo = new Vector4(hiz.Width, hiz.Height, hiz.MipLevels, 0f);
-        _cullCamera = new CullingPipeline3D.CullData { View = _view, Proj = new Vector4(_proj.X, _proj.Y, near, 0f), HiZ = hizInfo };
+        var lodCamera = new Vector4(camera.Position, _proj.Y);
+        _cullCamera = new CullingPipeline3D.CullData
+        {
+            View = _view, Proj = new Vector4(_proj.X, _proj.Y, near, 0f), HiZ = hizInfo, LodCamera = lodCamera
+        };
         CullingPipeline3D.ExtractPlanes(_viewProj, ref _cullCamera);
         for (var c = 0; c < ShadowCascades.CascadeCount; c++)
         {
-            _cullCascades[c] = new CullingPipeline3D.CullData { HiZ = hizInfo };
+            _cullCascades[c] = new CullingPipeline3D.CullData { HiZ = hizInfo, LodCamera = lodCamera };
             CullingPipeline3D.ExtractPlanes(cascades[c], ref _cullCascades[c]);
         }
     }
@@ -256,7 +330,9 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         _graph.Dispose();
         _culling.Dispose();
         _cascades.Dispose();
+        _atmosphere.Dispose();
         LastVelocityTexture?.Dispose();
+        _tonyMcMapfaceLut?.Dispose();
         _quadPositions.Dispose();
         _quadIndices.Dispose();
         _shaders.Dispose();

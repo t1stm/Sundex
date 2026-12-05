@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using OpenTK.Mathematics;
 using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.Graph;
@@ -11,7 +12,7 @@ public sealed partial class ReferenceRenderer3D
     {
         cmd.BeginPass(new PassDescription(res.GetTexture(_hBloom[0]), Vector4.Zero));
         cmd.SetPipeline(_bloomPrefilter);
-        cmd.SetTexture(2, res.GetTexture(_hHdr), Sampler.LinearClamp);
+        cmd.SetTexture(2, res.GetTexture(_hHdrResolved), Sampler.LinearClamp);
         cmd.PushConstants(new BloomPush { Threshold = BloomThreshold, Knee = BloomThreshold * 0.5f, Clamp = 64f });
         cmd.Draw(3);
         cmd.EndPass();
@@ -39,10 +40,54 @@ public sealed partial class ReferenceRenderer3D
     {
         cmd.BeginPass(new PassDescription(_target, new Vector4(0, 0, 0, 1)));
         cmd.SetPipeline(_tonemap);
-        cmd.SetTexture(2, res.GetTexture(_hHdr), Sampler.LinearClamp);
+        cmd.SetTexture(2, res.GetTexture(_hHdrResolved), Sampler.LinearClamp);
         cmd.SetTexture(3, res.GetTexture(_hBloom[0]), Sampler.LinearClamp);
-        cmd.PushConstants(new TonemapPush { Exposure = Exposure, BloomIntensity = BloomIntensity });
+        // Bound whatever the curve, since the shader declares it.
+        cmd.SetTexture(4, _tonyMcMapfaceLut ??= LoadTonyMcMapface(), Sampler.LinearClamp);
+        cmd.PushConstants(new TonemapPush { Exposure = Exposure, BloomIntensity = BloomIntensity, Curve = Tonemapper });
         cmd.Draw(3);
         cmd.EndPass();
+    }
+
+    /// <summary>
+    ///     Tony McMapface's 48³ LUT, shipped as a DDS of R9G9B9E5 texels: three 9-bit mantissas sharing a 5-bit
+    ///     exponent. The GPU table has no such format, so it is widened to half floats.
+    /// </summary>
+    private static GPUTexture LoadTonyMcMapface()
+    {
+        const int size = 48;
+        const int headerBytes = 148; // DDS magic and header, then the DX10 header
+        using var stream = typeof(ReferenceRenderer3D).Assembly.GetManifestResourceStream("Sundex.Render3D.Assets.Luts.tony_mc_mapface.dds")
+                           ?? throw new InvalidOperationException("Tony McMapface's LUT isn't embedded.");
+        var bytes = new byte[stream.Length];
+        stream.ReadExactly(bytes);
+        if (bytes.Length != headerBytes + size * size * size * 4)
+            throw new InvalidDataException("Tony McMapface's LUT isn't a 48³ R9G9B9E5 DDS.");
+
+        var texels = MemoryMarshal.Cast<byte, uint>(bytes.AsSpan(headerBytes));
+        var rgba = new Half[texels.Length * 4];
+        for (var i = 0; i < texels.Length; i++)
+        {
+            var texel = texels[i];
+            // Exponent bias 15, less 9 for the mantissa bits.
+            var exponent = (int)(texel >> 27) - 24;
+            rgba[i * 4] = (Half)float.ScaleB(texel & 0x1FF, exponent);
+            rgba[i * 4 + 1] = (Half)float.ScaleB(texel >> 9 & 0x1FF, exponent);
+            rgba[i * 4 + 2] = (Half)float.ScaleB(texel >> 18 & 0x1FF, exponent);
+            rgba[i * 4 + 3] = Half.One;
+        }
+
+        var lut = new GPUTexture
+        {
+            Width = size,
+            Height = size,
+            DepthOrLayers = size,
+            Dimension = TextureDimension.Texture3D,
+            Format = TextureFormat.Rgba16Float,
+            MipLevels = 1,
+            MipmapMode = MipmapMode.Disabled
+        };
+        lut.QueueUpload(0, 0, MemoryMarshal.AsBytes(rgba.AsSpan()));
+        return lut;
     }
 }

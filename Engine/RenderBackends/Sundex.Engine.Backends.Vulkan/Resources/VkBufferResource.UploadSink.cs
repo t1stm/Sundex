@@ -9,7 +9,7 @@ internal unsafe partial class VkBufferResource
     {
         public void Replace(ReadOnlySpan<byte> data, int byteCapacity)
         {
-            var slot = resource._multiCopy ? resource._vk.CurrentFrameIndex : 0;
+            var slot = resource.AcquireWritableSlot();
             resource.EnsureCapacity(slot, Math.Max(byteCapacity, data.Length));
             if (!data.IsEmpty)
                 WriteRange(slot, 0, data);
@@ -36,7 +36,7 @@ internal unsafe partial class VkBufferResource
         public void Update(int byteOffset, ReadOnlySpan<byte> data)
         {
             if (data.IsEmpty) return;
-            var slot = resource._multiCopy ? resource._vk.CurrentFrameIndex : 0;
+            var slot = resource.AcquireWritableSlot();
 
             if (resource._multiCopy)
             {

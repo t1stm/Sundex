@@ -136,9 +136,13 @@ internal unsafe partial class VkCommandList
                     : VkImageLayout.ImageLayoutShaderReadOnlyOptimal;
                 if (texRes.CurrentLayout != expectedLayout)
                 {
-                    texRes.Transition(MainCommandBuffer, expectedLayout,
-                        VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit |
-                        VkPipelineStageFlagBits2.PipelineStage2FragmentShaderBit,
+                    var dstStage = VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit
+                                   | VkPipelineStageFlagBits2.PipelineStage2VertexShaderBit
+                                   | VkPipelineStageFlagBits2.PipelineStage2FragmentShaderBit;
+                    if (device.MeshShadersEnabled)
+                        dstStage |= VkPipelineStageFlagBits2.PipelineStage2TaskShaderBitExt
+                                    | VkPipelineStageFlagBits2.PipelineStage2MeshShaderBitExt;
+                    texRes.Transition(MainCommandBuffer, expectedLayout, dstStage,
                         VkAccessFlagBits2.Access2ShaderReadBit);
                 }
             }
@@ -175,7 +179,15 @@ internal unsafe partial class VkCommandList
                 VkAccessFlagBits2.Access2ShaderStorageReadBit | VkAccessFlagBits2.Access2ShaderStorageWriteBit);
         }
 
-        _storageImages[binding] = (texRes.GetAttachmentView(mip, 0), texture);
+        var storageView = mip == 0 && texture.Dimension is TextureDimension.Texture2DArray
+                              or TextureDimension.Texture3D
+                              or TextureDimension.Cube
+                              or TextureDimension.CubeArray
+            ? texRes.View
+            : texRes.GetAttachmentView(mip, 0);
+        _storageImages[binding] = (storageView, texture);
+        if (texture.Usage.HasFlag(TextureUsage.Sampled))
+            _writtenStorageImages.Add(texture);
         _descriptorsDirty = true;
         _computeDescriptorsDirty = true;
     }

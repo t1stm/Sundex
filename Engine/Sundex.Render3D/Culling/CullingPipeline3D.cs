@@ -28,6 +28,9 @@ internal sealed class CullingPipeline3D : IDisposable
         public Vector4 Plane0, Plane1, Plane2, Plane3, Plane4, Plane5;
         public Vector4 Proj;
         public Vector4 HiZ;
+
+        /// <summary>The main camera's position and P11, which levels of detail are measured from in every view.</summary>
+        public Vector4 LodCamera;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -45,6 +48,9 @@ internal sealed class CullingPipeline3D : IDisposable
         public Vector2i DestinationSize;
         public Vector2i SourceSize;
     }
+
+    // Transparent instances draw at full detail.
+    private static readonly MeshLods NoLods = new();
 
     private readonly ComputePipeline _cull;
     private readonly ComputePipeline _cullFinalize;
@@ -88,14 +94,14 @@ internal sealed class CullingPipeline3D : IDisposable
     public void Prepare(ICommandList commands, Scene3DData scene, int width, int height)
     {
         _frame++;
-        if (Opaque.Update(commands, scene.OpaqueScene, scene.MeshPool, scene.Materials, transparent: false))
+        if (Opaque.Update(commands, scene.OpaqueScene, scene.MeshPool, scene.Materials, scene.Lods, transparent: false))
         {
             Phase1.Resize(Opaque, MeshShaders);
             Phase2.Resize(Opaque, MeshShaders);
             foreach (var list in Cascades) list.Resize(Opaque, MeshShaders);
         }
         // Transparent geometry always draws through the vertex path.
-        if (TransparentBatches.Update(commands, scene.TransparentScene, scene.MeshPool, scene.Materials, transparent: true))
+        if (TransparentBatches.Update(commands, scene.TransparentScene, scene.MeshPool, scene.Materials, NoLods, transparent: true))
             Transparent.Resize(TransparentBatches, meshPath: false);
 
         var instances = Math.Max(1, scene.OpaqueScene.InstanceCount);
@@ -152,6 +158,7 @@ internal sealed class CullingPipeline3D : IDisposable
         commands.SetStorageBuffer(10, list.Counters!, writable: true);
         commands.SetTexture(11, HiZ!, Sampler.MinReduction);
         commands.SetStorageBuffer(12, _stats, writable: true);
+        commands.SetStorageBuffer(13, batches.LodSizes, writable: false);
         commands.PushConstants(new CullPush
         {
             Mode = (uint)mode,

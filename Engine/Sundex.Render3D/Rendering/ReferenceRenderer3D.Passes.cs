@@ -23,12 +23,25 @@ public sealed partial class ReferenceRenderer3D
         _culling.ReadStats(cmd);
     }
 
-    private void DepthPrepass(ICommandList cmd, GPUTexture depth, DrawList list, bool clear)
+    private void PrepareCustomGeometry(ICommandList cmd)
     {
-        cmd.BeginPass(new PassDescription { Depth = new DepthAttachment(depth, Clear: clear ? 0f : null, Store: true) });
+        foreach (var custom in _scene.CustomGeometry)
+            custom.Prepare(cmd, in _customContext);
+    }
+
+    private void DepthPrepass(ICommandList cmd, GPUTexture depth, DrawList list, bool clear, GPUTexture? resolve = null)
+    {
+        cmd.BeginPass(new PassDescription { Depth = new DepthAttachment(depth, Clear: clear ? 0f : null, Store: true, Resolve: resolve) });
         cmd.SetView(_viewProj);
+        if (clear && _scene.CustomGeometry.Count > 0)
+            cmd.PushUniforms(8, _frameData);
         for (var bucket = 0; bucket < 2; bucket++)
             DrawGeometry(cmd, _scene.OpaqueScene, _culling.Opaque, list, bucket, _depth[bucket], NoCascade);
+        if (clear && _scene.CustomGeometry.Count > 0)
+        {
+            foreach (var custom in _scene.CustomGeometry)
+                custom.DrawDepth(cmd, in _customContext);
+        }
         cmd.EndPass();
     }
 
@@ -37,8 +50,15 @@ public sealed partial class ReferenceRenderer3D
         cmd.BeginPass(new PassDescription { Depth = new DepthAttachment(shadowMap, Clear: 0f, Store: true, Layer: cascade) });
         cmd.SetView(_cascades.LightViewProjections[cascade]);
         cmd.SetDepthBias(-1.5f, -2.0f);
+        if (_scene.CustomGeometry.Count > 0)
+            cmd.PushUniforms(8, _frameData);
         for (var bucket = 0; bucket < 2; bucket++)
             DrawGeometry(cmd, _scene.OpaqueScene, _culling.Opaque, _culling.Cascades[cascade], bucket, _shadow[bucket], (uint)cascade);
+        if (_scene.CustomGeometry.Count > 0)
+        {
+            foreach (var custom in _scene.CustomGeometry)
+                custom.DrawShadow(cmd, in _customContext, cascade);
+        }
         cmd.EndPass();
     }
 
@@ -67,11 +87,20 @@ public sealed partial class ReferenceRenderer3D
         cmd.Dispatch(particles.Count / ParticleSystem3D.BlockSize);
     }
 
+    private void UpdateSkyLut(ICommandList cmd) =>
+        _atmosphere.DispatchSkyLut(cmd, Atmosphere, _invViewProj, _prevUnjitteredVP,
+            _customContext.Camera.Position, _scene.Lights, _time, _frameIndex);
+
+    private void UpdateVolumetricClouds(ICommandList cmd) =>
+        _atmosphere.DispatchClouds(cmd, Atmosphere, _invViewProj, _prevUnjitteredVP,
+            _customContext.Camera.Position, _scene.Lights, _time, _frameIndex);
+
     private void OpaqueForward(ICommandList cmd, in PassResources res)
     {
         var colors = new ColorAttachments();
         colors[0] = new ColorAttachment(res.GetTexture(_hHdr), Clear: new Vector4(0, 0, 0, 1));
-        colors[1] = new ColorAttachment(res.GetTexture(_hVelocity), Clear: Vector4.Zero);
+        colors[1] = new ColorAttachment(res.GetTexture(_hVelocity), Clear: Vector4.Zero,
+            Resolve: Multisampled ? res.GetTexture(_hVelocityResolved) : null);
         cmd.BeginPass(new PassDescription
         {
             Colors = colors,
@@ -80,10 +109,17 @@ public sealed partial class ReferenceRenderer3D
         });
         cmd.SetView(_viewProj);
         BindLighting(cmd, res);
+        if (_scene.CustomGeometry.Count > 0)
+            cmd.PushUniforms(8, _frameData);
         for (var bucket = 0; bucket < 2; bucket++)
         {
             DrawGeometry(cmd, _scene.OpaqueScene, _culling.Opaque, _culling.Phase1, bucket, _forward[bucket], NoCascade);
             DrawGeometry(cmd, _scene.OpaqueScene, _culling.Opaque, _culling.Phase2, bucket, _forward[bucket], NoCascade);
+        }
+        if (_scene.CustomGeometry.Count > 0)
+        {
+            foreach (var custom in _scene.CustomGeometry)
+                custom.DrawForward(cmd, in _customContext);
         }
         cmd.EndPass();
     }
@@ -91,7 +127,8 @@ public sealed partial class ReferenceRenderer3D
     private void SkyTransparentParticles(ICommandList cmd, in PassResources res)
     {
         var colors = new ColorAttachments();
-        colors[0] = new ColorAttachment(res.GetTexture(_hHdr), Clear: null);
+        colors[0] = new ColorAttachment(res.GetTexture(_hHdr), Clear: null,
+            Resolve: Multisampled ? res.GetTexture(_hHdrResolved) : null);
         cmd.BeginPass(new PassDescription
         {
             Colors = colors,
@@ -100,7 +137,14 @@ public sealed partial class ReferenceRenderer3D
         });
         cmd.SetView(_viewProj);
         cmd.SetPipeline(_sky);
-        cmd.PushConstants(new SkyPush { InvViewProj = _invViewProj, SunDir = _scene.Lights.SunDirection });
+        cmd.SetTexture(2, _atmosphere.SkyLut, Sampler.LinearClamp);
+        cmd.SetTexture(3, _atmosphere.CurrentClouds, Sampler.LinearClamp);
+        cmd.PushConstants(new SkyPush
+        {
+            InvViewProj = _invViewProj,
+            SunDirEnabled = new Vector4(_scene.Lights.SunDirection, Atmosphere.Enabled ? 1f : 0f),
+            SunColorInt = new Vector4(_scene.Lights.SunColor, _scene.Lights.SunIntensity)
+        });
         cmd.Draw(3);
 
         var batches = _culling.TransparentBatches;

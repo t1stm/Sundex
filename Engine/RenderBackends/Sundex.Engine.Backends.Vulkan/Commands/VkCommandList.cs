@@ -18,6 +18,7 @@ internal sealed unsafe partial class VkCommandList(VkGraphicsDevice device, ILog
         _storageBuffers = [];
 
     private readonly Dictionary<int, (VkImageView View, GPUTexture Texture)> _storageImages = [];
+    private readonly HashSet<GPUTexture> _writtenStorageImages = [];
     private readonly Stack<(PassDescription Pass, Box2i? Scissor)> _suspended = [];
     private (GpuBuffer? Buffer, VkBufferResource? Resource, int ByteOffset)[] _vertices = [];
     private VkBufferResource? _indexBuffer;
@@ -67,6 +68,7 @@ internal sealed unsafe partial class VkCommandList(VkGraphicsDevice device, ILog
         _textures.Clear();
         _storageBuffers.Clear();
         _storageImages.Clear();
+        _writtenStorageImages.Clear();
         _pipeline = null;
         _computePipeline = null;
         _shaderRes = null;
@@ -94,6 +96,7 @@ internal sealed unsafe partial class VkCommandList(VkGraphicsDevice device, ILog
             };
             VkGraphicsDevice.Check(Vk.BeginCommandBuffer(device.CurrentFrame.UploadCommandBuffer, &begin),
                 "vkBeginCommandBuffer(upload)");
+            EmitUploadStartBarrier(device.CurrentFrame.UploadCommandBuffer);
             _uploadBegun = true;
             device.HasRecordedUploadsThisFrame = true;
             return device.CurrentFrame.UploadCommandBuffer;
@@ -124,6 +127,7 @@ internal sealed unsafe partial class VkCommandList(VkGraphicsDevice device, ILog
         _textures.Clear();
         _storageBuffers.Clear();
         _storageImages.Clear();
+        _writtenStorageImages.Clear();
         _pipeline = null;
         _computePipeline = null;
         _shaderRes = null;

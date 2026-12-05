@@ -1,6 +1,6 @@
 # Sundex.Render3D
 
-A GPU-driven clustered forward renderer on `Sundex.Engine`'s Vulkan 3D tier: two-phase Hi-Z occlusion culling, metallic-roughness shading, cascaded shadows, particles, dual Kawase bloom and ACES tonemapping. Geometry draws through task and mesh shaders when the device has them, and through indirect-count draws otherwise.
+A GPU-driven clustered forward renderer on `Sundex.Engine`'s Vulkan 3D tier: two-phase Hi-Z occlusion culling, metallic-roughness shading, cascaded shadows, particles, dual Kawase bloom, MSAA, and ACES, AgX or Tony McMapface tonemapping. Geometry draws through task and mesh shaders when the device has them, and through indirect-count draws otherwise.
 
 ## Build
 
@@ -30,8 +30,10 @@ The folders group code only. Every type stays in the `Sundex.Render3D` namespace
 - `Culling/ArrangementBenchmark.cs` times culling reads over AoS, SoA and AoSoA(64) instance data.
 - `Scene/Scene3DData.cs` holds what a frame draws.
 - `Scene/MaterialTable.cs` holds the materials.
+- `Scene/MeshLods.cs` holds the meshes' levels of detail, which culling picks from each instance's size on screen.
 - `Scene/LightTable.cs` holds the sun, the ambient light and the point lights.
 - `Scene/ParticleSystem3D.cs` holds the particles and their emitter settings.
 - `Scene/ProceduralSceneBuilder.cs` builds the courtyard and the synthetic instancing scene.
 - `Scene/CookedSceneLoader.cs` loads a folder that `Tools/Sundex.Cook` cooked.
 - `Assets/Shaders/` holds the Slang shaders; `r3d_*.slang` are modules the others import.
+- `Assets/Luts/` holds Tony McMapface's LUT and its license.

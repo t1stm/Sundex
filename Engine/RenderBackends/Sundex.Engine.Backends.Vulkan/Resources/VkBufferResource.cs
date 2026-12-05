@@ -47,8 +47,24 @@ internal sealed unsafe partial class VkBufferResource : IDisposable
         buffer.CollectUploads(ref sink);
         if (_copies[_activeSlot].Buffer == VkBuffer.Zero)
             EnsureCapacity(_activeSlot, 16);
+        _copies[_activeSlot].LastUsedFrame = _vk.FrameCounter;
         buffer.DeviceAddress = ActiveDeviceAddress;
         buffer.Uploaded();
+    }
+
+    internal int AcquireWritableSlot()
+    {
+        if (!_multiCopy) return 0;
+        var safeFrame = _vk.FrameCounter - VkGraphicsDevice.FramesInFlight;
+        var preferred = _vk.CurrentFrameIndex;
+        if (_copies[preferred].LastUsedFrame <= safeFrame)
+            return preferred;
+        for (var i = 0; i < _copies.Length; i++)
+        {
+            if (_copies[i].LastUsedFrame <= safeFrame)
+                return i;
+        }
+        return preferred;
     }
 
     private void EnsureCapacity(int slot, int requiredBytes)
@@ -135,5 +151,6 @@ internal sealed unsafe partial class VkBufferResource : IDisposable
         public bool NeedsFullSync;
         public int PendingFrom;
         public int PendingTo;
+        public long LastUsedFrame;
     }
 }

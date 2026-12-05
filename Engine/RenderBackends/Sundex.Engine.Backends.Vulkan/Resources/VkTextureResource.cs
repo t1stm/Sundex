@@ -34,6 +34,9 @@ internal sealed unsafe partial class VkTextureResource(VkGraphicsDevice vk) : ID
 
     public uint Layers { get; private set; } = 1;
 
+    /// <summary>Depth of a 3D texture's first mip; 1 for every other kind.</summary>
+    public uint Depth { get; private set; } = 1;
+
     public VkImageLayout CurrentLayout { get; set; } = VkImageLayout.ImageLayoutUndefined;
     public VkPipelineStageFlagBits2 LastStage { get; set; } = VkPipelineStageFlagBits2.PipelineStage2None;
     public VkAccessFlagBits2 LastAccess { get; set; } = 0;
@@ -60,17 +63,29 @@ internal sealed unsafe partial class VkTextureResource(VkGraphicsDevice vk) : ID
 
         if (uploaded)
         {
+            var readStage = VkPipelineStageFlagBits2.PipelineStage2VertexShaderBit
+                            | VkPipelineStageFlagBits2.PipelineStage2FragmentShaderBit
+                            | VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit;
+            if (vk.MeshShadersEnabled)
+                readStage |= VkPipelineStageFlagBits2.PipelineStage2TaskShaderBitExt
+                             | VkPipelineStageFlagBits2.PipelineStage2MeshShaderBitExt;
             if (texture.MipmapMode == MipmapMode.Enabled && MipLevels > 1)
                 GenerateMipmapsInternal(commands.UploadCommandBuffer);
             else
                 TransitionLayout(commands.UploadCommandBuffer,
                     VkImageLayout.ImageLayoutShaderReadOnlyOptimal,
-                    VkPipelineStageFlagBits2.PipelineStage2FragmentShaderBit | VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit,
+                    readStage,
                     VkAccessFlagBits2.Access2ShaderReadBit,
                     0, MipLevels);
         }
         else if (isNew)
         {
+            var readStage = VkPipelineStageFlagBits2.PipelineStage2VertexShaderBit
+                            | VkPipelineStageFlagBits2.PipelineStage2FragmentShaderBit
+                            | VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit;
+            if (vk.MeshShadersEnabled)
+                readStage |= VkPipelineStageFlagBits2.PipelineStage2TaskShaderBitExt
+                             | VkPipelineStageFlagBits2.PipelineStage2MeshShaderBitExt;
             var targetLayout = texture.Usage.HasFlag(TextureUsage.DepthTarget)
                 ? VkImageLayout.ImageLayoutDepthAttachmentOptimal
                 : texture.Usage.HasFlag(TextureUsage.RenderTarget)
@@ -80,7 +95,7 @@ internal sealed unsafe partial class VkTextureResource(VkGraphicsDevice vk) : ID
                 ? VkPipelineStageFlagBits2.PipelineStage2EarlyFragmentTestsBit | VkPipelineStageFlagBits2.PipelineStage2LateFragmentTestsBit
                 : texture.Usage.HasFlag(TextureUsage.RenderTarget)
                     ? VkPipelineStageFlagBits2.PipelineStage2ColorAttachmentOutputBit
-                    : VkPipelineStageFlagBits2.PipelineStage2FragmentShaderBit;
+                    : readStage;
             var dstAccess = texture.Usage.HasFlag(TextureUsage.DepthTarget)
                 ? VkAccessFlagBits2.Access2DepthStencilAttachmentWriteBit | VkAccessFlagBits2.Access2DepthStencilAttachmentReadBit
                 : texture.Usage.HasFlag(TextureUsage.RenderTarget)

@@ -35,7 +35,8 @@ internal unsafe partial class VkTextureResource
                 layerCount = 1
             },
             imageOffset = default,
-            imageExtent = new VkExtent3D { width = mw, height = mh, depth = 1 }
+            // A 3D texture's data holds every slice of the mip.
+            imageExtent = new VkExtent3D { width = mw, height = mh, depth = Math.Max(1u, Depth >> mip) }
         };
         Vk.CmdCopyBufferToImage(cmd, slice.Buffer, _image, VkImageLayout.ImageLayoutTransferDstOptimal, 1, &copyRegion);
     }

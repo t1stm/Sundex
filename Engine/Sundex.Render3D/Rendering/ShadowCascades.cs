@@ -26,7 +26,7 @@ public sealed class ShadowCascades : IDisposable
         MipmapMode = MipmapMode.Disabled
     };
 
-    public void Update(Vector3 cameraPosition, Vector3 cameraForward, Vector3 sunDirection)
+    public void Update(Vector3 cameraPosition, Vector3 cameraForward, Vector3 sunDirection, bool stabilizeLastCascade = false)
     {
         Span<float> bias = stackalloc float[CascadeCount];
         var lightDir = Vector3.Normalize(sunDirection);
@@ -42,8 +42,18 @@ public sealed class ShadowCascades : IDisposable
             var lightView = Matrix4.LookAt(center - lightDir * (radius * 2f), center, up);
             var texelSize = radius * 2f / Resolution;
             var snappedCenter = Vector3.TransformPosition(center, lightView);
-            snappedCenter.X = MathF.Floor(snappedCenter.X / texelSize) * texelSize;
-            snappedCenter.Y = MathF.Floor(snappedCenter.Y / texelSize) * texelSize;
+            if (i == CascadeCount - 1 && stabilizeLastCascade)
+            {
+                // Snap in the rotation-only light basis. The translated center is already at (0, 0).
+                var anchored = Vector3.TransformVector(center, lightView);
+                snappedCenter.X += MathF.Round(anchored.X / texelSize) * texelSize - anchored.X;
+                snappedCenter.Y += MathF.Round(anchored.Y / texelSize) * texelSize - anchored.Y;
+            }
+            else
+            {
+                snappedCenter.X = MathF.Floor(snappedCenter.X / texelSize) * texelSize;
+                snappedCenter.Y = MathF.Floor(snappedCenter.Y / texelSize) * texelSize;
+            }
             var invView = lightView.Inverted();
             var worldSnapped = Vector3.TransformPosition(snappedCenter, invView);
 

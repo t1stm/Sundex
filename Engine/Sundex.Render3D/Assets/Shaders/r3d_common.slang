@@ -29,6 +29,15 @@ public struct FrameData
     public float4 ScreenProj;         // width, height, P00, P11
     public float4 Cluster;            // far, 1 / log(far / near)
     public uint4 Counts;              // light count
+    public float4 AtmosphereFog;      // x = hazeDensity, y = heightFalloff, z = baseHeight, w = mieStrength
+    public float4 CloudShadowInfo;    // xy = windOffsetXZ, z = cloudCoverage, w = cloudShadowStrength
+    public float4 HorizonColor;       // rgb = physical horizon in-scatter color, w = cloudAltitude
+    public float4 ZenithColor;        // rgb = physical zenith color, w = time
+    public float4 ValleyHaze;        // density, inverse height scale, base altitude, cool tint
+    public uint CustomLightingFeatures;
+    public float LastCascadeFadeFraction;
+    public float LastCascadePlaneBias; // maximum correction in shadow depth units
+    public float CloudShadowContrast;
 };
 [[vk::binding(8, 0)]] public ConstantBuffer<FrameData> Frame;
 

@@ -35,8 +35,10 @@ internal unsafe partial class VkTextureResource
         var oldLayout = _layerLayouts[layer];
         var srcStage = _layerStages![layer];
         var srcAccess = _layerAccesses![layer];
+        const VkAccessFlagBits2 writeHazardMask =
+            VkAccessFlagBits2.Access2ShaderStorageWriteBit | VkAccessFlagBits2.Access2TransferWriteBit;
         if (oldLayout == newLayout && srcStage == dstStage && srcAccess == dstAccess &&
-            (srcAccess & VkAccessFlagBits2.Access2ShaderStorageWriteBit) == 0) return;
+            (srcAccess & writeHazardMask) == 0) return;
 
         var barrier = new VkImageMemoryBarrier2
         {
@@ -87,10 +89,12 @@ internal unsafe partial class VkTextureResource
         uint baseMip,
         uint levelCount)
     {
-        // Storage writes need a barrier even when nothing changes, such as between two dispatches that
-        // write one mip and read the one before it.
+        // Storage and transfer writes need a barrier even when layout and masks stay the same
+        // (e.g., consecutive mip dispatches or multi-upload copies into the same texture).
+        const VkAccessFlagBits2 writeHazardMask =
+            VkAccessFlagBits2.Access2ShaderStorageWriteBit | VkAccessFlagBits2.Access2TransferWriteBit;
         if (CurrentLayout == newLayout && LastStage == dstStage && LastAccess == dstAccess &&
-            (LastAccess & VkAccessFlagBits2.Access2ShaderStorageWriteBit) == 0) return;
+            (LastAccess & writeHazardMask) == 0) return;
 
         var barrier = new VkImageMemoryBarrier2
         {

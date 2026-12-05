@@ -20,6 +20,13 @@ public sealed partial class ReferenceRenderer3D
         public Vector4 ScreenProj;
         public Vector4 Cluster;
         public uint LightCount, Pad0, Pad1, Pad2;
+        public Vector4 AtmosphereFog;
+        public Vector4 CloudShadowInfo;
+        public Vector4 HorizonColor;
+        public Vector4 ZenithColor;
+        public Vector4 ValleyHaze;
+        public uint CustomLightingFeatures;
+        public float LastCascadeFadeFraction, LastCascadePlaneBias, CloudShadowContrast;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -48,8 +55,8 @@ public sealed partial class ReferenceRenderer3D
     private struct SkyPush
     {
         public Matrix4 InvViewProj;
-        public Vector3 SunDir;
-        public float Pad;
+        public Vector4 SunDirEnabled;
+        public Vector4 SunColorInt;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -61,7 +68,9 @@ public sealed partial class ReferenceRenderer3D
     [StructLayout(LayoutKind.Sequential)]
     private struct TonemapPush
     {
-        public float Exposure, BloomIntensity, Pad0, Pad1;
+        public float Exposure, BloomIntensity;
+        public Tonemapper Curve;
+        public float Pad;
     }
 
     private readonly record struct PassState(ReferenceRenderer3D Renderer, int Index);

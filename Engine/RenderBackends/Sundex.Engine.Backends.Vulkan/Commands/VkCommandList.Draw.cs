@@ -93,6 +93,37 @@ internal unsafe partial class VkCommandList
             cntRes.ActiveBuffer, (ulong)countOffset, (uint)maxDrawCount, (uint)stride);
     }
 
+    public void DrawMeshTasks(int groupsX, int groupsY = 1, int groupsZ = 1)
+    {
+        if (!device.Capabilities.SupportsMeshShaders)
+            throw new NotSupportedException("Mesh shaders are not enabled on this device.");
+        RequirePass();
+        if (_skipPass || groupsX <= 0 || groupsY <= 0 || groupsZ <= 0) return;
+        if (_shaderRes is not { } shaderRes)
+            throw new InvalidOperationException("Select a pipeline before drawing.");
+
+        PushDescriptorsIfNeeded(shaderRes, shaderRes.PipelineLayout, VkPipelineBindPoint.PipelineBindPointGraphics);
+        Vk.CmdDrawMeshTasksEXT(MainCommandBuffer, (uint)groupsX, (uint)groupsY, (uint)groupsZ);
+    }
+
+    public void DrawMeshTasksIndirect(GpuBuffer arguments, int byteOffset, int drawCount = 1, int stride = 12)
+    {
+        if (!device.Capabilities.SupportsMeshShaders)
+            throw new NotSupportedException("Mesh shaders are not enabled on this device.");
+        RequirePass();
+        if (_skipPass || drawCount <= 0) return;
+        if (_shaderRes is not { } shaderRes)
+            throw new InvalidOperationException("Select a pipeline before drawing.");
+
+        var argRes = PrepareBuffer(arguments, BufferUsage.Indirect);
+        EnsureBufferReadable(argRes, VkPipelineStageFlagBits2.PipelineStage2DrawIndirectBit,
+            VkAccessFlagBits2.Access2IndirectCommandReadBit);
+        PushDescriptorsIfNeeded(shaderRes, shaderRes.PipelineLayout, VkPipelineBindPoint.PipelineBindPointGraphics);
+
+        Vk.CmdDrawMeshTasksIndirectEXT(MainCommandBuffer, argRes.ActiveBuffer, (ulong)byteOffset,
+            (uint)drawCount, (uint)stride);
+    }
+
     public void DrawMeshTasksIndirectCount(GpuBuffer arguments, int byteOffset, GpuBuffer count, int countOffset,
         int maxDrawCount, int stride = 12)
     {

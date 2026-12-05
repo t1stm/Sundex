@@ -14,6 +14,8 @@ internal sealed class Render3DShaders : IDisposable
     public Shader ForwardMesh { get; }
     public Shader Transparent { get; }
     public Shader Sky { get; }
+    public Shader SkyLut { get; }
+    public Shader Clouds { get; }
     public Shader Cull { get; }
     public Shader CullFinalize { get; }
     public Shader HiZDepth { get; }
@@ -33,6 +35,8 @@ internal sealed class Render3DShaders : IDisposable
         ForwardMesh = Load("forward_mesh");
         Transparent = Load("transparent");
         Sky = Load("sky");
+        SkyLut = Load("sky_lut");
+        Clouds = Load("clouds");
         Cull = Load("cull");
         CullFinalize = Load("cull_finalize");
         HiZDepth = Load("hiz_depth");

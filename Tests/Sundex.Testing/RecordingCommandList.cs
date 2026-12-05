@@ -36,6 +36,10 @@ public sealed class RecordingCommandList : ICommandList
         Calls.Add((nameof(DrawIndexedIndirect), (arguments, byteOffset, drawCount, stride)));
     public void DrawIndexedIndirectCount(GpuBuffer arguments, int byteOffset, GpuBuffer count, int countOffset, int maxDrawCount, int stride = 20) =>
         Calls.Add((nameof(DrawIndexedIndirectCount), (arguments, byteOffset, count, countOffset, maxDrawCount, stride)));
+    public void DrawMeshTasks(int groupsX, int groupsY = 1, int groupsZ = 1) =>
+        Calls.Add((nameof(DrawMeshTasks), (groupsX, groupsY, groupsZ)));
+    public void DrawMeshTasksIndirect(GpuBuffer arguments, int byteOffset, int drawCount = 1, int stride = 12) =>
+        Calls.Add((nameof(DrawMeshTasksIndirect), (arguments, byteOffset, drawCount, stride)));
     public void DrawMeshTasksIndirectCount(GpuBuffer arguments, int byteOffset, GpuBuffer count, int countOffset, int maxDrawCount, int stride = 12) =>
         Calls.Add((nameof(DrawMeshTasksIndirectCount), (arguments, byteOffset, count, countOffset, maxDrawCount, stride)));
 

@@ -132,6 +132,25 @@ internal unsafe partial class VkCommandList
 
             depthFmt = depthRes.VkFormat;
 
+            var depthResolveView = VkImageView.Zero;
+            if (da.Resolve is { } resolve)
+            {
+                lock (resolve.Backing)
+                {
+                    var resolveRes = resolve.Backing.Get<VkTextureResource>(device)
+                                     ?? resolve.Backing.Set(device, new VkTextureResource(device));
+                    resolveRes.Prepare(resolve, this);
+                    // Resolves write in the colour output stage, whatever the attachment's aspect.
+                    resolveRes.Transition(MainCommandBuffer,
+                        VkImageLayout.ImageLayoutDepthAttachmentOptimal,
+                        VkPipelineStageFlagBits2.PipelineStage2ColorAttachmentOutputBit |
+                        VkPipelineStageFlagBits2.PipelineStage2LateFragmentTestsBit,
+                        VkAccessFlagBits2.Access2ColorAttachmentWriteBit |
+                        VkAccessFlagBits2.Access2DepthStencilAttachmentWriteBit);
+                    depthResolveView = resolveRes.GetAttachmentView(0, 0);
+                }
+            }
+
             var dClear = default(VkClearValue);
             dClear.depthStencil.depth = da.Clear ?? 0f;
             depthInfo = new VkRenderingAttachmentInfo
@@ -139,6 +158,15 @@ internal unsafe partial class VkCommandList
                 sType = VkStructureType.StructureTypeRenderingAttachmentInfo,
                 imageView = depthRes.GetAttachmentView(0, da.Layer),
                 imageLayout = VkImageLayout.ImageLayoutDepthAttachmentOptimal,
+                // ponytail: MIN is optional in Vulkan but RADV, NVIDIA and Intel all have it; check
+                // supportedDepthResolveModes if a device without it turns up.
+                resolveMode = depthResolveView != VkImageView.Zero
+                    ? VkResolveModeFlagBits.ResolveModeMinBit
+                    : VkResolveModeFlagBits.ResolveModeNone,
+                resolveImageView = depthResolveView,
+                resolveImageLayout = depthResolveView != VkImageView.Zero
+                    ? VkImageLayout.ImageLayoutDepthAttachmentOptimal
+                    : VkImageLayout.ImageLayoutUndefined,
                 loadOp = !forceLoad && da.Clear.HasValue
                     ? VkAttachmentLoadOp.AttachmentLoadOpClear
                     : VkAttachmentLoadOp.AttachmentLoadOpLoad,
