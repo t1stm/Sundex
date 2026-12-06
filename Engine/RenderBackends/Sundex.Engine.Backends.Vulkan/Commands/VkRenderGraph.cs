@@ -82,12 +82,15 @@ internal sealed unsafe class VkRenderGraph : IDisposable
             }
 
             // Standard sequential pass on main command buffer
+            if (_vk.SupportsAccelerationStructure)
+                EmitPassRayTracingBarriers(graph, compiled, passIdx, pass, mainCommands);
+
             var qSlot = _timedCounts[slot] < MaxTimedPasses ? _timedCounts[slot]++ : -1;
             if (qSlot >= 0)
             {
                 _timedNames[slot, qSlot] = pass.Name;
                 Vk.CmdWriteTimestamp2(mainCommands.MainCommandBuffer,
-                    VkPipelineStageFlagBits2.PipelineStage2TopOfPipeBit, qPool, (uint)(qSlot * 2));
+                    VkPipelineStageFlagBits2.PipelineStage2BottomOfPipeBit, qPool, (uint)(qSlot * 2));
             }
 
             mainCommands.PushLabel(pass.Name);
@@ -206,6 +209,67 @@ internal sealed unsafe class VkRenderGraph : IDisposable
         while (_workerCommandLists.Count <= index)
             _workerCommandLists.Add(new VkCommandList(_vk, _logger, cmd));
         return _workerCommandLists[index];
+    }
+
+    private static void EmitPassRayTracingBarriers(
+        RenderGraph graph,
+        CompiledGraph compiled,
+        int passIdx,
+        RenderGraph.PassRecord pass,
+        VkCommandList mainCommands)
+    {
+        var barriers = compiled.BarriersList;
+        var needAsBarrier = false;
+        var needAsInputBarrier = false;
+        var accesses = graph.Accesses;
+
+        for (var b = 0; b < barriers.Count; b++)
+        {
+            var barrier = barriers[b];
+            if (barrier.PassIndex != passIdx) continue;
+            if (barrier.Kind == GraphResourceKind.AccelerationStructure)
+            {
+                needAsBarrier = true;
+            }
+            else if (barrier.Kind == GraphResourceKind.Buffer && !needAsInputBarrier)
+            {
+                for (var a = 0; a < pass.AccessCount; a++)
+                {
+                    var acc = accesses[pass.AccessStart + a];
+                    if (acc.ResourceIndex == barrier.ResourceIndex &&
+                        acc.BufferAccess == BufferAccess.AccelerationStructureInput)
+                    {
+                        needAsInputBarrier = true;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (needAsInputBarrier)
+        {
+            var memBarrier = new VkMemoryBarrier2
+            {
+                sType = VkStructureType.StructureTypeMemoryBarrier2,
+                srcStageMask = VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit
+                               | VkPipelineStageFlagBits2.PipelineStage2TransferBit,
+                srcAccessMask = VkAccessFlagBits2.Access2ShaderWriteBit
+                                | VkAccessFlagBits2.Access2TransferWriteBit,
+                dstStageMask = VkPipelineStageFlagBits2.PipelineStage2AccelerationStructureBuildBitKhr,
+                dstAccessMask = VkAccessFlagBits2.Access2AccelerationStructureReadBitKhr
+                                | VkAccessFlagBits2.Access2ShaderReadBit
+            };
+            var dep = new VkDependencyInfo
+            {
+                sType = VkStructureType.StructureTypeDependencyInfo,
+                memoryBarrierCount = 1,
+                pMemoryBarriers = &memBarrier
+            };
+            Vk.CmdPipelineBarrier2(mainCommands.MainCommandBuffer, &dep);
+        }
+
+        if (needAsBarrier)
+            mainCommands.EmitAccelerationStructureBarrier();
     }
 
     private static void EmitMainBarrier(VkCommandBuffer cmd)

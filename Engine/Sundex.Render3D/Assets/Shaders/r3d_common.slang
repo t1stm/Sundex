@@ -38,6 +38,15 @@ public struct FrameData
     public float LastCascadeFadeFraction;
     public float LastCascadePlaneBias; // maximum correction in shadow depth units
     public float CloudShadowContrast;
+    public uint64_t RtCacheKeyLoAddr;
+    public uint64_t RtCacheKeyHiAddr;
+    public uint64_t RtCacheCellAddr;
+    public uint RtGiFlags;            // bit 0: world-space radiance cache active, bit 1: per-pixel final gather active
+    public uint RtFrameIndex;
+    public uint RtIndirectGiTex;      // bindless index into sxTextures[] for denoised final-gather GI
+    public uint RtNormalRoughnessTex; // bindless index into sxTextures[] for resolved world normal + roughness
+    public float RtFgFadeStart;       // distance (m) where final gather begins cross-fading into world-space cache
+    public float RtFgFadeEnd;         // distance (m) where final gather finishes cross-fading into world-space cache
 };
 [[vk::binding(8, 0)]] public ConstantBuffer<FrameData> Frame;
 

@@ -1,5 +1,6 @@
 using OpenTK.Mathematics;
 using Sundex.Engine.Renderer.Buffers;
+using Sundex.Engine.Renderer.RayTracing;
 using Sundex.Engine.Renderer.Textures;
 
 namespace Sundex.Engine.Renderer.Graph;
@@ -11,6 +12,8 @@ public readonly struct PassResources
 
     public GPUTexture GetTexture(TextureHandle handle) => _graph.ResolveTexture(handle.Index);
     public GpuBuffer GetBuffer(BufferHandle handle) => _graph.ResolveBuffer(handle.Index);
+    public GpuAccelerationStructure GetAccelerationStructure(AccelerationStructureHandle handle) =>
+        _graph.ResolveAccelerationStructure(handle.Index);
 }
 
 public readonly ref struct PassBuilder

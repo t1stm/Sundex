@@ -30,11 +30,17 @@ public sealed class GpuScene : IDisposable
 
     public int InstanceCount { get; private set; }
 
+    /// <summary>The world transform of each instance, by instance index.</summary>
+    public ReadOnlySpan<Matrix4> Transforms => _transforms.AsSpan(0, InstanceCount);
+
     /// <summary>The mesh pool ID of each instance, by instance index.</summary>
     public ReadOnlySpan<uint> MeshIndices => _meshIndices.AsSpan(0, InstanceCount);
 
     /// <summary>The material table index of each instance, by instance index.</summary>
     public ReadOnlySpan<uint> MaterialIndices => _materialIndices.AsSpan(0, InstanceCount);
+
+    /// <summary>The packed instance flags (low 24 bits: instanceId, high 8 bits: rayMask), by instance index.</summary>
+    public ReadOnlySpan<uint> Flags => _flags.AsSpan(0, InstanceCount);
 
     public GpuScene(int initialCapacity = 1024)
     {

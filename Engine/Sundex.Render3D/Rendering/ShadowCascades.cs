@@ -6,7 +6,7 @@ namespace Sundex.Render3D;
 public sealed class ShadowCascades : IDisposable
 {
     public const int CascadeCount = 4;
-    public const int Resolution = 1024;
+    public const int Resolution = 2048;
 
     public readonly Matrix4[] LightViewProjections = new Matrix4[CascadeCount];
     public readonly float[] SplitDistances = [8f, 22f, 55f, 130f];
@@ -67,7 +67,7 @@ public sealed class ShadowCascades : IDisposable
             remap.M33 = -0.5f;
             remap.M43 = 0.5f;
             LightViewProjections[i] = view * proj * remap;
-            bias[i] = 0.05f / (far - near);
+            bias[i] = 0.04f / (far - near);
         }
         DepthBias = new Vector4(bias[0], bias[1], bias[2], bias[3]);
     }

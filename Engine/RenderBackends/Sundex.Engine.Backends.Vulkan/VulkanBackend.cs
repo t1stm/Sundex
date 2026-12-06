@@ -101,11 +101,17 @@ public sealed class VulkanBackend(DeviceRequirements requirements = DeviceRequir
 
     internal static HashSet<string> ParseDisabled()
     {
-        var raw = Environment.GetEnvironmentVariable("SUNDEX_VULKAN_DISABLE");
-        if (string.IsNullOrWhiteSpace(raw)) return [];
-        return new HashSet<string>(
-            raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
-            StringComparer.OrdinalIgnoreCase);
+        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        AddTokens(Environment.GetEnvironmentVariable("SUNDEX_VULKAN_DISABLE"), result);
+        AddTokens(Environment.GetEnvironmentVariable("SUNDEX_DISABLE_FEATURES"), result);
+        return result;
+
+        static void AddTokens(string? raw, HashSet<string> set)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return;
+            foreach (var token in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                set.Add(token);
+        }
     }
 
     internal static string FormatVersion(uint apiVersion) =>

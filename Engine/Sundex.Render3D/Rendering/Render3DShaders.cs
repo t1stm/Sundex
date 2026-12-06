@@ -10,6 +10,8 @@ internal sealed class Render3DShaders : IDisposable
 
     public Shader Depth { get; }
     public Shader DepthMesh { get; }
+    public Shader DepthNormal { get; }
+    public Shader DepthNormalMesh { get; }
     public Shader Forward { get; }
     public Shader ForwardMesh { get; }
     public Shader Transparent { get; }
@@ -26,11 +28,22 @@ internal sealed class Render3DShaders : IDisposable
     public Shader BloomPrefilter { get; }
     public Shader Kawase { get; }
     public Shader Tonemap { get; }
+    public Shader RtDebug { get; }
+    public Shader RtPathTracer { get; }
+    public Shader RtCacheSeed { get; }
+    public Shader RtCacheEvict { get; }
+    public Shader RtCacheUpdate { get; }
+    public Shader RtFinalGather { get; }
+    public Shader RtDenoiseTemporal { get; }
+    public Shader RtDenoiseAtrous { get; }
+    public Shader RtBilateralUpsample { get; }
 
     public Render3DShaders()
     {
         Depth = Load("depth");
         DepthMesh = Load("depth_mesh");
+        DepthNormal = Load("depth_normal");
+        DepthNormalMesh = Load("depth_normal_mesh");
         Forward = Load("forward");
         ForwardMesh = Load("forward_mesh");
         Transparent = Load("transparent");
@@ -46,6 +59,15 @@ internal sealed class Render3DShaders : IDisposable
         ParticleDraw = Load("particle_draw");
         BloomPrefilter = Load("bloom_prefilter");
         Tonemap = Load("tonemap");
+        RtDebug = Load("r3d_rt_debug");
+        RtPathTracer = Load("r3d_rt_pathtracer");
+        RtCacheSeed = Load("r3d_rt_cache_seed");
+        RtCacheEvict = Load("r3d_rt_cache_evict");
+        RtCacheUpdate = Load("r3d_rt_cache_update");
+        RtFinalGather = Load("r3d_rt_final_gather");
+        RtDenoiseTemporal = Load("r3d_rt_denoise_temporal");
+        RtDenoiseAtrous = Load("r3d_rt_denoise_atrous");
+        RtBilateralUpsample = Load("r3d_rt_bilateral_upsample");
         // The 2D path's dual Kawase pass, from Sundex.Core.
         Kawase = Load(typeof(Core.Renderable).Assembly, "Sundex.Core.Assets.Shaders.Blur.kawase.sxshader", "kawase");
     }

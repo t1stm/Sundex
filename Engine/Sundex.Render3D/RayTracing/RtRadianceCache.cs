@@ -1,0 +1,238 @@
+using System.Runtime.InteropServices;
+using OpenTK.Mathematics;
+using Sundex.Engine.Renderer;
+using Sundex.Engine.Renderer.Buffers;
+using Sundex.Engine.Renderer.RayTracing;
+using Sundex.Engine.Renderer.Textures;
+
+namespace Sundex.Render3D;
+
+/// <summary>
+///     Phase 5 real-time world-space spatial-hash radiance cache.
+///     Maintains a 1,048,576-slot open-addressed hash table indexed by camera-adaptive world cell, 6-axis normal face,
+///     and LOD level, updated via compute RayQuery passes and read by forward passes via Buffer Device Address.
+/// </summary>
+public sealed class RtRadianceCache : IDisposable
+{
+    public const int TableSize = 1 << 20; // 1,048,576 slots
+    public const int DefaultMaxUpdatesPerFrame = 20480; // 320 workgroups x 64 threads
+    public const int MaxActiveListCapacity = 32768;
+    public const uint DefaultEvictAge = 120u;
+
+    private readonly ComputePipeline _seedPipeline;
+    private readonly ComputePipeline _evictPipeline;
+    private readonly ComputePipeline _updatePipeline;
+    private bool _initialized;
+    private bool _forceClearNextFrame;
+    private bool _disposed;
+
+    internal RtRadianceCache(Render3DShaders shaders)
+    {
+        _seedPipeline = new ComputePipeline(shaders.RtCacheSeed);
+        _evictPipeline = new ComputePipeline(shaders.RtCacheEvict);
+        _updatePipeline = new ComputePipeline(shaders.RtCacheUpdate);
+
+        // Storage | AccelerationStructureBuildInput guarantees SHADER_DEVICE_ADDRESS_BIT in VkBufferResource.
+        const BufferUsage bdaStorage = BufferUsage.Storage | BufferUsage.AccelerationStructureBuildInput;
+        HashKeyLo = new GpuOnlyBuffer(bdaStorage, TableSize * sizeof(uint));
+        HashKeyHi = new GpuOnlyBuffer(bdaStorage, TableSize * sizeof(uint));
+        CellData = new GpuOnlyBuffer(bdaStorage, TableSize * 16); // float4(radR, radG, radB, sampleCount)
+        CellMeta = new GpuOnlyBuffer(BufferUsage.Storage, TableSize * 16); // RtCacheMeta (16 bytes)
+        CellLastUsed = new GpuOnlyBuffer(BufferUsage.Storage, TableSize * sizeof(uint));
+        ActiveCellList = new GpuOnlyBuffer(BufferUsage.Storage, MaxActiveListCapacity * sizeof(uint));
+        DispatchArgs = new GpuOnlyBuffer(BufferUsage.Storage | BufferUsage.Indirect, 4 * sizeof(uint));
+    }
+
+    public GpuOnlyBuffer HashKeyLo { get; }
+    public GpuOnlyBuffer HashKeyHi { get; }
+    public GpuOnlyBuffer CellData { get; }
+    public GpuOnlyBuffer CellMeta { get; }
+    public GpuOnlyBuffer CellLastUsed { get; }
+    public GpuOnlyBuffer ActiveCellList { get; }
+    public GpuOnlyBuffer DispatchArgs { get; }
+
+    public int MaxUpdatesPerFrame { get; set; } = DefaultMaxUpdatesPerFrame;
+    public uint RaysPerCell { get; set; } = 2u;
+    public bool IsInitialized => _initialized;
+
+    /// <summary>Schedules a full table clear on the next cache eviction pass.</summary>
+    public void RequestClear() => _forceClearNextFrame = true;
+
+    /// <summary>
+    ///     Lazily allocates and zeroes GPU cache buffers on first active use so disabled RTGI pays zero VRAM cost.
+    ///     Must be called before <c>BuildFrameData</c> so buffer device addresses are populated on frame 1.
+    /// </summary>
+    public void EnsureInitialized(ICommandList cmd)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_initialized) return;
+
+        cmd.FillBuffer(HashKeyLo, 0, HashKeyLo.Capacity, 0u);
+        cmd.FillBuffer(HashKeyHi, 0, HashKeyHi.Capacity, 0u);
+        cmd.FillBuffer(CellData, 0, CellData.Capacity, 0u);
+        cmd.FillBuffer(CellMeta, 0, CellMeta.Capacity, 0u);
+        cmd.FillBuffer(CellLastUsed, 0, CellLastUsed.Capacity, 0u);
+        cmd.FillBuffer(ActiveCellList, 0, ActiveCellList.Capacity, 0u);
+        cmd.FillBuffer(DispatchArgs, 0, DispatchArgs.Capacity, 0u);
+        _initialized = true;
+    }
+
+    public void DispatchSeed(
+        ICommandList cmd,
+        GpuAccelerationStructure tlas,
+        GpuBuffer records,
+        GpuBuffer materials,
+        GPUTexture depthTex,
+        in Matrix4 invViewProj,
+        Vector4 cameraPosNear,
+        uint width,
+        uint height,
+        uint frameIndex,
+        uint recordCount)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var tilesX = ((int)width + 3) >> 2;
+        var tilesY = ((int)height + 3) >> 2;
+        if (tilesX <= 0 || tilesY <= 0) return;
+
+        cmd.SetComputePipeline(_seedPipeline);
+        cmd.SetAccelerationStructure(0, tlas);
+        cmd.SetStorageBuffer(1, records, writable: false);
+        cmd.SetStorageBuffer(2, materials, writable: false);
+        cmd.SetTexture(3, depthTex, Sampler.NearestClamp);
+        cmd.SetStorageBuffer(4, HashKeyLo, writable: true);
+        cmd.SetStorageBuffer(5, HashKeyHi, writable: true);
+        cmd.SetStorageBuffer(6, CellData, writable: true);
+        cmd.SetStorageBuffer(7, CellMeta, writable: true);
+        cmd.SetStorageBuffer(8, CellLastUsed, writable: true);
+        cmd.PushConstants(new SeedPush
+        {
+            InvViewProj = invViewProj,
+            CameraPosNear = cameraPosNear,
+            Width = width,
+            Height = height,
+            FrameIndex = frameIndex,
+            RecordCount = recordCount
+        });
+        cmd.Dispatch((tilesX + 7) / 8, (tilesY + 7) / 8);
+    }
+
+    public void DispatchEvictAndCompact(ICommandList cmd, uint frameIndex)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var maxUpdates = (uint)Math.Clamp(MaxUpdatesPerFrame, 64, MaxActiveListCapacity);
+        var forceClear = _forceClearNextFrame ? 1u : 0u;
+        _forceClearNextFrame = false;
+
+        cmd.FillBuffer(DispatchArgs, 0, DispatchArgs.Capacity, 0u);
+        cmd.SetComputePipeline(_evictPipeline);
+        cmd.SetStorageBuffer(0, HashKeyLo, writable: true);
+        cmd.SetStorageBuffer(1, HashKeyHi, writable: true);
+        cmd.SetStorageBuffer(2, CellData, writable: true);
+        cmd.SetStorageBuffer(3, CellMeta, writable: false);
+        cmd.SetStorageBuffer(4, CellLastUsed, writable: true);
+        cmd.SetStorageBuffer(5, ActiveCellList, writable: true);
+        cmd.SetStorageBuffer(6, DispatchArgs, writable: true);
+        cmd.PushConstants(new EvictPush
+        {
+            FrameIndex = frameIndex,
+            MaxUpdates = maxUpdates,
+            EvictAge = DefaultEvictAge,
+            ForceClear = forceClear
+        });
+        cmd.Dispatch(TableSize / 256);
+    }
+
+    public void DispatchTraceUpdate<TFrameData>(
+        ICommandList cmd,
+        GpuAccelerationStructure tlas,
+        GpuBuffer records,
+        GpuBuffer materials,
+        GpuBuffer lightBounds,
+        GpuBuffer lightShades,
+        GPUTexture skyLut,
+        GPUTexture shadowMap,
+        in TFrameData frameData,
+        uint frameIndex,
+        uint recordCount,
+        bool atmosphereEnabled,
+        bool useShadowMap)
+        where TFrameData : unmanaged
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var maxUpdates = (uint)Math.Clamp(MaxUpdatesPerFrame, 64, MaxActiveListCapacity);
+
+        cmd.SetComputePipeline(_updatePipeline);
+        cmd.SetAccelerationStructure(0, tlas);
+        cmd.SetStorageBuffer(1, records, writable: false);
+        cmd.SetStorageBuffer(2, materials, writable: false);
+        cmd.SetStorageBuffer(3, lightBounds, writable: false);
+        cmd.SetStorageBuffer(4, lightShades, writable: false);
+        cmd.SetTexture(5, skyLut, Sampler.LinearClamp);
+        cmd.SetStorageBuffer(6, HashKeyLo, writable: true);
+        cmd.SetStorageBuffer(7, HashKeyHi, writable: true);
+        cmd.PushUniforms(8, in frameData);
+        cmd.SetStorageBuffer(9, CellData, writable: true);
+        cmd.SetStorageBuffer(10, CellMeta, writable: true);
+        cmd.SetStorageBuffer(11, CellLastUsed, writable: true);
+        cmd.SetStorageBuffer(12, ActiveCellList, writable: false);
+        cmd.SetStorageBuffer(13, DispatchArgs, writable: false);
+        cmd.SetTexture(14, shadowMap, Sampler.ShadowCompare);
+        cmd.PushConstants(new UpdatePush
+        {
+            FrameIndex = frameIndex,
+            RecordCount = recordCount,
+            AtmosphereEnabled = atmosphereEnabled ? 1u : 0u,
+            RaysPerCell = Math.Clamp(RaysPerCell, 1u, 8u),
+            MaxUpdates = maxUpdates,
+            UseShadowMap = useShadowMap ? 1u : 0u
+        });
+        cmd.DispatchIndirect(DispatchArgs, 0);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        HashKeyLo.Dispose();
+        HashKeyHi.Dispose();
+        CellData.Dispose();
+        CellMeta.Dispose();
+        CellLastUsed.Dispose();
+        ActiveCellList.Dispose();
+        DispatchArgs.Dispose();
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SeedPush
+    {
+        public Matrix4 InvViewProj;
+        public Vector4 CameraPosNear;
+        public uint Width;
+        public uint Height;
+        public uint FrameIndex;
+        public uint RecordCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct EvictPush
+    {
+        public uint FrameIndex;
+        public uint MaxUpdates;
+        public uint EvictAge;
+        public uint ForceClear;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct UpdatePush
+    {
+        public uint FrameIndex;
+        public uint RecordCount;
+        public uint AtmosphereEnabled;
+        public uint RaysPerCell;
+        public uint MaxUpdates;
+        public uint UseShadowMap;
+        public uint Pad1;
+        public uint Pad2;
+    }
+}

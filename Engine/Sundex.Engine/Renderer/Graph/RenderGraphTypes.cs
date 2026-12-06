@@ -5,7 +5,7 @@ namespace Sundex.Engine.Renderer.Graph;
 
 public enum GraphResourceKind { Texture, Buffer, AccelerationStructure }
 public enum PassQueue { Graphics, AsyncCompute }
-public enum BufferAccess { Storage, StorageWrite, Vertex, Index, Indirect, TransferRead, TransferWrite }
+public enum BufferAccess { Storage, StorageWrite, Vertex, Index, Indirect, TransferRead, TransferWrite, AccelerationStructureInput }
 public enum GraphAccessKind { None, Read, Write, ReadWrite }
 
 public readonly record struct TransientTexture(

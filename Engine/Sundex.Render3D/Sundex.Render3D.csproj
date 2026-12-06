@@ -12,9 +12,18 @@
     <ProjectReference Include="..\Sundex.Engine\Sundex.Engine.csproj"/>
     <!-- The bloom chain reuses the 2D path's dual Kawase shader. -->
     <ProjectReference Include="..\Sundex.Core\Sundex.Core.csproj"/>
-    <!-- r3d_*.slang are modules the entry shaders import, not shaders of their own. -->
+    <!-- r3d_*.slang are modules the entry shaders import, except entry shaders listed explicitly. -->
     <EmbeddedResource Include="Assets\Shaders\*.slang" Exclude="Assets\Shaders\r3d_*.slang"/>
-    <None Include="Assets\Shaders\r3d_*.slang"/>
+    <EmbeddedResource Include="Assets\Shaders\r3d_rt_debug.slang"/>
+    <EmbeddedResource Include="Assets\Shaders\r3d_rt_pathtracer.slang"/>
+    <EmbeddedResource Include="Assets\Shaders\r3d_rt_cache_seed.slang"/>
+    <EmbeddedResource Include="Assets\Shaders\r3d_rt_cache_evict.slang"/>
+    <EmbeddedResource Include="Assets\Shaders\r3d_rt_cache_update.slang"/>
+    <EmbeddedResource Include="Assets\Shaders\r3d_rt_final_gather.slang"/>
+    <EmbeddedResource Include="Assets\Shaders\r3d_rt_denoise_temporal.slang"/>
+    <EmbeddedResource Include="Assets\Shaders\r3d_rt_denoise_atrous.slang"/>
+    <EmbeddedResource Include="Assets\Shaders\r3d_rt_bilateral_upsample.slang"/>
+    <None Include="Assets\Shaders\r3d_*.slang" Exclude="Assets\Shaders\r3d_rt_debug.slang;Assets\Shaders\r3d_rt_pathtracer.slang;Assets\Shaders\r3d_rt_cache_seed.slang;Assets\Shaders\r3d_rt_cache_evict.slang;Assets\Shaders\r3d_rt_cache_update.slang;Assets\Shaders\r3d_rt_final_gather.slang;Assets\Shaders\r3d_rt_denoise_temporal.slang;Assets\Shaders\r3d_rt_denoise_atrous.slang;Assets\Shaders\r3d_rt_bilateral_upsample.slang"/>
     <EmbeddedResource Include="Assets\Luts\*.dds"/>
   </ItemGroup>
 

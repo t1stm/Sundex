@@ -1,0 +1,208 @@
+// Phase 6 RTGI Pass 1: Per-pixel (half-res or full-res) cosine-weighted final gather (Compute RayQuery).
+// Reconstructs world position from resolved depth (_hHiZDepth) and world normal from resolved depth-prepass
+// NormalRoughness target, traces 1 cosine-weighted hemisphere ray per trace pixel, evaluates direct hit
+// radiance + thin-leaf transmission + recursive multi-bounce from the Phase 5 world-space radiance cache,
+// and outputs raw indirect irradiance (E/Pi) in .rgb and hit distance (hitT) in .a.
+import sundex_bindless;
+import r3d_rt_common;
+import r3d_atmosphere;
+import r3d_rt_hit;
+import r3d_rt_cache_common;
+
+[[vk::binding(0, 0)]] RaytracingAccelerationStructure SceneTlas;
+[[vk::binding(1, 0)]] StructuredBuffer<RtGeometryRecord> RtRecords;
+[[vk::binding(2, 0)]] StructuredBuffer<RtMaterialRecord> Materials;
+[[vk::binding(3, 0)]] StructuredBuffer<float4> LightBounds;
+[[vk::binding(4, 0)]] StructuredBuffer<float4> LightShades;
+[[vk::binding(5, 0)]] Sampler2D SkyLut;
+[[vk::binding(6, 0)]] Sampler2D DepthTex;
+[[vk::binding(7, 0)]] Sampler2D NormalRoughnessTex;
+[[vk::binding(8, 0)]] ConstantBuffer<RtFrameData> Frame;
+[[vk::binding(9, 0)]] RWTexture2D<float4> OutRawGather;
+[[vk::binding(10, 0)]] Sampler2DArrayShadow ShadowMap;
+
+struct RtFinalGatherPush
+{
+    float4x4 InvViewProj;
+    uint     FullWidth;
+    uint     FullHeight;
+    uint     TraceWidth;
+    uint     TraceHeight;
+    uint     FrameIndex;
+    uint     RecordCount;
+    uint     AtmosphereEnabled;
+    uint     HalfRes;
+    uint     UseShadowMap;
+    uint     Pad0;
+    uint     Pad1;
+    uint     Pad2;
+};
+[[vk::push_constant]] ConstantBuffer<RtFinalGatherPush> Push;
+
+static const int2 CheckerOffsets[4] = {
+    int2(0, 0), int2(1, 1), int2(1, 0), int2(0, 1)
+};
+
+// Combines Interleaved Gradient Noise (blue-noise-like spatial error) with an R2 sequence over time
+// for rapid temporal convergence with minimal spatial low-frequency clumping.
+float2 SamplePixelR2(uint2 px, uint frameIndex)
+{
+    float ign0 = frac(52.9829189 * frac(dot(float2(px), float2(0.06711056, 0.00583715))));
+    float ign1 = frac(52.9829189 * frac(dot(float2(px) + float2(5.588238, 17.1319), float2(0.06711056, 0.00583715))));
+    float n = float(frameIndex & 255u);
+    return frac(float2(ign0, ign1) + float2(0.7548776662 * n, 0.5698402910 * n));
+}
+
+float3 SampleCosineHemisphere(float3 n, float u1, float u2)
+{
+    float r = sqrt(saturate(u1));
+    float phi = 2.0 * RtPi * u2;
+    float x = r * cos(phi);
+    float y = r * sin(phi);
+    float z = sqrt(max(0.0, 1.0 - u1));
+    float3 t, b;
+    RtCacheBuildOrthonormalBasis(n, t, b);
+    return normalize(t * x + b * y + n * z);
+}
+
+float3 ReconstructWorldPos(int2 fullPx, float depth)
+{
+    float2 uv = (float2(fullPx) + 0.5) / float2(float(Push.FullWidth), float(Push.FullHeight));
+    float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    float4 wp = mul(float4(ndc, depth, 1.0), Push.InvViewProj);
+    return wp.xyz / max(wp.w, 1e-7);
+}
+
+bool LookupCacheBounceBda(float3 worldPos, float3 normal, float3 camPos, out float3 radiance)
+{
+    if (Frame.RtCacheKeyLoAddr == 0ull || Frame.RtCacheKeyHiAddr == 0ull || Frame.RtCacheCellAddr == 0ull)
+    {
+        radiance = float3(0.0);
+        return false;
+    }
+
+    float dist = length(worldPos - camPos);
+    if (dist > RT_CACHE_FADE_END + 8.0)
+    {
+        radiance = float3(0.0);
+        return false;
+    }
+
+    uint lod = RtCacheComputeLod(dist);
+    float sc;
+    if (RtCacheProbeBda(Frame.RtCacheKeyLoAddr, Frame.RtCacheKeyHiAddr, Frame.RtCacheCellAddr,
+            worldPos, normal, lod, radiance, sc))
+        return true;
+
+    if (lod < RT_CACHE_MAX_LOD &&
+        RtCacheProbeBda(Frame.RtCacheKeyLoAddr, Frame.RtCacheKeyHiAddr, Frame.RtCacheCellAddr,
+            worldPos, normal, lod + 1u, radiance, sc))
+        return true;
+
+    if (lod > 0u &&
+        RtCacheProbeBda(Frame.RtCacheKeyLoAddr, Frame.RtCacheKeyHiAddr, Frame.RtCacheCellAddr,
+            worldPos, normal, lod - 1u, radiance, sc))
+        return true;
+
+    radiance = float3(0.0);
+    return false;
+}
+
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void computeMain(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x >= Push.TraceWidth || tid.y >= Push.TraceHeight) return;
+
+    int2 fullMax = int2(int(Push.FullWidth) - 1, int(Push.FullHeight) - 1);
+    int2 fullPx = Push.HalfRes != 0u
+        ? min(int2(tid.xy) * 2 + CheckerOffsets[Push.FrameIndex & 3u], fullMax)
+        : int2(tid.xy);
+
+    float depth = DepthTex.Load(int3(fullPx, 0)).r;
+    if (depth <= 1e-6)
+    {
+        OutRawGather[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+        return;
+    }
+
+    float4 nr = NormalRoughnessTex.Load(int3(fullPx, 0));
+    float nrLenSq = dot(nr.rgb, nr.rgb);
+    if (nrLenSq < 1e-4)
+    {
+        OutRawGather[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+        return;
+    }
+
+    float3 N = nr.rgb * rsqrt(nrLenSq);
+    bool isFoliage = nr.a > 1.1;
+
+    float3 worldPos = ReconstructWorldPos(fullPx, depth);
+    float3 camPos = Frame.CameraPosNear.xyz;
+    float viewDist = length(worldPos - camPos);
+
+    // Hybrid distance gate: beyond the final-gather fade + 3 m guard band, skip tracing cleanly
+    // (OpaqueForward seamlessly uses the Phase 5 world-space cache out to 95-125 m).
+    if (viewDist > Frame.RtFgFadeEnd + 3.0)
+    {
+        OutRawGather[tid.xy] = float4(0.0, 0.0, 0.0, 180.0);
+        return;
+    }
+
+    // Wind-animated foliage uses a slightly larger normal offset so swayed cards don't self-hit rest-pose BLASes.
+    float bias = isFoliage
+        ? lerp(0.055, 0.13, saturate(viewDist / 40.0))
+        : lerp(0.02, 0.08, saturate(viewDist / 40.0));
+    float3 origin = worldPos + N * bias;
+
+    float2 xi = SamplePixelR2(tid.xy, Push.FrameIndex);
+    float3 rayDir = SampleCosineHemisphere(N, xi.x, xi.y);
+
+    float3 rayRad = float3(0.0);
+    float hitT = 180.0;
+
+    RtClosestHit hitInfo;
+    if (Push.RecordCount > 0u && TraceRtClosestHit(
+            SceneTlas, RtRecords, Push.RecordCount, Materials,
+            origin, rayDir, 0.005, 180.0, RT_MASK_ALL, hitInfo,
+            RAY_FLAG_CULL_BACK_FACING_TRIANGLES))
+    {
+        hitT = hitInfo.T;
+        RtGeometryRecord rec = RtRecords[hitInfo.RecordIndex];
+        RtHitSurface hit = FetchHitSurface(rec, hitInfo, Materials);
+
+        float3 V = -rayDir;
+        float3 geoN = dot(hit.GeoNormal, V) < 0.0 ? -hit.GeoNormal : hit.GeoNormal;
+        float3 hitN = dot(hit.Normal, geoN) < 0.0 ? -hit.Normal : hit.Normal;
+
+        float3 direct = EvaluateDirectHitRadianceWithShadowMap(
+            hit, rayDir, Frame, SceneTlas, RtRecords, Push.RecordCount,
+            Materials, LightBounds, LightShades, ShadowMap, Push.UseShadowMap != 0u);
+        direct = min(direct, float3(10.0));
+
+        // Multi-bounce termination into the Phase 5 world-space radiance cache (stored in E/Pi units).
+        float3 bounce = float3(0.0);
+        float3 cacheFront;
+        if (LookupCacheBounceBda(hit.WorldPos, hitN, camPos, cacheFront))
+            bounce += cacheFront * (hit.Albedo * (1.0 - hit.Metallic));
+
+        if ((hit.Flags & RT_FLAG_THIN_TRANSMISSIVE) != 0u && any(hit.TransmissionAlbedo > 0.0))
+        {
+            float3 cacheBack;
+            if (LookupCacheBounceBda(hit.WorldPos, -hitN, camPos, cacheBack))
+                bounce += cacheBack * hit.TransmissionAlbedo;
+        }
+
+        rayRad = direct + bounce;
+    }
+    else
+    {
+        rayRad = EvaluateRtSkyMiss(rayDir, Frame, SkyLut, Push.AtmosphereEnabled != 0u, false);
+    }
+
+    if (any(isnan(rayRad)) || any(isinf(rayRad)))
+        rayRad = float3(0.0);
+    rayRad = min(max(rayRad, float3(0.0)), float3(16.0));
+
+    OutRawGather[tid.xy] = float4(rayRad, hitT);
+}

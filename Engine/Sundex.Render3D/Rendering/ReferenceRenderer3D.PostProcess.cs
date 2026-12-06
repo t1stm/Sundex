@@ -44,7 +44,12 @@ public sealed partial class ReferenceRenderer3D
         cmd.SetTexture(3, res.GetTexture(_hBloom[0]), Sampler.LinearClamp);
         // Bound whatever the curve, since the shader declares it.
         cmd.SetTexture(4, _tonyMcMapfaceLut ??= LoadTonyMcMapface(), Sampler.LinearClamp);
-        cmd.PushConstants(new TonemapPush { Exposure = Exposure, BloomIntensity = BloomIntensity, Curve = Tonemapper });
+        cmd.PushConstants(new TonemapPush
+        {
+            Exposure = RtDebugActive ? 1f : Exposure,
+            BloomIntensity = RtOverridesHdr ? 0f : BloomIntensity,
+            Curve = Tonemapper
+        });
         cmd.Draw(3);
         cmd.EndPass();
     }

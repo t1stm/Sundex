@@ -120,11 +120,49 @@ internal static unsafe class VkPhysicalDeviceSelector
         if (disabled.Contains("async-compute")) computeFamily = null;
         if (disabled.Contains("transfer-queue")) transferFamily = null;
 
-        var vk14 = new VkPhysicalDeviceVulkan14Features { sType = VkStructureType.StructureTypePhysicalDeviceVulkan14Features };
+        var hasAsExts = extensions.Contains("VK_KHR_acceleration_structure") &&
+                        extensions.Contains("VK_KHR_deferred_host_operations");
+        var hasRqExt = hasAsExts && extensions.Contains("VK_KHR_ray_query");
+        var hasOmmExt = hasRqExt && extensions.Contains("VK_EXT_opacity_micromap");
+
+        var ommFeatures = new VkPhysicalDeviceOpacityMicromapFeaturesEXT
+        {
+            sType = VkStructureType.StructureTypePhysicalDeviceOpacityMicromapFeaturesExt
+        };
+        var rqFeatures = new VkPhysicalDeviceRayQueryFeaturesKHR
+        {
+            sType = VkStructureType.StructureTypePhysicalDeviceRayQueryFeaturesKhr
+        };
+        var asFeatures = new VkPhysicalDeviceAccelerationStructureFeaturesKHR
+        {
+            sType = VkStructureType.StructureTypePhysicalDeviceAccelerationStructureFeaturesKhr
+        };
+        void* extFeatTail = null;
+        if (hasOmmExt)
+        {
+            ommFeatures.pNext = extFeatTail;
+            extFeatTail = &ommFeatures;
+        }
+        if (hasRqExt)
+        {
+            rqFeatures.pNext = extFeatTail;
+            extFeatTail = &rqFeatures;
+        }
+        if (hasAsExts)
+        {
+            asFeatures.pNext = extFeatTail;
+            extFeatTail = &asFeatures;
+        }
+
+        var vk14 = new VkPhysicalDeviceVulkan14Features
+        {
+            sType = VkStructureType.StructureTypePhysicalDeviceVulkan14Features,
+            pNext = extFeatTail
+        };
         var vk13 = new VkPhysicalDeviceVulkan13Features
         {
             sType = VkStructureType.StructureTypePhysicalDeviceVulkan13Features,
-            pNext = is14 ? &vk14 : null
+            pNext = is14 ? &vk14 : extFeatTail
         };
         var vk12 = new VkPhysicalDeviceVulkan12Features
         {
@@ -188,10 +226,26 @@ internal static unsafe class VkPhysicalDeviceSelector
             return false;
         }
 
-        var supportsRayQuery = extensions.Contains("VK_KHR_acceleration_structure") && extensions.Contains("VK_KHR_ray_query");
+        var supportsAccelerationStructure =
+            !disabled.Contains("acceleration-structure") &&
+            hasAsExts &&
+            asFeatures.accelerationStructure != 0;
+
+        var supportsRayQuery =
+            supportsAccelerationStructure &&
+            !disabled.Contains("ray-query") &&
+            hasRqExt &&
+            rqFeatures.rayQuery != 0;
+
+        var supportsOpacityMicromap =
+            supportsRayQuery &&
+            !disabled.Contains("opacity-micromap") &&
+            hasOmmExt &&
+            ommFeatures.micromap != 0;
+
         if (reqs.HasFlag(DeviceRequirements.RayQuery) && !supportsRayQuery)
         {
-            reason = $"{name} lacks ray query extensions";
+            reason = $"{name} lacks required ray query support (VK_KHR_acceleration_structure, VK_KHR_deferred_host_operations, VK_KHR_ray_query)";
             return false;
         }
 
@@ -216,7 +270,10 @@ internal static unsafe class VkPhysicalDeviceSelector
             is14,
             features2.features.shaderInt64 != 0,
             supportsDivisor,
-            supportsMeshShaders);
+            supportsMeshShaders,
+            supportsAccelerationStructure,
+            supportsRayQuery,
+            supportsOpacityMicromap);
         reason = string.Empty;
         return true;
     }

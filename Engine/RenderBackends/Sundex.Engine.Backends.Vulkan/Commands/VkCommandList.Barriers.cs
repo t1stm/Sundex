@@ -86,6 +86,29 @@ internal unsafe partial class VkCommandList
         res.LastWriteAccess = access;
         _pendingBufWriteStage |= stage;
         _pendingBufWriteAccess |= access;
+        _pendingBufWriteVisibleToCompute = false;
+    }
+
+    private void FlushPendingBufferBarriersForComputeBda()
+    {
+        if (_pendingBufWriteAccess == 0 || _pendingBufWriteVisibleToCompute) return;
+        var memBarrier = new VkMemoryBarrier2
+        {
+            sType = VkStructureType.StructureTypeMemoryBarrier2,
+            srcStageMask = _pendingBufWriteStage,
+            srcAccessMask = _pendingBufWriteAccess,
+            dstStageMask = VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit,
+            dstAccessMask = VkAccessFlagBits2.Access2ShaderReadBit
+                            | VkAccessFlagBits2.Access2ShaderStorageReadBit
+        };
+        var dep = new VkDependencyInfo
+        {
+            sType = VkStructureType.StructureTypeDependencyInfo,
+            memoryBarrierCount = 1,
+            pMemoryBarriers = &memBarrier
+        };
+        Vk.CmdPipelineBarrier2(MainCommandBuffer, &dep);
+        _pendingBufWriteVisibleToCompute = true;
     }
 
     private void FlushPendingBufferBarriersForPass()
@@ -127,12 +150,14 @@ internal unsafe partial class VkCommandList
                            | VkPipelineStageFlagBits2.PipelineStage2VertexInputBit
                            | VkPipelineStageFlagBits2.PipelineStage2VertexShaderBit
                            | VkPipelineStageFlagBits2.PipelineStage2FragmentShaderBit
+                           | VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit
                            | VkPipelineStageFlagBits2.PipelineStage2AllGraphicsBit,
             dstAccessMask = VkAccessFlagBits2.Access2IndirectCommandReadBit
                             | VkAccessFlagBits2.Access2IndexReadBit
                             | VkAccessFlagBits2.Access2VertexAttributeReadBit
                             | VkAccessFlagBits2.Access2UniformReadBit
                             | VkAccessFlagBits2.Access2ShaderReadBit
+                            | VkAccessFlagBits2.Access2ShaderStorageReadBit
         };
         var dep = new VkDependencyInfo
         {
@@ -143,6 +168,7 @@ internal unsafe partial class VkCommandList
         Vk.CmdPipelineBarrier2(MainCommandBuffer, &dep);
         _pendingBufWriteStage = 0;
         _pendingBufWriteAccess = 0;
+        _pendingBufWriteVisibleToCompute = false;
     }
 
     private void TransitionRawImage(

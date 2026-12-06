@@ -18,6 +18,8 @@ public unsafe partial class VkGraphicsDevice
         var frame = CurrentFrame;
         WaitForTimeline(frame.TimelineValue);
         frame.Reset();
+        BlasCompactor?.OnFrameSlotCompleted(CurrentFrameIndex);
+        AsScratchPool?.BeginFrame();
 
         while (_crossThreadRetire.TryDequeue(out var action))
             frame.AddRetired(action);

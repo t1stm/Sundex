@@ -1,4 +1,4 @@
-// Depth only, for the camera's prepass and the shadow cascades (Push.Cascade picks the matrix).
+// Depth only, for the camera's prepass (when Phase 6 normal prepass is off) and the shadow cascades.
 import sundex;
 import r3d_common;
 

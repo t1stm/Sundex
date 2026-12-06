@@ -17,7 +17,8 @@ public enum ShaderBindingType : byte
     Texture = 1,
     StorageBuffer = 2,
     StorageImage = 3,
-    Sampler = 4
+    Sampler = 4,
+    AccelerationStructure = 5
 }
 
 [Flags]

@@ -21,6 +21,9 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\..\Engine\RenderBackends\Sundex.Engine.Backends.OpenGL\Sundex.Engine.Backends.OpenGL.csproj"/>
+    <ProjectReference Include="..\..\Engine\RenderBackends\Sundex.Engine.Backends.Vulkan\Sundex.Engine.Backends.Vulkan.csproj"/>
+    <ProjectReference Include="..\..\Engine\Sundex.Render3D\Sundex.Render3D.csproj"/>
     <ProjectReference Include="..\..\UI\Sundex.Components\Sundex.Components.csproj"/>
     <ProjectReference Include="..\..\UI\Sundex.Markup\Sundex.Markup.csproj"/>
     <ProjectReference Include="..\..\UI\Sundex.Markup.Legacy\Sundex.Markup.Legacy.csproj"/>

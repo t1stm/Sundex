@@ -13,4 +13,7 @@ internal readonly record struct PhysicalDeviceCandidate(
     bool Is14,
     bool SupportsInt64,
     bool SupportsDivisor,
-    bool SupportsMeshShaders);
+    bool SupportsMeshShaders,
+    bool SupportsAccelerationStructure,
+    bool SupportsRayQuery,
+    bool SupportsOpacityMicromap);

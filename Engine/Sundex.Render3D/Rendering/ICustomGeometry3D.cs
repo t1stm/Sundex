@@ -21,6 +21,9 @@ public readonly struct Render3DContext
     public required float DeltaTime { get; init; }
     public required int FrameIndex { get; init; }
     public required int Samples { get; init; }
+
+    /// <summary>True when DepthPrepass has a NormalRoughness color attachment (Phase 6 Final Gather active).</summary>
+    public bool WritesNormalRoughness { get; init; }
 }
 
 /// <summary>
@@ -44,4 +47,10 @@ public interface ICustomGeometry3D
     ///     (bindings 3..7), and Frame (binding 8) are bound.
     /// </summary>
     void DrawForward(ICommandList commands, in Render3DContext context) { }
+
+    /// <summary>
+    ///     Draws alpha-blended custom geometry into the sky/transparent pass (HDR color only, depth tested).
+    ///     View (binding 0), lighting and shadow map (bindings 3..7), and transparent Frame (binding 8) are bound.
+    /// </summary>
+    void DrawTransparent(ICommandList commands, in Render3DContext context) { }
 }

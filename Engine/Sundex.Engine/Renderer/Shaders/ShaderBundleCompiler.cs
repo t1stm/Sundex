@@ -82,8 +82,10 @@ public static partial class ShaderBundleCompiler
                 MergeCrossBindings(bindingsByKey, crossReflect.Textures, ShaderBindingType.Texture, stageFlag);
                 MergeCrossBindings(bindingsByKey, crossReflect.Ssbos, ShaderBindingType.StorageBuffer, stageFlag);
                 MergeCrossBindings(bindingsByKey, crossReflect.Images, ShaderBindingType.StorageImage, stageFlag);
+                MergeCrossBindings(bindingsByKey, crossReflect.AccelerationStructures, ShaderBindingType.AccelerationStructure, stageFlag);
 
-                var skipGlsl = vulkanOnly || parsed.HasUserPushConstants || parsed.VertexInputs.Count == 0 ||
+                var hasAccelerationStructure = bindingsByKey.Values.Any(b => b.Type == ShaderBindingType.AccelerationStructure);
+                var skipGlsl = vulkanOnly || hasAccelerationStructure || parsed.HasUserPushConstants || parsed.VertexInputs.Count == 0 ||
                                stage is ShaderStage.Task or ShaderStage.Mesh;
                 var (glslDesktop, glslEs) = skipGlsl
                     ? (string.Empty, string.Empty)
@@ -126,6 +128,7 @@ public static partial class ShaderBundleCompiler
         args.AddRange([
             "-target", "spirv",
             "-profile", "spirv_1_5",
+            "-capability", "spvRayQueryKHR",
             "-fvk-use-entrypoint-name",
             "-matrix-layout-row-major"
         ]);

@@ -141,6 +141,7 @@ internal sealed unsafe partial class VkMemoryAllocator : IDisposable
             foreach (var block in _blocks)
             {
                 if (block.MemoryTypeIndex != typeIndex || block.IsImage != isImage) continue;
+                if (deviceAddress && !block.DeviceAddress) continue;
                 if (!block.FreeList.TryAllocate(reqs.size, reqs.alignment, out var offset)) continue;
 
                 Interlocked.Add(ref _sundexUsage[block.HeapIndex], (long)reqs.size);
@@ -149,7 +150,8 @@ internal sealed unsafe partial class VkMemoryAllocator : IDisposable
                     type.propertyFlags, block.MappedPtr != null ? block.MappedPtr + offset : null, block);
             }
 
-            var newBlock = AllocateBlock(BlockSize, typeIndex, type.heapIndex, isImage, hostVisible, deviceAddress);
+            var blockDeviceAddress = deviceAddress || !isImage;
+            var newBlock = AllocateBlock(BlockSize, typeIndex, type.heapIndex, isImage, hostVisible, blockDeviceAddress);
             _blocks.Add(newBlock);
             if (!newBlock.FreeList.TryAllocate(reqs.size, reqs.alignment, out var newOffset))
                 throw new OutOfMemoryException("Failed to sub-allocate from freshly created 64 MiB Vulkan block.");
@@ -180,12 +182,12 @@ internal sealed unsafe partial class VkMemoryAllocator : IDisposable
     {
         var mem = AllocateRaw(size, typeIndex, deviceAddress);
         byte* mapped = null;
-        if (!hostVisible) return new VkMemoryBlock(_vk.Device, mem, size, typeIndex, heapIndex, isImage, mapped);
+        if (!hostVisible) return new VkMemoryBlock(_vk.Device, mem, size, typeIndex, heapIndex, isImage, deviceAddress, mapped);
 
         void* p = null;
         VkGraphicsDevice.Check(Vk.MapMemory(_vk.Device, mem, 0, size, 0, &p), "vkMapMemory(block)");
         mapped = (byte*)p;
-        return new VkMemoryBlock(_vk.Device, mem, size, typeIndex, heapIndex, isImage, mapped);
+        return new VkMemoryBlock(_vk.Device, mem, size, typeIndex, heapIndex, isImage, deviceAddress, mapped);
     }
 
     private VkDeviceMemory AllocateRaw(ulong size, uint typeIndex, bool deviceAddress)

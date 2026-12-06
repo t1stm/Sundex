@@ -18,6 +18,7 @@ internal sealed unsafe partial class VkCommandList(VkGraphicsDevice device, ILog
         _storageBuffers = [];
 
     private readonly Dictionary<int, (VkImageView View, GPUTexture Texture)> _storageImages = [];
+    private readonly Dictionary<int, VkAccelerationStructureKHR> _accelerationStructures = [];
     private readonly HashSet<GPUTexture> _writtenStorageImages = [];
     private readonly Stack<(PassDescription Pass, Box2i? Scissor)> _suspended = [];
     private (GpuBuffer? Buffer, VkBufferResource? Resource, int ByteOffset)[] _vertices = [];
@@ -33,6 +34,7 @@ internal sealed unsafe partial class VkCommandList(VkGraphicsDevice device, ILog
     private bool _computeDescriptorsDirty;
     private VkPipelineStageFlagBits2 _pendingBufWriteStage;
     private VkAccessFlagBits2 _pendingBufWriteAccess;
+    private bool _pendingBufWriteVisibleToCompute;
     private VkAttachmentFormats _activeAttachments;
     private PassDescription _activePass;
     private Matrix4 _view;
@@ -52,6 +54,7 @@ internal sealed unsafe partial class VkCommandList(VkGraphicsDevice device, ILog
 
     private VkCommandBuffer? _subCmd = overrideCmd;
 
+    internal bool IsSubCommandBuffer => _subCmd.HasValue;
     public Vector2i TargetSize { get; private set; }
     internal VkCommandBuffer MainCommandBuffer => _subCmd ?? device.CurrentFrame.MainCommandBuffer;
 
@@ -68,6 +71,7 @@ internal sealed unsafe partial class VkCommandList(VkGraphicsDevice device, ILog
         _textures.Clear();
         _storageBuffers.Clear();
         _storageImages.Clear();
+        _accelerationStructures.Clear();
         _writtenStorageImages.Clear();
         _pipeline = null;
         _computePipeline = null;
@@ -78,6 +82,8 @@ internal sealed unsafe partial class VkCommandList(VkGraphicsDevice device, ILog
         _indexBuffer = null;
         _pendingBufWriteStage = 0;
         _pendingBufWriteAccess = 0;
+        _pendingBufWriteVisibleToCompute = false;
+        _hasPendingAsWrite = false;
     }
 
     public void ExecuteGraph(RenderGraph graph) => device.RenderGraph.Execute(graph, this);
@@ -127,6 +133,7 @@ internal sealed unsafe partial class VkCommandList(VkGraphicsDevice device, ILog
         _textures.Clear();
         _storageBuffers.Clear();
         _storageImages.Clear();
+        _accelerationStructures.Clear();
         _writtenStorageImages.Clear();
         _pipeline = null;
         _computePipeline = null;
@@ -137,6 +144,8 @@ internal sealed unsafe partial class VkCommandList(VkGraphicsDevice device, ILog
         _indexBuffer = null;
         _pendingBufWriteStage = 0;
         _pendingBufWriteAccess = 0;
+        _pendingBufWriteVisibleToCompute = false;
+        _hasPendingAsWrite = false;
     }
 
     internal void ResumeAfterReadPixels()

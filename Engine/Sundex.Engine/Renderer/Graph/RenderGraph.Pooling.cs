@@ -1,4 +1,5 @@
 using Sundex.Engine.Renderer.Buffers;
+using Sundex.Engine.Renderer.RayTracing;
 using Sundex.Engine.Renderer.Textures;
 
 namespace Sundex.Engine.Renderer.Graph;
@@ -19,11 +20,13 @@ public sealed partial class RenderGraph
     private readonly List<TransientBuffer> _staleBuffers = [];
     private readonly List<GPUTexture?> _resolvedTextures = [];
     private readonly List<GpuBuffer?> _resolvedBuffers = [];
+    private readonly List<GpuAccelerationStructure?> _resolvedAccelerationStructures = [];
 
     internal void PreparePooledResources()
     {
         _resolvedTextures.Clear();
         _resolvedBuffers.Clear();
+        _resolvedAccelerationStructures.Clear();
         foreach (var bucket in _texBuckets) bucket.Used = 0;
         foreach (var bucket in _bufBuckets) bucket.Used = 0;
 
@@ -34,14 +37,22 @@ public sealed partial class RenderGraph
                 case GraphResourceKind.Texture:
                     _resolvedTextures.Add(ResolvePooledTexture(desc));
                     _resolvedBuffers.Add(null);
+                    _resolvedAccelerationStructures.Add(null);
                     break;
                 case GraphResourceKind.Buffer:
                     _resolvedTextures.Add(null);
                     _resolvedBuffers.Add(ResolvePooledBuffer(desc));
+                    _resolvedAccelerationStructures.Add(null);
+                    break;
+                case GraphResourceKind.AccelerationStructure:
+                    _resolvedTextures.Add(null);
+                    _resolvedBuffers.Add(null);
+                    _resolvedAccelerationStructures.Add(desc.ImportedAccelerationStructure);
                     break;
                 default:
                     _resolvedTextures.Add(null);
                     _resolvedBuffers.Add(null);
+                    _resolvedAccelerationStructures.Add(null);
                     break;
             }
         }

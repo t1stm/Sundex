@@ -49,4 +49,5 @@ public sealed record DeviceCapabilities
     public bool SupportsRayQuery { get; init; }
     public bool SupportsAsyncCompute { get; init; }
     public bool SupportsAccelerationStructure { get; init; }
+    public bool SupportsOpacityMicromap { get; init; }
 }

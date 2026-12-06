@@ -4,6 +4,7 @@ using OpenTK.Graphics;
 using OpenTK.Graphics.Vulkan;
 using OpenTK.Windowing.Desktop;
 using OpenTK.Windowing.GraphicsLibraryFramework;
+using Sundex.Engine.Backends.Vulkan.RayTracing;
 using Sundex.Engine.Renderer.Debug;
 using Sundex.Reactive;
 
@@ -43,6 +44,12 @@ public unsafe partial class VkGraphicsDevice
         CreateCommandResources();
 
         SetAllocator(new VkMemoryAllocator(this, _logger));
+        if (SupportsAccelerationStructure)
+        {
+            RayTracing = new VkRayTracingFunctions(_device, OpacityMicromapEnabled);
+            AsScratchPool = new VkAsScratchPool(this);
+            BlasCompactor = new VkBlasCompactor(this);
+        }
         CreateSamplers();
         Bindless = _requirements.HasFlag(DeviceRequirements.Renderer3D) ? new VkBindless(this) : null;
         _pipelineCache = new VkPipelineCacheStore(this, _logger);
@@ -181,6 +188,24 @@ public unsafe partial class VkGraphicsDevice
         MinUniformBufferOffsetAlignment = Math.Max(16UL, props.limits.minUniformBufferOffsetAlignment);
         TimestampPeriod = props.limits.timestampPeriod;
         MaxVertexInputBindings = props.limits.maxVertexInputBindings;
+
+        if (SupportsAccelerationStructure)
+        {
+            var asProps = new VkPhysicalDeviceAccelerationStructurePropertiesKHR
+            {
+                sType = VkStructureType.StructureTypePhysicalDeviceAccelerationStructurePropertiesKhr
+            };
+            var props2 = new VkPhysicalDeviceProperties2
+            {
+                sType = VkStructureType.StructureTypePhysicalDeviceProperties2,
+                pNext = &asProps
+            };
+            Vk.GetPhysicalDeviceProperties2(PhysicalDevice, &props2);
+            MinAsScratchOffsetAlignment = asProps.minAccelerationStructureScratchOffsetAlignment;
+            MaxGeometryCount = asProps.maxGeometryCount;
+            MaxInstanceCount = asProps.maxInstanceCount;
+        }
+
         Capabilities = new DeviceCapabilities
         {
             Vendor = $"0x{props.vendorID:X4}",
@@ -192,13 +217,14 @@ public unsafe partial class VkGraphicsDevice
             SupportsDebug = SupportsDebugUtils,
             Supports3D = _requirements.HasFlag(DeviceRequirements.Renderer3D),
             SupportsMeshShaders = MeshShadersEnabled,
-            SupportsRayQuery = _requirements.HasFlag(DeviceRequirements.RayQuery),
+            SupportsRayQuery = RayQueryEnabled,
             SupportsAsyncCompute = HasAsyncComputeQueue,
-            SupportsAccelerationStructure = SupportsAccelerationStructure
+            SupportsAccelerationStructure = SupportsAccelerationStructure,
+            SupportsOpacityMicromap = OpacityMicromapEnabled
         };
 
-        _logger.Information("Vulkan device: {Renderer} ({Version}), 1.4={Is14}, divisor={Divisor}, budget={Budget}",
-            Capabilities.Renderer, Capabilities.Version, candidate.Is14, SupportsDivisor, SupportsMemoryBudget);
+        _logger.Information("Vulkan device: {Renderer} ({Version}), 1.4={Is14}, divisor={Divisor}, budget={Budget}, rayQuery={RayQuery}, omm={Omm}",
+            Capabilities.Renderer, Capabilities.Version, candidate.Is14, SupportsDivisor, SupportsMemoryBudget, RayQueryEnabled, OpacityMicromapEnabled);
     }
 
     private void CreateTimelineSemaphores()

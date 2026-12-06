@@ -1,5 +1,6 @@
 using OpenTK.Mathematics;
 using Sundex.Engine.Renderer.Buffers;
+using Sundex.Engine.Renderer.RayTracing;
 using Sundex.Engine.Renderer.Textures;
 
 namespace Sundex.Engine.Renderer.Graph;
@@ -10,7 +11,8 @@ public readonly record struct GraphResourceDesc(
     GPUTexture? ImportedTexture,
     GpuBuffer? ImportedBuffer,
     TransientTexture TextureDesc,
-    TransientBuffer BufferDesc);
+    TransientBuffer BufferDesc,
+    GpuAccelerationStructure? ImportedAccelerationStructure = null);
 
 public readonly record struct GraphResourceAccess(
     int ResourceIndex,

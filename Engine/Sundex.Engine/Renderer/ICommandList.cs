@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using OpenTK.Mathematics;
 using Sundex.Engine.Renderer.Buffers;
 using Sundex.Engine.Renderer.Cameras;
+using Sundex.Engine.Renderer.RayTracing;
 using Sundex.Engine.Renderer.Textures;
 
 namespace Sundex.Engine.Renderer;
@@ -52,6 +53,16 @@ public interface ICommandList
     void DispatchIndirect(GpuBuffer arguments, int byteOffset);
     void SetStorageBuffer(int binding, GpuBuffer buffer, bool writable);
     void SetStorageTexture(int binding, GPUTexture texture, int mip = 0);
+
+    // Ray tracing acceleration structures (Vulkan RT tier; builds/compaction/barriers between passes only).
+    void BuildBlas(GpuAccelerationStructure blas, ReadOnlySpan<BlasTriangleGeometry> geometries,
+        AccelerationStructureFlags flags = AccelerationStructureFlags.PreferFastTrace);
+    void RequestBlasCompaction(GpuAccelerationStructure blas);
+    void CompactPendingBlases();
+    void BuildTlas(GpuAccelerationStructure tlas, GpuBuffer instanceBuffer, int instanceCount,
+        AccelerationStructureFlags flags = AccelerationStructureFlags.PreferFastTrace, bool update = false);
+    void SetAccelerationStructure(int binding, GpuAccelerationStructure tlas);
+    void EmitAccelerationStructureBarrier();
 
     // Copies, between passes only.
     void CopyBuffer(GpuBuffer source, int sourceOffset, GpuBuffer destination, int destinationOffset, int byteCount);

@@ -116,6 +116,11 @@ internal unsafe partial class VkBufferResource
                 size = (ulong)data.Length
             };
             Vk.CmdCopyBuffer(commands.UploadCommandBuffer, slice.Buffer, copy.Buffer, 1, &region);
+            if (commands.IsSubCommandBuffer)
+            {
+                resource.LastWriteStage = VkPipelineStageFlagBits2.PipelineStage2TransferBit;
+                resource.LastWriteAccess = VkAccessFlagBits2.Access2TransferWriteBit;
+            }
         }
     }
 }

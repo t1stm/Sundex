@@ -69,6 +69,17 @@ internal partial class VkCommandList
                         ? VkAccessFlagBits2.Access2ShaderStorageReadBit | VkAccessFlagBits2.Access2ShaderStorageWriteBit
                         : VkAccessFlagBits2.Access2ShaderStorageReadBit);
             }
+            else if (b is { Set: 0, Type: ShaderBindingType.AccelerationStructure })
+            {
+                EmitAsToComputeBarrierIfNeeded();
+                FlushPendingBufferBarriersForComputeBda();
+            }
+        }
+
+        if (_accelerationStructures.Count > 0)
+        {
+            EmitAsToComputeBarrierIfNeeded();
+            FlushPendingBufferBarriersForComputeBda();
         }
 
         PushDescriptorsIfNeeded(shaderRes, shaderRes.ComputePipelineLayout,

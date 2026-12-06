@@ -4,6 +4,7 @@ using OpenTK.Graphics.Vulkan;
 using OpenTK.Windowing.Common;
 using OpenTK.Windowing.Desktop;
 using Serilog;
+using Sundex.Engine.Backends.Vulkan.RayTracing;
 using Sundex.Engine.Renderer.Debug;
 using Sundex.Engine.Renderer.Textures;
 
@@ -19,8 +20,11 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
     private readonly FrameSlot[] _frames = new FrameSlot[FramesInFlight];
     private readonly ConcurrentQueue<Action> _crossThreadRetire = new();
     private readonly List<VkShaderResource> _shaderResources = [];
+    private readonly HashSet<VkAccelerationStructureResource> _asResources = [];
+    private readonly HashSet<VkOpacityMicromapResource> _ommResources = [];
     private readonly List<VkReadbackResource> _pendingReadbacks = [];
     private readonly Lock _shaderLock = new();
+    private readonly Lock _rtResourceLock = new();
     private readonly RenderMarker.MarkerSink _markerSink;
     private GCHandle _selfHandle;
     private readonly VkSampler[] _samplers = new VkSampler[7];
@@ -95,6 +99,14 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
     internal bool SupportsInt64 { get; private set; }
     internal bool SupportsMemoryBudget { get; private set; }
     internal bool SupportsAccelerationStructure { get; private set; }
+    internal bool RayQueryEnabled { get; private set; }
+    internal bool OpacityMicromapEnabled { get; private set; }
+    internal uint MinAsScratchOffsetAlignment { get; private set; }
+    internal ulong MaxGeometryCount { get; private set; }
+    internal ulong MaxInstanceCount { get; private set; }
+    internal VkRayTracingFunctions? RayTracing { get; private set; }
+    internal VkAsScratchPool? AsScratchPool { get; private set; }
+    internal VkBlasCompactor? BlasCompactor { get; private set; }
     internal VkBindless? Bindless { get; private set; }
     internal bool SupportsDebugUtils { get; private set; }
 
@@ -178,6 +190,26 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
         lock (_shaderLock) _shaderResources.Add(res);
     }
 
+    internal void TrackAccelerationStructure(VkAccelerationStructureResource res)
+    {
+        lock (_rtResourceLock) _asResources.Add(res);
+    }
+
+    internal void UntrackAccelerationStructure(VkAccelerationStructureResource res)
+    {
+        lock (_rtResourceLock) _asResources.Remove(res);
+    }
+
+    internal void TrackOpacityMicromap(VkOpacityMicromapResource res)
+    {
+        lock (_rtResourceLock) _ommResources.Add(res);
+    }
+
+    internal void UntrackOpacityMicromap(VkOpacityMicromapResource res)
+    {
+        lock (_rtResourceLock) _ommResources.Remove(res);
+    }
+
     internal void Retire(Action destroyAction)
     {
         if (_disposed)
@@ -215,6 +247,19 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
                 foreach (var sr in _shaderResources) sr.Dispose();
                 _shaderResources.Clear();
             }
+            VkAccelerationStructureResource[] liveAs;
+            VkOpacityMicromapResource[] liveOmm;
+            lock (_rtResourceLock)
+            {
+                liveAs = [.. _asResources];
+                liveOmm = [.. _ommResources];
+                _asResources.Clear();
+                _ommResources.Clear();
+            }
+            foreach (var asRes in liveAs) asRes.Dispose();
+            foreach (var ommRes in liveOmm) ommRes.Dispose();
+            BlasCompactor?.Dispose();
+            AsScratchPool?.Dispose();
             while (_crossThreadRetire.TryDequeue(out var action)) action();
             foreach (var frame in _frames) frame.Dispose();
             RenderGraph.Dispose();

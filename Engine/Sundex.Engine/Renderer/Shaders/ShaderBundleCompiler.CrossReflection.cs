@@ -11,6 +11,7 @@ public static partial class ShaderBundleCompiler
         List<CrossBinding> Textures,
         List<CrossBinding> Ssbos,
         List<CrossBinding> Images,
+        List<CrossBinding> AccelerationStructures,
         List<int> InputLocations,
         List<int> OutputLocations);
 
@@ -23,9 +24,10 @@ public static partial class ShaderBundleCompiler
         var textures = ReadCrossBindings(root, "textures", hasSize: false);
         var ssbos = ReadCrossBindings(root, "ssbos", hasSize: false);
         var images = ReadCrossBindings(root, "images", hasSize: false);
+        var accelStructs = ReadCrossBindings(root, "acceleration_structures", hasSize: false);
         var inputs = ReadCrossLocations(root, "inputs");
         var outputs = ReadCrossLocations(root, "outputs");
-        return new CrossReflection(ubos, textures, ssbos, images, inputs, outputs);
+        return new CrossReflection(ubos, textures, ssbos, images, accelStructs, inputs, outputs);
     }
 
     private static List<CrossBinding> ReadCrossBindings(JsonElement root, string prop, bool hasSize)

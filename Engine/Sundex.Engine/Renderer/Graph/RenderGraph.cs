@@ -1,5 +1,6 @@
 using OpenTK.Mathematics;
 using Sundex.Engine.Renderer.Buffers;
+using Sundex.Engine.Renderer.RayTracing;
 using Sundex.Engine.Renderer.Textures;
 
 namespace Sundex.Engine.Renderer.Graph;
@@ -102,6 +103,14 @@ public sealed partial class RenderGraph : IDisposable
         return new AccelerationStructureHandle(idx);
     }
 
+    public AccelerationStructureHandle Import(GpuAccelerationStructure accelerationStructure)
+    {
+        var idx = _resources.Count;
+        _resources.Add(new GraphResourceDesc(GraphResourceKind.AccelerationStructure, true, null, null, default, default,
+            accelerationStructure));
+        return new AccelerationStructureHandle(idx);
+    }
+
     public void AddPass<TState>(
         string name,
         in TState state,
@@ -201,4 +210,5 @@ public sealed partial class RenderGraph : IDisposable
 
     internal GPUTexture ResolveTexture(int index) => _resolvedTextures[index]!;
     internal GpuBuffer ResolveBuffer(int index) => _resolvedBuffers[index]!;
+    internal GpuAccelerationStructure ResolveAccelerationStructure(int index) => _resolvedAccelerationStructures[index]!;
 }

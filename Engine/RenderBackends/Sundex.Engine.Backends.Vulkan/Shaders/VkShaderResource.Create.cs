@@ -73,6 +73,7 @@ internal unsafe partial class VkShaderResource
                         ShaderBindingType.StorageBuffer => VkDescriptorType.DescriptorTypeStorageBuffer,
                         ShaderBindingType.StorageImage => VkDescriptorType.DescriptorTypeStorageImage,
                         ShaderBindingType.Sampler => VkDescriptorType.DescriptorTypeSampler,
+                        ShaderBindingType.AccelerationStructure => VkDescriptorType.DescriptorTypeAccelerationStructureKhr,
                         _ => throw new ArgumentOutOfRangeException(nameof(shader), b.Type, "Unsupported shader binding type.")
                     },
                     descriptorCount = 1,

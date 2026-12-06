@@ -29,6 +29,8 @@ internal unsafe partial class VkCommandList
         var writes = stackalloc VkWriteDescriptorSet[count];
         var bufInfos = stackalloc VkDescriptorBufferInfo[count];
         var imgInfos = stackalloc VkDescriptorImageInfo[count];
+        var asWrites = stackalloc VkWriteDescriptorSetAccelerationStructureKHR[count];
+        var asHandles = stackalloc VkAccelerationStructureKHR[count];
         var writeCount = 0;
 
         foreach (var b in bindings)
@@ -102,6 +104,24 @@ internal unsafe partial class VkCommandList
                         descriptorCount = 1,
                         descriptorType = VkDescriptorType.DescriptorTypeStorageImage,
                         pImageInfo = &imgInfos[writeCount]
+                    };
+                    writeCount++;
+                    break;
+                case ShaderBindingType.AccelerationStructure when _accelerationStructures.TryGetValue(b.Binding, out var accel):
+                    asHandles[writeCount] = accel;
+                    asWrites[writeCount] = new VkWriteDescriptorSetAccelerationStructureKHR
+                    {
+                        sType = VkStructureType.StructureTypeWriteDescriptorSetAccelerationStructureKhr,
+                        accelerationStructureCount = 1,
+                        pAccelerationStructures = &asHandles[writeCount]
+                    };
+                    writes[writeCount] = new VkWriteDescriptorSet
+                    {
+                        sType = VkStructureType.StructureTypeWriteDescriptorSet,
+                        pNext = &asWrites[writeCount],
+                        dstBinding = (uint)b.Binding,
+                        descriptorCount = 1,
+                        descriptorType = VkDescriptorType.DescriptorTypeAccelerationStructureKhr
                     };
                     writeCount++;
                     break;

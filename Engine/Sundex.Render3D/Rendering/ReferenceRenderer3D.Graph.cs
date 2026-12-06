@@ -11,13 +11,21 @@ public sealed partial class ReferenceRenderer3D
     private void AddPasses(int width, int height)
     {
         var scene = _scene;
+        var rtActive = RtActive;
+        var rtCacheActive = RtCacheActive;
+        var rtFinalGatherActive = RtFinalGatherActive;
+        var rtDebugActive = RtDebugActive;
+        var rtPathActive = RtPathTracerActive;
         const TextureUsage depthUsage = TextureUsage.DepthTarget | TextureUsage.Sampled;
+        const TextureUsage hdrBaseUsage = TextureUsage.Sampled | TextureUsage.RenderTarget;
+        var hdrResolvedUsage = RtOverridesHdr ? hdrBaseUsage | TextureUsage.Storage : hdrBaseUsage;
         _hDepth = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Depth32Float, depthUsage, Samples));
-        _hHdr = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Rgba16Float, Samples: Samples));
+        _hHdr = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Rgba16Float,
+            Multisampled ? hdrBaseUsage : hdrResolvedUsage, Samples));
         _hVelocityResolved = _graph.Import(LastVelocityTexture!);
         // Multisampled depth resolves to a single sample for Hi-Z, and colour to one for post-processing.
         _hHiZDepth = Multisampled ? _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Depth32Float, depthUsage)) : _hDepth;
-        _hHdrResolved = Multisampled ? _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Rgba16Float)) : _hHdr;
+        _hHdrResolved = Multisampled ? _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Rgba16Float, hdrResolvedUsage)) : _hHdr;
         _hVelocity = Multisampled
             ? _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Rg16Float, Samples: Samples))
             : _hVelocityResolved;
@@ -32,6 +40,31 @@ public sealed partial class ReferenceRenderer3D
         _hTransparent = _graph.Import(_culling.Transparent.Commands!);
         for (var c = 0; c < ShadowCascades.CascadeCount; c++)
             _hCascades[c] = _graph.Import(_culling.Cascades[c].Commands!);
+        if (rtActive)
+        {
+            _hRtTlas = _graph.Import(_rtScene!.Tlas);
+            _hRtInstances = _graph.Import(_rtScene.InstanceBuffer);
+            _hRtRecords = _graph.Import(_rtScene.RecordBuffer);
+        }
+        if (rtCacheActive)
+        {
+            _hRtCacheKeyLo = _graph.Import(_rtCache!.HashKeyLo);
+            _hRtCacheKeyHi = _graph.Import(_rtCache.HashKeyHi);
+            _hRtCacheCells = _graph.Import(_rtCache.CellData);
+            _hRtCacheMeta = _graph.Import(_rtCache.CellMeta);
+            _hRtCacheLastUsed = _graph.Import(_rtCache.CellLastUsed);
+            _hRtCacheActiveList = _graph.Import(_rtCache.ActiveCellList);
+            _hRtCacheDispatchArgs = _graph.Import(_rtCache.DispatchArgs);
+        }
+        if (rtFinalGatherActive)
+        {
+            _hNormalRoughnessResolved = _graph.Import(_rtFinalGather!.NormalRoughnessResolved);
+            _hNormalRoughness = Multisampled
+                ? _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Rgba16Float,
+                    TextureUsage.RenderTarget | TextureUsage.Sampled, Samples))
+                : _hNormalRoughnessResolved;
+            _hIndirectGi = _graph.Import(_rtFinalGather.IndirectGi);
+        }
 
         var state = new PassState(this, 0);
         var computeQueue = UseAsyncCompute ? PassQueue.AsyncCompute : PassQueue.Graphics;
@@ -54,18 +87,43 @@ public sealed partial class ReferenceRenderer3D
                 static (cmd, in _, in s) => s.Renderer.PrepareCustomGeometry(cmd));
         }
 
+        if (rtActive)
+        {
+            _graph.AddPass("RT_BlasMaintenance", state,
+                static (ref b, in _) => b.SideEffects(),
+                static (cmd, in _, in s) => s.Renderer.MaintainRtBlases(cmd));
+
+            _graph.AddPass("RT_BuildTlas", state,
+                static (ref b, in s) =>
+                {
+                    b.Read(s.Renderer._hRtInstances, BufferAccess.AccelerationStructureInput);
+                    b.Write(s.Renderer._hRtRecords, BufferAccess.StorageWrite);
+                    b.Write(s.Renderer._hRtTlas);
+                    b.SideEffects();
+                },
+                static (cmd, in _, in s) => s.Renderer.BuildRtTlas(cmd));
+        }
+
         _graph.AddPass("DepthPrepass1", state,
             static (ref b, in s) =>
             {
-                b.Depth(s.Renderer._hDepth, clear: 0f);
-                if (s.Renderer.Multisampled) b.Depth(s.Renderer._hHiZDepth);
-                b.Read(s.Renderer._hPhase1, BufferAccess.Indirect);
+                var r = s.Renderer;
+                b.Depth(r._hDepth, clear: 0f);
+                if (r.Multisampled) b.Depth(r._hHiZDepth);
+                if (r.RtFinalGatherActive)
+                {
+                    b.Color(r._hNormalRoughness, Vector4.Zero);
+                    if (r.Multisampled) b.Color(r._hNormalRoughnessResolved);
+                }
+                b.Read(r._hPhase1, BufferAccess.Indirect);
             },
             static (cmd, in res, in s) =>
             {
                 var r = s.Renderer;
                 var resolve = r.Multisampled ? res.GetTexture(r._hHiZDepth) : null;
-                r.DepthPrepass(cmd, res.GetTexture(r._hDepth), r._culling.Phase1, clear: true, resolve);
+                var nr = r.RtFinalGatherActive ? res.GetTexture(r._hNormalRoughness) : null;
+                var nrResolve = r.RtFinalGatherActive && r.Multisampled ? res.GetTexture(r._hNormalRoughnessResolved) : null;
+                r.DepthPrepass(cmd, res.GetTexture(r._hDepth), r._culling.Phase1, clear: true, resolve, nr, nrResolve);
             });
 
         _graph.AddPass("HiZBuild", state,
@@ -88,11 +146,24 @@ public sealed partial class ReferenceRenderer3D
         _graph.AddPass("DepthPrepass2", state,
             static (ref b, in s) =>
             {
-                b.Depth(s.Renderer._hDepth);
-                b.Read(s.Renderer._hPhase2, BufferAccess.Indirect);
+                var r = s.Renderer;
+                b.Depth(r._hDepth);
+                if (r.Multisampled) b.Depth(r._hHiZDepth);
+                if (r.RtFinalGatherActive)
+                {
+                    b.Color(r._hNormalRoughness);
+                    if (r.Multisampled) b.Color(r._hNormalRoughnessResolved);
+                }
+                b.Read(r._hPhase2, BufferAccess.Indirect);
             },
             static (cmd, in res, in s) =>
-                s.Renderer.DepthPrepass(cmd, res.GetTexture(s.Renderer._hDepth), s.Renderer._culling.Phase2, clear: false));
+            {
+                var r = s.Renderer;
+                var resolve = r.Multisampled ? res.GetTexture(r._hHiZDepth) : null;
+                var nr = r.RtFinalGatherActive ? res.GetTexture(r._hNormalRoughness) : null;
+                var nrResolve = r.RtFinalGatherActive && r.Multisampled ? res.GetTexture(r._hNormalRoughnessResolved) : null;
+                r.DepthPrepass(cmd, res.GetTexture(r._hDepth), r._culling.Phase2, clear: false, resolve, nr, nrResolve);
+            });
 
         _graph.AddPass("ClusterLights", computeQueue, state,
             static (ref b, in s) =>
@@ -135,6 +206,108 @@ public sealed partial class ReferenceRenderer3D
                 static (cmd, in _, in s) => s.Renderer.UpdateVolumetricClouds(cmd));
         }
 
+        if (rtCacheActive)
+        {
+            _graph.AddPass("RT_CacheSeed", state,
+                static (ref b, in s) =>
+                {
+                    var r = s.Renderer;
+                    b.Read(r._hRtTlas);
+                    b.Read(r._hRtRecords, BufferAccess.Storage);
+                    b.Read(r._hHiZDepth);
+                    b.Write(r._hRtCacheKeyLo);
+                    b.Write(r._hRtCacheKeyHi);
+                    b.Write(r._hRtCacheCells);
+                    b.Write(r._hRtCacheMeta);
+                    b.Write(r._hRtCacheLastUsed);
+                },
+                static (cmd, in res, in s) => s.Renderer.DispatchRtCacheSeed(cmd, res));
+
+            _graph.AddPass("RT_CacheEvict", state,
+                static (ref b, in s) =>
+                {
+                    var r = s.Renderer;
+                    b.Read(r._hRtCacheMeta);
+                    b.Write(r._hRtCacheKeyLo);
+                    b.Write(r._hRtCacheKeyHi);
+                    b.Write(r._hRtCacheCells);
+                    b.Write(r._hRtCacheLastUsed);
+                    b.Write(r._hRtCacheActiveList);
+                    b.Write(r._hRtCacheDispatchArgs);
+                },
+                static (cmd, in _, in s) => s.Renderer.DispatchRtCacheEvict(cmd));
+
+            _graph.AddPass("RT_CacheUpdate", state,
+                static (ref b, in s) =>
+                {
+                    var r = s.Renderer;
+                    b.Read(r._hRtTlas);
+                    b.Read(r._hRtRecords, BufferAccess.Storage);
+                    b.Read(r._hShadow);
+                    b.Read(r._hRtCacheActiveList);
+                    b.Read(r._hRtCacheDispatchArgs, BufferAccess.Indirect);
+                    b.Write(r._hRtCacheKeyLo);
+                    b.Write(r._hRtCacheKeyHi);
+                    b.Write(r._hRtCacheCells);
+                    b.Write(r._hRtCacheMeta);
+                    b.Write(r._hRtCacheLastUsed);
+                },
+                static (cmd, in res, in s) => s.Renderer.DispatchRtCacheUpdate(cmd, res));
+        }
+
+        if (rtFinalGatherActive)
+        {
+            _graph.AddPass("RT_FinalGather", state,
+                static (ref b, in s) =>
+                {
+                    var r = s.Renderer;
+                    b.Read(r._hRtTlas);
+                    b.Read(r._hRtRecords, BufferAccess.Storage);
+                    b.Read(r._hShadow);
+                    b.Read(r._hHiZDepth);
+                    b.Read(r._hNormalRoughnessResolved);
+                    b.Read(r._hRtCacheKeyLo);
+                    b.Read(r._hRtCacheKeyHi);
+                    b.Read(r._hRtCacheCells);
+                    b.SideEffects();
+                },
+                static (cmd, in res, in s) => s.Renderer.DispatchRtFinalGather(cmd, res));
+
+            _graph.AddPass("RT_DenoiseTemporal", state,
+                static (ref b, in s) =>
+                {
+                    var r = s.Renderer;
+                    b.Read(r._hHiZDepth);
+                    b.Read(r._hNormalRoughnessResolved);
+                    b.SideEffects();
+                },
+                static (cmd, in res, in s) => s.Renderer.DispatchRtDenoiseTemporal(cmd, res));
+
+            _graph.AddPass("RT_DenoiseAtrous", state,
+                static (ref b, in s) =>
+                {
+                    var r = s.Renderer;
+                    b.Read(r._hNormalRoughnessResolved);
+                    if (!r.RtFinalGatherHalfRes) b.Color(r._hIndirectGi);
+                    b.SideEffects();
+                },
+                static (cmd, in _, in s) => s.Renderer.DispatchRtDenoiseAtrous(cmd));
+
+            if (RtFinalGatherHalfRes)
+            {
+                _graph.AddPass("RT_BilateralUpsample", state,
+                    static (ref b, in s) =>
+                    {
+                        var r = s.Renderer;
+                        b.Read(r._hHiZDepth);
+                        b.Read(r._hNormalRoughnessResolved);
+                        b.Color(r._hIndirectGi);
+                        b.SideEffects();
+                    },
+                    static (cmd, in res, in s) => s.Renderer.DispatchRtBilateralUpsample(cmd, res));
+            }
+        }
+
         _graph.AddPass("OpaqueForward", state,
             static (ref b, in s) =>
             {
@@ -148,6 +321,17 @@ public sealed partial class ReferenceRenderer3D
                 b.Read(r._hClusterIndices);
                 b.Read(r._hPhase1, BufferAccess.Indirect);
                 b.Read(r._hPhase2, BufferAccess.Indirect);
+                if (r.RtCacheActive)
+                {
+                    b.Read(r._hRtCacheKeyLo);
+                    b.Read(r._hRtCacheKeyHi);
+                    b.Read(r._hRtCacheCells);
+                }
+                if (r.RtFinalGatherActive)
+                {
+                    b.Read(r._hIndirectGi);
+                    b.Read(r._hNormalRoughnessResolved);
+                }
             },
             static (cmd, in res, in s) => s.Renderer.OpaqueForward(cmd, res));
 
@@ -163,8 +347,41 @@ public sealed partial class ReferenceRenderer3D
                 b.Read(r._hClusterIndices);
                 b.Read(r._hTransparent, BufferAccess.Indirect);
                 if (r._scene.Particles is not null) b.Read(r._hParticles);
+                if (r.RtCacheActive)
+                {
+                    b.Read(r._hRtCacheKeyLo);
+                    b.Read(r._hRtCacheKeyHi);
+                    b.Read(r._hRtCacheCells);
+                }
             },
             static (cmd, in res, in s) => s.Renderer.SkyTransparentParticles(cmd, res));
+
+        if (rtDebugActive)
+        {
+            _graph.AddPass("RT_DebugView", state,
+                static (ref b, in s) =>
+                {
+                    var r = s.Renderer;
+                    b.Read(r._hRtTlas);
+                    b.Read(r._hRtRecords, BufferAccess.Storage);
+                    b.Color(r._hHdrResolved);
+                    b.SideEffects();
+                },
+                static (cmd, in res, in s) => s.Renderer.DispatchRtDebug(cmd, res));
+        }
+        else if (rtPathActive)
+        {
+            _graph.AddPass("RT_PathTracer", state,
+                static (ref b, in s) =>
+                {
+                    var r = s.Renderer;
+                    b.Read(r._hRtTlas);
+                    b.Read(r._hRtRecords, BufferAccess.Storage);
+                    b.Color(r._hHdrResolved);
+                    b.SideEffects();
+                },
+                static (cmd, in res, in s) => s.Renderer.DispatchRtPathTracer(cmd, res));
+        }
 
         _graph.AddPass("Bloom", state,
             static (ref b, in s) =>

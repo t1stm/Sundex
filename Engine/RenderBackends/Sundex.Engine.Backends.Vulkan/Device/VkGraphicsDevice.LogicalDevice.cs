@@ -12,15 +12,26 @@ public unsafe partial class VkGraphicsDevice
         if (candidate is { Is14: false, SupportsDivisor: true } && candidate.Extensions.Contains("VK_KHR_vertex_attribute_divisor"))
             devExts.Add("VK_KHR_vertex_attribute_divisor");
         if (SupportsMemoryBudget) devExts.Add("VK_EXT_memory_budget");
-        var enableAs = !DisabledFeatures.Contains("acceleration-structure") &&
-                       candidate.Extensions.Contains("VK_KHR_acceleration_structure") &&
-                       candidate.Extensions.Contains("VK_KHR_deferred_host_operations");
+        var enableAs = candidate.SupportsAccelerationStructure;
         if (enableAs)
         {
             devExts.Add("VK_KHR_acceleration_structure");
             devExts.Add("VK_KHR_deferred_host_operations");
             SupportsAccelerationStructure = true;
         }
+        // A 3D device takes ray query when it has it; RayQuery makes it a requirement.
+        var enableRq = enableAs && candidate.SupportsRayQuery &&
+                       (_requirements.HasFlag(DeviceRequirements.RayQuery) ||
+                        _requirements.HasFlag(DeviceRequirements.Renderer3D));
+        RayQueryEnabled = enableRq;
+        if (enableRq)
+            devExts.Add("VK_KHR_ray_query");
+
+        var enableOmm = enableRq && candidate.SupportsOpacityMicromap;
+        OpacityMicromapEnabled = enableOmm;
+        if (enableOmm)
+            devExts.Add("VK_EXT_opacity_micromap");
+
         // A 3D device takes mesh shaders when it has them; MeshShaders makes them a requirement.
         var enableMesh = _requirements.HasFlag(DeviceRequirements.MeshShaders) ||
                          (_requirements.HasFlag(DeviceRequirements.Renderer3D) && candidate.SupportsMeshShaders);
@@ -85,13 +96,42 @@ public unsafe partial class VkGraphicsDevice
                 taskShader = 1,
                 meshShader = 1
             };
+            var ommFeatures = new VkPhysicalDeviceOpacityMicromapFeaturesEXT
+            {
+                sType = VkStructureType.StructureTypePhysicalDeviceOpacityMicromapFeaturesExt,
+                micromap = 1
+            };
+            var rqFeatures = new VkPhysicalDeviceRayQueryFeaturesKHR
+            {
+                sType = VkStructureType.StructureTypePhysicalDeviceRayQueryFeaturesKhr,
+                rayQuery = 1
+            };
             var asFeatures = new VkPhysicalDeviceAccelerationStructureFeaturesKHR
             {
                 sType = VkStructureType.StructureTypePhysicalDeviceAccelerationStructureFeaturesKhr,
-                pNext = enableMesh ? &meshFeatures : null,
                 accelerationStructure = 1
             };
-            void* extFeatTail = SupportsAccelerationStructure ? &asFeatures : enableMesh ? &meshFeatures : null;
+            void* extFeatTail = null;
+            if (enableMesh)
+            {
+                meshFeatures.pNext = extFeatTail;
+                extFeatTail = &meshFeatures;
+            }
+            if (enableOmm)
+            {
+                ommFeatures.pNext = extFeatTail;
+                extFeatTail = &ommFeatures;
+            }
+            if (enableRq)
+            {
+                rqFeatures.pNext = extFeatTail;
+                extFeatTail = &rqFeatures;
+            }
+            if (enableAs)
+            {
+                asFeatures.pNext = extFeatTail;
+                extFeatTail = &asFeatures;
+            }
             var divExt = new VkPhysicalDeviceVertexAttributeDivisorFeaturesKHR
             {
                 sType = VkStructureType.StructureTypePhysicalDeviceVertexAttributeDivisorFeaturesKhr,

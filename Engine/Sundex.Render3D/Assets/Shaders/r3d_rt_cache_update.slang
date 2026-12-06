@@ -1,0 +1,205 @@
+// Phase 5 RTGI Pass 3: Multi-bounce spatial-hash radiance cache updater (Compute RayQuery).
+// Dispatched indirectly over ActiveCellList; traces stratified cosine-weighted hemisphere rays per cell,
+// evaluates direct lighting (sun + thin-leaf transmission + point lights + emissives) via r3d_rt_hit,
+// adds recursive multi-bounce radiance from the cache itself, and blends via firefly-clamped EMA.
+import sundex_bindless;
+import r3d_rt_common;
+import r3d_atmosphere;
+import r3d_rt_hit;
+import r3d_rt_cache_common;
+
+[[vk::binding(0, 0)]] RaytracingAccelerationStructure SceneTlas;
+[[vk::binding(1, 0)]] StructuredBuffer<RtGeometryRecord> RtRecords;
+[[vk::binding(2, 0)]] StructuredBuffer<RtMaterialRecord> Materials;
+[[vk::binding(3, 0)]] StructuredBuffer<float4> LightBounds;
+[[vk::binding(4, 0)]] StructuredBuffer<float4> LightShades;
+[[vk::binding(5, 0)]] Sampler2D SkyLut;
+[[vk::binding(6, 0)]] RWStructuredBuffer<uint> HashKeyLo;
+[[vk::binding(7, 0)]] RWStructuredBuffer<uint> HashKeyHi;
+[[vk::binding(8, 0)]] ConstantBuffer<RtFrameData> Frame;
+[[vk::binding(9, 0)]] RWStructuredBuffer<float4> CellData;
+[[vk::binding(10, 0)]] RWStructuredBuffer<RtCacheMeta> CellMeta;
+[[vk::binding(11, 0)]] RWStructuredBuffer<uint> CellLastUsed;
+[[vk::binding(12, 0)]] StructuredBuffer<uint> ActiveCellList;
+[[vk::binding(13, 0)]] StructuredBuffer<uint> DispatchArgs;
+[[vk::binding(14, 0)]] Sampler2DArrayShadow ShadowMap;
+
+struct RtCacheUpdatePush
+{
+    uint FrameIndex;
+    uint RecordCount;
+    uint AtmosphereEnabled;
+    uint RaysPerCell;
+    uint MaxUpdates;
+    uint UseShadowMap;
+    uint Pad1;
+    uint Pad2;
+};
+[[vk::push_constant]] ConstantBuffer<RtCacheUpdatePush> Push;
+
+// R2 low-discrepancy sequence + per-slot Cranley-Patterson rotation for fast variance reduction.
+float2 SampleR2(uint slot, uint sampleIndex)
+{
+    uint h0 = RtCacheHashMix(slot * 747796405u + 2891336453u);
+    uint h1 = RtCacheHashMix(slot * 277803737u + 1664525u);
+    float2 shift = float2(float(h0 >> 8u), float(h1 >> 8u)) * (1.0 / 16777216.0);
+    float n = float(sampleIndex);
+    return frac(shift + float2(0.7548776662 * n, 0.5698402910 * n));
+}
+
+float3 SampleCosineHemisphere(float3 n, float u1, float u2)
+{
+    float r = sqrt(saturate(u1));
+    float phi = 2.0 * RtPi * u2;
+    float x = r * cos(phi);
+    float y = r * sin(phi);
+    float z = sqrt(max(0.0, 1.0 - u1));
+    float3 t, b;
+    RtCacheBuildOrthonormalBasis(n, t, b);
+    return normalize(t * x + b * y + n * z);
+}
+
+bool LookupCacheBounce(float3 worldPos, float3 normal, float3 camPos, out float3 radiance, out uint foundSlot)
+{
+    float dist = length(worldPos - camPos);
+    if (dist > RT_CACHE_FADE_END + 8.0)
+    {
+        radiance = float3(0.0);
+        foundSlot = 0xFFFFFFFFu;
+        return false;
+    }
+
+    uint lod = RtCacheComputeLod(dist);
+    if (RtCacheProbeBuffers(HashKeyLo, HashKeyHi, CellData, worldPos, normal, lod, radiance, foundSlot))
+        return true;
+
+    if (lod < RT_CACHE_MAX_LOD)
+    {
+        if (RtCacheProbeBuffers(HashKeyLo, HashKeyHi, CellData, worldPos, normal, lod + 1u, radiance, foundSlot))
+            return true;
+    }
+
+    radiance = float3(0.0);
+    return false;
+}
+
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void computeMain(uint3 tid : SV_DispatchThreadID)
+{
+    uint activeCount = min(DispatchArgs[3], Push.MaxUpdates);
+    if (tid.x >= activeCount) return;
+
+    uint slot = ActiveCellList[tid.x];
+    if (slot >= RT_CACHE_TABLE_SIZE || HashKeyLo[slot] == 0u) return;
+
+    RtCacheMeta meta = CellMeta[slot];
+    float3 normal;
+    uint lod, faceId, cellFlags;
+    RtCacheUnpackMeta(meta.PackedNormalLodFlags, normal, lod, faceId, cellFlags);
+
+    float cellSize = RtCacheCellSize(lod);
+    float3 origin = meta.Position + normal * clamp(cellSize * 0.04, 0.022, 0.10);
+    float3 camPos = Frame.CameraPosNear.xyz;
+    bool atmoEnabled = Push.AtmosphereEnabled != 0u;
+    uint raysPerCell = clamp(Push.RaysPerCell, 1u, 8u);
+
+    float3 sumRadiance = float3(0.0);
+    float invRays = rcp(float(raysPerCell));
+
+    for (uint r = 0u; r < raysPerCell; r++)
+    {
+        float2 xi = SampleR2(slot, Push.FrameIndex * raysPerCell + r);
+        // Stratify elevation across rays within the same frame to cut single-frame variance.
+        float u1 = (float(r) + xi.x) * invRays;
+        float3 rayDir = SampleCosineHemisphere(normal, u1, xi.y);
+
+        float3 rayRad = float3(0.0);
+        RtClosestHit hitInfo;
+        if (Push.RecordCount > 0u && TraceRtClosestHit(
+                SceneTlas, RtRecords, Push.RecordCount, Materials,
+                origin, rayDir, 0.005, 180.0, RT_MASK_ALL, hitInfo,
+                RAY_FLAG_CULL_BACK_FACING_TRIANGLES))
+        {
+            RtGeometryRecord rec = RtRecords[hitInfo.RecordIndex];
+            RtHitSurface hit = FetchHitSurface(rec, hitInfo, Materials);
+
+            float3 V = -rayDir;
+            float3 geoN = dot(hit.GeoNormal, V) < 0.0 ? -hit.GeoNormal : hit.GeoNormal;
+            float3 N = dot(hit.Normal, geoN) < 0.0 ? -hit.Normal : hit.Normal;
+
+            float3 direct = EvaluateDirectHitRadianceWithShadowMap(
+                hit, rayDir, Frame, SceneTlas, RtRecords, Push.RecordCount,
+                Materials, LightBounds, LightShades, ShadowMap, Push.UseShadowMap != 0u);
+            direct = min(direct, float3(10.0));
+
+            // Recursive multi-bounce: CellData stores cosine-weighted incoming radiance (Irradiance / Pi),
+            // so Lambertian exitance is simply cacheRadiance * diffuseAlbedo (no extra / Pi!).
+            float3 bounce = float3(0.0);
+            float3 cacheFront;
+            uint hitSlot;
+            if (LookupCacheBounce(hit.WorldPos, N, camPos, cacheFront, hitSlot))
+            {
+                bounce += cacheFront * (hit.Albedo * (1.0 - hit.Metallic));
+                if (hitSlot < RT_CACHE_TABLE_SIZE)
+                    CellLastUsed[hitSlot] = Push.FrameIndex;
+            }
+            else if (r == 0u && length(hit.WorldPos - camPos) < 96.0)
+            {
+                // Opportunistically seed out-of-frustum / backface bounce surfaces so multi-bounce converges globally.
+                uint hitFlags = (hit.Flags & RT_FLAG_THIN_TRANSMISSIVE) != 0u ? 1u : 0u;
+                RtCacheInsertOrTouch(
+                    HashKeyLo, HashKeyHi, CellData, CellMeta, CellLastUsed,
+                    hit.WorldPos, N, camPos, Push.FrameIndex, hitFlags, false);
+            }
+
+            if ((hit.Flags & RT_FLAG_THIN_TRANSMISSIVE) != 0u && any(hit.TransmissionAlbedo > 0.0))
+            {
+                float3 cacheBack;
+                uint backSlot;
+                if (LookupCacheBounce(hit.WorldPos, -N, camPos, cacheBack, backSlot))
+                {
+                    bounce += cacheBack * hit.TransmissionAlbedo;
+                }
+                else if (r == 0u && length(hit.WorldPos - camPos) < 72.0)
+                {
+                    RtCacheInsertOrTouch(
+                        HashKeyLo, HashKeyHi, CellData, CellMeta, CellLastUsed,
+                        hit.WorldPos, -N, camPos, Push.FrameIndex, 1u, false);
+                }
+            }
+
+            rayRad = direct + bounce;
+        }
+        else
+        {
+            rayRad = EvaluateRtSkyMiss(rayDir, Frame, SkyLut, atmoEnabled, false);
+        }
+
+        if (any(isnan(rayRad)) || any(isinf(rayRad)))
+            rayRad = float3(0.0);
+        sumRadiance += max(rayRad, float3(0.0));
+    }
+
+    float3 avgRad = sumRadiance * invRays;
+
+    float4 prev = CellData[slot];
+    float3 prevRad = (any(isnan(prev.xyz)) || any(isinf(prev.xyz))) ? float3(0.0) : max(prev.xyz, float3(0.0));
+    float prevCount = (isnan(prev.w) || isinf(prev.w)) ? 0.0 : max(prev.w, 0.0);
+
+    // Clamp outlier fireflies relative to the running cell mean once established.
+    if (prevCount >= 2.0)
+    {
+        float3 maxAllowed = max(prevRad * 8.0, float3(6.0));
+        avgRad = min(avgRad, maxAllowed);
+    }
+    else
+    {
+        avgRad = min(avgRad, float3(16.0));
+    }
+
+    float newCount = min(prevCount + 1.0, RT_CACHE_MAX_SAMPLES);
+    float alpha = prevCount < 0.5 ? 1.0 : max(rcp(newCount), 0.06);
+    float3 newRad = lerp(prevRad, avgRad, alpha);
+    CellData[slot] = float4(newRad, newCount);
+}

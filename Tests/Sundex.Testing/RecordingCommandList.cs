@@ -1,6 +1,7 @@
 using OpenTK.Mathematics;
 using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.Buffers;
+using Sundex.Engine.Renderer.RayTracing;
 using Sundex.Engine.Renderer.Textures;
 
 namespace Sundex.Testing;
@@ -48,6 +49,17 @@ public sealed class RecordingCommandList : ICommandList
     public void DispatchIndirect(GpuBuffer arguments, int byteOffset) => Calls.Add((nameof(DispatchIndirect), (arguments, byteOffset)));
     public void SetStorageBuffer(int binding, GpuBuffer buffer, bool writable) => Calls.Add((nameof(SetStorageBuffer), (binding, buffer, writable)));
     public void SetStorageTexture(int binding, GPUTexture texture, int mip = 0) => Calls.Add((nameof(SetStorageTexture), (binding, texture, mip)));
+    public void BuildBlas(GpuAccelerationStructure blas, ReadOnlySpan<BlasTriangleGeometry> geometries,
+        AccelerationStructureFlags flags = AccelerationStructureFlags.PreferFastTrace) =>
+        Calls.Add((nameof(BuildBlas), (blas, geometries.ToArray(), flags)));
+    public void RequestBlasCompaction(GpuAccelerationStructure blas) => Calls.Add((nameof(RequestBlasCompaction), blas));
+    public void CompactPendingBlases() => Calls.Add((nameof(CompactPendingBlases), null));
+    public void BuildTlas(GpuAccelerationStructure tlas, GpuBuffer instanceBuffer, int instanceCount,
+        AccelerationStructureFlags flags = AccelerationStructureFlags.PreferFastTrace, bool update = false) =>
+        Calls.Add((nameof(BuildTlas), (tlas, instanceBuffer, instanceCount, flags, update)));
+    public void SetAccelerationStructure(int binding, GpuAccelerationStructure tlas) =>
+        Calls.Add((nameof(SetAccelerationStructure), (binding, tlas)));
+    public void EmitAccelerationStructureBarrier() => Calls.Add((nameof(EmitAccelerationStructureBarrier), null));
     public void CopyBuffer(GpuBuffer source, int sourceOffset, GpuBuffer destination, int destinationOffset, int byteCount) =>
         Calls.Add((nameof(CopyBuffer), (source, sourceOffset, destination, destinationOffset, byteCount)));
     public void CopyToReadback(GpuBuffer source, int sourceOffset, ReadbackBuffer destination, int byteCount) =>

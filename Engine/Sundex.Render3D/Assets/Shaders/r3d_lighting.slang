@@ -2,8 +2,10 @@
 // lights, and a sky and ground ambient term.
 module r3d_lighting;
 
+import sundex_bindless;
 import r3d_common;
 import r3d_atmosphere;
+import r3d_rt_cache_common;
 
 [[vk::binding(3, 0)]] StructuredBuffer<float4> LightBounds;   // xyz position, radius
 [[vk::binding(4, 0)]] StructuredBuffer<float4> LightShades;   // rgb color, intensity
@@ -165,8 +167,13 @@ float2 ReceiverPlaneDepthGradient(float3 worldNormal, float4x4 vp)
 }
 
 // Select the first valid cascade. The last cascade blends into the caller's distant sun visibility.
-float SunShadow(float3 worldPos, float3 receiverNormal, float distantVisibility)
+float SunShadow(float3 worldPos, float3 receiverNormal, float2 fragPos, float distantVisibility)
 {
+    static const float GoldenAngle = 2.39996323;
+    float ign = frac(52.9829189 * frac(dot(fragPos, float2(0.06711056, 0.00583715))));
+    float baseAngle = ign * 6.2831853;
+    const float filterRadius = 1.65;
+
     for (uint c = 0u; c < 4u; c++)
     {
         float4 sc = mul(float4(worldPos, 1.0), Frame.CascadeVP[c]);
@@ -187,21 +194,28 @@ float SunShadow(float3 worldPos, float3 receiverNormal, float distantVisibility)
             float limit = Frame.LastCascadePlaneBias;
             // The comparison sampler also filters between texel centers.
             reference += min(0.5 * dot(abs(gradient), texel), limit * 0.35);
-            for (int y = -1; y <= 1; y++)
-                for (int x = -1; x <= 1; x++)
-                {
-                    float2 offset = float2(x, y) * texel;
-                    float correction = clamp(dot(gradient, offset), -limit, limit);
-                    lit += ShadowMap.SampleCmpLevelZero(float3(uv + offset, float(c)), reference + correction);
-                }
+            [unroll]
+            for (int k = 0; k < 9; k++)
+            {
+                float r = sqrt((float(k) + 0.5) * (1.0 / 9.0)) * filterRadius;
+                float theta = float(k) * GoldenAngle + baseAngle;
+                float2 offset = float2(cos(theta), sin(theta)) * (r * texel);
+                float correction = clamp(dot(gradient, offset), -limit, limit);
+                lit += ShadowMap.SampleCmpLevelZero(float3(uv + offset, float(c)), reference + correction);
+            }
         }
         else
         {
-            for (int y = -1; y <= 1; y++)
-                for (int x = -1; x <= 1; x++)
-                    lit += ShadowMap.SampleCmpLevelZero(float3(uv + float2(x, y) * texel, float(c)), reference);
+            [unroll]
+            for (int k = 0; k < 9; k++)
+            {
+                float r = sqrt((float(k) + 0.5) * (1.0 / 9.0)) * filterRadius;
+                float theta = float(k) * GoldenAngle + baseAngle;
+                float2 offset = float2(cos(theta), sin(theta)) * (r * texel);
+                lit += ShadowMap.SampleCmpLevelZero(float3(uv + offset, float(c)), reference);
+            }
         }
-        return weight >= 1.0 ? lit / 9.0 : lerp(distantVisibility, lit / 9.0, weight);
+        return weight >= 1.0 ? lit * (1.0 / 9.0) : lerp(distantVisibility, lit * (1.0 / 9.0), weight);
     }
     return distantVisibility;
 }
@@ -213,6 +227,55 @@ public uint ClusterIndex(float2 fragCoord, float viewDepth)
     float slice = log(max(viewDepth, Frame.CameraPosNear.w) / Frame.CameraPosNear.w) * Frame.Cluster.y * float(ClusterZ);
     uint z = min(uint(max(slice, 0.0)), ClusterZ - 1u);
     return x + y * ClusterX + z * ClusterX * ClusterY;
+}
+
+// Samples the Phase 5 world-space spatial-hash radiance cache via BDA (cosine-weighted incoming radiance E/Pi).
+// Uses smooth 2D tangent-plane bilinear filtering (with automatic empty-corner renormalization) to eliminate
+// voxel grid seams and stipple noise without crossing thin surfaces, falling back cleanly across LOD rings
+// and past 95-125 m to the existing hemisphere ambient.
+public float3 SampleGlobalIndirectDiffuse(float3 worldPos, float3 normal, float2 fragPos, float3 fallbackAmbient)
+{
+    if ((Frame.RtGiFlags & 1u) == 0u ||
+        Frame.RtCacheKeyLoAddr == 0ull ||
+        Frame.RtCacheKeyHiAddr == 0ull ||
+        Frame.RtCacheCellAddr == 0ull)
+    {
+        return fallbackAmbient;
+    }
+
+    float dist = length(worldPos - Frame.CameraPosNear.xyz);
+    float fadeOut = 1.0 - smoothstep(RT_CACHE_FADE_START, RT_CACHE_FADE_END, dist);
+    if (fadeOut <= 0.001)
+        return fallbackAmbient;
+
+    uint lod = RtCacheComputeLod(dist);
+    float ign0 = frac(52.9829189 * frac(dot(fragPos, float2(0.06711056, 0.00583715))));
+    float ign1 = frac(52.9829189 * frac(dot(fragPos + float2(5.588238, 17.1319), float2(0.06711056, 0.00583715))));
+
+    float3 cacheRad;
+    bool found = RtCacheSampleTangentBilinearBda(
+        Frame.RtCacheKeyLoAddr, Frame.RtCacheKeyHiAddr, Frame.RtCacheCellAddr,
+        worldPos, normal, lod, float2(ign0, ign1), cacheRad);
+
+    float sampleCount;
+    if (!found && lod < RT_CACHE_MAX_LOD)
+    {
+        found = RtCacheProbeBda(
+            Frame.RtCacheKeyLoAddr, Frame.RtCacheKeyHiAddr, Frame.RtCacheCellAddr,
+            worldPos, normal, lod + 1u, cacheRad, sampleCount);
+    }
+
+    if (!found && lod > 0u)
+    {
+        found = RtCacheProbeBda(
+            Frame.RtCacheKeyLoAddr, Frame.RtCacheKeyHiAddr, Frame.RtCacheCellAddr,
+            worldPos, normal, lod - 1u, cacheRad, sampleCount);
+    }
+
+    if (!found)
+        return fallbackAmbient;
+
+    return lerp(fallbackAmbient, cacheRad, fadeOut);
 }
 
 // Lit color of a surface point. fragCoord is SV_Position: pixel position and reversed-Z depth.
@@ -240,7 +303,7 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
             Frame.CloudShadowInfo.w, Frame.HorizonColor.w, Frame.CloudShadowContrast);
         float3 sunRadiance = Frame.SunColor.rgb * Frame.SunDirIntensity.w;
         color += (Brdf(s, v, sunL, sunRadiance, direct, specAaVariance) + sunRadiance * direct.SunTransmission)
-            * (SunShadow(worldPos, receiverNormal, distantSunVisibility) * cloudShadow * sunVisibility);
+            * (SunShadow(worldPos, receiverNormal, fragCoord.xy, distantSunVisibility) * cloudShadow * sunVisibility);
     }
 
     // Reversed-Z with an infinite far plane: depth = near / view depth.
@@ -263,9 +326,65 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
     }
 
     float3 f0 = lerp(float3(0.04), s.BaseColor, s.Metallic);
-    float3 ambient = lerp(Frame.AmbientGround.rgb, Frame.AmbientSky.rgb, s.Normal.y * 0.5 + 0.5) * Frame.AmbientSky.w;
+    float skyFactor = s.Normal.y * 0.5 + 0.5;
+    // Directional sky/ground ambient anisotropy: sunward sky + Mie horizon is brighter and warmer,
+    // anti-solar sky is cooler. Gives shadowed/backlit cylinders 3D form and vertical normal maps relief.
+    float sunUp = smoothstep(-0.05, 0.25, sunL.y);
+    float sunWrap = dot(s.Normal, sunL) * 0.5 + 0.5;
+    float3 skyDir = lerp(Frame.AmbientSky.rgb * float3(0.84, 0.90, 1.08),
+                         Frame.AmbientSky.rgb * float3(1.18, 1.08, 0.94), sunWrap);
+    float3 groundDir = Frame.AmbientGround.rgb * lerp(0.74, 1.20, sunWrap);
+    float3 fallbackAmbient = lerp(groundDir, lerp(Frame.AmbientSky.rgb, skyDir, sunUp), skyFactor) * Frame.AmbientSky.w;
+    float3 indirectIrradianceOverPi;
+    float fgWeight = 0.0;
+    float3 fgGi = float3(0.0);
+    if ((Frame.RtGiFlags & 2u) != 0u)
+    {
+        float dist = length(worldPos - Frame.CameraPosNear.xyz);
+        float fgDistWeight = 1.0 - smoothstep(Frame.RtFgFadeStart, Frame.RtFgFadeEnd, dist);
+        if (fgDistWeight > 0.001)
+        {
+            float2 screenUv = fragCoord.xy / Frame.ScreenProj.xy;
+            float4 resolvedNr = sxTextures[NonUniformResourceIndex(Frame.RtNormalRoughnessTex)]
+                .SampleLevel(sxSamplers[2u], screenUv, 0.0);
+            float nrLenSq = dot(resolvedNr.rgb, resolvedNr.rgb);
+            if (nrLenSq > 1e-4)
+            {
+                float nrLen = sqrt(nrLenSq);
+                float3 resolvedN = resolvedNr.rgb / nrLen;
+                float nDot = dot(s.Normal, resolvedN);
+                // MSAA Halo Guard: on 4x MSAA silhouettes (partial sky coverage or divergent sub-sample normals),
+                // smoothly blend to the Phase 5 world-space cache instead of haloing across geometry edges.
+                float msaaWeight = smoothstep(0.35, 0.75, nDot) * smoothstep(0.55, 0.85, nrLen);
+                float w = msaaWeight * fgDistWeight;
+                if (w > 0.001)
+                {
+                    float3 sampledFg = sxTextures[NonUniformResourceIndex(Frame.RtIndirectGiTex)]
+                        .SampleLevel(sxSamplers[0u], screenUv, 0.0).rgb;
+                    if (!any(isnan(sampledFg)) && !any(isinf(sampledFg)))
+                    {
+                        fgGi = max(sampledFg, float3(0.0));
+                        fgWeight = w;
+                    }
+                }
+            }
+        }
+    }
+    if (fgWeight >= 0.999)
+    {
+        indirectIrradianceOverPi = fgGi;
+    }
+    else
+    {
+        // Defer Phase 5 BDA cache probes to MSAA edge sub-samples and distances past RtFgFadeStart.
+        float3 cacheIndirect = SampleGlobalIndirectDiffuse(worldPos, s.Normal, fragCoord.xy, fallbackAmbient);
+        indirectIrradianceOverPi = fgWeight > 0.001 ? lerp(cacheIndirect, fgGi, fgWeight) : cacheIndirect;
+    }
     float3 fAmbient = f0 + (max(float3(1.0 - s.Roughness), f0) - f0) * pow(1.0 - max(dot(s.Normal, v), 0.0), 5.0);
-    color += ambient * ambientOcclusion * ((1.0 - fAmbient) * (1.0 - s.Metallic) * s.BaseColor + fAmbient * (1.0 - s.Roughness * 0.5));
+    float specAtten = lerp((1.0 - s.Roughness) * (1.0 - s.Roughness), 1.0 - s.Roughness * 0.5, s.Metallic);
+    float specAo = saturate(ambientOcclusion * ambientOcclusion + 0.15 * (1.0 - s.Roughness));
+    color += indirectIrradianceOverPi * (ambientOcclusion * (1.0 - fAmbient) * (1.0 - s.Metallic) * s.BaseColor
+        + specAo * fAmbient * specAtten);
     color += s.Emissive;
 
     // Physically-inspired exponential aerial perspective matching the physical sky LUT horizon.

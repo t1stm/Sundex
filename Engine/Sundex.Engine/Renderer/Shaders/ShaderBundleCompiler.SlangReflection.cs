@@ -132,6 +132,7 @@ public static partial class ShaderBundleCompiler
                         "constantBuffer" => ShaderBindingType.UniformBuffer,
                         "resource" => ClassifyResourceType(pType),
                         "samplerState" => ShaderBindingType.Sampler,
+                        "accelerationStructure" => ShaderBindingType.AccelerationStructure,
                         _ => ShaderBindingType.UniformBuffer
                     };
                     bindings.Add(new MutableBinding(name, name, space, index, bType));
@@ -156,6 +157,8 @@ public static partial class ShaderBundleCompiler
     {
         var access = type.TryGetProperty("access", out var acc) ? acc.GetString() : null;
         var baseShape = type.TryGetProperty("baseShape", out var shape) ? shape.GetString() : null;
+        if (baseShape == "accelerationStructure")
+            return ShaderBindingType.AccelerationStructure;
         if (baseShape is "structuredBuffer" or "byteAddressBuffer")
             return ShaderBindingType.StorageBuffer;
         return access is "readWrite" or "write" ? ShaderBindingType.StorageImage : ShaderBindingType.Texture;

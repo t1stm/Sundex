@@ -1,0 +1,390 @@
+// Camera-adaptive world-space spatial-hash radiance cache shared math and BDA lookup helpers (Phase 5).
+// Binding-free module imported by r3d_lighting.slang (forward BDA reads) and r3d_rt_cache_*.slang compute passes.
+module r3d_rt_cache_common;
+
+public static const uint  RT_CACHE_TABLE_BITS   = 20u;
+public static const uint  RT_CACHE_TABLE_SIZE   = 1u << RT_CACHE_TABLE_BITS; // 1,048,576 slots
+public static const uint  RT_CACHE_TABLE_MASK   = RT_CACHE_TABLE_SIZE - 1u;
+public static const uint  RT_CACHE_MAX_PROBES   = 16u;
+public static const uint  RT_CACHE_MAX_LOD      = 5u;
+public static const float RT_CACHE_BASE_CELL    = 0.25;  // meters at LOD 0 (< 8 m)
+public static const float RT_CACHE_FADE_START   = 95.0;  // meters
+public static const float RT_CACHE_FADE_END     = 125.0; // meters
+public static const float RT_CACHE_MAX_SAMPLES  = 24.0;
+public static const uint  RT_CACHE_EVICT_AGE    = 120u;
+
+// Metadata per hash table slot (exact 16 bytes, std430 stride 16).
+// Kept separate from CellData (float4 radiance + sampleCount) so forward shaders only touch
+// HashKeyLo (4 MB) + HashKeyHi (4 MB) + CellData (16 MB).
+public struct RtCacheMeta
+{
+    public float PosX;
+    public float PosY;
+    public float PosZ;
+    public uint  PackedNormalLodFlags; // 0..11 octX, 12..23 octY, 24..26 lod, 27..29 faceId, 30..31 flags
+
+    public property float3 Position
+    {
+        get { return float3(PosX, PosY, PosZ); }
+        set { PosX = newValue.x; PosY = newValue.y; PosZ = newValue.z; }
+    }
+};
+
+public uint RtCacheHashMix(uint x)
+{
+    x ^= x >> 16u;
+    x *= 0x7FEB352Du;
+    x ^= x >> 15u;
+    x *= 0x846CA68Bu;
+    x ^= x >> 16u;
+    return x;
+}
+
+public uint RtCacheComputeLod(float distToCam)
+{
+    float scaled = max(distToCam, 1.0) * 0.25;
+    return clamp(uint(floor(log2(max(scaled, 1.0)))), 0u, RT_CACHE_MAX_LOD);
+}
+
+public float RtCacheCellSize(uint lod)
+{
+    return RT_CACHE_BASE_CELL * exp2(float(lod));
+}
+
+// Quantizes a unit normal into 6 axis faces (±X, ±Y, ±Z) to prevent light leaking across thin surfaces.
+public uint RtCacheNormalFace(float3 n)
+{
+    float3 a = abs(n);
+    if (a.x >= a.y && a.x >= a.z) return n.x >= 0.0 ? 0u : 1u;
+    if (a.y >= a.x && a.y >= a.z) return n.y >= 0.0 ? 2u : 3u;
+    return n.z >= 0.0 ? 4u : 5u;
+}
+
+public int3 RtCacheCellCoord(float3 worldPos, uint lod)
+{
+    float invSize = rcp(RtCacheCellSize(lod));
+    return int3(floor(worldPos * invSize));
+}
+
+// Computes split 32-bit keys (no 64-bit atomics required). keyLo is guaranteed non-zero (0u = empty slot).
+public void RtCacheComputeKeys(int3 cell, uint faceId, uint lod, out uint keyLo, out uint keyHi, out uint startSlot)
+{
+    uint ux = asuint(cell.x);
+    uint uy = asuint(cell.y);
+    uint uz = asuint(cell.z);
+    uint meta = (faceId & 7u) | ((lod & 7u) << 3u);
+
+    uint h0 = RtCacheHashMix(ux ^ RtCacheHashMix(uy ^ RtCacheHashMix(uz ^ RtCacheHashMix(meta + 0x9E3779B9u))));
+    uint h1 = RtCacheHashMix((ux * 0x85EBCA6Bu) ^ (uy * 0xC2B2AE35u) ^ (uz * 0x27D4EB2Fu) ^ (meta * 0x165667B1u) ^ 0x517CC1B7u);
+
+    startSlot = h0 & RT_CACHE_TABLE_MASK;
+    keyLo = (h0 == 0u) ? 1u : h0;
+    keyHi = h1;
+}
+
+public uint RtCachePackMeta(float3 normal, uint lod, uint faceId, uint flags)
+{
+    float len = length(normal);
+    float3 v = len > 1e-8 ? normal / len : float3(0.0, 1.0, 0.0);
+    float invSum = 1.0 / (abs(v.x) + abs(v.y) + abs(v.z));
+    float2 oct = v.xy * invSum;
+    if (v.z < 0.0)
+        oct = (1.0 - abs(oct.yx)) * select(oct >= 0.0, float2(1.0), float2(-1.0));
+    int ix = clamp(int(round(oct.x * 2047.0)), -2047, 2047);
+    int iy = clamp(int(round(oct.y * 2047.0)), -2047, 2047);
+    return (uint(ix) & 0xFFFu)
+         | ((uint(iy) & 0xFFFu) << 12u)
+         | ((lod & 7u) << 24u)
+         | ((faceId & 7u) << 27u)
+         | ((flags & 3u) << 30u);
+}
+
+public void RtCacheUnpackMeta(uint packed, out float3 normal, out uint lod, out uint faceId, out uint flags)
+{
+    int ix = int(packed << 20u) >> 20;
+    int iy = int(packed << 8u) >> 20;
+    float2 e = max(float2(float(ix), float(iy)) * (1.0 / 2047.0), float2(-1.0));
+    float3 n = float3(e, 1.0 - abs(e.x) - abs(e.y));
+    if (n.z < 0.0)
+        n.xy = (1.0 - abs(n.yx)) * select(n.xy >= 0.0, float2(1.0), float2(-1.0));
+    normal = normalize(n);
+    lod = (packed >> 24u) & 7u;
+    faceId = (packed >> 27u) & 7u;
+    flags = (packed >> 30u) & 3u;
+}
+
+// Branchless orthonormal basis (Duff et al. 2017) for tangent-plane jitter and hemisphere sampling.
+public void RtCacheBuildOrthonormalBasis(float3 n, out float3 b1, out float3 b2)
+{
+    float s = n.z >= 0.0 ? 1.0 : -1.0;
+    float a = -1.0 / (s + n.z);
+    float b = n.x * n.y * a;
+    b1 = float3(1.0 + s * n.x * n.x * a, s * b, -s * n.x);
+    b2 = float3(b, s + n.y * n.y * a, -n.y);
+}
+
+// Read-only BDA probe for an explicit integer (cell, faceId, lod) key.
+// Returns true if a valid populated cell (sampleCount > 0) was found.
+public bool RtCacheProbeCellBda(
+    uint64_t keyLoAddr,
+    uint64_t keyHiAddr,
+    uint64_t cellAddr,
+    int3 cell,
+    uint faceId,
+    uint lod,
+    out float3 radiance,
+    out float sampleCount)
+{
+    uint keyLo, keyHi, startSlot;
+    RtCacheComputeKeys(cell, faceId, lod, keyLo, keyHi, startSlot);
+
+    uint* keyLoPtr = (uint*)keyLoAddr;
+    uint* keyHiPtr = (uint*)keyHiAddr;
+    float4* cellPtr = (float4*)cellAddr;
+
+    for (uint probe = 0u; probe < RT_CACHE_MAX_PROBES; probe++)
+    {
+        uint slot = (startSlot + probe) & RT_CACHE_TABLE_MASK;
+        uint existingLo = keyLoPtr[slot];
+        if (existingLo == 0u)
+            break;
+        if (existingLo == keyLo && keyHiPtr[slot] == keyHi)
+        {
+            float4 data = cellPtr[slot];
+            if (data.w > 0.0 && !any(isnan(data.xyz)) && !any(isinf(data.xyz)))
+            {
+                radiance = max(data.xyz, float3(0.0));
+                sampleCount = data.w;
+                return true;
+            }
+            break;
+        }
+    }
+
+    radiance = float3(0.0);
+    sampleCount = 0.0;
+    return false;
+}
+
+// Read-only BDA probe for a specific (worldPos, normal, lod) cell.
+public bool RtCacheProbeBda(
+    uint64_t keyLoAddr,
+    uint64_t keyHiAddr,
+    uint64_t cellAddr,
+    float3 worldPos,
+    float3 normal,
+    uint lod,
+    out float3 radiance,
+    out float sampleCount)
+{
+    uint faceId = RtCacheNormalFace(normal);
+    int3 cell = RtCacheCellCoord(worldPos, lod);
+    return RtCacheProbeCellBda(keyLoAddr, keyHiAddr, cellAddr, cell, faceId, lod, radiance, sampleCount);
+}
+
+// Smooth 4-tap bilinear lookup in the 2D tangent plane of the quantized normal face.
+// Drops empty/out-of-bounds corners and renormalizes weights automatically so flat walls,
+// pillar bases, and thin foliage edges stay completely free of stipple noise and light leaking.
+public bool RtCacheSampleTangentBilinearBda(
+    uint64_t keyLoAddr,
+    uint64_t keyHiAddr,
+    uint64_t cellAddr,
+    float3 worldPos,
+    float3 normal,
+    uint lod,
+    float2 ign,
+    out float3 radiance)
+{
+    uint faceId = RtCacheNormalFace(normal);
+    float invSize = rcp(RtCacheCellSize(lod));
+    float3 scaled = worldPos * invSize;
+    float3 g = scaled - 0.5;
+
+    // On curved/sloped surfaces (not axis-aligned), gently dither the normal-axis coordinate so
+    // diagonal normal-axis voxel transitions stay seamless while flat walls/floors stay exact.
+    float nAlign = faceId <= 1u ? abs(normal.x) : (faceId <= 3u ? abs(normal.y) : abs(normal.z));
+    float nDither = nAlign < 0.92 ? (ign.x - 0.5) * 0.45 : 0.0;
+
+    int3 baseCell;
+    int3 du, dv;
+    float fu, fv;
+
+    if (faceId <= 1u)
+    {
+        // ±X face: normal axis = X, tangent plane = (Y, Z)
+        int nx = int(floor(scaled.x + nDither));
+        int by = int(floor(g.y));
+        int bz = int(floor(g.z));
+        fu = g.y - float(by);
+        fv = g.z - float(bz);
+        baseCell = int3(nx, by, bz);
+        du = int3(0, 1, 0);
+        dv = int3(0, 0, 1);
+    }
+    else if (faceId <= 3u)
+    {
+        // ±Y face: normal axis = Y, tangent plane = (X, Z)
+        int ny = int(floor(scaled.y + nDither));
+        int bx = int(floor(g.x));
+        int bz = int(floor(g.z));
+        fu = g.x - float(bx);
+        fv = g.z - float(bz);
+        baseCell = int3(bx, ny, bz);
+        du = int3(1, 0, 0);
+        dv = int3(0, 0, 1);
+    }
+    else
+    {
+        // ±Z face: normal axis = Z, tangent plane = (X, Y)
+        int nz = int(floor(scaled.z + nDither));
+        int bx = int(floor(g.x));
+        int by = int(floor(g.y));
+        fu = g.x - float(bx);
+        fv = g.y - float(by);
+        baseCell = int3(bx, by, nz);
+        du = int3(1, 0, 0);
+        dv = int3(0, 1, 0);
+    }
+
+    float w00 = (1.0 - fu) * (1.0 - fv);
+    float w10 = fu * (1.0 - fv);
+    float w01 = (1.0 - fu) * fv;
+    float w11 = fu * fv;
+
+    float3 sumRad = float3(0.0);
+    float sumW = 0.0;
+    float3 r;
+    float sc;
+
+    if (RtCacheProbeCellBda(keyLoAddr, keyHiAddr, cellAddr, baseCell, faceId, lod, r, sc))
+    {
+        sumRad += r * w00;
+        sumW += w00;
+    }
+    if (RtCacheProbeCellBda(keyLoAddr, keyHiAddr, cellAddr, baseCell + du, faceId, lod, r, sc))
+    {
+        sumRad += r * w10;
+        sumW += w10;
+    }
+    if (RtCacheProbeCellBda(keyLoAddr, keyHiAddr, cellAddr, baseCell + dv, faceId, lod, r, sc))
+    {
+        sumRad += r * w01;
+        sumW += w01;
+    }
+    if (RtCacheProbeCellBda(keyLoAddr, keyHiAddr, cellAddr, baseCell + du + dv, faceId, lod, r, sc))
+    {
+        sumRad += r * w11;
+        sumW += w11;
+    }
+
+    if (sumW > 1e-4)
+    {
+        radiance = sumRad * rcp(sumW);
+        return true;
+    }
+
+    radiance = float3(0.0);
+    return false;
+}
+
+// Read-only RWStructuredBuffer probe used inside RT_CacheUpdate for recursive multi-bounce lookup.
+public bool RtCacheProbeBuffers(
+    RWStructuredBuffer<uint> keyLoBuf,
+    RWStructuredBuffer<uint> keyHiBuf,
+    RWStructuredBuffer<float4> cellBuf,
+    float3 worldPos,
+    float3 normal,
+    uint lod,
+    out float3 radiance,
+    out uint outSlot)
+{
+    uint faceId = RtCacheNormalFace(normal);
+    int3 cell = RtCacheCellCoord(worldPos, lod);
+    uint keyLo, keyHi, startSlot;
+    RtCacheComputeKeys(cell, faceId, lod, keyLo, keyHi, startSlot);
+
+    for (uint probe = 0u; probe < RT_CACHE_MAX_PROBES; probe++)
+    {
+        uint slot = (startSlot + probe) & RT_CACHE_TABLE_MASK;
+        uint existingLo = keyLoBuf[slot];
+        if (existingLo == 0u)
+            break;
+        if (existingLo == keyLo && keyHiBuf[slot] == keyHi)
+        {
+            outSlot = slot;
+            float4 data = cellBuf[slot];
+            if (data.w > 0.0 && !any(isnan(data.xyz)) && !any(isinf(data.xyz)))
+            {
+                radiance = max(data.xyz, float3(0.0));
+                return true;
+            }
+            radiance = float3(0.0);
+            return false;
+        }
+    }
+
+    radiance = float3(0.0);
+    outSlot = 0xFFFFFFFFu;
+    return false;
+}
+
+// Inserts a new slot (via 32-bit atomic CAS on HashKeyLo) or touches an existing slot.
+// When updateAnchor is true, refreshes CellMeta with the latest visible surface anchor point
+// for free spatial super-sampling across the cell footprint.
+public uint RtCacheInsertOrTouch(
+    RWStructuredBuffer<uint> keyLoBuf,
+    RWStructuredBuffer<uint> keyHiBuf,
+    RWStructuredBuffer<float4> cellBuf,
+    RWStructuredBuffer<RtCacheMeta> metaBuf,
+    RWStructuredBuffer<uint> lastUsedBuf,
+    float3 worldPos,
+    float3 normal,
+    float3 camPos,
+    uint frameIndex,
+    uint flags,
+    bool updateAnchor)
+{
+    float dist = length(worldPos - camPos);
+    if (dist > RT_CACHE_FADE_END + 8.0)
+        return 0xFFFFFFFFu;
+
+    uint lod = RtCacheComputeLod(dist);
+    uint faceId = RtCacheNormalFace(normal);
+    int3 cell = RtCacheCellCoord(worldPos, lod);
+    uint keyLo, keyHi, startSlot;
+    RtCacheComputeKeys(cell, faceId, lod, keyLo, keyHi, startSlot);
+
+    for (uint probe = 0u; probe < RT_CACHE_MAX_PROBES; probe++)
+    {
+        uint slot = (startSlot + probe) & RT_CACHE_TABLE_MASK;
+        uint prev;
+        InterlockedCompareExchange(keyLoBuf[slot], 0u, keyLo, prev);
+
+        if (prev == 0u)
+        {
+            keyHiBuf[slot] = keyHi;
+            cellBuf[slot] = float4(0.0, 0.0, 0.0, 0.0);
+            RtCacheMeta m;
+            m.Position = worldPos;
+            m.PackedNormalLodFlags = RtCachePackMeta(normal, lod, faceId, flags);
+            metaBuf[slot] = m;
+            lastUsedBuf[slot] = frameIndex;
+            return slot;
+        }
+
+        if (prev == keyLo && keyHiBuf[slot] == keyHi)
+        {
+            lastUsedBuf[slot] = frameIndex;
+            if (updateAnchor)
+            {
+                RtCacheMeta m;
+                m.Position = worldPos;
+                m.PackedNormalLodFlags = RtCachePackMeta(normal, lod, faceId, flags);
+                metaBuf[slot] = m;
+            }
+            return slot;
+        }
+    }
+
+    return 0xFFFFFFFFu;
+}

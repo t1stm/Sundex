@@ -1,4 +1,4 @@
-// Depth only on mesh shaders, for the camera's prepass and the shadow cascades.
+// Depth only on mesh shaders, for the camera's prepass (when Phase 6 normal prepass is off) and shadow cascades.
 import sundex;
 import r3d_common;
 

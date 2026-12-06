@@ -27,6 +27,15 @@ public sealed partial class ReferenceRenderer3D
         public Vector4 ValleyHaze;
         public uint CustomLightingFeatures;
         public float LastCascadeFadeFraction, LastCascadePlaneBias, CloudShadowContrast;
+        public ulong RtCacheKeyLoAddr;
+        public ulong RtCacheKeyHiAddr;
+        public ulong RtCacheCellAddr;
+        public uint RtGiFlags;
+        public uint RtFrameIndex;
+        public uint RtIndirectGiTex;
+        public uint RtNormalRoughnessTex;
+        public float RtFgFadeStart;
+        public float RtFgFadeEnd;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -71,6 +80,31 @@ public sealed partial class ReferenceRenderer3D
         public float Exposure, BloomIntensity;
         public Tonemapper Curve;
         public float Pad;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RtDebugPush
+    {
+        public Matrix4 InvViewProj;
+        public Vector4 CameraPosNear;
+        public uint Width;
+        public uint Height;
+        public uint Mode;
+        public uint RecordCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RtPathPush
+    {
+        public Matrix4 InvViewProj;
+        public uint Width;
+        public uint Height;
+        public uint FrameCount;
+        public uint RecordCount;
+        public uint AtmosphereEnabled;
+        public uint MaxBounces;
+        public uint Pad0;
+        public uint Pad1;
     }
 
     private readonly record struct PassState(ReferenceRenderer3D Renderer, int Index);

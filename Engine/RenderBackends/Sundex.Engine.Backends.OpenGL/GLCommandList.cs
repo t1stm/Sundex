@@ -5,6 +5,7 @@ using OpenTK.Graphics.OpenGL;
 using OpenTK.Mathematics;
 using Serilog;
 using Sundex.Engine.Renderer.Buffers;
+using Sundex.Engine.Renderer.RayTracing;
 using Sundex.Engine.Renderer.Shaders;
 using Sundex.Engine.Renderer.Textures;
 using Sundex.Reactive;
@@ -584,6 +585,24 @@ internal sealed class GLCommandList(GLGraphicsDevice device, ILogger logger) : I
 
     public void SetStorageTexture(int binding, GPUTexture texture, int mip = 0) =>
         throw new NotSupportedException("Storage textures require the 3D tier (Vulkan).");
+
+    public void BuildBlas(GpuAccelerationStructure blas, ReadOnlySpan<BlasTriangleGeometry> geometries,
+        AccelerationStructureFlags flags = AccelerationStructureFlags.PreferFastTrace) =>
+        throw new NotSupportedException("Acceleration structures require the Vulkan ray tracing tier.");
+
+    public void RequestBlasCompaction(GpuAccelerationStructure blas) =>
+        throw new NotSupportedException("Acceleration structures require the Vulkan ray tracing tier.");
+
+    public void CompactPendingBlases() { }
+
+    public void BuildTlas(GpuAccelerationStructure tlas, GpuBuffer instanceBuffer, int instanceCount,
+        AccelerationStructureFlags flags = AccelerationStructureFlags.PreferFastTrace, bool update = false) =>
+        throw new NotSupportedException("Acceleration structures require the Vulkan ray tracing tier.");
+
+    public void SetAccelerationStructure(int binding, GpuAccelerationStructure tlas) =>
+        throw new NotSupportedException("Acceleration structures require the Vulkan ray tracing tier.");
+
+    public void EmitAccelerationStructureBarrier() { }
 
     public void CopyBuffer(GpuBuffer source, int sourceOffset, GpuBuffer destination, int destinationOffset, int byteCount) =>
         throw new NotSupportedException("CopyBuffer requires the 3D tier (Vulkan).");

@@ -1,3 +1,4 @@
+using System.Globalization;
 using OpenTK.Mathematics;
 using Serilog;
 using Sundex.Engine.Renderer;
@@ -38,12 +39,29 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private const int BloomLevels = 5;
     private const float BloomOffset = 1.5f;
 
+    private readonly IGraphicsDevice _device;
     private readonly Render3DShaders _shaders = new();
     private readonly CullingPipeline3D _culling;
     private readonly ShadowCascades _cascades = new();
     private readonly AtmosphereSystem _atmosphere;
+    private readonly bool _rtSupported;
+    private readonly RtSceneManager? _rtScene;
+    private readonly RtRadianceCache? _rtCache;
+    private readonly RtFinalGather? _rtFinalGather;
+    private readonly ComputePipeline? _rtDebug;
+    private readonly ComputePipeline? _rtPathTracer;
+    private RtGiQuality _rtGiQuality;
+    private GPUTexture? _rtPathAccum;
+    private uint _rtPathFrameCount;
+    private Matrix4 _rtPathLastVP;
+    private Vector3 _rtPathLastSunDir;
+    private int _rtPathLastRecordCount;
+    private int _rtPathLastLightCount;
+    private Matrix4 _unjitteredVP = Matrix4.Identity;
+    private Matrix4 _unjitteredInvViewProj = Matrix4.Identity;
     private readonly RenderGraph _graph = new();
     private readonly Pipeline[] _depth = new Pipeline[2];
+    private readonly Pipeline[] _depthNormal = new Pipeline[2];
     private readonly Pipeline[] _shadow = new Pipeline[2];
     private readonly Pipeline[] _forward = new Pipeline[2];
     private readonly Pipeline _transparent;
@@ -75,9 +93,14 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private TextureHandle _hDepth, _hHdr, _hVelocity, _hShadow;
     // What the multisampled targets resolve into. Without MSAA they are the targets themselves.
     private TextureHandle _hHiZDepth, _hHdrResolved, _hVelocityResolved;
+    private TextureHandle _hNormalRoughness, _hNormalRoughnessResolved, _hIndirectGi;
     private readonly TextureHandle[] _hBloom = new TextureHandle[BloomLevels];
     private BufferHandle _hClusterCounts, _hClusterIndices, _hParticles, _hPhase1, _hPhase2, _hTransparent;
     private readonly BufferHandle[] _hCascades = new BufferHandle[ShadowCascades.CascadeCount];
+    private AccelerationStructureHandle _hRtTlas;
+    private BufferHandle _hRtInstances, _hRtRecords;
+    private BufferHandle _hRtCacheKeyLo, _hRtCacheKeyHi, _hRtCacheCells, _hRtCacheMeta, _hRtCacheLastUsed;
+    private BufferHandle _hRtCacheActiveList, _hRtCacheDispatchArgs;
 
     private Matrix4 _prevUnjitteredVP = Matrix4.Identity;
     private bool _hasPrevVP;
@@ -86,23 +109,69 @@ public sealed partial class ReferenceRenderer3D : IDisposable
 
     public ReferenceRenderer3D(IGraphicsDevice device)
     {
+        _device = device;
+        _rtSupported = device.Capabilities.SupportsRayQuery && device.Capabilities.SupportsAccelerationStructure;
+        if (_rtSupported)
+        {
+            _rtScene = new RtSceneManager();
+            _rtCache = new RtRadianceCache(_shaders);
+            _rtFinalGather = new RtFinalGather(_shaders);
+            _rtDebug = new ComputePipeline(_shaders.RtDebug);
+            _rtPathTracer = new ComputePipeline(_shaders.RtPathTracer);
+        }
+        var rtGiEnv = Environment.GetEnvironmentVariable("SUNDEX_RTGI");
+        if (!string.IsNullOrEmpty(rtGiEnv))
+        {
+            _rtGiQuality = ParseRtGiQualityEnv(rtGiEnv, _rtSupported);
+        }
+        var rtFgDistEnv = Environment.GetEnvironmentVariable("SUNDEX_RTGI_FG_DIST");
+        if (!string.IsNullOrEmpty(rtFgDistEnv) &&
+            float.TryParse(rtFgDistEnv, CultureInfo.InvariantCulture, out var parsedFgDist))
+        {
+            RtFinalGatherMaxDistance = Math.Clamp(parsedFgDist, 4f, 125f);
+        }
+        var rtShadowMapEnv = Environment.GetEnvironmentVariable("SUNDEX_RTGI_SHADOWMAP");
+        if (!string.IsNullOrEmpty(rtShadowMapEnv))
+        {
+            RtUseShadowMapForBounceSun = !(rtShadowMapEnv.Equals("0", StringComparison.OrdinalIgnoreCase) ||
+                                           rtShadowMapEnv.Equals("false", StringComparison.OrdinalIgnoreCase) ||
+                                           rtShadowMapEnv.Equals("off", StringComparison.OrdinalIgnoreCase));
+        }
+        var rtDebugEnv = Environment.GetEnvironmentVariable("SUNDEX_RT_DEBUG");
+        if (!string.IsNullOrEmpty(rtDebugEnv))
+        {
+            RtDebugMode = rtDebugEnv.ToLowerInvariant() switch
+            {
+                "normals" or "normal" or "primarynormals" => RtDebugMode.PrimaryNormals,
+                "kind" or "geometrykind" => RtDebugMode.GeometryKind,
+                "pathtracer" or "referencepathtracer" => RtDebugMode.ReferencePathTracer,
+                _ => RtDebugMode.Off
+            };
+        }
         _culling = new CullingPipeline3D(_shaders, device.Capabilities.SupportsMeshShaders);
         _atmosphere = new AtmosphereSystem(_shaders);
         var mask = default(ShaderConstants).With("AlphaMask", true);
         var geometryShader = _culling.MeshShaders ? _shaders.DepthMesh : _shaders.Depth;
+        var geometryNormalShader = _culling.MeshShaders ? _shaders.DepthNormalMesh : _shaders.DepthNormal;
         var forwardShader = _culling.MeshShaders ? _shaders.ForwardMesh : _shaders.Forward;
         for (var bucket = 0; bucket < 2; bucket++)
         {
             var constants = bucket == 1 ? mask : default;
             // Alpha-tested materials are usually foliage and cloth, drawn from both sides.
             var cull = bucket == 1 ? CullMode.None : CullMode.Back;
-            _depth[bucket] = new Pipeline(new PipelineDescription(geometryShader, [])
+            _depth[bucket] = new Pipeline(new PipelineDescription(geometryShader, [], BlendMode.Opaque)
             {
                 Depth = new DepthState(Test: true, Write: true, Compare: CompareOp.GreaterOrEqual),
                 Raster = new RasterState(cull),
                 Constants = constants
             });
-            _shadow[bucket] = new Pipeline(new PipelineDescription(geometryShader, [])
+            _depthNormal[bucket] = new Pipeline(new PipelineDescription(geometryNormalShader, [], BlendMode.Opaque)
+            {
+                Depth = new DepthState(Test: true, Write: true, Compare: CompareOp.GreaterOrEqual),
+                Raster = new RasterState(cull),
+                Constants = constants
+            });
+            _shadow[bucket] = new Pipeline(new PipelineDescription(geometryShader, [], BlendMode.Opaque)
             {
                 Depth = new DepthState(Test: true, Write: true, Compare: CompareOp.GreaterOrEqual),
                 Raster = new RasterState(CullMode.None, DepthClamp: true, DepthBias: true),
@@ -139,6 +208,70 @@ public sealed partial class ReferenceRenderer3D : IDisposable
 
     public bool UseAsyncCompute { get; set; }
     public bool UseParallelShadows { get; set; }
+
+    /// <summary>Runtime quality tier for ray-traced global illumination (overridable via <c>SUNDEX_RTGI</c>).</summary>
+    public RtGiQuality RtGiQuality
+    {
+        get => _rtGiQuality;
+        set => _rtGiQuality = value;
+    }
+
+    /// <summary>
+    ///     Maximum distance in meters for per-pixel Final Gather before seamlessly cross-fading into the Phase 5
+    ///     world-space radiance cache across <c>[0.75 * max, max]</c> (overridable via <c>SUNDEX_RTGI_FG_DIST</c>).
+    /// </summary>
+    public float RtFinalGatherMaxDistance { get; set; } = 32f;
+
+    /// <summary>
+    ///     Uses the 4-cascade shadow map for real-time RTGI bounce-hit sun visibility with automatic ray fallback
+    ///     outside the cascades (overridable via <c>SUNDEX_RTGI_SHADOWMAP=0|1</c>). Reference path tracer always rays.
+    /// </summary>
+    public bool RtUseShadowMapForBounceSun { get; set; } = true;
+
+    /// <summary>Enables building and maintaining the unified RT TLAS and radiance cache when supported by the GPU.</summary>
+    public bool RtGiEnabled
+    {
+        get => _rtGiQuality != RtGiQuality.Off;
+        set => _rtGiQuality = value
+            ? (_rtGiQuality == RtGiQuality.Off ? RtGiQuality.CacheOnly : _rtGiQuality)
+            : RtGiQuality.Off;
+    }
+
+    /// <summary>Optional ray-tracing debug visualization mode (overridable via <c>SUNDEX_RT_DEBUG</c>).</summary>
+    public RtDebugMode RtDebugMode { get; set; }
+
+    /// <summary>Unified ray-tracing scene manager, or null when the device lacks RayQuery/AS support.</summary>
+    public RtSceneManager? RtScene => _rtScene;
+
+    /// <summary>World-space spatial-hash radiance cache (Phase 5), or null when the device lacks RayQuery/AS support.</summary>
+    public RtRadianceCache? RtCache => _rtCache;
+
+    /// <summary>Per-pixel final gather + spatiotemporal denoiser (Phase 6), or null when the device lacks RayQuery/AS support.</summary>
+    public RtFinalGather? RtFinalGather => _rtFinalGather;
+
+    public bool SupportsRayTracing => _rtSupported;
+    public uint RtPathAccumulatedFrames => _rtPathFrameCount;
+    private bool RtActive => _rtSupported && (_rtGiQuality != RtGiQuality.Off || RtDebugMode != RtDebugMode.Off);
+    private bool RtDebugActive => _rtSupported && RtDebugMode is RtDebugMode.PrimaryNormals or RtDebugMode.GeometryKind;
+    private bool RtPathTracerActive => _rtSupported && RtDebugMode == RtDebugMode.ReferencePathTracer;
+    private bool RtOverridesHdr => RtDebugActive || RtPathTracerActive;
+    private bool RtCacheActive => _rtSupported && _rtGiQuality != RtGiQuality.Off && !RtOverridesHdr;
+    private bool RtFinalGatherActive => _rtSupported &&
+        _rtGiQuality is RtGiQuality.FinalGatherHalfRes or RtGiQuality.FinalGatherFullRes && !RtOverridesHdr;
+    private bool RtFinalGatherHalfRes => _rtGiQuality == RtGiQuality.FinalGatherHalfRes;
+
+    private static RtGiQuality ParseRtGiQualityEnv(string value, bool rtSupported)
+    {
+        if (!rtSupported) return RtGiQuality.Off;
+        return value.Trim().ToLowerInvariant() switch
+        {
+            "0" or "off" or "false" => RtGiQuality.Off,
+            "1" or "true" or "cache" or "cacheonly" => RtGiQuality.CacheOnly,
+            "2" or "half" or "halfres" or "finalgatherhalfres" => RtGiQuality.FinalGatherHalfRes,
+            "3" or "full" or "fullres" or "finalgatherfullres" => RtGiQuality.FinalGatherFullRes,
+            _ => RtGiQuality.Off
+        };
+    }
 
     /// <summary>MSAA samples per pixel in the main view: 1, 2, 4 or 8. Shadows stay single-sampled.</summary>
     public int Samples { get; set; } = 1;
@@ -184,6 +317,8 @@ public sealed partial class ReferenceRenderer3D : IDisposable
 
         camera.Jitter = Vector2.Zero;
         var unjitteredVP = camera.GetVPMatrix();
+        _unjitteredVP = unjitteredVP;
+        _unjitteredInvViewProj = unjitteredVP.Inverted();
         if (!_hasPrevVP) { _prevUnjitteredVP = unjitteredVP; _hasPrevVP = true; }
         if (UseJitter)
         {
@@ -213,6 +348,28 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             };
         }
 
+        if (RtPathTracerActive)
+        {
+            if (_rtPathAccum is null || _rtPathAccum.Width != width || _rtPathAccum.Height != height)
+            {
+                _rtPathAccum?.Dispose();
+                _rtPathAccum = new GPUTexture
+                {
+                    Width = width,
+                    Height = height,
+                    Format = TextureFormat.Rgba32Float,
+                    Usage = TextureUsage.Storage | TextureUsage.Sampled,
+                    MipLevels = 1,
+                    MipmapMode = MipmapMode.Disabled
+                };
+                _rtPathFrameCount = 0;
+            }
+        }
+        else
+        {
+            _rtPathFrameCount = 0;
+        }
+
         scene.MeshPool.SyncToGpu(commands);
         scene.OpaqueScene.SyncToGpu(commands);
         scene.TransparentScene.SyncToGpu(commands);
@@ -223,6 +380,12 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             commands.FillBuffer(particles.ParticleBuffer, 0, particles.ParticleBuffer.Capacity, 0);
             particles.Cleared = true;
         }
+        if (RtCacheActive)
+            _rtCache!.EnsureInitialized(commands);
+        if (RtFinalGatherActive)
+            _rtFinalGather!.BeginFrame(_device, width, height, RtFinalGatherHalfRes);
+        else
+            _rtFinalGather?.InvalidateHistory();
         _culling.Prepare(commands, scene, width, height);
         _atmosphere.BeginFrame(width, height, dt, Atmosphere);
         _cascades.Update(camera.Position, camera.Front, scene.Lights.SunDirection, LastCascadePlaneBiasMeters > 0f);
@@ -239,7 +402,8 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             Time = _time,
             DeltaTime = _dt,
             FrameIndex = _frameIndex,
-            Samples = Samples
+            Samples = Samples,
+            WritesNormalRoughness = RtFinalGatherActive
         };
 
         if (_culling.TryUpdateStats() && Logger is not null && SundexDevelopment.Enabled)
@@ -263,6 +427,13 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         var (horizonCol, zenithCol) = AtmosphereSystem.EstimateSkyColors(
             lights.SunDirection, lights.SunColor, lights.SunIntensity, Atmosphere.SkyIntensity);
         var atmoEnabled = Atmosphere.Enabled;
+
+        var cacheValid = RtCacheActive && _rtCache is { IsInitialized: true } && _rtCache.HashKeyLo.DeviceAddress != 0;
+        var fgValid = RtFinalGatherActive && _rtFinalGather is
+            { IsAllocated: true, IndirectGiBindlessIndex: >= 0, NormalRoughnessBindlessIndex: >= 0 };
+
+        var fgFadeEnd = Math.Clamp(RtFinalGatherMaxDistance, 4f, 125f);
+        var fgFadeStart = fgFadeEnd * 0.75f;
 
         _frameData = new FrameData
         {
@@ -293,7 +464,16 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             CustomLightingFeatures = CustomLightingFeatures,
             LastCascadeFadeFraction = Math.Clamp(LastCascadeFadeFraction, 0f, 1f),
             LastCascadePlaneBias = Math.Max(0f, LastCascadePlaneBiasMeters) / (4f * _cascades.SplitDistances[^1] - 0.1f),
-            CloudShadowContrast = Math.Clamp(CloudShadowContrast, 0f, 1f)
+            CloudShadowContrast = Math.Clamp(CloudShadowContrast, 0f, 1f),
+            RtCacheKeyLoAddr = cacheValid ? _rtCache!.HashKeyLo.DeviceAddress : 0UL,
+            RtCacheKeyHiAddr = cacheValid ? _rtCache!.HashKeyHi.DeviceAddress : 0UL,
+            RtCacheCellAddr = cacheValid ? _rtCache!.CellData.DeviceAddress : 0UL,
+            RtGiFlags = (cacheValid ? 1u : 0u) | (fgValid ? 2u : 0u),
+            RtFrameIndex = (uint)_frameIndex,
+            RtIndirectGiTex = fgValid ? (uint)_rtFinalGather!.IndirectGiBindlessIndex : 0u,
+            RtNormalRoughnessTex = fgValid ? (uint)_rtFinalGather!.NormalRoughnessBindlessIndex : 0u,
+            RtFgFadeStart = fgFadeStart,
+            RtFgFadeEnd = fgFadeEnd
         };
 
         var hiz = _culling.HiZ!;
@@ -328,6 +508,10 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     public void Dispose()
     {
         _graph.Dispose();
+        _rtFinalGather?.Dispose();
+        _rtCache?.Dispose();
+        _rtScene?.Dispose();
+        _rtPathAccum?.Dispose();
         _culling.Dispose();
         _cascades.Dispose();
         _atmosphere.Dispose();

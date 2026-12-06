@@ -29,14 +29,204 @@ public sealed partial class ReferenceRenderer3D
             custom.Prepare(cmd, in _customContext);
     }
 
-    private void DepthPrepass(ICommandList cmd, GPUTexture depth, DrawList list, bool clear, GPUTexture? resolve = null)
+    private void MaintainRtBlases(ICommandList cmd) =>
+        _rtScene!.MaintainBlases(cmd, in _customContext);
+
+    private void BuildRtTlas(ICommandList cmd) =>
+        _rtScene!.BuildTlas(cmd, in _customContext);
+
+    private void DispatchRtCacheSeed(ICommandList cmd, in PassResources res)
     {
-        cmd.BeginPass(new PassDescription { Depth = new DepthAttachment(depth, Clear: clear ? 0f : null, Store: true, Resolve: resolve) });
+        var depthTex = res.GetTexture(_hHiZDepth);
+        _rtCache!.DispatchSeed(
+            cmd,
+            res.GetAccelerationStructure(_hRtTlas),
+            res.GetBuffer(_hRtRecords),
+            _scene.Materials.Buffer,
+            depthTex,
+            in _invViewProj,
+            _frameData.CameraPosNear,
+            (uint)depthTex.Width,
+            (uint)depthTex.Height,
+            (uint)_frameIndex,
+            (uint)_rtScene!.RecordCount);
+    }
+
+    private void DispatchRtCacheEvict(ICommandList cmd) =>
+        _rtCache!.DispatchEvictAndCompact(cmd, (uint)_frameIndex);
+
+    private void DispatchRtCacheUpdate(ICommandList cmd, in PassResources res)
+    {
+        _rtCache!.DispatchTraceUpdate(
+            cmd,
+            res.GetAccelerationStructure(_hRtTlas),
+            res.GetBuffer(_hRtRecords),
+            _scene.Materials.Buffer,
+            _scene.Lights.BoundsBuffer,
+            _scene.Lights.ShadeBuffer,
+            _atmosphere.SkyLut,
+            res.GetTexture(_hShadow),
+            in _frameData,
+            (uint)_frameIndex,
+            (uint)_rtScene!.RecordCount,
+            Atmosphere.Enabled,
+            RtUseShadowMapForBounceSun);
+    }
+
+    private void DispatchRtFinalGather(ICommandList cmd, in PassResources res)
+    {
+        _rtFinalGather!.DispatchFinalGather(
+            cmd,
+            res.GetAccelerationStructure(_hRtTlas),
+            res.GetBuffer(_hRtRecords),
+            _scene.Materials.Buffer,
+            _scene.Lights.BoundsBuffer,
+            _scene.Lights.ShadeBuffer,
+            _atmosphere.SkyLut,
+            res.GetTexture(_hHiZDepth),
+            res.GetTexture(_hShadow),
+            in _frameData,
+            in _invViewProj,
+            (uint)_frameIndex,
+            (uint)_rtScene!.RecordCount,
+            Atmosphere.Enabled,
+            RtUseShadowMapForBounceSun);
+    }
+
+    private void DispatchRtDenoiseTemporal(ICommandList cmd, in PassResources res)
+    {
+        _rtFinalGather!.DispatchTemporal(
+            cmd,
+            res.GetTexture(_hHiZDepth),
+            in _invViewProj,
+            in _prevUnjitteredVP,
+            _frameData.CameraPosNear,
+            (uint)_frameIndex,
+            _frameData.RtFgFadeEnd + 3f);
+    }
+
+    private void DispatchRtDenoiseAtrous(ICommandList cmd)
+    {
+        _rtFinalGather!.DispatchAtrous(
+            cmd,
+            in _invViewProj,
+            _frameData.CameraPosNear,
+            (uint)_frameIndex);
+    }
+
+    private void DispatchRtBilateralUpsample(ICommandList cmd, in PassResources res)
+    {
+        _rtFinalGather!.DispatchBilateralUpsample(
+            cmd,
+            res.GetTexture(_hHiZDepth),
+            in _invViewProj,
+            _frameData.CameraPosNear,
+            (uint)_frameIndex,
+            _frameData.RtFgFadeEnd + 3f);
+    }
+
+    private void DispatchRtDebug(ICommandList cmd, in PassResources res)
+    {
+        var dst = res.GetTexture(_hHdrResolved);
+        cmd.SetComputePipeline(_rtDebug!);
+        cmd.SetAccelerationStructure(0, res.GetAccelerationStructure(_hRtTlas));
+        cmd.SetStorageBuffer(1, res.GetBuffer(_hRtRecords), writable: false);
+        cmd.SetStorageTexture(2, dst);
+        cmd.PushConstants(new RtDebugPush
+        {
+            InvViewProj = _invViewProj,
+            CameraPosNear = _frameData.CameraPosNear,
+            Width = (uint)dst.Width,
+            Height = (uint)dst.Height,
+            Mode = (uint)RtDebugMode,
+            RecordCount = (uint)_rtScene!.RecordCount
+        });
+        cmd.Dispatch((dst.Width + 7) / 8, (dst.Height + 7) / 8);
+    }
+
+    private void DispatchRtPathTracer(ICommandList cmd, in PassResources res)
+    {
+        var dst = res.GetTexture(_hHdrResolved);
+        var recordCount = _rtScene!.RecordCount;
+        var lightCount = _scene.Lights.Count;
+        var sunDir = _scene.Lights.SunDirection;
+
+        var reset = _rtPathFrameCount == 0
+                    || !MatricesClose(in _unjitteredVP, in _rtPathLastVP)
+                    || (sunDir - _rtPathLastSunDir).LengthSquared > 1e-10f
+                    || recordCount != _rtPathLastRecordCount
+                    || lightCount != _rtPathLastLightCount;
+        if (reset)
+        {
+            _rtPathFrameCount = 1u;
+            _rtPathLastVP = _unjitteredVP;
+            _rtPathLastSunDir = sunDir;
+            _rtPathLastRecordCount = recordCount;
+            _rtPathLastLightCount = lightCount;
+        }
+        else
+        {
+            _rtPathFrameCount++;
+        }
+
+        cmd.SetComputePipeline(_rtPathTracer!);
+        cmd.SetAccelerationStructure(0, res.GetAccelerationStructure(_hRtTlas));
+        cmd.SetStorageBuffer(1, res.GetBuffer(_hRtRecords), writable: false);
+        cmd.SetStorageBuffer(2, _scene.Materials.Buffer, writable: false);
+        cmd.SetStorageBuffer(3, _scene.Lights.BoundsBuffer, writable: false);
+        cmd.SetStorageBuffer(4, _scene.Lights.ShadeBuffer, writable: false);
+        cmd.SetTexture(5, _atmosphere.SkyLut, Sampler.LinearClamp);
+        cmd.SetStorageTexture(6, _rtPathAccum!);
+        cmd.SetStorageTexture(7, dst);
+        cmd.PushUniforms(8, _frameData);
+        cmd.PushConstants(new RtPathPush
+        {
+            InvViewProj = _unjitteredInvViewProj,
+            Width = (uint)dst.Width,
+            Height = (uint)dst.Height,
+            FrameCount = _rtPathFrameCount,
+            RecordCount = (uint)recordCount,
+            AtmosphereEnabled = Atmosphere.Enabled ? 1u : 0u,
+            MaxBounces = 4u
+        });
+        cmd.Dispatch((dst.Width + 7) / 8, (dst.Height + 7) / 8);
+    }
+
+    private static bool MatricesClose(in Matrix4 a, in Matrix4 b)
+    {
+        const float eps = 1e-5f;
+        return MathF.Abs(a.M11 - b.M11) <= eps && MathF.Abs(a.M12 - b.M12) <= eps && MathF.Abs(a.M13 - b.M13) <= eps && MathF.Abs(a.M14 - b.M14) <= eps
+            && MathF.Abs(a.M21 - b.M21) <= eps && MathF.Abs(a.M22 - b.M22) <= eps && MathF.Abs(a.M23 - b.M23) <= eps && MathF.Abs(a.M24 - b.M24) <= eps
+            && MathF.Abs(a.M31 - b.M31) <= eps && MathF.Abs(a.M32 - b.M32) <= eps && MathF.Abs(a.M33 - b.M33) <= eps && MathF.Abs(a.M34 - b.M34) <= eps
+            && MathF.Abs(a.M41 - b.M41) <= eps && MathF.Abs(a.M42 - b.M42) <= eps && MathF.Abs(a.M43 - b.M43) <= eps && MathF.Abs(a.M44 - b.M44) <= eps;
+    }
+
+    private void DepthPrepass(
+        ICommandList cmd,
+        GPUTexture depth,
+        DrawList list,
+        bool clear,
+        GPUTexture? resolve = null,
+        GPUTexture? normalRoughness = null,
+        GPUTexture? normalRoughnessResolve = null)
+    {
+        var pass = new PassDescription
+        {
+            Depth = new DepthAttachment(depth, Clear: clear ? 0f : null, Store: true, Resolve: resolve)
+        };
+        if (normalRoughness is not null)
+        {
+            var colors = new ColorAttachments();
+            colors[0] = new ColorAttachment(normalRoughness, Clear: clear ? Vector4.Zero : null, Resolve: normalRoughnessResolve);
+            pass = pass with { Colors = colors, ColorCount = 1 };
+        }
+        cmd.BeginPass(pass);
         cmd.SetView(_viewProj);
         if (clear && _scene.CustomGeometry.Count > 0)
             cmd.PushUniforms(8, _frameData);
+        var depthPipelines = normalRoughness is not null ? _depthNormal : _depth;
         for (var bucket = 0; bucket < 2; bucket++)
-            DrawGeometry(cmd, _scene.OpaqueScene, _culling.Opaque, list, bucket, _depth[bucket], NoCascade);
+            DrawGeometry(cmd, _scene.OpaqueScene, _culling.Opaque, list, bucket, depthPipelines[bucket], NoCascade);
         if (clear && _scene.CustomGeometry.Count > 0)
         {
             foreach (var custom in _scene.CustomGeometry)
@@ -148,19 +338,33 @@ public sealed partial class ReferenceRenderer3D
         cmd.Draw(3);
 
         var batches = _culling.TransparentBatches;
-        if (batches.BatchCount > 0)
+        var hasCustom = _scene.CustomGeometry.Count > 0;
+        if (batches.BatchCount > 0 || hasCustom)
         {
-            var (first, count) = batches.Buckets[0];
             cmd.SetPipeline(_transparent);
             BindLighting(cmd, res);
-            cmd.PushUniforms(8, _frameData);
-            cmd.PushUniforms(9, Geometry(_scene.TransparentScene, batches, _culling.Transparent));
-            cmd.SetStorageBuffer(2, _scene.Materials.Buffer, writable: false);
-            cmd.PushConstants(new DrawPush { FirstBatch = (uint)first, Cascade = NoCascade });
-            cmd.SetIndexBuffer(_scene.MeshPool.IndexBuffer);
-            // ponytail: unsorted, so overlapping panes blend in instance order; sort or use OIT if scenes need it.
-            cmd.DrawIndexedIndirectCount(_culling.Transparent.Commands!, first * SceneBatches.VertexCommandWords * sizeof(uint),
-                batches.BucketCounts, 0, count);
+            // Transparents sample the Phase 5 world-space cache rather than opaque screen-space final gather.
+            var transparentFrame = _frameData;
+            transparentFrame.RtGiFlags &= ~2u;
+            cmd.PushUniforms(8, transparentFrame);
+
+            if (batches.BatchCount > 0)
+            {
+                var (first, count) = batches.Buckets[0];
+                cmd.PushUniforms(9, Geometry(_scene.TransparentScene, batches, _culling.Transparent));
+                cmd.SetStorageBuffer(2, _scene.Materials.Buffer, writable: false);
+                cmd.PushConstants(new DrawPush { FirstBatch = (uint)first, Cascade = NoCascade });
+                cmd.SetIndexBuffer(_scene.MeshPool.IndexBuffer);
+                // ponytail: unsorted, so overlapping panes blend in instance order; sort or use OIT if scenes need it.
+                cmd.DrawIndexedIndirectCount(_culling.Transparent.Commands!, first * SceneBatches.VertexCommandWords * sizeof(uint),
+                    batches.BucketCounts, 0, count);
+            }
+
+            if (hasCustom)
+            {
+                foreach (var custom in _scene.CustomGeometry)
+                    custom.DrawTransparent(cmd, in _customContext);
+            }
         }
 
         if (_scene.Particles is { } particles)
