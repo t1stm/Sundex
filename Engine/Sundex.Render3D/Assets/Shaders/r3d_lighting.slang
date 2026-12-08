@@ -6,6 +6,7 @@ import sundex_bindless;
 import r3d_common;
 import r3d_atmosphere;
 import r3d_rt_cache_common;
+import r3d_macro_shadow;
 
 [[vk::binding(3, 0)]] StructuredBuffer<float4> LightBounds;   // xyz position, radius
 [[vk::binding(4, 0)]] StructuredBuffer<float4> LightShades;   // rgb color, intensity
@@ -167,7 +168,7 @@ float2 ReceiverPlaneDepthGradient(float3 worldNormal, float4x4 vp)
 }
 
 // Select the first valid cascade. The last cascade blends into the caller's distant sun visibility.
-float SunShadow(float3 worldPos, float3 receiverNormal, float2 fragPos, float distantVisibility)
+float CascadeSunShadow(float3 worldPos, float3 receiverNormal, float2 fragPos, float distantVisibility)
 {
     static const float GoldenAngle = 2.39996323;
     float ign = frac(52.9829189 * frac(dot(fragPos, float2(0.06711056, 0.00583715))));
@@ -218,6 +219,27 @@ float SunShadow(float3 worldPos, float3 receiverNormal, float2 fragPos, float di
         return weight >= 1.0 ? lit * (1.0 / 9.0) : lerp(distantVisibility, lit * (1.0 / 9.0), weight);
     }
     return distantVisibility;
+}
+
+public float MacroSunVisibility(float3 worldPos)
+{
+    float terrainVis, macroVis;
+    EvalMacroSunShadow(worldPos, Frame.MacroShadowOrigin, Frame.MacroShadowAxes, Frame.MacroShadowTexture,
+        terrainVis, macroVis);
+    return macroVis;
+}
+
+public float MacroSunCoverage(float3 worldPos)
+{
+    float2 uv;
+    return MacroShadowCoverage(worldPos, Frame.MacroShadowOrigin, Frame.MacroShadowAxes, Frame.MacroShadowTexture, uv);
+}
+
+float SunShadow(float3 worldPos, float3 receiverNormal, float2 fragPos, float distantVisibility)
+{
+    float macroVis = MacroSunVisibility(worldPos);
+    if (macroVis <= 0.0) return 0.0;
+    return macroVis * CascadeSunShadow(worldPos, receiverNormal, fragPos, distantVisibility);
 }
 
 public uint ClusterIndex(float2 fragCoord, float viewDepth)

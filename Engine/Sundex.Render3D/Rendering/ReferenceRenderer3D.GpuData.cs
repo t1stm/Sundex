@@ -36,6 +36,10 @@ public sealed partial class ReferenceRenderer3D
         public uint RtNormalRoughnessTex;
         public float RtFgFadeStart;
         public float RtFgFadeEnd;
+        public Vector4 MacroShadowAxes;
+        public Vector2 MacroShadowOrigin;
+        public uint MacroShadowTexture;
+        public uint MacroShadowPad;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -63,7 +67,7 @@ public sealed partial class ReferenceRenderer3D
     [StructLayout(LayoutKind.Sequential)]
     private struct SkyPush
     {
-        public Matrix4 InvViewProj;
+        public Matrix4 ClipToWorldDirection;
         public Vector4 SunDirEnabled;
         public Vector4 SunColorInt;
     }

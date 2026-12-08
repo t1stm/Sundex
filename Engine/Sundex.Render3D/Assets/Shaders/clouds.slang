@@ -9,9 +9,14 @@ import r3d_atmosphere;
 [[vk::binding(4, 0)]] Sampler2D PrevClouds;
 [[vk::binding(5, 0)]] RWTexture2D<float4> OutClouds;
 
-static const float PlanetR = 6360000.0;
+[[vk::binding(6, 0)]] Sampler2D PrevDistance;
+[[vk::binding(7, 0)]] RWTexture2D<float> OutDistance;
 
-// Interleaved gradient noise (Jimenez 2014) animated with golden ratio per frame for temporal accumulation.
+static const float PlanetR = 6360000.0;
+static const float4 ClearCloud = float4(0.0, 0.0, 0.0, 1.0);
+groupshared float4 CurrentTile[8][8];
+
+// Interleaved gradient noise (Jimenez 2014), shifted through its strata each frame.
 float IgnDither(uint2 px, uint frame)
 {
     float2 p = float2(px) + float(frame & 63u) * float2(5.588238, 5.588238);
@@ -63,8 +68,25 @@ float SampleCloudDensity(float3 p, float hNorm, bool cheap)
     return max(d, 0.0) * densityScale;
 }
 
-// 4-step directional light march toward the sun inside the cloud shell.
-float MarchSunOpticalDepth(float3 p, float3 toSun, float altMin, float invThick)
+// The tangent-plane expansion stays within 0.1 m over the cloud march's 44 km range.
+float ShellAltitude(float3 p)
+{
+    return p.y + dot(p.xz, p.xz) * (0.5 / PlanetR);
+}
+
+float2 IntersectShell(float cameraAltitude, float3 rd, float shellAltitude)
+{
+    float b = (PlanetR + cameraAltitude) * rd.y;
+    float c = (cameraAltitude - shellAltitude) * (2.0 * PlanetR + cameraAltitude + shellAltitude);
+    float d = b * b - c;
+    if (d < 0.0) return float2(-1.0);
+    float q = -b - (b >= 0.0 ? sqrt(d) : -sqrt(d));
+    float other = q == 0.0 ? 0.0 : c / q;
+    return float2(min(q, other), max(q, other));
+}
+
+// 4-step directional light march toward the sun inside the same shell as the view march.
+float MarchSunOpticalDepth(float3 p, float3 shellPos, float3 toSun, float altMin, float invThick)
 {
     const float stepDists[4] = { 85.0, 220.0, 480.0, 1050.0 };
     const float stepLens[4]  = { 115.0, 185.0, 340.0, 680.0 };
@@ -72,51 +94,37 @@ float MarchSunOpticalDepth(float3 p, float3 toSun, float altMin, float invThick)
     for (int i = 0; i < 4; i++)
     {
         float3 lp = p + toSun * stepDists[i];
-        float h = (lp.y - altMin) * invThick;
+        float h = (ShellAltitude(shellPos + toSun * stepDists[i]) - altMin) * invThick;
         if (h >= 0.0 && h <= 1.0)
             od += SampleCloudDensity(lp, h, i >= 2) * stepLens[i];
     }
     return od;
 }
 
-[shader("compute")]
-[numthreads(8, 8, 1)]
-void computeMain(uint3 tid : SV_DispatchThreadID)
+float4 TraceClouds(uint2 px, float3 rd, out float meanDist)
 {
-    uint2 texSize = uint2(Atmo.ScreenAndFrame.xy);
-    if (tid.x >= texSize.x || tid.y >= texSize.y) return;
-
-    float2 uv = (float2(tid.xy) + 0.5) / float2(texSize);
-    float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-
-    float4 nearP = mul(float4(ndc, 1.0, 1.0), Atmo.InvViewProj);
-    float4 farP  = mul(float4(ndc, 0.5, 1.0), Atmo.InvViewProj);
-    float3 rd = normalize(farP.xyz / farP.w - nearP.xyz / nearP.w);
-
-    float coverage = Atmo.SunColorCoverage.w;
-    if (coverage <= 0.01 || rd.y <= -0.025)
-    {
-        OutClouds[tid.xy] = float4(0.0, 0.0, 0.0, 1.0);
-        return;
-    }
+    meanDist = 0.0;
+    if (Atmo.SunColorCoverage.w <= 0.01) return ClearCloud;
 
     float3 camPos = Atmo.CameraPosTime.xyz;
     float altMin = Atmo.CloudLayer.x;
-    float thick  = max(Atmo.CloudLayer.y, 200.0);
-    float altMax = altMin + thick;
+    float thick = max(Atmo.CloudLayer.y, 200.0);
     float invThick = 1.0 / thick;
 
-    // Intersect camera ray with spherical cloud shell [PlanetR + altMin, PlanetR + altMax].
-    float3 planetOrigin = float3(0.0, PlanetR + max(camPos.y, 0.0), 0.0);
-    float2 hitInner = RaySphereIntersect(planetOrigin, rd, PlanetR + altMin);
-    float2 hitOuter = RaySphereIntersect(planetOrigin, rd, PlanetR + altMax);
-    float tStart = max(hitInner.y, 0.0);
-    float tEnd   = min(hitOuter.y, 44000.0);
-    if (tEnd <= tStart + 10.0)
+    float2 hitInner = IntersectShell(camPos.y, rd, altMin);
+    float2 hitOuter = IntersectShell(camPos.y, rd, altMin + thick);
+    float tStart = max(hitOuter.x, 0.0);
+    float tEnd = min(hitOuter.y, 44000.0);
+    if (tStart >= hitInner.x && tStart < hitInner.y)
+        tStart = hitInner.y;
+    else if (hitInner.x > tStart)
+        tEnd = min(tEnd, hitInner.x);
+    if (rd.y < 0.0 && camPos.y >= 0.0)
     {
-        OutClouds[tid.xy] = float4(0.0, 0.0, 0.0, 1.0);
-        return;
+        float2 ground = IntersectShell(camPos.y, rd, 0.0);
+        if (ground.x >= 0.0) tEnd = min(tEnd, ground.x);
     }
+    if (tEnd <= tStart + 10.0) return ClearCloud;
 
     float3 toSun = -normalize(Atmo.SunDirIntensity.xyz);
     float sunVis = smoothstep(-0.06, 0.08, toSun.y);
@@ -130,35 +138,36 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     float cosTheta = dot(rd, toSun);
     float phase = lerp(PhaseHG(cosTheta, 0.78), PhaseHG(cosTheta, -0.25), 0.38) * 1.45 + 0.16;
 
-    // Adaptive step count: 24 steps straight up, 36 steps near horizon (temporally accumulated via IGN).
-    uint frameIdx = uint(Atmo.ScreenAndFrame.z);
-    int maxSteps = int(lerp(36.0, 24.0, saturate(rd.y * 2.5)));
+    // Shorten the first strata on long grazing paths. A fixed count avoids horizontal
+    // transitions where changing the count would move every sample on the ray.
+    const int Steps = 30;
     float marchLen = tEnd - tStart;
-    float baseStep = marchLen / float(maxSteps);
-    float jitter = IgnDither(tid.xy, frameIdx);
-
-    float t = tStart + baseStep * jitter;
+    float bias = 0.45 * smoothstep(3000.0, 20000.0, marchLen);
+    float stepLen = (marchLen / Steps) * (1.0 - bias + bias / Steps);
+    float stepGrowth = (marchLen / Steps) * (2.0 * bias / Steps);
+    float jitter = IgnDither(px, uint(Atmo.ScreenAndFrame.z));
+    float segmentStart = tStart;
     float transmittance = 1.0;
     float3 radiance = float3(0.0, 0.0, 0.0);
     float weightedDist = 0.0;
     float weightSum = 0.0;
 
-    for (int i = 0; i < maxSteps; i++)
+    for (int i = 0; i < Steps; i++)
     {
-        if (t >= tEnd || transmittance < 0.015) break;
+        if (transmittance < 0.015) break;
 
-        float3 sp = camPos + rd * t;
-        // Spherical altitude above planet surface so distant clouds curve gracefully toward the horizon.
-        float3 rel = float3(rd.x * t, PlanetR + max(camPos.y, 0.0) + rd.y * t, rd.z * t);
-        float alt = length(rel) - PlanetR;
-        float hNorm = (alt - altMin) * invThick;
+        float t = segmentStart + stepLen * jitter;
+        float3 rayOffset = rd * t;
+        float3 sp = camPos + rayOffset;
+        float3 shellPos = rayOffset + float3(0.0, camPos.y, 0.0);
+        float hNorm = (ShellAltitude(shellPos) - altMin) * invThick;
 
         if (hNorm >= 0.0 && hNorm <= 1.0)
         {
             float d = SampleCloudDensity(sp, hNorm, false);
             if (d > 1e-5)
             {
-                float sunOd = MarchSunOpticalDepth(sp, toSun, altMin, invThick);
+                float sunOd = MarchSunOpticalDepth(sp, shellPos, toSun, altMin, invThick);
 
                 // Multi-scattering 2-octave Beer-Lambert + Beer-Powder edge luminous contrast.
                 float beer1 = exp(-sunOd * 1.15);
@@ -172,51 +181,84 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
                     saturate(hNorm * 1.15));
 
                 float3 sampleCol = directLight + ambientLight * lerp(0.55, 1.0, hNorm);
-                float stepExt = d * baseStep;
+                float stepExt = d * stepLen;
                 float stepTrans = exp(-stepExt);
                 float3 stepScatter = sampleCol * (1.0 - stepTrans);
 
                 radiance += transmittance * stepScatter;
-                transmittance *= stepTrans;
-
                 float w = (1.0 - stepTrans) * transmittance;
+                transmittance *= stepTrans;
                 weightedDist += t * w;
                 weightSum += w;
             }
         }
-        t += baseStep;
+        segmentStart += stepLen;
+        stepLen += stepGrowth;
+        jitter = frac(jitter + 0.618034);
     }
 
-    // Distance aerial perspective blends far horizon clouds seamlessly into the atmospheric horizon.
     float cloudAlpha = 1.0 - transmittance;
-    if (cloudAlpha > 0.001)
-    {
-        float meanDist = weightSum > 1e-4 ? (weightedDist / weightSum) : tStart;
-        float horizonFade = 1.0 - exp(-max(meanDist - 6000.0, 0.0) * 0.000055);
-        radiance = lerp(radiance, skyHor * cloudAlpha, horizonFade * 0.82);
-    }
+    if (cloudAlpha <= 0.001) return ClearCloud;
 
-    float4 current = float4(min(radiance, 64.0), saturate(transmittance));
+    meanDist = weightedDist / weightSum;
+    float horizonFade = 1.0 - exp(-max(meanDist - 6000.0, 0.0) * 0.000055);
+    radiance = lerp(radiance, skyHor * cloudAlpha, horizonFade * 0.82);
+    float distanceFade = 1.0 - smoothstep(38000.0, 44000.0, meanDist);
+    return lerp(ClearCloud, float4(min(radiance, 64.0), saturate(transmittance)), distanceFade);
+}
 
-    // Temporal reprojection at infinity for rock-solid, noise-free volumetric clouds.
-    bool reset = Atmo.ScreenAndFrame.w > 0.5;
-    if (!reset)
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void computeMain(uint3 tid : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID)
+{
+    uint2 size = uint2(Atmo.ScreenAndFrame.xy);
+    bool inBounds = all(tid.xy < size);
+    float2 uv = (float2(tid.xy) + 0.5) / float2(size);
+    float3 rd = ReconstructSkyDirection(uv, Atmo.ClipToWorldDirection);
+    float meanDist = 0.0;
+    float4 current = inBounds ? TraceClouds(tid.xy, rd, meanDist) : ClearCloud;
+
+    CurrentTile[lane.y][lane.x] = current;
+    GroupMemoryBarrierWithGroupSync();
+    if (!inBounds) return;
+
+    if (meanDist > 0.0 && Atmo.ScreenAndFrame.w < 0.5)
     {
-        float4 prevClip = mul(float4(camPos + rd * 16000.0, 1.0), Atmo.PrevViewProj);
-        if (prevClip.w > 1e-4)
+        float3 windDelta = float3(Atmo.WindDelta.x, 0.0, Atmo.WindDelta.y);
+        float3 prevPoint = Atmo.CameraPosTime.xyz + rd * meanDist - windDelta;
+        float4 prevClip = mul(float4(prevPoint, 1.0), Atmo.PrevViewProj);
+        if (prevClip.w > 0.0)
         {
-            float2 prevNdc = prevClip.xy / prevClip.w;
-            float2 prevUv = float2(prevNdc.x * 0.5 + 0.5, 0.5 - prevNdc.y * 0.5);
-            if (all(prevUv > 0.004) && all(prevUv < 0.996))
+            float2 prevUv = SkyNdcToUv(prevClip.xy / prevClip.w);
+            float2 inset = 0.5 / float2(size);
+            if (all(prevUv >= inset) && all(prevUv <= 1.0 - inset))
             {
-                float4 history = PrevClouds.SampleLevel(prevUv, 0.0);
-                // Blend faster when camera rotates quickly to prevent smearing, slower when steady.
-                float motion = length((prevUv - uv) * float2(texSize));
-                float alpha = lerp(0.12, 0.42, saturate(motion * 0.08));
-                current = lerp(history, current, alpha);
+                float expectedDist = distance(prevPoint, Atmo.PrevCameraPos.xyz);
+                float historyDist = PrevDistance.SampleLevel(prevUv, 0.0).r;
+                float depthError = abs(historyDist - expectedDist);
+                float historyWeight = 1.0 - smoothstep(max(80.0, expectedDist * 0.08),
+                                                       max(160.0, expectedDist * 0.16), depthError);
+                if (historyDist > 0.0 && historyWeight > 0.0)
+                {
+                    float4 history = PrevClouds.SampleLevel(prevUv, 0.0);
+                    uint2 upper = min(uint2(7), lane.xy + size - 1u - tid.xy);
+                    int2 center = int2(lane.xy);
+                    float4 l = CurrentTile[center.y][max(center.x - 1, 0)];
+                    float4 r = CurrentTile[center.y][min(center.x + 1, int(upper.x))];
+                    float4 t = CurrentTile[max(center.y - 1, 0)][center.x];
+                    float4 b = CurrentTile[min(center.y + 1, int(upper.y))][center.x];
+                    float4 low = min(current, min(min(l, r), min(t, b)));
+                    float4 high = max(current, max(max(l, r), max(t, b)));
+                    float4 slack = float4(0.02, 0.02, 0.02, 0.06);
+                    history = clamp(history, low - slack, high + slack);
+                    float motion = length((prevUv - uv) * float2(size));
+                    historyWeight *= lerp(0.88, 0.55, saturate(motion * 0.08));
+                    current = lerp(current, history, historyWeight);
+                }
             }
         }
     }
 
     OutClouds[tid.xy] = current;
+    OutDistance[tid.xy] = meanDist;
 }

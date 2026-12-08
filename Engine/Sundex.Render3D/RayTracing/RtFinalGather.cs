@@ -154,7 +154,8 @@ public sealed class RtFinalGather : IDisposable
         uint frameIndex,
         uint recordCount,
         bool atmosphereEnabled,
-        bool useShadowMap)
+        bool useShadowMap,
+        float rayTMax = 180f)
         where TFrameData : unmanaged
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -165,7 +166,7 @@ public sealed class RtFinalGather : IDisposable
         cmd.SetStorageBuffer(2, materials, writable: false);
         cmd.SetStorageBuffer(3, lightBounds, writable: false);
         cmd.SetStorageBuffer(4, lightShades, writable: false);
-        cmd.SetTexture(5, skyLut, Sampler.LinearClamp);
+        cmd.SetTexture(5, skyLut, Sampler.LinearMipmapRepeat);
         cmd.SetTexture(6, depthTex, Sampler.NearestClamp);
         cmd.SetTexture(7, _normalRoughnessResolved!, Sampler.NearestClamp);
         cmd.PushUniforms(8, in frameData);
@@ -182,7 +183,8 @@ public sealed class RtFinalGather : IDisposable
             RecordCount = recordCount,
             AtmosphereEnabled = atmosphereEnabled ? 1u : 0u,
             HalfRes = _halfRes ? 1u : 0u,
-            UseShadowMap = useShadowMap ? 1u : 0u
+            UseShadowMap = useShadowMap ? 1u : 0u,
+            RayTMax = rayTMax
         });
         cmd.Dispatch((_traceWidth + 7) / 8, (_traceHeight + 7) / 8);
     }
@@ -357,7 +359,7 @@ public sealed class RtFinalGather : IDisposable
         public uint AtmosphereEnabled;
         public uint HalfRes;
         public uint UseShadowMap;
-        public uint Pad0;
+        public float RayTMax;
         public uint Pad1;
         public uint Pad2;
     }

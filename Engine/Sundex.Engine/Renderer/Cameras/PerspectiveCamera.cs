@@ -69,7 +69,9 @@ public sealed class PerspectiveCamera : Camera
         var aspect = (float)w / h;
         var f = 1f / MathF.Tan(_fieldOfViewY * 0.5f);
 
-        _viewMatrix = Matrix4.LookAt(Position, Position + Front, Up);
+        // Keep the basis independent of world-position rounding.
+        _viewMatrix = Matrix4.LookAt(Vector3.Zero, Front, Up);
+        _viewMatrix.Row3 = Vector4.TransformRow(new Vector4(-Position, 1f), _viewMatrix);
 
         // Reversed-Z infinite far plane for row-vector multiplication (v * View * Projection):
         // z_clip = near, w_clip = -z_view => ndc.z = near / (-z_view) in [0..1].

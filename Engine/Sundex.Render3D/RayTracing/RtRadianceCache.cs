@@ -17,7 +17,8 @@ public sealed class RtRadianceCache : IDisposable
     public const int TableSize = 1 << 20; // 1,048,576 slots
     public const int DefaultMaxUpdatesPerFrame = 20480; // 320 workgroups x 64 threads
     public const int MaxActiveListCapacity = 32768;
-    public const uint DefaultEvictAge = 120u;
+    public const uint DefaultEvictAge = 48u;
+    public const float DefaultMaxEvictDist = 145f;
 
     private readonly ComputePipeline _seedPipeline;
     private readonly ComputePipeline _evictPipeline;
@@ -117,7 +118,11 @@ public sealed class RtRadianceCache : IDisposable
         cmd.Dispatch((tilesX + 7) / 8, (tilesY + 7) / 8);
     }
 
-    public void DispatchEvictAndCompact(ICommandList cmd, uint frameIndex)
+    public void DispatchEvictAndCompact(
+        ICommandList cmd,
+        uint frameIndex,
+        Vector3 cameraPos,
+        float maxEvictDist = DefaultMaxEvictDist)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var maxUpdates = (uint)Math.Clamp(MaxUpdatesPerFrame, 64, MaxActiveListCapacity);
@@ -133,14 +138,28 @@ public sealed class RtRadianceCache : IDisposable
         cmd.SetStorageBuffer(4, CellLastUsed, writable: true);
         cmd.SetStorageBuffer(5, ActiveCellList, writable: true);
         cmd.SetStorageBuffer(6, DispatchArgs, writable: true);
-        cmd.PushConstants(new EvictPush
+
+        var push = new EvictPush
         {
+            CameraPosMaxDist = new Vector4(cameraPos, maxEvictDist),
             FrameIndex = frameIndex,
             MaxUpdates = maxUpdates,
             EvictAge = DefaultEvictAge,
-            ForceClear = forceClear
-        });
+            Flags = forceClear
+        };
+
+        // Pass 1: Evict stale/distant cells (to TOMBSTONE, or EMPTY on ForceClear) and compact active cells.
+        cmd.PushConstants(push);
         cmd.Dispatch(TableSize / 256);
+
+        // Pass 2: Reclaim dead TOMBSTONE slots not crossed by any live probe chain back to EMPTY.
+        // VkCommandList automatically inserts a COMPUTE write->read/write barrier on HashKeyLo between dispatches.
+        if (forceClear == 0u)
+        {
+            push.Flags = 2u;
+            cmd.PushConstants(push);
+            cmd.Dispatch(TableSize / 256);
+        }
     }
 
     public void DispatchTraceUpdate<TFrameData>(
@@ -168,7 +187,7 @@ public sealed class RtRadianceCache : IDisposable
         cmd.SetStorageBuffer(2, materials, writable: false);
         cmd.SetStorageBuffer(3, lightBounds, writable: false);
         cmd.SetStorageBuffer(4, lightShades, writable: false);
-        cmd.SetTexture(5, skyLut, Sampler.LinearClamp);
+        cmd.SetTexture(5, skyLut, Sampler.LinearMipmapRepeat);
         cmd.SetStorageBuffer(6, HashKeyLo, writable: true);
         cmd.SetStorageBuffer(7, HashKeyHi, writable: true);
         cmd.PushUniforms(8, in frameData);
@@ -217,10 +236,11 @@ public sealed class RtRadianceCache : IDisposable
     [StructLayout(LayoutKind.Sequential)]
     private struct EvictPush
     {
+        public Vector4 CameraPosMaxDist;
         public uint FrameIndex;
         public uint MaxUpdates;
         public uint EvictAge;
-        public uint ForceClear;
+        public uint Flags;
     }
 
     [StructLayout(LayoutKind.Sequential)]

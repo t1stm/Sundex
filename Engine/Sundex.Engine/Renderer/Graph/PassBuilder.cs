@@ -40,6 +40,10 @@ public readonly ref struct PassBuilder
         _graph.AddAccess(_pass, texture.Index, GraphResourceKind.Texture, GraphAccessKind.Read,
             default, false, false, false, null, null);
 
+    public void Write(TextureHandle texture) =>
+        _graph.AddAccess(_pass, texture.Index, GraphResourceKind.Texture, GraphAccessKind.Write,
+            default, false, false, false, null, null);
+
     public void Read(BufferHandle buffer, BufferAccess access = BufferAccess.Storage) =>
         _graph.AddAccess(_pass, buffer.Index, GraphResourceKind.Buffer, GraphAccessKind.Read,
             access, false, false, false, null, null);

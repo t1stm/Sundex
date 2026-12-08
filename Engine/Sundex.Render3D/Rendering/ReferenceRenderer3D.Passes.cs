@@ -12,12 +12,15 @@ public sealed partial class ReferenceRenderer3D
     {
         _culling.ResetLists(cmd);
         _culling.Cull(cmd, CullingPipeline3D.CullPhase1, _scene.OpaqueScene, _culling.Opaque, _culling.Phase1, _cullCamera);
-        for (var c = 0; c < ShadowCascades.CascadeCount; c++)
+        var cascadeCount = _renderLastCascade ? ShadowCascades.CascadeCount : ShadowCascades.CascadeCount - 1;
+        for (var c = 0; c < cascadeCount; c++)
             _culling.Cull(cmd, CullingPipeline3D.CullFrustum, _scene.OpaqueScene, _culling.Opaque, _culling.Cascades[c], _cullCascades[c]);
     }
 
     private void CullPhase2(ICommandList cmd)
     {
+        if (!_hasOpaqueGeometry)
+            _culling.ResetLists(cmd);
         _culling.Cull(cmd, CullingPipeline3D.CullPhase2, _scene.OpaqueScene, _culling.Opaque, _culling.Phase2, _cullCamera);
         _culling.Cull(cmd, CullingPipeline3D.CullFrustumAndHiZ, _scene.TransparentScene, _culling.TransparentBatches, _culling.Transparent, _cullCamera);
         _culling.ReadStats(cmd);
@@ -53,7 +56,7 @@ public sealed partial class ReferenceRenderer3D
     }
 
     private void DispatchRtCacheEvict(ICommandList cmd) =>
-        _rtCache!.DispatchEvictAndCompact(cmd, (uint)_frameIndex);
+        _rtCache!.DispatchEvictAndCompact(cmd, (uint)_frameIndex, _frameData.CameraPosNear.Xyz);
 
     private void DispatchRtCacheUpdate(ICommandList cmd, in PassResources res)
     {
@@ -90,7 +93,8 @@ public sealed partial class ReferenceRenderer3D
             (uint)_frameIndex,
             (uint)_rtScene!.RecordCount,
             Atmosphere.Enabled,
-            RtUseShadowMapForBounceSun);
+            RtUseShadowMapForBounceSun,
+            Math.Clamp(RtFinalGatherRayMaxDistance, 8f, 300f));
     }
 
     private void DispatchRtDenoiseTemporal(ICommandList cmd, in PassResources res)
@@ -155,7 +159,8 @@ public sealed partial class ReferenceRenderer3D
                     || !MatricesClose(in _unjitteredVP, in _rtPathLastVP)
                     || (sunDir - _rtPathLastSunDir).LengthSquared > 1e-10f
                     || recordCount != _rtPathLastRecordCount
-                    || lightCount != _rtPathLastLightCount;
+                    || lightCount != _rtPathLastLightCount
+                    || _frameData.MacroShadowTexture != _rtPathLastMacroShadowTexture;
         if (reset)
         {
             _rtPathFrameCount = 1u;
@@ -163,6 +168,7 @@ public sealed partial class ReferenceRenderer3D
             _rtPathLastSunDir = sunDir;
             _rtPathLastRecordCount = recordCount;
             _rtPathLastLightCount = lightCount;
+            _rtPathLastMacroShadowTexture = _frameData.MacroShadowTexture;
         }
         else
         {
@@ -175,7 +181,7 @@ public sealed partial class ReferenceRenderer3D
         cmd.SetStorageBuffer(2, _scene.Materials.Buffer, writable: false);
         cmd.SetStorageBuffer(3, _scene.Lights.BoundsBuffer, writable: false);
         cmd.SetStorageBuffer(4, _scene.Lights.ShadeBuffer, writable: false);
-        cmd.SetTexture(5, _atmosphere.SkyLut, Sampler.LinearClamp);
+        cmd.SetTexture(5, _atmosphere.SkyLut, Sampler.LinearMipmapRepeat);
         cmd.SetStorageTexture(6, _rtPathAccum!);
         cmd.SetStorageTexture(7, dst);
         cmd.PushUniforms(8, _frameData);
@@ -278,11 +284,10 @@ public sealed partial class ReferenceRenderer3D
     }
 
     private void UpdateSkyLut(ICommandList cmd) =>
-        _atmosphere.DispatchSkyLut(cmd, Atmosphere, _invViewProj, _prevUnjitteredVP,
-            _customContext.Camera.Position, _scene.Lights, _time, _frameIndex);
+        _atmosphere.DispatchSkyLut(cmd, Atmosphere, _scene.Lights);
 
     private void UpdateVolumetricClouds(ICommandList cmd) =>
-        _atmosphere.DispatchClouds(cmd, Atmosphere, _invViewProj, _prevUnjitteredVP,
+        _atmosphere.DispatchClouds(cmd, Atmosphere, _clipToWorldDirection, _viewProj,
             _customContext.Camera.Position, _scene.Lights, _time, _frameIndex);
 
     private void OpaqueForward(ICommandList cmd, in PassResources res)
@@ -327,11 +332,11 @@ public sealed partial class ReferenceRenderer3D
         });
         cmd.SetView(_viewProj);
         cmd.SetPipeline(_sky);
-        cmd.SetTexture(2, _atmosphere.SkyLut, Sampler.LinearClamp);
+        cmd.SetTexture(2, _atmosphere.SkyLut, Sampler.LinearMipmapRepeat);
         cmd.SetTexture(3, _atmosphere.CurrentClouds, Sampler.LinearClamp);
         cmd.PushConstants(new SkyPush
         {
-            InvViewProj = _invViewProj,
+            ClipToWorldDirection = _clipToWorldDirection,
             SunDirEnabled = new Vector4(_scene.Lights.SunDirection, Atmosphere.Enabled ? 1f : 0f),
             SunColorInt = new Vector4(_scene.Lights.SunColor, _scene.Lights.SunIntensity)
         });

@@ -2,16 +2,19 @@
 // Binding-free module imported by r3d_lighting.slang (forward BDA reads) and r3d_rt_cache_*.slang compute passes.
 module r3d_rt_cache_common;
 
-public static const uint  RT_CACHE_TABLE_BITS   = 20u;
-public static const uint  RT_CACHE_TABLE_SIZE   = 1u << RT_CACHE_TABLE_BITS; // 1,048,576 slots
-public static const uint  RT_CACHE_TABLE_MASK   = RT_CACHE_TABLE_SIZE - 1u;
-public static const uint  RT_CACHE_MAX_PROBES   = 16u;
-public static const uint  RT_CACHE_MAX_LOD      = 5u;
-public static const float RT_CACHE_BASE_CELL    = 0.25;  // meters at LOD 0 (< 8 m)
-public static const float RT_CACHE_FADE_START   = 95.0;  // meters
-public static const float RT_CACHE_FADE_END     = 125.0; // meters
-public static const float RT_CACHE_MAX_SAMPLES  = 24.0;
-public static const uint  RT_CACHE_EVICT_AGE    = 120u;
+public static const uint  RT_CACHE_TABLE_BITS     = 20u;
+public static const uint  RT_CACHE_TABLE_SIZE     = 1u << RT_CACHE_TABLE_BITS; // 1,048,576 slots
+public static const uint  RT_CACHE_TABLE_MASK     = RT_CACHE_TABLE_SIZE - 1u;
+public static const uint  RT_CACHE_EMPTY          = 0u;
+public static const uint  RT_CACHE_TOMBSTONE      = 0xFFFFFFFFu;
+public static const uint  RT_CACHE_MAX_PROBES     = 16u;
+public static const uint  RT_CACHE_MAX_LOD        = 5u;
+public static const float RT_CACHE_BASE_CELL      = 0.25;  // meters at LOD 0 (< 8 m)
+public static const float RT_CACHE_FADE_START     = 95.0;  // meters
+public static const float RT_CACHE_FADE_END       = 125.0; // meters
+public static const float RT_CACHE_MAX_SAMPLES    = 24.0;
+public static const uint  RT_CACHE_EVICT_AGE      = 48u;
+public static const float RT_CACHE_EVICT_MAX_DIST = 145.0; // outside RT_CACHE_FADE_END + 8.0 (133 m)
 
 // Metadata per hash table slot (exact 16 bytes, std430 stride 16).
 // Kept separate from CellData (float4 radiance + sampleCount) so forward shaders only touch
@@ -66,7 +69,26 @@ public int3 RtCacheCellCoord(float3 worldPos, uint lod)
     return int3(floor(worldPos * invSize));
 }
 
-// Computes split 32-bit keys (no 64-bit atomics required). keyLo is guaranteed non-zero (0u = empty slot).
+// Maximum distance from the camera at which a cached cell of `lod` can still be queried
+// (including lod +/- 1 fallback rings), plus a hysteresis margin to prevent boundary thrashing.
+public float RtCacheLodEvictDist(uint lod, float globalMaxDist)
+{
+    // Lookup fallback reaches lod+1 (half radius) and lod-1 (double radius):
+    // LOD 0: active < 8 m,  fallback < 16 m  -> evict > 20 m
+    // LOD 1: active < 16 m, fallback < 32 m  -> evict > 36 m
+    // LOD 2: active < 32 m, fallback < 64 m  -> evict > 70 m
+    // LOD 3: active < 64 m, fallback < 128 m -> evict > 136 m
+    // LOD 4..5: queried out to 133 m         -> evict > globalMaxDist (145 m)
+    float lodMax = lod == 0u ? 20.0
+                 : (lod == 1u ? 36.0
+                 : (lod == 2u ? 70.0
+                 : (lod == 3u ? 136.0 : globalMaxDist)));
+    return min(lodMax, globalMaxDist);
+}
+
+// Computes split 32-bit keys (no 64-bit atomics required).
+// keyLo avoids both RT_CACHE_EMPTY (0u) and RT_CACHE_TOMBSTONE (0xFFFFFFFFu).
+// keyHi is guaranteed non-zero so 0u unambiguously marks an empty/evicted/uninitialized slot.
 public void RtCacheComputeKeys(int3 cell, uint faceId, uint lod, out uint keyLo, out uint keyHi, out uint startSlot)
 {
     uint ux = asuint(cell.x);
@@ -78,8 +100,8 @@ public void RtCacheComputeKeys(int3 cell, uint faceId, uint lod, out uint keyLo,
     uint h1 = RtCacheHashMix((ux * 0x85EBCA6Bu) ^ (uy * 0xC2B2AE35u) ^ (uz * 0x27D4EB2Fu) ^ (meta * 0x165667B1u) ^ 0x517CC1B7u);
 
     startSlot = h0 & RT_CACHE_TABLE_MASK;
-    keyLo = (h0 == 0u) ? 1u : h0;
-    keyHi = h1;
+    keyLo = (h0 == RT_CACHE_EMPTY || h0 == RT_CACHE_TOMBSTONE) ? 1u : h0;
+    keyHi = (h1 == 0u) ? 1u : h1;
 }
 
 public uint RtCachePackMeta(float3 normal, uint lod, uint faceId, uint flags)
@@ -146,8 +168,9 @@ public bool RtCacheProbeCellBda(
     {
         uint slot = (startSlot + probe) & RT_CACHE_TABLE_MASK;
         uint existingLo = keyLoPtr[slot];
-        if (existingLo == 0u)
+        if (existingLo == RT_CACHE_EMPTY)
             break;
+        // Continues past RT_CACHE_TOMBSTONE since keyLo can never equal RT_CACHE_TOMBSTONE.
         if (existingLo == keyLo && keyHiPtr[slot] == keyHi)
         {
             float4 data = cellPtr[slot];
@@ -307,8 +330,9 @@ public bool RtCacheProbeBuffers(
     {
         uint slot = (startSlot + probe) & RT_CACHE_TABLE_MASK;
         uint existingLo = keyLoBuf[slot];
-        if (existingLo == 0u)
+        if (existingLo == RT_CACHE_EMPTY)
             break;
+        // Continues past RT_CACHE_TOMBSTONE since keyLo can never equal RT_CACHE_TOMBSTONE.
         if (existingLo == keyLo && keyHiBuf[slot] == keyHi)
         {
             outSlot = slot;
@@ -328,7 +352,10 @@ public bool RtCacheProbeBuffers(
     return false;
 }
 
-// Inserts a new slot (via 32-bit atomic CAS on HashKeyLo) or touches an existing slot.
+// Lock-free two-pass open-addressing insert/touch with tombstone support and duplicate-key prevention.
+// Pass 1 scans read-only to EMPTY or MAX_PROBES (zero atomics on the common hit path) and records the
+// earliest reusable TOMBSTONE or EMPTY slot. Pass 2 claims via 32-bit atomic CAS on HashKeyLo, retrying
+// forward if another thread concurrently claims a slot.
 // When updateAnchor is true, refreshes CellMeta with the latest visible surface anchor point
 // for free spatial super-sampling across the cell footprint.
 public uint RtCacheInsertOrTouch(
@@ -354,35 +381,95 @@ public uint RtCacheInsertOrTouch(
     uint keyLo, keyHi, startSlot;
     RtCacheComputeKeys(cell, faceId, lod, keyLo, keyHi, startSlot);
 
+    // Pass 1: Read-only probe for existing live entry and earliest candidate insertion slot.
+    uint firstCandidateProbe = RT_CACHE_MAX_PROBES;
     for (uint probe = 0u; probe < RT_CACHE_MAX_PROBES; probe++)
     {
         uint slot = (startSlot + probe) & RT_CACHE_TABLE_MASK;
-        uint prev;
-        InterlockedCompareExchange(keyLoBuf[slot], 0u, keyLo, prev);
-
-        if (prev == 0u)
+        uint existingLo = keyLoBuf[slot];
+        if (existingLo == RT_CACHE_EMPTY)
         {
-            keyHiBuf[slot] = keyHi;
-            cellBuf[slot] = float4(0.0, 0.0, 0.0, 0.0);
-            RtCacheMeta m;
-            m.Position = worldPos;
-            m.PackedNormalLodFlags = RtCachePackMeta(normal, lod, faceId, flags);
-            metaBuf[slot] = m;
-            lastUsedBuf[slot] = frameIndex;
-            return slot;
+            if (firstCandidateProbe == RT_CACHE_MAX_PROBES)
+                firstCandidateProbe = probe;
+            break;
         }
-
-        if (prev == keyLo && keyHiBuf[slot] == keyHi)
+        if (existingLo == RT_CACHE_TOMBSTONE)
         {
-            lastUsedBuf[slot] = frameIndex;
-            if (updateAnchor)
+            if (firstCandidateProbe == RT_CACHE_MAX_PROBES)
+                firstCandidateProbe = probe;
+            continue;
+        }
+        if (existingLo == keyLo)
+        {
+            uint existingHi = keyHiBuf[slot];
+            if (existingHi == keyHi)
             {
+                lastUsedBuf[slot] = frameIndex;
+                if (updateAnchor)
+                {
+                    RtCacheMeta m;
+                    m.Position = worldPos;
+                    m.PackedNormalLodFlags = RtCachePackMeta(normal, lod, faceId, flags);
+                    metaBuf[slot] = m;
+                }
+                return slot;
+            }
+            if (existingHi == 0u)
+            {
+                // Concurrent winner in this dispatch with identical 32-bit keyLo is initializing this slot.
+                return slot;
+            }
+        }
+    }
+
+    if (firstCandidateProbe >= RT_CACHE_MAX_PROBES)
+        return 0xFFFFFFFFu;
+
+    // Pass 2: Claim the earliest TOMBSTONE or EMPTY slot via atomic CAS.
+    // Slot transitions during Seed/Update are strictly monotonic ({EMPTY, TOMBSTONE} -> LIVE),
+    // guaranteeing no duplicate live entries for the same key.
+    for (uint probe = firstCandidateProbe; probe < RT_CACHE_MAX_PROBES; probe++)
+    {
+        uint slot = (startSlot + probe) & RT_CACHE_TABLE_MASK;
+        uint curLo = keyLoBuf[slot];
+
+        if (curLo == RT_CACHE_TOMBSTONE || curLo == RT_CACHE_EMPTY)
+        {
+            uint prev;
+            InterlockedCompareExchange(keyLoBuf[slot], curLo, keyLo, prev);
+            if (prev == curLo)
+            {
+                cellBuf[slot] = float4(0.0, 0.0, 0.0, 0.0);
                 RtCacheMeta m;
                 m.Position = worldPos;
                 m.PackedNormalLodFlags = RtCachePackMeta(normal, lod, faceId, flags);
                 metaBuf[slot] = m;
+                lastUsedBuf[slot] = frameIndex;
+                keyHiBuf[slot] = keyHi;
+                return slot;
             }
-            return slot;
+            curLo = prev;
+        }
+
+        if (curLo == keyLo)
+        {
+            uint existingHi = keyHiBuf[slot];
+            if (existingHi == keyHi)
+            {
+                lastUsedBuf[slot] = frameIndex;
+                if (updateAnchor)
+                {
+                    RtCacheMeta m;
+                    m.Position = worldPos;
+                    m.PackedNormalLodFlags = RtCachePackMeta(normal, lod, faceId, flags);
+                    metaBuf[slot] = m;
+                }
+                return slot;
+            }
+            if (existingHi == 0u)
+            {
+                return slot;
+            }
         }
     }
 

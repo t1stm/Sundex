@@ -33,7 +33,7 @@ struct RtFinalGatherPush
     uint     AtmosphereEnabled;
     uint     HalfRes;
     uint     UseShadowMap;
-    uint     Pad0;
+    float    RayTMax;
     uint     Pad1;
     uint     Pad2;
 };
@@ -141,11 +141,13 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     float3 camPos = Frame.CameraPosNear.xyz;
     float viewDist = length(worldPos - camPos);
 
+    float rayTMax = Push.RayTMax > 0.0 ? Push.RayTMax : 180.0;
+
     // Hybrid distance gate: beyond the final-gather fade + 3 m guard band, skip tracing cleanly
     // (OpaqueForward seamlessly uses the Phase 5 world-space cache out to 95-125 m).
     if (viewDist > Frame.RtFgFadeEnd + 3.0)
     {
-        OutRawGather[tid.xy] = float4(0.0, 0.0, 0.0, 180.0);
+        OutRawGather[tid.xy] = float4(0.0, 0.0, 0.0, rayTMax);
         return;
     }
 
@@ -159,12 +161,12 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     float3 rayDir = SampleCosineHemisphere(N, xi.x, xi.y);
 
     float3 rayRad = float3(0.0);
-    float hitT = 180.0;
+    float hitT = rayTMax;
 
     RtClosestHit hitInfo;
     if (Push.RecordCount > 0u && TraceRtClosestHit(
             SceneTlas, RtRecords, Push.RecordCount, Materials,
-            origin, rayDir, 0.005, 180.0, RT_MASK_ALL, hitInfo,
+            origin, rayDir, 0.005, rayTMax, RT_MASK_ALL, hitInfo,
             RAY_FLAG_CULL_BACK_FACING_TRIANGLES))
     {
         hitT = hitInfo.T;

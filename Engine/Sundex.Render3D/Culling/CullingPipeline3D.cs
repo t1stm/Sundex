@@ -60,8 +60,11 @@ internal sealed class CullingPipeline3D : IDisposable
     private readonly GpuOnlyBuffer _stats = new(BufferUsage.Storage, 32);
     // One readback per frame in flight plus one, so a frame reads the statistics of the frame whose fence it waited on.
     private readonly ReadbackBuffer[] _statsReadback = [new(32), new(32), new(32)];
+    private readonly bool[] _statsSlotValid = new bool[3];
     private int _visibilityCapacity;
     private int _frame;
+    private bool _hasActiveWork;
+    private bool _statsZeroed;
 
     public CullingPipeline3D(Render3DShaders shaders, bool meshShaders)
     {
@@ -96,13 +99,30 @@ internal sealed class CullingPipeline3D : IDisposable
         _frame++;
         if (Opaque.Update(commands, scene.OpaqueScene, scene.MeshPool, scene.Materials, scene.Lods, transparent: false))
         {
-            Phase1.Resize(Opaque, MeshShaders);
-            Phase2.Resize(Opaque, MeshShaders);
-            foreach (var list in Cascades) list.Resize(Opaque, MeshShaders);
+            Phase1.Resize(commands, Opaque, MeshShaders);
+            Phase2.Resize(commands, Opaque, MeshShaders);
+            foreach (var list in Cascades) list.Resize(commands, Opaque, MeshShaders);
         }
         // Transparent geometry always draws through the vertex path.
         if (TransparentBatches.Update(commands, scene.TransparentScene, scene.MeshPool, scene.Materials, NoLods, transparent: true))
-            Transparent.Resize(TransparentBatches, meshPath: false);
+            Transparent.Resize(commands, TransparentBatches, meshPath: false);
+
+        _hasActiveWork = (scene.OpaqueScene.InstanceCount > 0 && Opaque.BatchCount > 0)
+                      || (scene.TransparentScene.InstanceCount > 0 && TransparentBatches.BatchCount > 0);
+        if (!_hasActiveWork)
+        {
+            if (!_statsZeroed)
+            {
+                commands.FillBuffer(_stats, 0, 32, 0);
+                _statsZeroed = true;
+            }
+            Array.Clear(_statsSlotValid);
+            LastStats = default;
+        }
+        else
+        {
+            _statsZeroed = false;
+        }
 
         var instances = Math.Max(1, scene.OpaqueScene.InstanceCount);
         if (instances > _visibilityCapacity)
@@ -201,13 +221,24 @@ internal sealed class CullingPipeline3D : IDisposable
         }
     }
 
-    public void ReadStats(ICommandList commands) =>
-        commands.CopyToReadback(_stats, 0, _statsReadback[_frame % _statsReadback.Length], 20);
+    public void ReadStats(ICommandList commands)
+    {
+        var slot = _frame % _statsReadback.Length;
+        commands.CopyToReadback(_stats, 0, _statsReadback[slot], 20);
+        _statsSlotValid[slot] = true;
+    }
 
     public bool TryUpdateStats()
     {
+        if (!_hasActiveWork)
+        {
+            LastStats = default;
+            return false;
+        }
+        var slot = (_frame + 1) % _statsReadback.Length;
+        if (!_statsSlotValid[slot]) return false;
         Span<byte> bytes = stackalloc byte[32];
-        if (!_statsReadback[(_frame + 1) % _statsReadback.Length].TryRead(bytes, out _)) return false;
+        if (!_statsReadback[slot].TryRead(bytes, out _)) return false;
         LastStats = MemoryMarshal.Read<CullingStats>(bytes);
         return true;
     }

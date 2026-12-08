@@ -14,6 +14,9 @@ public sealed class Scene3DData : IDisposable
     public required List<GPUTexture> Textures { get; init; }
     public ParticleSystem3D? Particles { get; init; }
 
+    /// <summary>Optional sun horizon for forward and ray-traced direct lighting.</summary>
+    public SunShadowHeightMap? SunShadowHeight { get; set; }
+
     /// <summary>The opaque meshes' levels of detail. Link them before the scene's first frame.</summary>
     public MeshLods Lods { get; init; } = new();
 

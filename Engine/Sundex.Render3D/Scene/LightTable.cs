@@ -20,6 +20,7 @@ public sealed class LightTable : IDisposable
     private readonly List<Vector4> _bounds = [];
     private readonly List<Vector4> _shades = [];
     private bool _dirty = true;
+    private bool _clusterCountsZeroed;
 
     /// <summary>The direction sunlight travels.</summary>
     public Vector3 SunDirection { get; set; } = Vector3.Normalize(new Vector3(-0.45f, -0.82f, -0.35f));
@@ -80,6 +81,20 @@ public sealed class LightTable : IDisposable
         commands.SetStorageBuffer(3, ShadeBuffer, writable: false);
         commands.SetStorageBuffer(4, ClusterCountsBuffer, writable: true);
         commands.SetStorageBuffer(5, ClusterIndicesBuffer, writable: true);
+
+        if (_bounds.Count == 0)
+        {
+            // Clear cluster counts once (and on transition from > 0 back to 0) so the ClusterLights pass can be skipped.
+            if (!_clusterCountsZeroed)
+            {
+                commands.FillBuffer(ClusterCountsBuffer, 0, TotalClusters * sizeof(uint), 0);
+                _clusterCountsZeroed = true;
+            }
+        }
+        else
+        {
+            _clusterCountsZeroed = false;
+        }
     }
 
     public void Dispose()

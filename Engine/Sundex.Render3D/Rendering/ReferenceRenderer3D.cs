@@ -57,6 +57,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private Vector3 _rtPathLastSunDir;
     private int _rtPathLastRecordCount;
     private int _rtPathLastLightCount;
+    private uint _rtPathLastMacroShadowTexture;
     private Matrix4 _unjitteredVP = Matrix4.Identity;
     private Matrix4 _unjitteredInvViewProj = Matrix4.Identity;
     private readonly RenderGraph _graph = new();
@@ -84,12 +85,16 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private readonly CullingPipeline3D.CullData[] _cullCascades = new CullingPipeline3D.CullData[ShadowCascades.CascadeCount];
     private Matrix4 _viewProj;
     private Matrix4 _invViewProj;
+    private Matrix4 _clipToWorldDirection;
     private Matrix4 _view;
     private Vector4 _proj;
     private Vector3 _cameraRight;
     private Vector3 _cameraUp;
     private GPUTexture? _target;
     private float _dt;
+    private bool _hasOpaqueGeometry;
+    private bool _hasTransparentGeometry;
+    private TextureHandle _hMacroShadow;
     private TextureHandle _hDepth, _hHdr, _hVelocity, _hShadow;
     // What the multisampled targets resolve into. Without MSAA they are the targets themselves.
     private TextureHandle _hHiZDepth, _hHdrResolved, _hVelocityResolved;
@@ -106,6 +111,17 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private bool _hasPrevVP;
     private int _frameIndex;
     private float _time;
+    private bool _renderLastCascade = true;
+    private bool _hasCachedLastCascade;
+    private int _lastCascadeSkippedFrames;
+    private Scene3DData? _lastCascadeScene;
+    private int _lastCascadeOpaqueCount;
+    private int _lastCascadeCustomCount;
+    private int _lastCascadeWidth;
+    private int _lastCascadeHeight;
+    private bool _lastCascadeStabilized;
+    private Vector3 _lastCascadeSunDir;
+    private Vector3 _lastCascadeCenter;
 
     public ReferenceRenderer3D(IGraphicsDevice device)
     {
@@ -129,6 +145,12 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             float.TryParse(rtFgDistEnv, CultureInfo.InvariantCulture, out var parsedFgDist))
         {
             RtFinalGatherMaxDistance = Math.Clamp(parsedFgDist, 4f, 125f);
+        }
+        var rtFgTMaxEnv = Environment.GetEnvironmentVariable("SUNDEX_RTGI_FG_TMAX");
+        if (!string.IsNullOrEmpty(rtFgTMaxEnv) &&
+            float.TryParse(rtFgTMaxEnv, CultureInfo.InvariantCulture, out var parsedFgTMax))
+        {
+            RtFinalGatherRayMaxDistance = Math.Clamp(parsedFgTMax, 8f, 300f);
         }
         var rtShadowMapEnv = Environment.GetEnvironmentVariable("SUNDEX_RTGI_SHADOWMAP");
         if (!string.IsNullOrEmpty(rtShadowMapEnv))
@@ -223,6 +245,12 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     public float RtFinalGatherMaxDistance { get; set; } = 32f;
 
     /// <summary>
+    ///     Maximum ray traversal distance (<c>TMax</c>) in meters for Final Gather primary hemisphere rays
+    ///     before falling back to sky miss radiance (overridable via <c>SUNDEX_RTGI_FG_TMAX</c>).
+    /// </summary>
+    public float RtFinalGatherRayMaxDistance { get; set; } = 180f;
+
+    /// <summary>
     ///     Uses the 4-cascade shadow map for real-time RTGI bounce-hit sun visibility with automatic ray fallback
     ///     outside the cascades (overridable via <c>SUNDEX_RTGI_SHADOWMAP=0|1</c>). Reference path tracer always rays.
     /// </summary>
@@ -293,6 +321,19 @@ public sealed partial class ReferenceRenderer3D : IDisposable
 
     public float LastCascadeFadeFraction { get; set; }
     public float LastCascadePlaneBiasMeters { get; set; }
+
+    /// <summary>
+    ///     Frame interval for refreshing the farthest shadow cascade (Cascade 3, 130 m) when sun direction
+    ///     is steady and cascade-center displacement is within <see cref="LastCascadeMaxDriftMeters" />.
+    ///     Set to 1 to render Cascade 3 every frame.
+    /// </summary>
+    public int LastCascadeUpdateInterval { get; set; } = 2;
+
+    /// <summary>
+    ///     Maximum allowed displacement (meters) of the Cascade 3 ortho center before forcing an immediate refresh.
+    /// </summary>
+    public float LastCascadeMaxDriftMeters { get; set; } = 6f;
+
     public float CloudShadowContrast { get; set; }
     public uint CustomLightingFeatures { get; set; }
 
@@ -330,6 +371,9 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         _invViewProj = _viewProj.Inverted();
         _view = camera.GetViewMatrix();
         var projection = camera.GetProjectionMatrix();
+        var viewRotation = _view;
+        viewRotation.Row3 = Vector4.UnitW;
+        _clipToWorldDirection = (viewRotation * projection).Inverted();
         _proj = new Vector4(projection.M11, projection.M22, camera.NearPlane, scene.Lights.ClusterFar);
         _cameraRight = Vector3.Normalize(Vector3.Cross(camera.Front, camera.Up));
         _cameraUp = Vector3.Cross(_cameraRight, camera.Front);
@@ -388,7 +432,45 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             _rtFinalGather?.InvalidateHistory();
         _culling.Prepare(commands, scene, width, height);
         _atmosphere.BeginFrame(width, height, dt, Atmosphere);
-        _cascades.Update(camera.Position, camera.Front, scene.Lights.SunDirection, LastCascadePlaneBiasMeters > 0f);
+
+        var sunDir = scene.Lights.SunDirection;
+        var stabilizeLast = LastCascadePlaneBiasMeters > 0f;
+        var lastCascadeCenter = camera.Position + camera.Front * (_cascades.SplitDistances[ShadowCascades.CascadeCount - 1] * 0.5f);
+        var maxDrift = Math.Max(0f, LastCascadeMaxDriftMeters);
+        var interval = Math.Max(1, LastCascadeUpdateInterval);
+
+        var forceLastCascade = interval <= 1
+                               || !_hasCachedLastCascade
+                               || !ReferenceEquals(scene, _lastCascadeScene)
+                               || scene.OpaqueScene.InstanceCount != _lastCascadeOpaqueCount
+                               || scene.CustomGeometry.Count != _lastCascadeCustomCount
+                               || width != _lastCascadeWidth
+                               || height != _lastCascadeHeight
+                               || stabilizeLast != _lastCascadeStabilized
+                               || (sunDir - _lastCascadeSunDir).LengthSquared > 1e-8f
+                               || (lastCascadeCenter - _lastCascadeCenter).LengthSquared > maxDrift * maxDrift
+                               || _lastCascadeSkippedFrames + 1 >= interval;
+
+        _renderLastCascade = forceLastCascade;
+        if (forceLastCascade)
+        {
+            _hasCachedLastCascade = true;
+            _lastCascadeSkippedFrames = 0;
+            _lastCascadeScene = scene;
+            _lastCascadeOpaqueCount = scene.OpaqueScene.InstanceCount;
+            _lastCascadeCustomCount = scene.CustomGeometry.Count;
+            _lastCascadeWidth = width;
+            _lastCascadeHeight = height;
+            _lastCascadeStabilized = stabilizeLast;
+            _lastCascadeSunDir = sunDir;
+            _lastCascadeCenter = lastCascadeCenter;
+        }
+        else
+        {
+            _lastCascadeSkippedFrames++;
+        }
+
+        _cascades.Update(camera.Position, camera.Front, sunDir, stabilizeLast, _renderLastCascade);
         BuildFrameData(scene, camera, width, height);
         _customContext = new Render3DContext
         {
@@ -475,6 +557,19 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             RtFgFadeStart = fgFadeStart,
             RtFgFadeEnd = fgFadeEnd
         };
+
+        if (scene.SunShadowHeight is { } macro)
+        {
+            var index = macro.Texture.BindlessIndex;
+            if (index < 0) index = _device.RegisterBindless(macro.Texture);
+            if (index >= 0)
+            {
+                _frameData.MacroShadowAxes = new Vector4(macro.WorldToU.X, macro.WorldToU.Y,
+                    macro.WorldToV.X, macro.WorldToV.Y);
+                _frameData.MacroShadowOrigin = macro.OriginXZ;
+                _frameData.MacroShadowTexture = (uint)index + 1u;
+            }
+        }
 
         var hiz = _culling.HiZ!;
         var hizInfo = new Vector4(hiz.Width, hiz.Height, hiz.MipLevels, 0f);

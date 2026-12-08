@@ -15,16 +15,37 @@ static const float3 BetaMieScatter = float3(3.996e-3, 3.996e-3, 3.996e-3);
 static const float3 BetaMieExtinct = float3(4.440e-3, 4.440e-3, 4.440e-3);
 static const float3 BetaOzone = float3(0.650e-3, 1.881e-3, 0.085e-3);
 
+public static const uint SkyLutWidth = 256u;
+public static const uint SkyLutHeight = 128u;
+
+public float2 SkyUvToNdc(float2 uv)
+{
+    return uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
+}
+
+public float2 SkyNdcToUv(float2 ndc)
+{
+    return ndc * float2(0.5, -0.5) + 0.5;
+}
+
+public float3 ReconstructSkyDirection(float2 uv, float4x4 clipToWorldDirection)
+{
+    // At reversed-Z depth zero, inverse projection yields a homogeneous direction at infinity.
+    return normalize(mul(float4(SkyUvToNdc(uv), 0.0, 1.0), clipToWorldDirection).xyz);
+}
+
 public struct AtmosphereUniforms
 {
-    public float4x4 InvViewProj;
+    public float4x4 ClipToWorldDirection;
     public float4x4 PrevViewProj;
     public float4 CameraPosTime;     // xyz = camPos, w = time
     public float4 SunDirIntensity;   // xyz = direction light travels (toward ground), w = sunIntensity
     public float4 SunColorCoverage;  // rgb = sunColor, w = cloudCoverage
-    public float4 CloudLayer;        // x = altitude, y = thickness, z = density, w = shadowStrength
-    public float4 CloudWindOffset;   // xy = accumulated wind offset XZ (m), z = mieG, w = skyIntensity
-    public float4 ScreenAndFrame;    // xy = cloudTexSize, z = frameIndex, w = resetFlag (1 on first frame)
+    public float4 CloudLayer;        // x = altitude, y = thickness, z = density
+    public float4 CloudWindOffset;   // xy = accumulated wind offset XZ (m)
+    public float4 ScreenAndFrame;    // xy = cloudTexSize, z = frameIndex, w = resetFlag
+    public float4 PrevCameraPos;
+    public float4 WindDelta;        // xy = current minus previous wind offset XZ (m)
 };
 
 // Ray-sphere intersection from origin ro along unit rd against sphere centered at 0 with radius r.
@@ -275,7 +296,9 @@ public float2 DirectionToSkyLutUv(float3 dir)
     float elev = asin(clamp(dir.y, -1.0, 1.0)); // [-pi/2, pi/2]
     float s = elev >= 0.0 ? 1.0 : -1.0;
     float v = 0.5 + 0.5 * s * sqrt(abs(elev) / (0.5 * AtmoPi));
-    return float2(u, v);
+    // Repeat across azimuth, but keep the polar samples on their own edge rows.
+    const float halfRow = 0.5 / float(SkyLutHeight);
+    return float2(u, clamp(v, halfRow, 1.0 - halfRow));
 }
 
 public float3 SkyLutUvToDirection(float2 uv)

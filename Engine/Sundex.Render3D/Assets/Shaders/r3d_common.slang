@@ -47,6 +47,10 @@ public struct FrameData
     public uint RtNormalRoughnessTex; // bindless index into sxTextures[] for resolved world normal + roughness
     public float RtFgFadeStart;       // distance (m) where final gather begins cross-fading into world-space cache
     public float RtFgFadeEnd;         // distance (m) where final gather finishes cross-fading into world-space cache
+    public float4 MacroShadowAxes; // right / width, forward / length
+    public float2 MacroShadowOrigin;
+    public uint MacroShadowTexture; // bindless index plus one
+    public uint MacroShadowPad;
 };
 [[vk::binding(8, 0)]] public ConstantBuffer<FrameData> Frame;
 

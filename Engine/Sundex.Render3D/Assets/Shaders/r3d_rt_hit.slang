@@ -7,6 +7,7 @@ module r3d_rt_hit;
 import sundex_bindless;
 import r3d_rt_common;
 import r3d_atmosphere;
+import r3d_macro_shadow;
 
 public static const float RtPi            = 3.14159265359;
 public static const uint  RtNoTexture     = 0u;
@@ -48,6 +49,10 @@ public struct RtFrameData
     public uint     RtNormalRoughnessTex;
     public float    RtFgFadeStart;
     public float    RtFgFadeEnd;
+    public float4 MacroShadowAxes; // world-to-U and world-to-V axes
+    public float2 MacroShadowOrigin;
+    public uint MacroShadowTexture; // bindless index plus one
+    public uint MacroShadowPad;
 };
 
 // Binary-identical to MaterialRecord in r3d_common.slang.
@@ -404,7 +409,7 @@ public RtHitSurface FetchHitSurface(
         }
         else
         {
-            // Coarse opaque crown proxy hull (45-120 m).
+            // Opaque foliage proxy (coarse crowns 24-120 m, or area-matched opaque leaf cutouts without OMM).
             float3 speciesLeaf = any(rec.DequantScale.rgb > 0.0) ? rec.DequantScale.rgb : float3(0.064, 0.122, 0.037);
             baseAlbedo = speciesLeaf * tintAo.rgb;
             thickness = 0.35;
@@ -627,9 +632,14 @@ public float3 EvaluateDirectHitRadiance(
     {
         float nl = dot(N, sunL);
         float backNl = thinTransmissive ? dot(-N, sunL) : 0.0;
+        float terrainVis = 1.0;
+        float macroVis = 1.0;
         if (nl > 0.0 || backNl > 0.0)
+            EvalMacroSunShadow(hit.WorldPos, frame.MacroShadowOrigin, frame.MacroShadowAxes,
+                frame.MacroShadowTexture, terrainVis, macroVis);
+        if (terrainVis > 0.001 && (nl > 0.0 || backNl > 0.0))
         {
-            float cloudShadow = EvaluateCloudShadow(
+            float cloudShadow = macroVis * EvaluateCloudShadow(
                 hit.WorldPos, sunL, frame.CloudShadowInfo.xy, frame.CloudShadowInfo.z,
                 frame.CloudShadowInfo.w, frame.HorizonColor.w, frame.CloudShadowContrast);
 
@@ -696,9 +706,14 @@ public float3 EvaluateDirectHitRadianceWithShadowMap(
     {
         float nl = dot(N, sunL);
         float backNl = thinTransmissive ? dot(-N, sunL) : 0.0;
+        float terrainVis = 1.0;
+        float macroVis = 1.0;
         if (nl > 0.0 || backNl > 0.0)
+            EvalMacroSunShadow(hit.WorldPos, frame.MacroShadowOrigin, frame.MacroShadowAxes,
+                frame.MacroShadowTexture, terrainVis, macroVis);
+        if (terrainVis > 0.001 && (nl > 0.0 || backNl > 0.0))
         {
-            float cloudShadow = EvaluateCloudShadow(
+            float cloudShadow = macroVis * EvaluateCloudShadow(
                 hit.WorldPos, sunL, frame.CloudShadowInfo.xy, frame.CloudShadowInfo.z,
                 frame.CloudShadowInfo.w, frame.HorizonColor.w, frame.CloudShadowContrast);
 

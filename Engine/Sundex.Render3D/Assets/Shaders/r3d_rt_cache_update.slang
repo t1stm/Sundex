@@ -91,7 +91,9 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     if (tid.x >= activeCount) return;
 
     uint slot = ActiveCellList[tid.x];
-    if (slot >= RT_CACHE_TABLE_SIZE || HashKeyLo[slot] == 0u) return;
+    if (slot >= RT_CACHE_TABLE_SIZE) return;
+    uint slotKeyLo = HashKeyLo[slot];
+    if (slotKeyLo == RT_CACHE_EMPTY || slotKeyLo == RT_CACHE_TOMBSTONE) return;
 
     RtCacheMeta meta = CellMeta[slot];
     float3 normal;

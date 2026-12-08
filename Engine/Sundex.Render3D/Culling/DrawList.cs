@@ -14,15 +14,23 @@ internal sealed class DrawList : IDisposable
     /// <summary>Whether the commands are mesh task dispatches rather than indexed draws.</summary>
     public bool MeshPath { get; private set; }
 
-    public void Resize(SceneBatches batches, bool meshPath)
+    public void Resize(ICommandList commands, SceneBatches batches, bool meshPath)
     {
         Dispose();
         MeshPath = meshPath;
         var batchCount = Math.Max(1, batches.BatchCount);
         var words = meshPath ? SceneBatches.MeshCommandWords : SceneBatches.VertexCommandWords;
-        Commands = new GpuOnlyBuffer(BufferUsage.Storage | BufferUsage.Indirect, batchCount * words * sizeof(uint));
+        var cmdBytes = batchCount * words * sizeof(uint);
+        var counterBytes = batchCount * sizeof(uint);
+        Commands = new GpuOnlyBuffer(BufferUsage.Storage | BufferUsage.Indirect, cmdBytes);
         InstanceIds = new GpuOnlyBuffer(BufferUsage.Storage, Math.Max(1, batches.SlotCount) * sizeof(uint));
-        Counters = new GpuOnlyBuffer(BufferUsage.Storage, batchCount * sizeof(uint));
+        Counters = new GpuOnlyBuffer(BufferUsage.Storage, counterBytes);
+        if (batches.BatchCount == 0)
+        {
+            // Zero dummy buffers once on init or transition to empty so downstream passes never observe stale draws.
+            commands.FillBuffer(Commands, 0, cmdBytes, 0);
+            commands.FillBuffer(Counters, 0, counterBytes, 0);
+        }
     }
 
     public void Reset(ICommandList commands, SceneBatches batches)

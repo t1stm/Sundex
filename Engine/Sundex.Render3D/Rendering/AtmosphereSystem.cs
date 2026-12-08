@@ -15,11 +15,12 @@ internal sealed class AtmosphereSystem : IDisposable
     private const int SkyLutWidth = 256;
     private const int SkyLutHeight = 128;
     private const int Noise3DSize = 64;
+    private const float SkyLutEpsilon = 1e-5f;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct AtmosphereUniforms
     {
-        public Matrix4 InvViewProj;
+        public Matrix4 ClipToWorldDirection;
         public Matrix4 PrevViewProj;
         public Vector4 CameraPosTime;
         public Vector4 SunDirIntensity;
@@ -27,6 +28,16 @@ internal sealed class AtmosphereSystem : IDisposable
         public Vector4 CloudLayer;
         public Vector4 CloudWindOffset;
         public Vector4 ScreenAndFrame;
+        public Vector4 PrevCameraPos;
+        public Vector4 WindDelta;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LutUniforms
+    {
+        public Vector4 SunDirIntensity;
+        public Vector4 SunColorMie;
+        public Vector4 SkyIntensity;
     }
 
     private readonly ComputePipeline _skyLutPipeline;
@@ -35,9 +46,19 @@ internal sealed class AtmosphereSystem : IDisposable
     private readonly GPUTexture _cloudNoise3D;
     private readonly GPUTexture?[] _clouds = new GPUTexture?[2];
 
+    private readonly GPUTexture?[] _cloudDistances = new GPUTexture?[2];
+
+    private Matrix4 _lastCloudViewProj;
+    private AtmosphereUniforms _lastCloudUniforms;
     private Vector2 _windOffset;
     private int _pingPong;
     private bool _cloudsInitialized;
+    private bool _skyLutValid;
+    private Vector3 _lastSkySunDir;
+    private Vector3 _lastSkySunColor;
+    private float _lastSkySunIntensity;
+    private float _lastSkyMieAnisotropy;
+    private float _lastSkyIntensity;
 
     public AtmosphereSystem(Render3DShaders shaders)
     {
@@ -70,6 +91,7 @@ internal sealed class AtmosphereSystem : IDisposable
     public void BeginFrame(int width, int height, float dt, AtmosphereSettings settings)
     {
         _windOffset += settings.CloudWindVelocity * Math.Clamp(dt, 0f, 0.1f);
+        if (!settings.Enabled) _cloudsInitialized = false;
 
         var cw = Math.Max(1, (width + 1) / 2);
         var ch = Math.Max(1, (height + 1) / 2);
@@ -78,6 +100,7 @@ internal sealed class AtmosphereSystem : IDisposable
         for (var i = 0; i < 2; i++)
         {
             _clouds[i]?.Dispose();
+            _cloudDistances[i]?.Dispose();
             _clouds[i] = new GPUTexture
             {
                 Width = cw,
@@ -87,40 +110,103 @@ internal sealed class AtmosphereSystem : IDisposable
                 MipLevels = 1,
                 MipmapMode = MipmapMode.Disabled
             };
+            _cloudDistances[i] = new GPUTexture
+            {
+                Width = cw,
+                Height = ch,
+                Format = TextureFormat.R16Float,
+                Usage = TextureUsage.Storage | TextureUsage.Sampled,
+                MipLevels = 1,
+                MipmapMode = MipmapMode.Disabled
+            };
         }
         _cloudsInitialized = false;
     }
 
-    /// <summary>Dispatches the 256×128 physical sky-view LUT compute pass.</summary>
-    public void DispatchSkyLut(ICommandList cmd, in AtmosphereSettings settings, in Matrix4 invViewProj,
-        in Matrix4 prevViewProj, Vector3 camPos, LightTable lights, float time, int frameIndex)
+    /// <summary>Marks the cached sky LUT stale so it is rebaked on the next frame.</summary>
+    public void InvalidateSkyLut() => _skyLutValid = false;
+
+    /// <summary>
+    ///     Returns whether any input consumed by <c>sky_lut.slang</c> (normalized sun direction, sun colour,
+    ///     sun intensity, Mie anisotropy, sky intensity) changed beyond epsilon or the LUT has not been baked yet.
+    /// </summary>
+    public bool IsSkyLutDirty(AtmosphereSettings settings, LightTable lights)
     {
-        var u = BuildUniforms(settings, invViewProj, prevViewProj, camPos, lights, time, frameIndex, reset: false);
+        if (!_skyLutValid) return true;
+        var sunDir = NormalizedSunDirection(lights.SunDirection);
+        return MathF.Abs(sunDir.X - _lastSkySunDir.X) > SkyLutEpsilon
+            || MathF.Abs(sunDir.Y - _lastSkySunDir.Y) > SkyLutEpsilon
+            || MathF.Abs(sunDir.Z - _lastSkySunDir.Z) > SkyLutEpsilon
+            || MathF.Abs(lights.SunColor.X - _lastSkySunColor.X) > SkyLutEpsilon
+            || MathF.Abs(lights.SunColor.Y - _lastSkySunColor.Y) > SkyLutEpsilon
+            || MathF.Abs(lights.SunColor.Z - _lastSkySunColor.Z) > SkyLutEpsilon
+            || MathF.Abs(lights.SunIntensity - _lastSkySunIntensity) > SkyLutEpsilon
+            || MathF.Abs(settings.MieAnisotropy - _lastSkyMieAnisotropy) > SkyLutEpsilon
+            || MathF.Abs(settings.SkyIntensity - _lastSkyIntensity) > SkyLutEpsilon;
+    }
+
+    /// <summary>Dispatches the 256×128 physical sky-view LUT compute pass.</summary>
+    public void DispatchSkyLut(ICommandList cmd, AtmosphereSettings settings, LightTable lights)
+    {
+        var sunDir = NormalizedSunDirection(lights.SunDirection);
+        var u = new LutUniforms
+        {
+            SunDirIntensity = new Vector4(sunDir, lights.SunIntensity),
+            SunColorMie = new Vector4(lights.SunColor, settings.MieAnisotropy),
+            SkyIntensity = new Vector4(settings.SkyIntensity, 0f, 0f, 0f)
+        };
         cmd.SetComputePipeline(_skyLutPipeline);
         cmd.PushUniforms(1, in u);
         cmd.SetStorageTexture(2, _skyLut);
         cmd.Dispatch((SkyLutWidth + 7) / 8, (SkyLutHeight + 7) / 8);
+
+        _lastSkySunDir = sunDir;
+        _lastSkySunColor = lights.SunColor;
+        _lastSkySunIntensity = lights.SunIntensity;
+        _lastSkyMieAnisotropy = settings.MieAnisotropy;
+        _lastSkyIntensity = settings.SkyIntensity;
+        _skyLutValid = true;
+        _cloudsInitialized = false;
     }
 
     /// <summary>Dispatches the half-resolution volumetric cloud raymarch + temporal reprojection pass.</summary>
-    public void DispatchClouds(ICommandList cmd, in AtmosphereSettings settings, in Matrix4 invViewProj,
-        in Matrix4 prevViewProj, Vector3 camPos, LightTable lights, float time, int frameIndex)
+    public void DispatchClouds(ICommandList cmd, AtmosphereSettings settings, in Matrix4 clipToWorldDirection,
+        in Matrix4 viewProj, Vector3 camPos, LightTable lights, float time, int frameIndex)
     {
         var prevIdx = _pingPong;
         var currIdx = 1 - _pingPong;
-        var reset = !_cloudsInitialized;
         var dst = _clouds[currIdx]!;
-        var prev = _clouds[prevIdx]!;
+        var cloudLayer = new Vector4(settings.CloudAltitude, settings.CloudThickness, settings.CloudDensity, 0f);
+        var sunColorCoverage = new Vector4(lights.SunColor, settings.CloudCoverage);
+        var reset = !_cloudsInitialized || cloudLayer != _lastCloudUniforms.CloudLayer
+                                        || sunColorCoverage != _lastCloudUniforms.SunColorCoverage;
+        var u = new AtmosphereUniforms
+        {
+            ClipToWorldDirection = clipToWorldDirection,
+            PrevViewProj = _lastCloudViewProj,
+            CameraPosTime = new Vector4(camPos, time),
+            SunDirIntensity = new Vector4(NormalizedSunDirection(lights.SunDirection), lights.SunIntensity),
+            SunColorCoverage = sunColorCoverage,
+            CloudLayer = cloudLayer,
+            CloudWindOffset = new Vector4(_windOffset.X, _windOffset.Y, 0f, 0f),
+            ScreenAndFrame = new Vector4(dst.Width, dst.Height, frameIndex, reset ? 1f : 0f),
+            PrevCameraPos = _lastCloudUniforms.CameraPosTime,
+            WindDelta = new Vector4(_windOffset.X - _lastCloudUniforms.CloudWindOffset.X,
+                _windOffset.Y - _lastCloudUniforms.CloudWindOffset.Y, 0f, 0f)
+        };
 
-        var u = BuildUniforms(settings, invViewProj, prevViewProj, camPos, lights, time, frameIndex, reset);
         cmd.SetComputePipeline(_cloudsPipeline);
         cmd.PushUniforms(1, in u);
-        cmd.SetTexture(2, _skyLut, Sampler.LinearClamp);
+        cmd.SetTexture(2, _skyLut, Sampler.LinearMipmapRepeat);
         cmd.SetTexture(3, _cloudNoise3D, Sampler.LinearMipmapRepeat);
-        cmd.SetTexture(4, prev, Sampler.LinearClamp);
+        cmd.SetTexture(4, _clouds[prevIdx]!, Sampler.LinearClamp);
         cmd.SetStorageTexture(5, dst);
+        cmd.SetTexture(6, _cloudDistances[prevIdx]!, Sampler.NearestClamp);
+        cmd.SetStorageTexture(7, _cloudDistances[currIdx]!);
         cmd.Dispatch((dst.Width + 7) / 8, (dst.Height + 7) / 8);
 
+        _lastCloudViewProj = viewProj;
+        _lastCloudUniforms = u;
         _pingPong = currIdx;
         _cloudsInitialized = true;
     }
@@ -149,24 +235,6 @@ internal sealed class AtmosphereSystem : IDisposable
 
         var scale = MathF.Max(sunIntensity * 0.25f, 0.15f) * skyIntensity * (1f - nightT * 0.6f);
         return (horizon * sunColor * scale, zenith * scale);
-    }
-
-    private AtmosphereUniforms BuildUniforms(AtmosphereSettings settings, in Matrix4 invViewProj,
-        in Matrix4 prevViewProj, Vector3 camPos, LightTable lights, float time, int frameIndex, bool reset)
-    {
-        var cw = _clouds[0]?.Width ?? 1;
-        var ch = _clouds[0]?.Height ?? 1;
-        return new AtmosphereUniforms
-        {
-            InvViewProj = invViewProj,
-            PrevViewProj = prevViewProj,
-            CameraPosTime = new Vector4(camPos, time),
-            SunDirIntensity = new Vector4(Vector3.Normalize(lights.SunDirection), lights.SunIntensity),
-            SunColorCoverage = new Vector4(lights.SunColor, settings.Enabled ? settings.CloudCoverage : 0f),
-            CloudLayer = new Vector4(settings.CloudAltitude, settings.CloudThickness, settings.CloudDensity, settings.CloudShadowStrength),
-            CloudWindOffset = new Vector4(_windOffset.X, _windOffset.Y, settings.MieAnisotropy, settings.SkyIntensity),
-            ScreenAndFrame = new Vector4(cw, ch, frameIndex, reset ? 1f : 0f)
-        };
     }
 
     /// <summary>
@@ -280,6 +348,9 @@ internal sealed class AtmosphereSystem : IDisposable
         return float.Lerp(float.Lerp(x00, x10, fy), float.Lerp(x01, x11, fy), fz);
     }
 
+    private static Vector3 NormalizedSunDirection(Vector3 dir) =>
+        dir.LengthSquared > 1e-12f ? Vector3.Normalize(dir) : -Vector3.UnitY;
+
     private static int Wrap(int v, int period)
     {
         var m = v % period;
@@ -312,5 +383,6 @@ internal sealed class AtmosphereSystem : IDisposable
         _skyLut.Dispose();
         _cloudNoise3D.Dispose();
         foreach (var c in _clouds) c?.Dispose();
+        foreach (var d in _cloudDistances) d?.Dispose();
     }
 }

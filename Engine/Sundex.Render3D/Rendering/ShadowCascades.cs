@@ -26,13 +26,20 @@ public sealed class ShadowCascades : IDisposable
         MipmapMode = MipmapMode.Disabled
     };
 
-    public void Update(Vector3 cameraPosition, Vector3 cameraForward, Vector3 sunDirection, bool stabilizeLastCascade = false)
+    public void Update(
+        Vector3 cameraPosition,
+        Vector3 cameraForward,
+        Vector3 sunDirection,
+        bool stabilizeLastCascade = false,
+        bool updateLastCascade = true)
     {
         Span<float> bias = stackalloc float[CascadeCount];
+        bias[CascadeCount - 1] = DepthBias.W;
         var lightDir = Vector3.Normalize(sunDirection);
         var up = MathF.Abs(lightDir.Y) > 0.99f ? Vector3.UnitZ : Vector3.UnitY;
 
-        for (var i = 0; i < CascadeCount; i++)
+        var count = updateLastCascade ? CascadeCount : CascadeCount - 1;
+        for (var i = 0; i < count; i++)
         {
             var radius = SplitDistances[i];
             // Most of a camera-centred cascade would lie behind the camera.

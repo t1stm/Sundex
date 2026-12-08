@@ -68,23 +68,43 @@ public sealed partial class ReferenceRenderer3D
 
         var state = new PassState(this, 0);
         var computeQueue = UseAsyncCompute ? PassQueue.AsyncCompute : PassQueue.Graphics;
+        var hasOpaque = scene.OpaqueScene.InstanceCount > 0 && _culling.Opaque.BatchCount > 0;
+        var hasTransparent = scene.TransparentScene.InstanceCount > 0 && _culling.TransparentBatches.BatchCount > 0;
+        var hasGenericGeometry = hasOpaque || hasTransparent;
+        _hasOpaqueGeometry = hasOpaque;
+        _hasTransparentGeometry = hasTransparent;
 
-        _graph.AddPass("CullPhase1", state,
-            static (ref b, in s) =>
-            {
-                var r = s.Renderer;
-                b.Write(r._hPhase1);
-                b.Write(r._hPhase2);
-                b.Write(r._hTransparent);
-                foreach (var h in r._hCascades) b.Write(h);
-            },
-            static (cmd, in _, in s) => s.Renderer.CullPhase1(cmd));
+        if (hasOpaque)
+        {
+            _graph.AddPass("CullPhase1", state,
+                static (ref b, in s) =>
+                {
+                    var r = s.Renderer;
+                    b.Write(r._hPhase1);
+                    b.Write(r._hPhase2);
+                    b.Write(r._hTransparent);
+                    var cascadeCount = r._renderLastCascade ? ShadowCascades.CascadeCount : ShadowCascades.CascadeCount - 1;
+                    for (var c = 0; c < cascadeCount; c++) b.Write(r._hCascades[c]);
+                },
+                static (cmd, in _, in s) => s.Renderer.CullPhase1(cmd));
+        }
 
         if (scene.CustomGeometry.Count > 0)
         {
             _graph.AddPass("CustomPrepare", state,
                 static (ref b, in _) => b.SideEffects(),
                 static (cmd, in _, in s) => s.Renderer.PrepareCustomGeometry(cmd));
+        }
+
+        if (_frameData.MacroShadowTexture != 0 && scene.SunShadowHeight is { } macro)
+        {
+            _hMacroShadow = _graph.Import(macro.Texture);
+            if (macro.Update is { } update)
+            {
+                _graph.AddPass("MacroShadowHeight", (Handle: _hMacroShadow, Update: update),
+                    static (ref b, in s) => b.Write(s.Handle),
+                    static (cmd, in _, in s) => s.Update(cmd));
+            }
         }
 
         if (rtActive)
@@ -115,7 +135,7 @@ public sealed partial class ReferenceRenderer3D
                     b.Color(r._hNormalRoughness, Vector4.Zero);
                     if (r.Multisampled) b.Color(r._hNormalRoughnessResolved);
                 }
-                b.Read(r._hPhase1, BufferAccess.Indirect);
+                if (r._hasOpaqueGeometry) b.Read(r._hPhase1, BufferAccess.Indirect);
             },
             static (cmd, in res, in s) =>
             {
@@ -126,62 +146,74 @@ public sealed partial class ReferenceRenderer3D
                 r.DepthPrepass(cmd, res.GetTexture(r._hDepth), r._culling.Phase1, clear: true, resolve, nr, nrResolve);
             });
 
-        _graph.AddPass("HiZBuild", state,
-            static (ref b, in s) =>
-            {
-                b.Read(s.Renderer._hHiZDepth);
-                b.SideEffects();
-            },
-            static (cmd, in res, in s) =>
-                s.Renderer._culling.BuildHiZ(cmd, res.GetTexture(s.Renderer._hHiZDepth)));
-
-        _graph.AddPass("CullPhase2", state,
-            static (ref b, in s) =>
-            {
-                b.Write(s.Renderer._hPhase2);
-                b.Write(s.Renderer._hTransparent);
-            },
-            static (cmd, in _, in s) => s.Renderer.CullPhase2(cmd));
-
-        _graph.AddPass("DepthPrepass2", state,
-            static (ref b, in s) =>
-            {
-                var r = s.Renderer;
-                b.Depth(r._hDepth);
-                if (r.Multisampled) b.Depth(r._hHiZDepth);
-                if (r.RtFinalGatherActive)
+        if (hasGenericGeometry)
+        {
+            _graph.AddPass("HiZBuild", state,
+                static (ref b, in s) =>
                 {
-                    b.Color(r._hNormalRoughness);
-                    if (r.Multisampled) b.Color(r._hNormalRoughnessResolved);
-                }
-                b.Read(r._hPhase2, BufferAccess.Indirect);
-            },
-            static (cmd, in res, in s) =>
-            {
-                var r = s.Renderer;
-                var resolve = r.Multisampled ? res.GetTexture(r._hHiZDepth) : null;
-                var nr = r.RtFinalGatherActive ? res.GetTexture(r._hNormalRoughness) : null;
-                var nrResolve = r.RtFinalGatherActive && r.Multisampled ? res.GetTexture(r._hNormalRoughnessResolved) : null;
-                r.DepthPrepass(cmd, res.GetTexture(r._hDepth), r._culling.Phase2, clear: false, resolve, nr, nrResolve);
-            });
+                    b.Read(s.Renderer._hHiZDepth);
+                    b.SideEffects();
+                },
+                static (cmd, in res, in s) =>
+                    s.Renderer._culling.BuildHiZ(cmd, res.GetTexture(s.Renderer._hHiZDepth)));
 
-        _graph.AddPass("ClusterLights", computeQueue, state,
-            static (ref b, in s) =>
-            {
-                b.Write(s.Renderer._hClusterCounts);
-                b.Write(s.Renderer._hClusterIndices);
-            },
-            static (cmd, in _, in s) => s.Renderer.ClusterLights(cmd));
+            _graph.AddPass("CullPhase2", state,
+                static (ref b, in s) =>
+                {
+                    var r = s.Renderer;
+                    if (r._hasOpaqueGeometry) b.Write(r._hPhase2);
+                    if (r._hasTransparentGeometry) b.Write(r._hTransparent);
+                },
+                static (cmd, in _, in s) => s.Renderer.CullPhase2(cmd));
+        }
+
+        if (hasOpaque)
+        {
+            _graph.AddPass("DepthPrepass2", state,
+                static (ref b, in s) =>
+                {
+                    var r = s.Renderer;
+                    b.Depth(r._hDepth);
+                    if (r.Multisampled) b.Depth(r._hHiZDepth);
+                    if (r.RtFinalGatherActive)
+                    {
+                        b.Color(r._hNormalRoughness);
+                        if (r.Multisampled) b.Color(r._hNormalRoughnessResolved);
+                    }
+                    b.Read(r._hPhase2, BufferAccess.Indirect);
+                },
+                static (cmd, in res, in s) =>
+                {
+                    var r = s.Renderer;
+                    var resolve = r.Multisampled ? res.GetTexture(r._hHiZDepth) : null;
+                    var nr = r.RtFinalGatherActive ? res.GetTexture(r._hNormalRoughness) : null;
+                    var nrResolve = r.RtFinalGatherActive && r.Multisampled ? res.GetTexture(r._hNormalRoughnessResolved) : null;
+                    r.DepthPrepass(cmd, res.GetTexture(r._hDepth), r._culling.Phase2, clear: false, resolve, nr, nrResolve);
+                });
+        }
+
+        if (scene.Lights.Count > 0)
+        {
+            _graph.AddPass("ClusterLights", computeQueue, state,
+                static (ref b, in s) =>
+                {
+                    b.Write(s.Renderer._hClusterCounts);
+                    b.Write(s.Renderer._hClusterIndices);
+                },
+                static (cmd, in _, in s) => s.Renderer.ClusterLights(cmd));
+        }
 
         // The shadow map is allocated on the first frame, so parallel recording starts on the second.
         var parallel = UseParallelShadows && _frameIndex > 1;
-        for (var c = 0; c < ShadowCascades.CascadeCount; c++)
+        var shadowCascadeCount = _renderLastCascade ? ShadowCascades.CascadeCount : ShadowCascades.CascadeCount - 1;
+        for (var c = 0; c < shadowCascadeCount; c++)
         {
             _graph.AddPass(CascadePassNames[c], new PassState(this, parallel ? c | 0x100 : c),
                 static (ref b, in s) =>
                 {
-                    b.Depth(s.Renderer._hShadow, clear: 0f);
-                    b.Read(s.Renderer._hCascades[s.Index & 0xFF], BufferAccess.Indirect);
+                    var r = s.Renderer;
+                    b.Depth(r._hShadow, clear: 0f);
+                    if (r._hasOpaqueGeometry) b.Read(r._hCascades[s.Index & 0xFF], BufferAccess.Indirect);
                     if ((s.Index & 0x100) != 0) b.Parallel();
                 },
                 static (cmd, in res, in s) =>
@@ -197,9 +229,12 @@ public sealed partial class ReferenceRenderer3D
 
         if (Atmosphere.Enabled)
         {
-            _graph.AddPass("SkyLut", state,
-                static (ref b, in _) => b.SideEffects(),
-                static (cmd, in _, in s) => s.Renderer.UpdateSkyLut(cmd));
+            if (_atmosphere.IsSkyLutDirty(Atmosphere, scene.Lights))
+            {
+                _graph.AddPass("SkyLut", state,
+                    static (ref b, in _) => b.SideEffects(),
+                    static (cmd, in _, in s) => s.Renderer.UpdateSkyLut(cmd));
+            }
 
             _graph.AddPass("VolumetricClouds", state,
                 static (ref b, in _) => b.SideEffects(),
@@ -244,6 +279,7 @@ public sealed partial class ReferenceRenderer3D
                     b.Read(r._hRtTlas);
                     b.Read(r._hRtRecords, BufferAccess.Storage);
                     b.Read(r._hShadow);
+                    if (r._frameData.MacroShadowTexture != 0) b.Read(r._hMacroShadow);
                     b.Read(r._hRtCacheActiveList);
                     b.Read(r._hRtCacheDispatchArgs, BufferAccess.Indirect);
                     b.Write(r._hRtCacheKeyLo);
@@ -264,6 +300,7 @@ public sealed partial class ReferenceRenderer3D
                     b.Read(r._hRtTlas);
                     b.Read(r._hRtRecords, BufferAccess.Storage);
                     b.Read(r._hShadow);
+                    if (r._frameData.MacroShadowTexture != 0) b.Read(r._hMacroShadow);
                     b.Read(r._hHiZDepth);
                     b.Read(r._hNormalRoughnessResolved);
                     b.Read(r._hRtCacheKeyLo);
@@ -317,10 +354,14 @@ public sealed partial class ReferenceRenderer3D
                 if (r.Multisampled) b.Color(r._hVelocityResolved);
                 b.Depth(r._hDepth, readOnly: true);
                 b.Read(r._hShadow);
+                if (r._frameData.MacroShadowTexture != 0) b.Read(r._hMacroShadow);
                 b.Read(r._hClusterCounts);
                 b.Read(r._hClusterIndices);
-                b.Read(r._hPhase1, BufferAccess.Indirect);
-                b.Read(r._hPhase2, BufferAccess.Indirect);
+                if (r._hasOpaqueGeometry)
+                {
+                    b.Read(r._hPhase1, BufferAccess.Indirect);
+                    b.Read(r._hPhase2, BufferAccess.Indirect);
+                }
                 if (r.RtCacheActive)
                 {
                     b.Read(r._hRtCacheKeyLo);
@@ -343,9 +384,10 @@ public sealed partial class ReferenceRenderer3D
                 if (r.Multisampled) b.Color(r._hHdrResolved);
                 b.Depth(r._hDepth, readOnly: true);
                 b.Read(r._hShadow);
+                if (r._frameData.MacroShadowTexture != 0) b.Read(r._hMacroShadow);
                 b.Read(r._hClusterCounts);
                 b.Read(r._hClusterIndices);
-                b.Read(r._hTransparent, BufferAccess.Indirect);
+                if (r._hasTransparentGeometry) b.Read(r._hTransparent, BufferAccess.Indirect);
                 if (r._scene.Particles is not null) b.Read(r._hParticles);
                 if (r.RtCacheActive)
                 {
@@ -376,6 +418,7 @@ public sealed partial class ReferenceRenderer3D
                 {
                     var r = s.Renderer;
                     b.Read(r._hRtTlas);
+                    if (r._frameData.MacroShadowTexture != 0) b.Read(r._hMacroShadow);
                     b.Read(r._hRtRecords, BufferAccess.Storage);
                     b.Color(r._hHdrResolved);
                     b.SideEffects();
