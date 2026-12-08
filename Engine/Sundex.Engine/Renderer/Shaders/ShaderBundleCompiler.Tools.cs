@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Sundex.Reactive;
 
 namespace Sundex.Engine.Renderer.Shaders;
 
@@ -7,13 +8,13 @@ public static partial class ShaderBundleCompiler
     public static (string Slangc, string SpirvCross, string? SpirvVal, string Fingerprint) ResolveTools(
         ShaderCompileOptions? options = null)
     {
-        var slangc = ResolveExecutable(options?.SlangcPath, "SUNDEX_SLANGC", "slangc")
+        var slangc = ResolveExecutable(options?.SlangcPath, SundexEnvironment.Slangc, "slangc")
             ?? throw new ShaderCompileException(
                 "Could not find 'slangc'. Set the SundexSlangc MSBuild property or SUNDEX_SLANGC, or add slangc to PATH.");
-        var spirvCross = ResolveExecutable(options?.SpirvCrossPath, "SUNDEX_SPIRV_CROSS", "spirv-cross")
+        var spirvCross = ResolveExecutable(options?.SpirvCrossPath, SundexEnvironment.SpirvCross, "spirv-cross")
             ?? throw new ShaderCompileException(
                 "Could not find 'spirv-cross'. Set the SundexSpirvCross MSBuild property or SUNDEX_SPIRV_CROSS, or add spirv-cross to PATH.");
-        var spirvVal = ResolveExecutable(options?.SpirvValPath, "SUNDEX_SPIRV_VAL", "spirv-val");
+        var spirvVal = ResolveExecutable(options?.SpirvValPath, SundexEnvironment.SpirvVal, "spirv-val");
 
         var slangVersion = RunCapture(slangc, ["-v"]).Trim();
         var crossHelp = RunCapture(spirvCross, ["--version"], allowNonZero: true).Trim();
@@ -21,13 +22,12 @@ public static partial class ShaderBundleCompiler
         return (slangc, spirvCross, spirvVal, $"slangc={slangVersion};spirv-cross={crossVersion};pulled=v1");
     }
 
-    private static string? ResolveExecutable(string? explicitPath, string envVar, string defaultName)
+    private static string? ResolveExecutable(string? explicitPath, string? fromEnv, string defaultName)
     {
         if (!string.IsNullOrWhiteSpace(explicitPath))
             return File.Exists(explicitPath) ? explicitPath : null;
 
-        var fromEnv = Environment.GetEnvironmentVariable(envVar);
-        if (!string.IsNullOrWhiteSpace(fromEnv))
+        if (fromEnv is not null)
             return File.Exists(fromEnv) ? fromEnv : null;
 
         var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";

@@ -8,11 +8,13 @@ using OpenTK.Windowing.Desktop;
 using OpenTK.Windowing.GraphicsLibraryFramework;
 using Serilog;
 using Serilog.Extensions.Logging;
+using SixLabors.ImageSharp;
+using Image = SixLabors.ImageSharp.Image;
 using Sundex.Engine.Input;
 using Sundex.Engine.Renderer;
 using Sundex.Reactive;
-
-using MILogger =  Microsoft.Extensions.Logging.ILogger;
+using Rgba32 = SixLabors.ImageSharp.PixelFormats.Rgba32;
+using MILogger = Microsoft.Extensions.Logging.ILogger;
 
 namespace Sundex.Engine;
 
@@ -30,7 +32,8 @@ public class Game : GameWindow, IGameHost
     private static readonly MouseButton[] PointerButtons = [.. Enum.GetValues<MouseButton>().Distinct()];
 
     // Distinct: Keys has aliases, which would log one press twice.
-    private static readonly Keys[] TracedKeys = [.. Enum.GetValues<Keys>().Where(key => key != Keys.Unknown).Distinct()];
+    private static readonly Keys[] TracedKeys =
+        [.. Enum.GetValues<Keys>().Where(key => key != Keys.Unknown).Distinct()];
 
     /// <summary>The input trace's logger and the pointer position it last wrote; see <see cref="LogInput" />.</summary>
     private readonly MILogger _inputLogger;
@@ -39,20 +42,29 @@ public class Game : GameWindow, IGameHost
 
     /// <summary>Text events since the last drawn frame, held for <see cref="LogInput" />.</summary>
     private readonly List<string> _pendingText = [];
+
     private WindowState _preFullscreenState = WindowState.Normal;
 
     private readonly SourceWatcher? _sourceWatcher;
     private bool _runtimeDisposed;
     private VSyncMode _vsync;
 
+    /// <summary>Frames rendered so far; the first is 1.</summary>
+    private int _frame;
+
+    /// <summary>Where <see cref="SundexEnvironment.GpuTimings" /> rows go, and each pass's samples for the summary.</summary>
+    private StreamWriter? _gpuTimings;
+
+    private readonly Dictionary<string, List<double>> _passSamples = [];
+
     /// <summary>
     ///     Opens the window with the first of <paramref name="backends" /> this machine runs, or the one
-    ///     <see cref="GraphicsBackend.ForceVariable" /> names.
+    ///     <see cref="SundexEnvironment.RenderBackend" /> names.
     /// </summary>
     public Game(ILogger serilogLogger, Assembly[] assemblies, GameWindowSettings gameSettings,
         NativeWindowSettings nativeWindowSettings, string id, IReadOnlyList<GraphicsBackend> backends) :
         this(serilogLogger, assemblies, gameSettings, nativeWindowSettings, id,
-            GraphicsBackend.Select(backends, Environment.GetEnvironmentVariable(GraphicsBackend.ForceVariable),
+            GraphicsBackend.Select(backends, SundexEnvironment.RenderBackend,
                 serilogLogger.ForContext("SourceContext", "Setup")))
     {
     }
@@ -69,7 +81,7 @@ public class Game : GameWindow, IGameHost
         _inputLogger = new SerilogLoggerFactory(serilogLogger).CreateLogger("Input");
 
         Runtime = new GameRuntime(Logger, assemblies, _device, this);
-        _afterRenderPass = OnAfterRenderPass;
+        _afterRenderPass = AfterRenderPass;
 
         if (!SundexDevelopment.Enabled) return;
         // The IDE callback and file watcher run on their own threads. Rebuilding the UI
@@ -126,6 +138,16 @@ public class Game : GameWindow, IGameHost
     private static NativeWindowSettings Configure(GraphicsBackend backend, NativeWindowSettings settings)
     {
         backend.ConfigureWindow(settings);
+        if (SundexEnvironment.Resolution is { } size) settings.ClientSize = (size.Width, size.Height);
+        if (SundexEnvironment.Maximize is { } maximize)
+            settings.WindowState = maximize ? WindowState.Maximized : WindowState.Normal;
+        settings.Vsync = SundexEnvironment.VSync switch
+        {
+            "on" => VSyncMode.On,
+            "off" => VSyncMode.Off,
+            "adaptive" => VSyncMode.Adaptive,
+            _ => settings.Vsync
+        };
         return settings;
     }
 
@@ -133,6 +155,13 @@ public class Game : GameWindow, IGameHost
     {
         base.OnLoad();
         LogSetup();
+
+        if (SundexEnvironment.GpuTimings is { } timings)
+        {
+            CreateParentDirectory(timings);
+            _gpuTimings = new StreamWriter(timings);
+            _gpuTimings.WriteLine("frame,pass,gpu_ms");
+        }
 
         // Enter/leave only report changes, so the state at startup has to be asked for.
         unsafe
@@ -188,6 +217,8 @@ public class Game : GameWindow, IGameHost
             RuntimeInformation.FrameworkDescription, RuntimeInformation.ProcessArchitecture,
             CultureInfo.CurrentCulture.Name);
 
+        foreach (var (name, value) in SundexEnvironment.Set) logger.Information("{Variable}={Value}", name, value);
+        foreach (var warning in SundexEnvironment.Warnings) logger.Warning("{Warning}", warning);
     }
 
     protected override void OnFramebufferResize(FramebufferResizeEventArgs e)
@@ -198,12 +229,68 @@ public class Game : GameWindow, IGameHost
 
     protected override void OnRenderFrame(FrameEventArgs args)
     {
-        Runtime.Render(args.Time, _afterRenderPass);
+        _frame++;
+        Runtime.Render(SundexEnvironment.FixedDelta ?? args.Time, _afterRenderPass);
         if (SundexDevelopment.Enabled) LogInput();
+        if (_gpuTimings is not null) RecordGpuTimings();
+        if (_frame == (SundexEnvironment.ExitAfter ?? SundexEnvironment.Capture?.Frame)) Close();
+    }
+
+    private void AfterRenderPass()
+    {
+        if (SundexEnvironment.Capture is { } capture && capture.Frame == _frame) SaveCapture(capture.Path);
+        OnAfterRenderPass();
     }
 
     /// <summary>Runs after the frame pass and before presentation, when pixel readback reads the frame.</summary>
-    protected virtual void OnAfterRenderPass() { }
+    protected virtual void OnAfterRenderPass()
+    {
+    }
+
+    /// <summary>Writes the frame to a PNG. A failure is logged and fails the process's exit code.</summary>
+    private void SaveCapture(string path)
+    {
+        try
+        {
+            var (width, height) = FramebufferSize;
+            var pixels = new byte[width * height * 4];
+            _device.ReadPixels(new Box2i(0, 0, width, height), pixels);
+            // The frame pass clears to transparent black, which image viewers show as a hole.
+            for (var i = 3; i < pixels.Length; i += 4) pixels[i] = 255;
+            CreateParentDirectory(path);
+            using var image = Image.LoadPixelData<Rgba32>(pixels, width, height);
+            image.SaveAsPng(path);
+            Logger.Information("[Capture] Frame {Frame} saved to {Path}", _frame, path);
+        }
+        catch (Exception e)
+        {
+            Logger.Error(e, "[Capture] Frame {Frame} could not be saved to {Path}", _frame, path);
+            Environment.ExitCode = 1;
+        }
+    }
+
+    private void RecordGpuTimings()
+    {
+        foreach (var (pass, milliseconds) in _device.LastPassTimings)
+        {
+            _gpuTimings!.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{_frame},{pass},{milliseconds:F4}"));
+            (CollectionsMarshal.GetValueRefOrAddDefault(_passSamples, pass, out _) ??= []).Add(milliseconds);
+        }
+    }
+
+    private void CloseGpuTimings()
+    {
+        if (_gpuTimings is null) return;
+        foreach (var (pass, samples) in _passSamples)
+            Logger.Information("[GPU] {Pass}: p50 {P50:F3} ms, p95 {P95:F3} ms, p99 {P99:F3} ms over {Count} frames",
+                pass, GpuTimer.Percentile(samples, 50), GpuTimer.Percentile(samples, 95),
+                GpuTimer.Percentile(samples, 99), samples.Count);
+        _gpuTimings.Dispose();
+        _gpuTimings = null;
+    }
+
+    private static void CreateParentDirectory(string path) =>
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
 
     protected override void OnUpdateFrame(FrameEventArgs args)
     {
@@ -212,7 +299,7 @@ public class Game : GameWindow, IGameHost
         Context?.MakeCurrent();
 
         CursorState = CursorCaptured ? CursorState.Grabbed : CursorState.Normal;
-        Runtime.Update(args.Time, ReadPointer(), ReadKeyboard());
+        Runtime.Update(SundexEnvironment.FixedDelta ?? args.Time, ReadPointer(), ReadKeyboard());
 
         if (QuitShortcut && KeyboardState.IsKeyDown(Keys.LeftControl) && KeyboardState.IsKeyDown(Keys.Q))
             Close();
@@ -235,13 +322,13 @@ public class Game : GameWindow, IGameHost
     {
         var keyboard = KeyboardState;
         KeySet held = default, pressed = default;
-        if (keyboard.IsAnyKeyDown)
-            foreach (var key in TracedKeys)
-            {
-                if (!keyboard.IsKeyDown(key)) continue;
-                held.Add(key);
-                if (!keyboard.WasKeyDown(key)) pressed.Add(key);
-            }
+        if (!keyboard.IsAnyKeyDown) return new KeyboardInput(held, pressed);
+        foreach (var key in TracedKeys)
+        {
+            if (!keyboard.IsKeyDown(key)) continue;
+            held.Add(key);
+            if (!keyboard.WasKeyDown(key)) pressed.Add(key);
+        }
 
         return new KeyboardInput(held, pressed);
     }
@@ -374,6 +461,7 @@ public class Game : GameWindow, IGameHost
     protected override void OnClosing(CancelEventArgs e)
     {
         base.OnClosing(e);
+        CloseGpuTimings();
         Runtime.SceneManager.Shutdown();
         if (_sourceWatcher == null) return;
         HotReload.Requested = null;
@@ -388,6 +476,7 @@ public class Game : GameWindow, IGameHost
             Context?.MakeCurrent();
             Runtime.Dispose();
         }
+
         base.Dispose(disposing);
     }
 }

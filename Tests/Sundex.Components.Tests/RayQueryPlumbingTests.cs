@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using OpenTK.Mathematics;
 using OpenTK.Windowing.Desktop;
-using OpenTK.Windowing.GraphicsLibraryFramework;
 using Serilog;
 using Serilog.Core;
 using Serilog.Events;
@@ -10,6 +9,7 @@ using Sundex.Engine.Backends.OpenGL;
 using Sundex.Engine.Backends.Vulkan;
 using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.Shaders;
+using Sundex.Reactive;
 
 namespace Sundex.Components.Tests;
 
@@ -27,21 +27,10 @@ public class RayQueryPlumbingTests
         !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
 
     private static bool IsOpenGlForced() =>
-        string.Equals(Environment.GetEnvironmentVariable(GraphicsBackend.ForceVariable), "OpenGL",
+        string.Equals(SundexEnvironment.RenderBackend, "OpenGL",
             StringComparison.OrdinalIgnoreCase);
 
-    private static bool IsFeatureDisabled(string feature)
-    {
-        return ContainsToken(Environment.GetEnvironmentVariable("SUNDEX_DISABLE_FEATURES"), feature) ||
-               ContainsToken(Environment.GetEnvironmentVariable("SUNDEX_VULKAN_DISABLE"), feature);
-
-        static bool ContainsToken(string? raw, string target)
-        {
-            if (string.IsNullOrWhiteSpace(raw)) return false;
-            return raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Any(t => string.Equals(t, target, StringComparison.OrdinalIgnoreCase));
-        }
-    }
+    private static bool IsFeatureDisabled(string feature) => SundexEnvironment.DisabledFeatures.Contains(feature);
 
     private static void AssertNoValidationErrors(CaptureSink sink)
     {
@@ -130,12 +119,10 @@ public class RayQueryPlumbingTests
         }
 
         // 2. Verify SUNDEX_DISABLE_FEATURES=ray-query and acceleration-structure turn capabilities off cleanly.
-        var prevDisableFeatures = Environment.GetEnvironmentVariable("SUNDEX_DISABLE_FEATURES");
-        var prevVkDisable = Environment.GetEnvironmentVariable("SUNDEX_VULKAN_DISABLE");
+        var prevDisableFeatures = SundexEnvironment.DisabledFeatures;
         try
         {
-            Environment.SetEnvironmentVariable("SUNDEX_VULKAN_DISABLE", null);
-            Environment.SetEnvironmentVariable("SUNDEX_DISABLE_FEATURES", "ray-query");
+            SundexEnvironment.DisabledFeatures = new HashSet<string> { "ray-query" };
 
             Assert.False(new VulkanBackend(DeviceRequirements.RayQuery).Probe(out var rqFailReason));
             Assert.Contains("ray query", rqFailReason, StringComparison.OrdinalIgnoreCase);
@@ -151,7 +138,7 @@ public class RayQueryPlumbingTests
                 AssertNoValidationErrors(sink);
             }
 
-            Environment.SetEnvironmentVariable("SUNDEX_DISABLE_FEATURES", "acceleration-structure");
+            SundexEnvironment.DisabledFeatures = new HashSet<string> { "acceleration-structure" };
             {
                 var (win, dev, sink) = CreateDevice(new VulkanBackend(DeviceRequirements.Renderer3D), "AsDisabled");
                 using (win)
@@ -166,8 +153,7 @@ public class RayQueryPlumbingTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("SUNDEX_DISABLE_FEATURES", prevDisableFeatures);
-            Environment.SetEnvironmentVariable("SUNDEX_VULKAN_DISABLE", prevVkDisable);
+            SundexEnvironment.DisabledFeatures = prevDisableFeatures;
         }
     }
 

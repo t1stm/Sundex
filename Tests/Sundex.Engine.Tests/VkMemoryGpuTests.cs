@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using OpenTK.Graphics.Vulkan;
 using OpenTK.Mathematics;
-using OpenTK.Windowing.Common;
 using OpenTK.Windowing.Desktop;
 using Serilog;
 using Serilog.Core;
@@ -10,7 +9,6 @@ using Serilog.Events;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
 using Sundex.Engine.Backends.Vulkan;
-using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.Buffers;
 using Sundex.Engine.Renderer.Textures;
 using Sundex.Reactive;
@@ -132,7 +130,7 @@ public unsafe class VkMemoryGpuTests
                     case MemoryPlacement.DeviceMapped:
                         Assert.True(flags.HasFlag(VkMemoryPropertyFlagBits.MemoryPropertyHostVisibleBit));
                         if (!device.Allocator!.IsSharedMemory &&
-                            Environment.GetEnvironmentVariable("SUNDEX_VULKAN_DISABLE") != "rebar")
+                            !SundexEnvironment.DisabledFeatures.Contains("rebar"))
                         {
                             Assert.True(flags.HasFlag(VkMemoryPropertyFlagBits.MemoryPropertyDeviceLocalBit));
                         }
@@ -284,8 +282,8 @@ public unsafe class VkMemoryGpuTests
             return;
         }
 
-        var prev = Environment.GetEnvironmentVariable("SUNDEX_VULKAN_DISABLE");
-        Environment.SetEnvironmentVariable("SUNDEX_VULKAN_DISABLE", "rebar");
+        var prev = SundexEnvironment.DisabledFeatures;
+        SundexEnvironment.DisabledFeatures = new HashSet<string> { "rebar" };
         try
         {
             if (!TryOpenVulkan(out var window, out var device, out var sink, out _))
@@ -318,7 +316,7 @@ public unsafe class VkMemoryGpuTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("SUNDEX_VULKAN_DISABLE", prev);
+            SundexEnvironment.DisabledFeatures = prev;
         }
     }
 }

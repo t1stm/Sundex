@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using OpenTK.Mathematics;
 using OpenTK.Windowing.Desktop;
-using OpenTK.Windowing.GraphicsLibraryFramework;
 using Serilog;
 using Serilog.Core;
 using Serilog.Events;
@@ -9,6 +8,7 @@ using Sundex.Engine.Backends.Vulkan;
 using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.Cameras;
 using Sundex.Render3D;
+using Sundex.Reactive;
 
 namespace Sundex.Engine.Tests;
 
@@ -47,10 +47,10 @@ public class Render3DCullingMeshletTests
         if (!HasDisplay()) return;
         GLFWProvider.CheckForMainThread = false;
 
-        var prevValidation = Environment.GetEnvironmentVariable("SUNDEX_VULKAN_VALIDATION");
-        var prevDisable = Environment.GetEnvironmentVariable("SUNDEX_VULKAN_DISABLE");
-        Environment.SetEnvironmentVariable("SUNDEX_VULKAN_VALIDATION", "sync");
-        Environment.SetEnvironmentVariable("SUNDEX_VULKAN_DISABLE", disableMeshShaders ? "mesh-shader" : null);
+        var prevValidation = SundexEnvironment.VulkanValidation;
+        var prevDisable = SundexEnvironment.DisabledFeatures;
+        SundexEnvironment.VulkanValidation = new HashSet<string> { "sync" };
+        SundexEnvironment.DisabledFeatures = disableMeshShaders ? new HashSet<string> { "mesh-shader" } : new HashSet<string>();
         try
         {
             var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
@@ -108,8 +108,8 @@ public class Render3DCullingMeshletTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("SUNDEX_VULKAN_DISABLE", prevDisable);
-            Environment.SetEnvironmentVariable("SUNDEX_VULKAN_VALIDATION", prevValidation);
+            SundexEnvironment.DisabledFeatures = prevDisable;
+            SundexEnvironment.VulkanValidation = prevValidation;
         }
     }
 
@@ -135,8 +135,8 @@ public class Render3DCullingMeshletTests
     private static byte[]? RenderCourtyard(bool disableMeshShaders, out bool usedMeshShaders)
     {
         usedMeshShaders = false;
-        var prevDisable = Environment.GetEnvironmentVariable("SUNDEX_VULKAN_DISABLE");
-        Environment.SetEnvironmentVariable("SUNDEX_VULKAN_DISABLE", disableMeshShaders ? "mesh-shader" : null);
+        var prevDisable = SundexEnvironment.DisabledFeatures;
+        SundexEnvironment.DisabledFeatures = disableMeshShaders ? new HashSet<string> { "mesh-shader" } : new HashSet<string>();
         try
         {
             var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
@@ -164,7 +164,7 @@ public class Render3DCullingMeshletTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("SUNDEX_VULKAN_DISABLE", prevDisable);
+            SundexEnvironment.DisabledFeatures = prevDisable;
         }
     }
 

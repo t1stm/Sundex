@@ -1,4 +1,3 @@
-using System.Globalization;
 using OpenTK.Mathematics;
 using Serilog;
 using Sundex.Engine.Renderer;
@@ -135,34 +134,13 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             _rtDebug = new ComputePipeline(_shaders.RtDebug);
             _rtPathTracer = new ComputePipeline(_shaders.RtPathTracer);
         }
-        var rtGiEnv = Environment.GetEnvironmentVariable("SUNDEX_RTGI");
-        if (!string.IsNullOrEmpty(rtGiEnv))
+        if (SundexEnvironment.RtGi is { } rtGi) _rtGiQuality = ParseRtGiQualityEnv(rtGi, _rtSupported);
+        if (SundexEnvironment.RtGiFinalGatherDistance is { } fgDist) RtFinalGatherMaxDistance = (float)fgDist;
+        if (SundexEnvironment.RtGiFinalGatherRayMax is { } fgTMax) RtFinalGatherRayMaxDistance = (float)fgTMax;
+        if (SundexEnvironment.RtGiShadowMap is { } shadowMap) RtUseShadowMapForBounceSun = shadowMap;
+        if (SundexEnvironment.RtDebug is { } rtDebug)
         {
-            _rtGiQuality = ParseRtGiQualityEnv(rtGiEnv, _rtSupported);
-        }
-        var rtFgDistEnv = Environment.GetEnvironmentVariable("SUNDEX_RTGI_FG_DIST");
-        if (!string.IsNullOrEmpty(rtFgDistEnv) &&
-            float.TryParse(rtFgDistEnv, CultureInfo.InvariantCulture, out var parsedFgDist))
-        {
-            RtFinalGatherMaxDistance = Math.Clamp(parsedFgDist, 4f, 125f);
-        }
-        var rtFgTMaxEnv = Environment.GetEnvironmentVariable("SUNDEX_RTGI_FG_TMAX");
-        if (!string.IsNullOrEmpty(rtFgTMaxEnv) &&
-            float.TryParse(rtFgTMaxEnv, CultureInfo.InvariantCulture, out var parsedFgTMax))
-        {
-            RtFinalGatherRayMaxDistance = Math.Clamp(parsedFgTMax, 8f, 300f);
-        }
-        var rtShadowMapEnv = Environment.GetEnvironmentVariable("SUNDEX_RTGI_SHADOWMAP");
-        if (!string.IsNullOrEmpty(rtShadowMapEnv))
-        {
-            RtUseShadowMapForBounceSun = !(rtShadowMapEnv.Equals("0", StringComparison.OrdinalIgnoreCase) ||
-                                           rtShadowMapEnv.Equals("false", StringComparison.OrdinalIgnoreCase) ||
-                                           rtShadowMapEnv.Equals("off", StringComparison.OrdinalIgnoreCase));
-        }
-        var rtDebugEnv = Environment.GetEnvironmentVariable("SUNDEX_RT_DEBUG");
-        if (!string.IsNullOrEmpty(rtDebugEnv))
-        {
-            RtDebugMode = rtDebugEnv.ToLowerInvariant() switch
+            RtDebugMode = rtDebug switch
             {
                 "normals" or "normal" or "primarynormals" => RtDebugMode.PrimaryNormals,
                 "kind" or "geometrykind" => RtDebugMode.GeometryKind,

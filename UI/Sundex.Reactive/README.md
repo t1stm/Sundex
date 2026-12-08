@@ -8,5 +8,6 @@ Write reactive code with `using static Sundex.Reactive.Rx;`.
 - `Scope.cs` holds the lifetime that effects, computeds and timers belong to.
 - `Frame.cs` is the UI thread's run loop: timers, frame tickers and the effect flush.
 - `Ease.cs` holds easing curves and tweens.
+- `SundexEnvironment.cs` holds Sundex's `SUNDEX_*` environment variables, read once at startup. [Sundex.Engine](../../Engine/Sundex.Engine/README.md#environment-variables) lists them.
 
 `Game` runs `Frame` for you. Another host calls `Frame.Install()` once on the UI thread and `Frame.Pump()` each frame.

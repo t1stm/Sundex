@@ -1,4 +1,3 @@
-using OpenTK.Windowing.Common;
 using OpenTK.Windowing.GraphicsLibraryFramework;
 
 namespace Sundex.Engine.Input;

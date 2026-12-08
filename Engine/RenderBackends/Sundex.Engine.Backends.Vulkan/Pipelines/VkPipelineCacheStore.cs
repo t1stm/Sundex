@@ -1,5 +1,6 @@
 using OpenTK.Graphics.Vulkan;
 using Serilog;
+using Sundex.Reactive;
 
 namespace Sundex.Engine.Backends.Vulkan;
 
@@ -7,7 +8,7 @@ internal sealed unsafe class VkPipelineCacheStore : IDisposable
 {
     private readonly VkDevice _device;
     private readonly ILogger _logger;
-    private readonly string _cachePath;
+    private readonly string? _cachePath;
     private VkPipelineCache _cache;
 
     public VkPipelineCache Handle => _cache;
@@ -16,13 +17,15 @@ internal sealed unsafe class VkPipelineCacheStore : IDisposable
     {
         _device = vk.Device;
         _logger = logger;
-        var cacheRoot = Path.Combine(
+        var setting = SundexEnvironment.PipelineCache;
+        var cacheRoot = setting ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Sundex", "Cache", "vulkan");
-        _cachePath = Path.Combine(cacheRoot, $"{vk.VendorId:X4}-{vk.DeviceId:X4}-{vk.DriverVersion:X8}.bin");
+        if (!string.Equals(setting, "off", StringComparison.OrdinalIgnoreCase))
+            _cachePath = Path.Combine(cacheRoot, $"{vk.VendorId:X4}-{vk.DeviceId:X4}-{vk.DriverVersion:X8}.bin");
 
         byte[]? initial = null;
-        if (File.Exists(_cachePath))
+        if (_cachePath is not null && File.Exists(_cachePath))
         {
             try
             {
@@ -49,7 +52,7 @@ internal sealed unsafe class VkPipelineCacheStore : IDisposable
 
     public void Save()
     {
-        if (_cache == VkPipelineCache.Zero) return;
+        if (_cache == VkPipelineCache.Zero || _cachePath is null) return;
         try
         {
             nuint size = 0;

@@ -110,7 +110,7 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
     internal VkBindless? Bindless { get; private set; }
     internal bool SupportsDebugUtils { get; private set; }
 
-    internal HashSet<string> DisabledFeatures { get; private set; } = [];
+    internal IReadOnlySet<string> DisabledFeatures { get; private set; } = new HashSet<string>();
     internal int CurrentFrameIndex { get; private set; }
 
     internal FrameSlot CurrentFrame => _frames[CurrentFrameIndex];

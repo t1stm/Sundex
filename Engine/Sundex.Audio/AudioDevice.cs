@@ -1,6 +1,7 @@
 using Serilog;
 using Sundex.Audio.Miniaudio;
 using Sundex.Audio.Null;
+using Sundex.Reactive;
 
 namespace Sundex.Audio;
 
@@ -56,7 +57,7 @@ public abstract class AudioDevice(ILogger logger) : IDisposable
     public static AudioDevice Open(ILogger logger, string? device = null, bool silent = false,
         int sampleRate = DefaultSampleRate)
     {
-        if (silent) return new NullAudioDevice(logger, sampleRate);
+        if (silent || SundexEnvironment.Audio == false) return new NullAudioDevice(logger, sampleRate);
         return (AudioDevice?)MiniaudioDevice.TryOpen(logger, MiniaudioBackend.Default, device, sampleRate)
                ?? new NullAudioDevice(logger, sampleRate);
     }

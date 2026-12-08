@@ -2,6 +2,8 @@ using System.Runtime.InteropServices;
 using OpenTK.Graphics.Vulkan;
 using OpenTK.Windowing.GraphicsLibraryFramework;
 
+using Sundex.Reactive;
+
 namespace Sundex.Engine.Backends.Vulkan;
 
 internal static unsafe class VkPhysicalDeviceSelector
@@ -10,7 +12,7 @@ internal static unsafe class VkPhysicalDeviceSelector
         VkInstance instance,
         VkSurfaceKHR? surface,
         DeviceRequirements reqs,
-        HashSet<string> disabled,
+        IReadOnlySet<string> disabled,
         out PhysicalDeviceCandidate selected,
         out string reason)
     {
@@ -27,7 +29,7 @@ internal static unsafe class VkPhysicalDeviceSelector
         fixed (VkPhysicalDevice* pGpus = gpus)
             Vk.EnumeratePhysicalDevices(instance, &gpuCount, pGpus);
 
-        var filter = Environment.GetEnvironmentVariable("SUNDEX_VULKAN_DEVICE");
+        var filter = SundexEnvironment.VulkanDevice;
         var candidates = new List<(VkPhysicalDevice Device, VkPhysicalDeviceProperties Props, int Priority)>();
 
         foreach (var gpu in gpus)
@@ -82,7 +84,7 @@ internal static unsafe class VkPhysicalDeviceSelector
         VkPhysicalDeviceProperties props,
         VkSurfaceKHR? surface,
         DeviceRequirements reqs,
-        HashSet<string> disabled,
+        IReadOnlySet<string> disabled,
         out PhysicalDeviceCandidate candidate,
         out string reason)
     {

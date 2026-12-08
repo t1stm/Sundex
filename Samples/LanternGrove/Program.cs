@@ -6,7 +6,7 @@ using Sundex.Engine;
 using Sundex.Engine.Backends.Vulkan;
 using Sundex.Engine.Renderer;
 
-using var logger = new LoggerConfiguration().WriteTo.Console().CreateLogger();
+using var logger = new LoggerConfiguration().MinimumLevelFromEnvironment().WriteTo.Console().CreateLogger();
 using var game = new Game(logger, [typeof(GroveScene).Assembly], new GameWindowSettings(), new NativeWindowSettings
 {
     ClientSize = (1280, 720),

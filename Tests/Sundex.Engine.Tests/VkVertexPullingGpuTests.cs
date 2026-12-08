@@ -3,7 +3,6 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using OpenTK.Mathematics;
 using OpenTK.Windowing.Desktop;
-using OpenTK.Windowing.GraphicsLibraryFramework;
 using Serilog;
 using Serilog.Core;
 using Serilog.Events;
@@ -15,6 +14,7 @@ using Sundex.Engine.Renderer.Abstract;
 using Sundex.Engine.Renderer.Buffers;
 using Sundex.Engine.Renderer.Cameras;
 using BufferUsage = Sundex.Engine.Renderer.Buffers.BufferUsage;
+using Sundex.Reactive;
 
 namespace Sundex.Engine.Tests;
 
@@ -237,14 +237,14 @@ public class VkVertexPullingGpuTests
         AssertNoValidationErrors(sOff);
         Assert.Equal(vkHash, HashPixels(vkOffset));
 
-        // Divisor=2 on GL vs Vulkan (normal) vs Vulkan (SUNDEX_VULKAN_DISABLE=divisor -> pulled)
+        // Divisor=2 on GL vs Vulkan (normal) vs Vulkan (SUNDEX_DISABLE_FEATURES=divisor -> pulled)
         var glDiv2 = RenderSingle(new OpenGLBackend(), VertexArrangement.AoS, 0, VertexFetch.PreferFixedFunction, 2, false, false, out _);
         var vkDiv2 = RenderSingle(new VulkanBackend(), VertexArrangement.AoS, 0, VertexFetch.PreferFixedFunction, 2, false, false, out var sDiv);
         AssertNoValidationErrors(sDiv);
         Assert.Equal(HashPixels(glDiv2), HashPixels(vkDiv2));
 
-        var prevDisable = Environment.GetEnvironmentVariable("SUNDEX_VULKAN_DISABLE");
-        Environment.SetEnvironmentVariable("SUNDEX_VULKAN_DISABLE", "divisor");
+        var prevDisable = SundexEnvironment.DisabledFeatures;
+        SundexEnvironment.DisabledFeatures = new HashSet<string> { "divisor" };
         try
         {
             var vkDiv2Pulled = RenderSingle(new VulkanBackend(), VertexArrangement.AoS, 0, VertexFetch.PreferFixedFunction, 2, false, false, out var sDivPull);
@@ -253,7 +253,7 @@ public class VkVertexPullingGpuTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("SUNDEX_VULKAN_DISABLE", prevDisable);
+            SundexEnvironment.DisabledFeatures = prevDisable;
         }
     }
 

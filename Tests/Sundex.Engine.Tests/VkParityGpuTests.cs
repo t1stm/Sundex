@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using OpenTK.Mathematics;
 using OpenTK.Windowing.Desktop;
-using OpenTK.Windowing.GraphicsLibraryFramework;
 using Serilog;
 using Serilog.Core;
 using Serilog.Events;
@@ -16,6 +15,7 @@ using Sundex.Engine.Renderer.Buffers;
 using Sundex.Engine.Renderer.Cameras;
 using Sundex.Engine.Renderer.Textures;
 using BufferUsage = Sundex.Engine.Renderer.Buffers.BufferUsage;
+using Sundex.Reactive;
 
 namespace Sundex.Engine.Tests;
 
@@ -246,8 +246,8 @@ public class VkParityGpuTests
 
         var glPixels = RenderParityScene(new OpenGLBackend(), out _, out _);
 
-        var prevVal = Environment.GetEnvironmentVariable("SUNDEX_VULKAN_VALIDATION");
-        Environment.SetEnvironmentVariable("SUNDEX_VULKAN_VALIDATION", "sync");
+        var prevVal = SundexEnvironment.VulkanValidation;
+        SundexEnvironment.VulkanValidation = new HashSet<string> { "sync" };
         try
         {
             var vkPixels = RenderParityScene(vkBackend, out var vkSink, out _);
@@ -279,7 +279,7 @@ public class VkParityGpuTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("SUNDEX_VULKAN_VALIDATION", prevVal);
+            SundexEnvironment.VulkanValidation = prevVal;
         }
     }
 }

@@ -13,6 +13,7 @@
     <Compile Include="..\Sundex.Engine\Renderer\Shaders\ShaderBundleCompiler*.cs" Link="%(Filename)%(Extension)"/>
     <Compile Include="..\Sundex.Engine\Renderer\Shaders\ShaderCompileOptions.cs" Link="ShaderCompileOptions.cs"/>
     <Compile Include="..\Sundex.Engine\Renderer\Shaders\SxStreamGenerator.cs" Link="SxStreamGenerator.cs"/>
+    <Compile Include="..\..\UI\Sundex.Reactive\SundexEnvironment.cs" Link="SundexEnvironment.cs"/>
   </ItemGroup>
 
 </Project>

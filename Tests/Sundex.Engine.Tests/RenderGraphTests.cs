@@ -1,6 +1,5 @@
 using OpenTK.Mathematics;
 using Sundex.Engine.Renderer;
-using Sundex.Engine.Renderer.Buffers;
 using Sundex.Engine.Renderer.Graph;
 using Sundex.Engine.Renderer.Textures;
 using Sundex.Testing;

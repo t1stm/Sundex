@@ -17,7 +17,7 @@ public unsafe partial class VkGraphicsDevice
         GLFWProvider.EnsureInitialized();
         VKLoader.Init();
 
-        DisabledFeatures = VulkanBackend.ParseDisabled();
+        DisabledFeatures = SundexEnvironment.DisabledFeatures;
         CreateInstance();
         CreateSurface();
 
@@ -61,7 +61,7 @@ public unsafe partial class VkGraphicsDevice
 
     private void CreateInstance()
     {
-        var validationMode = Environment.GetEnvironmentVariable("SUNDEX_VULKAN_VALIDATION") ?? "";
+        var validation = SundexEnvironment.VulkanValidation;
 
         var loaderVersion = Vk.MAKE_API_VERSION(0, 1, 0, 0);
         Vk.EnumerateInstanceVersion(&loaderVersion);
@@ -117,9 +117,9 @@ public unsafe partial class VkGraphicsDevice
             };
 
             var enables = new List<VkValidationFeatureEnableEXT>();
-            if (validationMode.Contains("sync", StringComparison.OrdinalIgnoreCase))
+            if (validation.Contains("sync"))
                 enables.Add(VkValidationFeatureEnableEXT.ValidationFeatureEnableSynchronizationValidationExt);
-            if (validationMode.Contains("gpu", StringComparison.OrdinalIgnoreCase))
+            if (validation.Contains("gpu"))
                 enables.Add(VkValidationFeatureEnableEXT.ValidationFeatureEnableGpuAssistedExt);
 
             var enableArr = enables.ToArray();

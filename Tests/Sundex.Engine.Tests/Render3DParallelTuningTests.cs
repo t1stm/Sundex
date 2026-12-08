@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using OpenTK.Mathematics;
 using OpenTK.Windowing.Desktop;
-using OpenTK.Windowing.GraphicsLibraryFramework;
 using Serilog;
 using Serilog.Core;
 using Serilog.Events;
@@ -9,6 +8,7 @@ using Sundex.Engine.Backends.Vulkan;
 using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.Cameras;
 using Sundex.Render3D;
+using Sundex.Reactive;
 
 namespace Sundex.Engine.Tests;
 
@@ -46,8 +46,8 @@ public class Render3DParallelTuningTests
         if (!backend.Probe(out _))
             return;
 
-        var prevVal = Environment.GetEnvironmentVariable("SUNDEX_VULKAN_VALIDATION");
-        Environment.SetEnvironmentVariable("SUNDEX_VULKAN_VALIDATION", "sync");
+        var prevVal = SundexEnvironment.VulkanValidation;
+        SundexEnvironment.VulkanValidation = new HashSet<string> { "sync" };
         try
         {
             var sink = new CaptureSink();
@@ -90,7 +90,7 @@ public class Render3DParallelTuningTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("SUNDEX_VULKAN_VALIDATION", prevVal);
+            SundexEnvironment.VulkanValidation = prevVal;
         }
     }
 }

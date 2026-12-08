@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using OpenTK.Mathematics;
 using OpenTK.Windowing.Desktop;
-using OpenTK.Windowing.GraphicsLibraryFramework;
 using Serilog;
 using Serilog.Core;
 using Serilog.Events;
@@ -13,6 +12,7 @@ using Sundex.Engine.Renderer.Cameras;
 using Sundex.Engine.Renderer.Shaders;
 using Sundex.Engine.Renderer.Textures;
 using BufferUsage = Sundex.Engine.Renderer.Buffers.BufferUsage;
+using Sundex.Reactive;
 
 namespace Sundex.Engine.Tests;
 
@@ -47,8 +47,8 @@ public class VkCore3DGpuTests
             return;
 
         var tempDir = Directory.CreateTempSubdirectory("sundex-d1-shaders-");
-        var prevVal = Environment.GetEnvironmentVariable("SUNDEX_VULKAN_VALIDATION");
-        Environment.SetEnvironmentVariable("SUNDEX_VULKAN_VALIDATION", "sync");
+        var prevVal = SundexEnvironment.VulkanValidation;
+        SundexEnvironment.VulkanValidation = new HashSet<string> { "sync" };
         try
         {
             var meshSlang = Path.Combine(tempDir.FullName, "mesh3d.slang");
@@ -254,7 +254,7 @@ public class VkCore3DGpuTests
         }
         finally
         {
-            Environment.SetEnvironmentVariable("SUNDEX_VULKAN_VALIDATION", prevVal);
+            SundexEnvironment.VulkanValidation = prevVal;
             try { tempDir.Delete(recursive: true); } catch { }
         }
     }

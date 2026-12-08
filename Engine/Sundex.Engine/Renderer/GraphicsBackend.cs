@@ -19,9 +19,6 @@ public enum DeviceRequirements
 /// </summary>
 public abstract class GraphicsBackend
 {
-    /// <summary>The environment variable that forces a backend by its <see cref="Name" />.</summary>
-    public const string ForceVariable = "SUNDEX_RENDER_BACKEND";
-
     public abstract string Name { get; }
 
     /// <summary>Whether this machine can run the backend, checked before the game's window opens.</summary>
@@ -66,6 +63,6 @@ public abstract class GraphicsBackend
                 return backend;
 
         throw new ArgumentException(
-            $"{ForceVariable} is '{name}', but the app lists only {string.Join(", ", backends.Select(backend => backend.Name))}.");
+            $"SUNDEX_RENDER_BACKEND is '{name}', but the app lists only {string.Join(", ", backends.Select(backend => backend.Name))}.");
     }
 }

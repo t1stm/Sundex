@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using OpenTK.Mathematics;
 using OpenTK.Windowing.Desktop;
-using OpenTK.Windowing.GraphicsLibraryFramework;
 using Serilog;
 using Serilog.Core;
 using Serilog.Events;
@@ -15,6 +14,7 @@ using Sundex.Engine.Renderer.Scene;
 using Sundex.Engine.Renderer.Shaders;
 using Sundex.Engine.Renderer.Textures;
 using Sundex.Render3D;
+using Sundex.Reactive;
 
 namespace Sundex.Components.Tests;
 
@@ -153,7 +153,7 @@ public class RtSceneManagerTests(ITestOutputHelper output)
         !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
 
     private static bool IsOpenGlForced() =>
-        string.Equals(Environment.GetEnvironmentVariable(GraphicsBackend.ForceVariable), "OpenGL",
+        string.Equals(SundexEnvironment.RenderBackend, "OpenGL",
             StringComparison.OrdinalIgnoreCase);
 
     private static void AssertNoValidationWarningsOrErrors(CaptureSink sink)

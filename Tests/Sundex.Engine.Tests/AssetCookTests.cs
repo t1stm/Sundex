@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using OpenTK.Mathematics;
 using OpenTK.Windowing.Desktop;
-using OpenTK.Windowing.GraphicsLibraryFramework;
 using Serilog;
 using Serilog.Core;
 using Serilog.Events;
@@ -13,6 +12,7 @@ using Sundex.Engine.Renderer.Assets;
 using Sundex.Engine.Renderer.Cameras;
 using Sundex.Engine.Renderer.Shaders;
 using Sundex.Engine.Renderer.Textures;
+using Sundex.Reactive;
 
 namespace Sundex.Engine.Tests;
 
@@ -218,8 +218,8 @@ public class AssetCookTests
             var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
             if (!backend.Probe(out _)) return;
 
-            var prevVal = Environment.GetEnvironmentVariable("SUNDEX_VULKAN_VALIDATION");
-            Environment.SetEnvironmentVariable("SUNDEX_VULKAN_VALIDATION", "sync");
+            var prevVal = SundexEnvironment.VulkanValidation;
+            SundexEnvironment.VulkanValidation = new HashSet<string> { "sync" };
             try
             {
                 var shaderSlang = Path.Combine(tempDir.FullName, "ktx_sample.slang");
@@ -287,7 +287,7 @@ public class AssetCookTests
             }
             finally
             {
-                Environment.SetEnvironmentVariable("SUNDEX_VULKAN_VALIDATION", prevVal);
+                SundexEnvironment.VulkanValidation = prevVal;
             }
         }
         finally

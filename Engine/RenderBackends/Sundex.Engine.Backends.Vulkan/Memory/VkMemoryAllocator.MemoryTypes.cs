@@ -62,7 +62,7 @@ internal partial class VkMemoryAllocator
                 {
                     _loggedRebarFallback = true;
                     _logger.Information("DeviceMapped placement falling back to Host memory ({Reason}).",
-                        DisableRebar ? "SUNDEX_VULKAN_DISABLE=rebar" : "no ReBAR heap > 256 MiB");
+                        DisableRebar ? "SUNDEX_DISABLE_FEATURES=rebar" : "no ReBAR heap > 256 MiB");
                 }
 
                 placement = MemoryPlacement.Host;

@@ -5,6 +5,7 @@ using OpenTK.Windowing.Common;
 using OpenTK.Windowing.Desktop;
 using OpenTK.Windowing.GraphicsLibraryFramework;
 using Serilog;
+using Sundex.Reactive;
 
 namespace Sundex.Engine.Backends.Vulkan;
 
@@ -75,8 +76,8 @@ public sealed class VulkanBackend(DeviceRequirements requirements = DeviceRequir
             }
 
             VKLoader.SetInstance(instance);
-            var disabled = ParseDisabled();
-            return VkPhysicalDeviceSelector.TrySelect(instance, null, requirements, disabled, out _, out reason);
+            return VkPhysicalDeviceSelector.TrySelect(instance, null, requirements, SundexEnvironment.DisabledFeatures,
+                out _, out reason);
         }
         finally
         {
@@ -97,21 +98,6 @@ public sealed class VulkanBackend(DeviceRequirements requirements = DeviceRequir
         var device = new VkGraphicsDevice(window, logger, requirements);
         device.Initialize();
         return device;
-    }
-
-    internal static HashSet<string> ParseDisabled()
-    {
-        var result = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        AddTokens(Environment.GetEnvironmentVariable("SUNDEX_VULKAN_DISABLE"), result);
-        AddTokens(Environment.GetEnvironmentVariable("SUNDEX_DISABLE_FEATURES"), result);
-        return result;
-
-        static void AddTokens(string? raw, HashSet<string> set)
-        {
-            if (string.IsNullOrWhiteSpace(raw)) return;
-            foreach (var token in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                set.Add(token);
-        }
     }
 
     internal static string FormatVersion(uint apiVersion) =>
