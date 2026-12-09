@@ -51,6 +51,9 @@ public struct FrameData
     public float2 MacroShadowOrigin;
     public uint MacroShadowTexture; // bindless index plus one
     public uint MacroShadowPad;
+    // This frame's view-projection without the sub-pixel jitter. Motion vectors use it, so they hold
+    // only the scene's motion and an upscaler can remove the jitter itself.
+    public float4x4 ViewProjNoJitter;
 };
 [[vk::binding(8, 0)]] public ConstantBuffer<FrameData> Frame;
 

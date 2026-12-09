@@ -12,7 +12,7 @@ public sealed partial class ReferenceRenderer3D
     {
         cmd.BeginPass(new PassDescription(res.GetTexture(_hBloom[0]), Vector4.Zero));
         cmd.SetPipeline(_bloomPrefilter);
-        cmd.SetTexture(2, res.GetTexture(_hHdrResolved), Sampler.LinearClamp);
+        cmd.SetTexture(2, res.GetTexture(_hPostColor), Sampler.LinearClamp);
         cmd.PushConstants(new BloomPush { Threshold = BloomThreshold, Knee = BloomThreshold * 0.5f, Clamp = 64f });
         cmd.Draw(3);
         cmd.EndPass();
@@ -40,7 +40,8 @@ public sealed partial class ReferenceRenderer3D
     {
         cmd.BeginPass(new PassDescription(_target, new Vector4(0, 0, 0, 1)));
         cmd.SetPipeline(_tonemap);
-        cmd.SetTexture(2, res.GetTexture(_hHdrResolved), Sampler.LinearClamp);
+        // A frame smaller than the target stretches bilinearly here.
+        cmd.SetTexture(2, res.GetTexture(_hPostColor), Sampler.LinearClamp);
         cmd.SetTexture(3, res.GetTexture(_hBloom[0]), Sampler.LinearClamp);
         // Bound whatever the curve, since the shader declares it.
         cmd.SetTexture(4, _tonyMcMapfaceLut ??= LoadTonyMcMapface(), Sampler.LinearClamp);

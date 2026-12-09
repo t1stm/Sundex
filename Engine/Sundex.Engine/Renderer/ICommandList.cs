@@ -80,6 +80,14 @@ public interface ICommandList
     void CopyToTarget(GPUTexture source);
     void GenerateMipmaps(GPUTexture texture);
 
+    /// <summary>
+    ///     Hands the native command buffer (a <c>VkCommandBuffer</c> on Vulkan) to a library that records into it,
+    ///     outside a pass. The textures first move to the layout their access needs: sampled by compute for reads,
+    ///     storage for writes, and the library must leave them there. Pipelines and descriptors rebind on next use.
+    /// </summary>
+    void RecordNative(ReadOnlySpan<NativeTextureAccess> textures, Action<nint> record) =>
+        throw new NotSupportedException("This backend can't hand out its command buffer.");
+
     void PushLabel(ReadOnlySpan<char> name);
     void PopLabel();
 }

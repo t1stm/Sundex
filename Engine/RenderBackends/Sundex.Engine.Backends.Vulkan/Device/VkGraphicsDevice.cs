@@ -28,6 +28,10 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
     private readonly RenderMarker.MarkerSink _markerSink;
     private GCHandle _selfHandle;
     private readonly VkSampler[] _samplers = new VkSampler[7];
+    private float _appliedMipLodBias;
+
+    /// <inheritdoc />
+    public float MipLodBias { get; set; }
     private readonly ConcurrentQueue<GPUTexture> _pendingBindlessUploads = new();
 
     private VkInstance _instance;

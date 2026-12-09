@@ -138,6 +138,8 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         if (SundexEnvironment.RtGiFinalGatherDistance is { } fgDist) RtFinalGatherMaxDistance = (float)fgDist;
         if (SundexEnvironment.RtGiFinalGatherRayMax is { } fgTMax) RtFinalGatherRayMaxDistance = (float)fgTMax;
         if (SundexEnvironment.RtGiShadowMap is { } shadowMap) RtUseShadowMapForBounceSun = shadowMap;
+        if (SundexEnvironment.Upscaler is { } upscaler) Upscaler = ParseUpscalerEnv(upscaler);
+        if (SundexEnvironment.RenderScale is { } renderScale) RenderScale = (float)renderScale;
         if (SundexEnvironment.RtDebug is { } rtDebug)
         {
             RtDebugMode = rtDebug switch
@@ -279,10 +281,15 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         };
     }
 
-    /// <summary>MSAA samples per pixel in the main view: 1, 2, 4 or 8. Shadows stay single-sampled.</summary>
+    /// <summary>
+    ///     MSAA samples per pixel in the main view: 1, 2, 4 or 8. Shadows stay single-sampled, and an upscaler
+    ///     turns MSAA off while it runs.
+    /// </summary>
     public int Samples { get; set; } = 1;
 
-    private bool Multisampled => Samples > 1;
+    // The samples this frame renders with.
+    private int MsaaSamples => Upscaling ? 1 : Samples;
+    private bool Multisampled => MsaaSamples > 1;
 
     /// <summary>Offsets the projection by a Halton sub-pixel pattern each frame, for a temporal resolve to consume.</summary>
     public bool UseJitter { get; set; }
@@ -324,10 +331,15 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     /// <summary>The most recent culling statistics the GPU has finished; they trail the frame by the frames in flight.</summary>
     public CullingStats LastCullingStats => _culling.LastStats;
 
-    /// <summary>Renders the scene into <paramref name="target" />, or into the frame's swapchain image when it's null.</summary>
+    /// <summary>
+    ///     Renders the scene into <paramref name="target" />, or into the frame's swapchain image when it's null.
+    ///     <paramref name="width" /> and <paramref name="height" /> are the output size; the scene renders at
+    ///     <see cref="RenderScale" /> of it.
+    /// </summary>
     public void RenderFrame(ICommandList commands, Scene3DData scene, PerspectiveCamera camera, int width, int height,
         float dt = 1f / 60f, GPUTexture? target = null)
     {
+        BeginUpscaleFrame(ref width, ref height);
         _frameIndex++;
         _time += dt;
         _dt = dt;
@@ -339,12 +351,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         _unjitteredVP = unjitteredVP;
         _unjitteredInvViewProj = unjitteredVP.Inverted();
         if (!_hasPrevVP) { _prevUnjitteredVP = unjitteredVP; _hasPrevVP = true; }
-        if (UseJitter)
-        {
-            var jx = (Halton(_frameIndex, 2) - 0.5f) / Math.Max(1, width);
-            var jy = (Halton(_frameIndex, 3) - 0.5f) / Math.Max(1, height);
-            camera.Jitter = new Vector2(jx * 2f, jy * 2f);
-        }
+        JitterCamera(camera, width, height);
         _viewProj = camera.GetVPMatrix();
         _invViewProj = _viewProj.Inverted();
         _view = camera.GetViewMatrix();
@@ -364,7 +371,8 @@ public sealed partial class ReferenceRenderer3D : IDisposable
                 Width = width,
                 Height = height,
                 Format = TextureFormat.Rg16Float,
-                Usage = TextureUsage.RenderTarget | TextureUsage.Sampled,
+                // Storage so the upscaler's input pass can give the sky camera motion.
+                Usage = TextureUsage.RenderTarget | TextureUsage.Sampled | TextureUsage.Storage,
                 MipLevels = 1,
                 MipmapMode = MipmapMode.Disabled
             };
@@ -462,8 +470,9 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             Time = _time,
             DeltaTime = _dt,
             FrameIndex = _frameIndex,
-            Samples = Samples,
-            WritesNormalRoughness = RtFinalGatherActive
+            Samples = MsaaSamples,
+            WritesNormalRoughness = RtFinalGatherActive,
+            Upscaling = Upscaling
         };
 
         if (_culling.TryUpdateStats() && Logger is not null && SundexDevelopment.Enabled)
@@ -498,6 +507,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         _frameData = new FrameData
         {
             PrevViewProj = _prevUnjitteredVP,
+            ViewProjNoJitter = _unjitteredVP,
             ViewMatrix = _view,
             CascadeVP0 = cascades[0],
             CascadeVP1 = cascades[1],
@@ -581,6 +591,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     public void Dispose()
     {
         _graph.Dispose();
+        DisposeUpscalers();
         _rtFinalGather?.Dispose();
         _rtCache?.Dispose();
         _rtScene?.Dispose();

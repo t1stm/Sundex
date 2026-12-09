@@ -342,6 +342,15 @@ public sealed partial class ReferenceRenderer3D
         });
         cmd.Draw(3);
 
+        // The upscaler's reactive mask compares the frame before and after transparents. CopyFromTarget reads a
+        // pass's Target, not its colour attachments, so a nested pass names the frame as one; ending it resumes this pass.
+        if (Upscaling)
+        {
+            cmd.BeginPass(new PassDescription(Target: res.GetTexture(_hHdr)));
+            cmd.CopyFromTarget(new Box2i(0, 0, RenderSize.X, RenderSize.Y), res.GetTexture(_hOpaqueColor));
+            cmd.EndPass();
+        }
+
         var batches = _culling.TransparentBatches;
         var hasCustom = _scene.CustomGeometry.Count > 0;
         if (batches.BatchCount > 0 || hasCustom)

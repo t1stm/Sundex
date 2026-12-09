@@ -87,6 +87,8 @@ public unsafe partial class VkGraphicsDevice
                 independentBlend = renderer3D,
                 samplerAnisotropy = supported10.samplerAnisotropy,
                 fillModeNonSolid = supported10.fillModeNonSolid,
+                // Storage images in r8, r16f and rg16f, which the upscalers write.
+                shaderStorageImageExtendedFormats = supported10.shaderStorageImageExtendedFormats,
                 shaderInt64 = candidate.SupportsInt64 ? 1 : 0
             };
 

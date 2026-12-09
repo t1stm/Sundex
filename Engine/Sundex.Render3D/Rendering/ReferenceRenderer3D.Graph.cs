@@ -19,19 +19,23 @@ public sealed partial class ReferenceRenderer3D
         const TextureUsage depthUsage = TextureUsage.DepthTarget | TextureUsage.Sampled;
         const TextureUsage hdrBaseUsage = TextureUsage.Sampled | TextureUsage.RenderTarget;
         var hdrResolvedUsage = RtOverridesHdr ? hdrBaseUsage | TextureUsage.Storage : hdrBaseUsage;
-        _hDepth = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Depth32Float, depthUsage, Samples));
+        _hDepth = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Depth32Float, depthUsage, MsaaSamples));
         _hHdr = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Rgba16Float,
-            Multisampled ? hdrBaseUsage : hdrResolvedUsage, Samples));
+            Multisampled ? hdrBaseUsage : hdrResolvedUsage, MsaaSamples));
         _hVelocityResolved = _graph.Import(LastVelocityTexture!);
         // Multisampled depth resolves to a single sample for Hi-Z, and colour to one for post-processing.
         _hHiZDepth = Multisampled ? _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Depth32Float, depthUsage)) : _hDepth;
         _hHdrResolved = Multisampled ? _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Rgba16Float, hdrResolvedUsage)) : _hHdr;
         _hVelocity = Multisampled
-            ? _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Rg16Float, Samples: Samples))
+            ? _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Rg16Float, Samples: MsaaSamples))
             : _hVelocityResolved;
         _hShadow = _graph.Import(_cascades.ShadowMapArray);
+        CreateUpscaleTextures(width, height);
+        // Bloom works from what Tonemap reads: the upscaled frame when an upscaler runs.
+        var postWidth = Upscaling ? _outputSize.X : width;
+        var postHeight = Upscaling ? _outputSize.Y : height;
         for (var i = 0; i < BloomLevels; i++)
-            _hBloom[i] = _graph.CreateTexture(new TransientTexture(Math.Max(1, width >> (i + 1)), Math.Max(1, height >> (i + 1)), TextureFormat.Rgba16Float));
+            _hBloom[i] = _graph.CreateTexture(new TransientTexture(Math.Max(1, postWidth >> (i + 1)), Math.Max(1, postHeight >> (i + 1)), TextureFormat.Rgba16Float));
         _hClusterCounts = _graph.Import(scene.Lights.ClusterCountsBuffer);
         _hClusterIndices = _graph.Import(scene.Lights.ClusterIndicesBuffer);
         _hParticles = scene.Particles is null ? default : _graph.Import(scene.Particles.ParticleBuffer);
@@ -61,7 +65,7 @@ public sealed partial class ReferenceRenderer3D
             _hNormalRoughnessResolved = _graph.Import(_rtFinalGather!.NormalRoughnessResolved);
             _hNormalRoughness = Multisampled
                 ? _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Rgba16Float,
-                    TextureUsage.RenderTarget | TextureUsage.Sampled, Samples))
+                    TextureUsage.RenderTarget | TextureUsage.Sampled, MsaaSamples))
                 : _hNormalRoughnessResolved;
             _hIndirectGi = _graph.Import(_rtFinalGather.IndirectGi);
         }
@@ -382,6 +386,7 @@ public sealed partial class ReferenceRenderer3D
                 var r = s.Renderer;
                 b.Color(r._hHdr);
                 if (r.Multisampled) b.Color(r._hHdrResolved);
+                if (r.Upscaling) b.Write(r._hOpaqueColor);
                 b.Depth(r._hDepth, readOnly: true);
                 b.Read(r._hShadow);
                 if (r._frameData.MacroShadowTexture != 0) b.Read(r._hMacroShadow);
@@ -426,10 +431,12 @@ public sealed partial class ReferenceRenderer3D
                 static (cmd, in res, in s) => s.Renderer.DispatchRtPathTracer(cmd, res));
         }
 
+        AddUpscalePasses(state);
+
         _graph.AddPass("Bloom", state,
             static (ref b, in s) =>
             {
-                b.Read(s.Renderer._hHdrResolved);
+                b.Read(s.Renderer._hPostColor);
                 foreach (var h in s.Renderer._hBloom) b.Color(h, Vector4.Zero);
             },
             static (cmd, in res, in s) => s.Renderer.Bloom(cmd, res));
@@ -437,7 +444,7 @@ public sealed partial class ReferenceRenderer3D
         _graph.AddPass("Tonemap", state,
             static (ref b, in s) =>
             {
-                b.Read(s.Renderer._hHdrResolved);
+                b.Read(s.Renderer._hPostColor);
                 b.Read(s.Renderer._hBloom[0]);
                 b.SideEffects();
             },

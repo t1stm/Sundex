@@ -120,6 +120,17 @@ public static class SundexEnvironment
         "off|normals|normal|primarynormals|kind|geometrykind|pathtracer|referencepathtracer")]
     public static string? RtDebug { get; set; }
 
+    [SundexVariable("SUNDEX_UPSCALER", Values = "off|fsr3|fsr4")]
+    public static string? Upscaler { get; set; }
+
+    /// <summary>Per-axis fraction of the output size the 3D scene renders at.</summary>
+    [SundexVariable("SUNDEX_RENDER_SCALE", Min = 0.33, Max = 1)]
+    public static double? RenderScale { get; set; }
+
+    /// <summary>A library that exports AMD's <c>ffx_api</c> for Vulkan, for FSR 4 where AMD ships none (Linux).</summary>
+    [SundexVariable("SUNDEX_FFX_LIBRARY")]
+    public static string? FfxLibrary { get; set; }
+
     /// <summary>The variables the last <see cref="Probe" /> found set, with their raw values.</summary>
     public static IReadOnlyList<(string Name, string Value)> Set { get; private set; } = [];
 

@@ -24,6 +24,9 @@
     <EmbeddedResource Include="Assets\Shaders\r3d_rt_denoise_atrous.slang"/>
     <EmbeddedResource Include="Assets\Shaders\r3d_rt_bilateral_upsample.slang"/>
     <None Include="Assets\Shaders\r3d_*.slang" Exclude="Assets\Shaders\r3d_rt_debug.slang;Assets\Shaders\r3d_rt_pathtracer.slang;Assets\Shaders\r3d_rt_cache_seed.slang;Assets\Shaders\r3d_rt_cache_evict.slang;Assets\Shaders\r3d_rt_cache_update.slang;Assets\Shaders\r3d_rt_final_gather.slang;Assets\Shaders\r3d_rt_denoise_temporal.slang;Assets\Shaders\r3d_rt_denoise_atrous.slang;Assets\Shaders\r3d_rt_bilateral_upsample.slang"/>
+    <!-- AMD FidelityFX FSR 3.1 (MIT, see Assets/Shaders/Fsr3/LICENSE.txt): one entry shader per pass. -->
+    <EmbeddedResource Include="Assets\Shaders\Fsr3\fsr3_*.slang"/>
+    <None Include="Assets\Shaders\Fsr3\**\*.h;Assets\Shaders\Fsr3\LICENSE.txt"/>
     <EmbeddedResource Include="Assets\Luts\*.dds"/>
   </ItemGroup>
 

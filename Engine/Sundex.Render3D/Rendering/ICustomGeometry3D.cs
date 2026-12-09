@@ -24,6 +24,9 @@ public readonly struct Render3DContext
 
     /// <summary>True when DepthPrepass has a NormalRoughness color attachment (Phase 6 Final Gather active).</summary>
     public bool WritesNormalRoughness { get; init; }
+
+    /// <summary>True when a temporal upscaler resolves this frame, so its motion vectors need to be exact.</summary>
+    public bool Upscaling { get; init; }
 }
 
 /// <summary>

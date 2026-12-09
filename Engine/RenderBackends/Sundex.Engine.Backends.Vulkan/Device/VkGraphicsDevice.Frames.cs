@@ -15,6 +15,7 @@ public unsafe partial class VkGraphicsDevice
             _swapchainDirty = true;
         }
 
+        ApplyMipLodBias();
         var frame = CurrentFrame;
         WaitForTimeline(frame.TimelineValue);
         frame.Reset();

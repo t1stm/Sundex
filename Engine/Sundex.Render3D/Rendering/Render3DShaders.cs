@@ -37,6 +37,7 @@ internal sealed class Render3DShaders : IDisposable
     public Shader RtDenoiseTemporal { get; }
     public Shader RtDenoiseAtrous { get; }
     public Shader RtBilateralUpsample { get; }
+    public Shader UpscaleInputs { get; }
 
     public Render3DShaders()
     {
@@ -68,6 +69,7 @@ internal sealed class Render3DShaders : IDisposable
         RtDenoiseTemporal = Load("r3d_rt_denoise_temporal");
         RtDenoiseAtrous = Load("r3d_rt_denoise_atrous");
         RtBilateralUpsample = Load("r3d_rt_bilateral_upsample");
+        UpscaleInputs = Load("upscale_inputs");
         // The 2D path's dual Kawase pass, from Sundex.Core.
         Kawase = Load(typeof(Core.Renderable).Assembly, "Sundex.Core.Assets.Shaders.Blur.kawase.sxshader", "kawase");
     }

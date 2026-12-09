@@ -266,8 +266,12 @@ public unsafe partial class VkGraphicsDevice
     private void CreateSamplers()
     {
         for (var i = 0; i < _samplers.Length; i++)
+            _samplers[i] = CreateSampler((Sampler)i);
+    }
+
+    private VkSampler CreateSampler(Sampler s)
+    {
         {
-            var s = (Sampler)i;
             var filter = s == Sampler.NearestClamp ? VkFilter.FilterNearest : VkFilter.FilterLinear;
             var mipMode = s is Sampler.LinearMipmapClamp or Sampler.LinearMipmapRepeat or Sampler.AnisotropicRepeat or Sampler.MinReduction
                 ? VkSamplerMipmapMode.SamplerMipmapModeLinear
@@ -300,11 +304,27 @@ public unsafe partial class VkGraphicsDevice
                 compareEnable = s == Sampler.ShadowCompare ? 1 : 0,
                 compareOp = VkCompareOp.CompareOpGreaterOrEqual,
                 borderColor = VkBorderColor.BorderColorFloatOpaqueBlack,
-                maxLod = mipMode == VkSamplerMipmapMode.SamplerMipmapModeLinear ? 16.0f : 0.0f
+                maxLod = mipMode == VkSamplerMipmapMode.SamplerMipmapModeLinear ? 16.0f : 0.0f,
+                mipLodBias = s == Sampler.AnisotropicRepeat ? _appliedMipLodBias : 0f
             };
-            fixed (VkSampler* pSamp = &_samplers[i])
-                Check(Vk.CreateSampler(_device, &info, null, pSamp), "vkCreateSampler");
+            VkSampler sampler;
+            Check(Vk.CreateSampler(_device, &info, null, &sampler), "vkCreateSampler");
+            return sampler;
         }
+    }
+
+    /// <summary>Rebuilds the biased sampler when <see cref="MipLodBias" /> has changed. Runs before a frame records.</summary>
+    private void ApplyMipLodBias()
+    {
+        if (MathF.Abs(MipLodBias - _appliedMipLodBias) < 1e-3f) return;
+        // Command buffers in flight and the bindless set still reference the old sampler.
+        Vk.DeviceWaitIdle(_device);
+        _appliedMipLodBias = MipLodBias;
+        const Sampler biased = Sampler.AnisotropicRepeat;
+        var old = _samplers[(int)biased];
+        _samplers[(int)biased] = CreateSampler(biased);
+        Bindless?.UpdateSampler(biased);
+        Vk.DestroySampler(_device, old, null);
     }
 
     [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]

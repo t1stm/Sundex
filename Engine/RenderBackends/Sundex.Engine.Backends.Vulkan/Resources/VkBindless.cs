@@ -135,6 +135,23 @@ internal sealed unsafe class VkBindless : IDisposable
         Vk.UpdateDescriptorSets(vk.Device, 1, &write, 0, null);
     }
 
+    /// <summary>Points the sampler table's slot for <paramref name="sampler" /> at the device's current sampler.</summary>
+    public void UpdateSampler(Sampler sampler)
+    {
+        var info = new VkDescriptorImageInfo { sampler = _vk.GetSampler(sampler) };
+        var write = new VkWriteDescriptorSet
+        {
+            sType = VkStructureType.StructureTypeWriteDescriptorSet,
+            dstSet = _descriptorSet,
+            dstBinding = 2,
+            dstArrayElement = (uint)sampler,
+            descriptorCount = 1,
+            descriptorType = VkDescriptorType.DescriptorTypeSampler,
+            pImageInfo = &info
+        };
+        Vk.UpdateDescriptorSets(_vk.Device, 1, &write, 0, null);
+    }
+
     public int RegisterTexture(VkTextureResource res, bool isCube)
     {
         int slot;

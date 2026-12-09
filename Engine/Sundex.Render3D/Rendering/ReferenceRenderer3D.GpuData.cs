@@ -40,6 +40,7 @@ public sealed partial class ReferenceRenderer3D
         public Vector2 MacroShadowOrigin;
         public uint MacroShadowTexture;
         public uint MacroShadowPad;
+        public Matrix4 ViewProjNoJitter;
     }
 
     [StructLayout(LayoutKind.Sequential)]

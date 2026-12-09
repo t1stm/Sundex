@@ -22,6 +22,13 @@ public interface IGraphicsDevice : IDisposable
     GpuTimer CreateGpuTimer();
     void WarmPipeline(Pipeline pipeline, in AttachmentSignature signature) { }
     int RegisterBindless(Textures.GPUTexture texture) => -1;
+
+    /// <summary>
+    ///     Added to the mip level that <see cref="Sampler.AnisotropicRepeat" /> picks, from the next frame on. A
+    ///     temporal upscaler sets it negative so textures keep their detail at a lower render size. A change waits
+    ///     for the GPU to go idle. Only the Vulkan backend applies it.
+    /// </summary>
+    float MipLodBias { get => 0f; set { } }
     void Preload(Textures.GPUTexture texture) { }
     bool IsResident(Textures.GPUTexture texture) => true;
     IReadOnlyList<(string Name, double GpuMs)> LastPassTimings => [];

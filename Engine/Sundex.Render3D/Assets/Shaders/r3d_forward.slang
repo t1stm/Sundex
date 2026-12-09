@@ -31,7 +31,7 @@ public ForwardVertex BuildForwardVertex(uint vertex, uint instance)
     o.Normal = TransformNormal(a.Normal, world);
     o.Tangent = float4(TransformDirection(a.Tangent.xyz, world), a.Tangent.w);
     o.Uv = a.Uv;
-    o.CurrClip = o.Pos;
+    o.CurrClip = mul(worldPos, Frame.ViewProjNoJitter);
     o.PrevClip = mul(prevWorld, Frame.PrevViewProj);
     o.Material = LoadMaterialIndex(instance);
     return o;
