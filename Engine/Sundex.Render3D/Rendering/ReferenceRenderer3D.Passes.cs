@@ -12,8 +12,7 @@ public sealed partial class ReferenceRenderer3D
     {
         _culling.ResetLists(cmd);
         _culling.Cull(cmd, CullingPipeline3D.CullPhase1, _scene.OpaqueScene, _culling.Opaque, _culling.Phase1, _cullCamera);
-        var cascadeCount = _renderLastCascade ? ShadowCascades.CascadeCount : ShadowCascades.CascadeCount - 1;
-        for (var c = 0; c < cascadeCount; c++)
+        for (var c = 0; c < _shadowCascadeCount; c++)
             _culling.Cull(cmd, CullingPipeline3D.CullFrustum, _scene.OpaqueScene, _culling.Opaque, _culling.Cascades[c], _cullCascades[c]);
     }
 
@@ -331,16 +330,26 @@ public sealed partial class ReferenceRenderer3D
             Depth = new DepthAttachment(res.GetTexture(_hDepth), Store: true)
         });
         cmd.SetView(_viewProj);
+        var sky = SkyUniformsForFrame();
+        var night = Atmosphere is { Enabled: true, Celestial: not null } ? _nightSky : null;
         cmd.SetPipeline(_sky);
+        cmd.PushUniforms(1, in sky);
         cmd.SetTexture(2, _atmosphere.SkyLut, Sampler.LinearMipmapRepeat);
         cmd.SetTexture(3, _atmosphere.CurrentClouds, Sampler.LinearClamp);
-        cmd.PushConstants(new SkyPush
-        {
-            ClipToWorldDirection = _clipToWorldDirection,
-            SunDirEnabled = new Vector4(_scene.Lights.SunDirection, Atmosphere.Enabled ? 1f : 0f),
-            SunColorInt = new Vector4(_scene.Lights.SunColor, _scene.Lights.SunIntensity)
-        });
+        // Without a night sky the shader never reads these, but they must be bound.
+        cmd.SetTexture(4, night?.Moon ?? _atmosphere.SkyLut, Sampler.LinearMipmapRepeat);
+        cmd.SetTexture(5, night?.MilkyWay ?? _atmosphere.SkyLut, Sampler.LinearMipmapRepeat);
         cmd.Draw(3);
+
+        if (night is { PointCount: > 0 })
+        {
+            cmd.SetPipeline(night.Pipeline);
+            cmd.PushUniforms(1, in sky);
+            cmd.SetTexture(2, _atmosphere.SkyLut, Sampler.LinearMipmapRepeat);
+            cmd.SetTexture(3, _atmosphere.CurrentClouds, Sampler.LinearClamp);
+            cmd.SetStorageBuffer(6, night.Stars, writable: false);
+            cmd.Draw(night.PointCount * 6);
+        }
 
         // The upscaler's reactive mask compares the frame before and after transparents. CopyFromTarget reads a
         // pass's Target, not its colour attachments, so a nested pass names the frame as one; ending it resumes this pass.
@@ -396,6 +405,42 @@ public sealed partial class ReferenceRenderer3D
         }
         cmd.EndPass();
     }
+
+    /// <summary>The moon disc's mean radiance over the moonlight it casts: far below the real ratio, so maria show.</summary>
+    private const float MoonDiscScale = 40f;
+
+    /// <summary>Earthshine on the moon's dark side over the sun's radiance.</summary>
+    private const float EarthshineFraction = 0.012f;
+
+    /// <summary>The sky pass's and the stars' uniforms. Without a celestial sky, the sun disc follows the scene's sun light.</summary>
+    private SkyUniforms SkyUniformsForFrame()
+    {
+        var lights = _scene.Lights;
+        var u = new SkyUniforms
+        {
+            ClipToWorldDirection = _clipToWorldDirection,
+            SunDirEnabled = new Vector4(lights.SunDirection, Atmosphere.Enabled ? 1f : 0f),
+            SunColorInt = new Vector4(lights.SunColor, lights.SunIntensity)
+        };
+        if (Atmosphere.Celestial is not { } celestial || _nightSky is not { } night) return u;
+
+        var sun = celestial.SunRadiance * CelestialSky.Transmittance(-celestial.SunDirection);
+        var sunIntensity = MathF.Max(sun.X, MathF.Max(sun.Y, sun.Z));
+        var moonAir = CelestialSky.Transmittance(-celestial.MoonDirection);
+        var rotation = celestial.StarRotation;
+        u.SunDirEnabled = new Vector4(celestial.SunDirection, u.SunDirEnabled.W);
+        u.SunColorInt = sunIntensity > 0f ? new Vector4(sun / sunIntensity, sunIntensity) : Vector4.Zero;
+        u.MoonDirCelestial = new Vector4(celestial.MoonDirection, 1f);
+        u.MoonRadiance = new Vector4(celestial.MoonRadiance * moonAir * (MoonDiscScale / night.MoonMeanAlbedo),
+            Luminance(celestial.SunRadiance) * Luminance(moonAir) * (EarthshineFraction / night.MoonMeanAlbedo));
+        u.StarRow0 = new Vector4(rotation.Row0, celestial.NightSkyBrightness);
+        u.StarRow1 = new Vector4(rotation.Row1, MathF.Max(Luminance(AtmosphereSystem.NightSkyFloor) * Atmosphere.SkyIntensity, 1e-6f));
+        u.StarRow2 = new Vector4(rotation.Row2, _time);
+        u.Screen = new Vector4(RenderSize.X, RenderSize.Y, 2f / (_proj.Y * RenderSize.Y), 0f);
+        return u;
+    }
+
+    private static float Luminance(Vector3 c) => 0.2126f * c.X + 0.7152f * c.Y + 0.0722f * c.Z;
 
     private void BindLighting(ICommandList cmd, in PassResources res)
     {

@@ -13,7 +13,9 @@ public sealed partial class ReferenceRenderer3D
         cmd.BeginPass(new PassDescription(res.GetTexture(_hBloom[0]), Vector4.Zero));
         cmd.SetPipeline(_bloomPrefilter);
         cmd.SetTexture(2, res.GetTexture(_hPostColor), Sampler.LinearClamp);
-        cmd.PushConstants(new BloomPush { Threshold = BloomThreshold, Knee = BloomThreshold * 0.5f, Clamp = 64f });
+        // The threshold follows auto exposure, so the moon and bright stars still bloom at night.
+        var threshold = BloomThreshold / MathF.Pow(2f, AutoExposureEv);
+        cmd.PushConstants(new BloomPush { Threshold = threshold, Knee = threshold * 0.5f, Clamp = 64f });
         cmd.Draw(3);
         cmd.EndPass();
 
@@ -47,9 +49,10 @@ public sealed partial class ReferenceRenderer3D
         cmd.SetTexture(4, _tonyMcMapfaceLut ??= LoadTonyMcMapface(), Sampler.LinearClamp);
         cmd.PushConstants(new TonemapPush
         {
-            Exposure = RtDebugActive ? 1f : Exposure,
+            Exposure = RtDebugActive ? 1f : AppliedExposure,
             BloomIntensity = RtOverridesHdr ? 0f : BloomIntensity,
-            Curve = Tonemapper
+            Curve = Tonemapper,
+            NightVision = RtDebugActive ? Vector2.Zero : NightVision
         });
         cmd.Draw(3);
         cmd.EndPass();

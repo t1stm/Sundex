@@ -46,4 +46,10 @@ public sealed class AtmosphereSettings
 
     /// <summary>Overall sky radiance multiplier feeding HDR sky and ambient bounce.</summary>
     public float SkyIntensity { get; set; } = 1.0f;
+
+    /// <summary>
+    ///     Sun, moon, planets and stars for the sky. Null keeps the sky lit by the scene's sun light alone, with
+    ///     no night sky.
+    /// </summary>
+    public CelestialSky? Celestial { get; set; }
 }

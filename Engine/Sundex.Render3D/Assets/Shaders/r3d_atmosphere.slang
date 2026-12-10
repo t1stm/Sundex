@@ -3,7 +3,7 @@
 // aerial perspective distance haze.
 module r3d_atmosphere;
 
-static const float AtmoPi = 3.14159265359;
+public static const float AtmoPi = 3.14159265359;
 static const float PlanetRadiusKm = 6360.0;
 static const float AtmoRadiusKm = 6460.0;
 static const float RayleighScaleH = 8.0;
@@ -91,22 +91,45 @@ float3 OpticalDepthToSun(float3 p, float3 toSun)
     return BetaRayleigh * odR + BetaMieExtinct * odM + BetaOzone * odO;
 }
 
-// Integrates physically-based single-scattering + multi-scattering approximation for a view ray.
-// toSun is the unit vector pointing TOWARD the sun.
-public float3 EvaluatePhysicalSky(float3 viewDir, float3 toSun, float3 sunColor, float sunIntensity, float mieG)
+// The sky's light when neither the sun nor the moon lights it: airglow and starlight.
+public static const float3 NightSkyFloor = float3(0.012, 0.018, 0.036);
+
+// Sea-level optical depth straight up: each extinction coefficient times its scale height, and the 15 km
+// integral of ozone's tent profile.
+static const float3 ZenithOpticalDepth = BetaRayleigh * RayleighScaleH + BetaMieExtinct * MieScaleH + BetaOzone * 15.0;
+
+// The share of light per channel that reaches the ground from direction dir, with Kasten and Young's air mass.
+// Directions below the horizon take the horizon's value. Matches CelestialSky.Transmittance.
+public float3 GroundTransmittance(float3 dir)
+{
+    float sinAltitude = saturate(dir.y);
+    float altitudeDeg = asin(sinAltitude) * (180.0 / AtmoPi);
+    float airMass = 1.0 / (sinAltitude + 0.50572 * pow(altitudeDeg + 6.07995, -1.6364));
+    return exp(-ZenithOpticalDepth * airMass);
+}
+
+// How much a light lights the sky's multiple scattering and holds back the night floor, by its height.
+public float SunVisibility(float toLightY)
+{
+    return smoothstep(-0.08, 0.06, toLightY);
+}
+
+// The view ray the sky integrates: below-horizon rays graze the horizon instead.
+public float3 SkyViewRay(float3 viewDir)
+{
+    return normalize(float3(viewDir.x, max(viewDir.y, 0.002), viewDir.z));
+}
+
+// Integrates physically-based single scattering plus a multiple-scattering approximation of one light along a
+// view ray from SkyViewRay. toLight is the unit vector pointing TOWARD the light.
+public float3 SkyInScatter(float3 skyRd, float3 toLight, float3 lightRadiance, float mieG)
 {
     float3 ro = float3(0.0, PlanetRadiusKm + 0.05, 0.0);
-    float3 rd = normalize(viewDir);
-    // Clamp slightly below horizon smoothly into warm ground bounce.
-    float belowMask = saturate(-rd.y * 8.0);
-    float3 skyRd = normalize(float3(rd.x, max(rd.y, 0.002), rd.z));
-
     float2 atmoHit = RaySphereIntersect(ro, skyRd, AtmoRadiusKm);
     float maxT = min(atmoHit.y, 260.0);
     const int Steps = 16;
-    float dt = maxT / float(Steps);
 
-    float cosTheta = dot(skyRd, toSun);
+    float cosTheta = dot(skyRd, toLight);
     float pR = PhaseRayleigh(cosTheta);
     float pM = PhaseHG(cosTheta, mieG);
 
@@ -114,7 +137,7 @@ public float3 EvaluatePhysicalSky(float3 viewDir, float3 toSun, float3 sunColor,
     float3 scatter = float3(0.0, 0.0, 0.0);
     // Approximate isotropic multiple scattering boost (Hillaire 2020 style) so zenith & twilight stay lush.
     float3 multiScatterTint = float3(0.16, 0.24, 0.42);
-    float sunVis = smoothstep(-0.08, 0.06, toSun.y);
+    float lightVis = SunVisibility(toLight.y);
 
     for (int i = 0; i < Steps; i++)
     {
@@ -134,13 +157,13 @@ public float3 EvaluatePhysicalSky(float3 viewDir, float3 toSun, float3 sunColor,
         float3 sigmaT = BetaRayleigh * dR + BetaMieExtinct * dM + BetaOzone * dO;
         float3 stepTrans = exp(-sigmaT * seg);
 
-        // Earth shadow test for low sun.
-        float2 planetHit = RaySphereIntersect(sp, toSun, PlanetRadiusKm - 0.5);
-        float inSun = (planetHit.x > 0.0) ? 0.0 : 1.0;
+        // Earth shadow test for a low light.
+        float2 planetHit = RaySphereIntersect(sp, toLight, PlanetRadiusKm - 0.5);
+        float inLight = (planetHit.x > 0.0) ? 0.0 : 1.0;
 
-        float3 sunTrans = exp(-OpticalDepthToSun(sp, toSun)) * inSun;
-        float3 inScatter = (BetaRayleigh * (dR * pR) + BetaMieScatter * (dM * pM)) * sunTrans
-                         + (BetaRayleigh * dR + BetaMieScatter * dM * 0.4) * (multiScatterTint * 0.08 * sunVis);
+        float3 lightTrans = exp(-OpticalDepthToSun(sp, toLight)) * inLight;
+        float3 inScatter = (BetaRayleigh * (dR * pR) + BetaMieScatter * (dM * pM)) * lightTrans
+                         + (BetaRayleigh * dR + BetaMieScatter * dM * 0.4) * (multiScatterTint * 0.08 * lightVis);
 
         // Analytic integration across the step segment.
         float3 integ = (inScatter - inScatter * stepTrans) / max(sigmaT, 1e-6);
@@ -148,13 +171,38 @@ public float3 EvaluatePhysicalSky(float3 viewDir, float3 toSun, float3 sunColor,
         transView *= stepTrans;
     }
 
-    float3 sky = scatter * (sunColor * sunIntensity * 5.2);
-    // Subtle deep-night ambient floor if sun goes below horizon.
-    sky += float3(0.012, 0.018, 0.036) * (1.0 - sunVis);
+    return scatter * (lightRadiance * 5.2);
+}
 
-    // Blend below-horizon rays smoothly into warm ground bounce.
+// Blends below-horizon rays smoothly into warm ground bounce.
+public float3 BlendSkyIntoGround(float3 sky, float3 viewDir)
+{
+    float belowMask = saturate(-viewDir.y * 8.0);
     float3 groundCol = lerp(float3(0.08, 0.08, 0.075), sky * 0.35, 0.45);
     return lerp(sky, groundCol, belowMask);
+}
+
+// The moon's apparent radius: four times the true 0.26 deg, so its phase reads at game fields of view.
+public static const float MoonSinRadius = 0.0174524; // sin(1 deg)
+
+// What the sky pass and the stars read: the camera, the sun's disc, and the night sky.
+public struct SkyUniforms
+{
+    public float4x4 ClipToWorldDirection;
+    public float4 SunDirEnabled;     // xyz = way sunlight travels, w = 1 when the physical atmosphere is on
+    public float4 SunColorInt;       // rgb = sun disc colour, w = its intensity
+    public float4 MoonDirCelestial;  // xyz = way moonlight travels, w = 1 when the night sky is on
+    public float4 MoonRadiance;      // rgb = lit moon disc radiance over mean albedo, w = earthshine radiance
+    public float4 StarRow0;          // xyz = world direction of the J2000 equatorial x axis, w = night sky brightness
+    public float4 StarRow1;          // xyz = equatorial y axis, w = luminance of the dark night sky
+    public float4 StarRow2;          // xyz = north celestial pole, w = time in seconds
+    public float4 Screen;            // xy = render size in pixels, z = radians per pixel
+};
+
+// A world direction in J2000 equatorial coordinates; the rotation's rows are orthonormal.
+public float3 WorldToEquatorial(float3 dir, SkyUniforms sky)
+{
+    return float3(dot(dir, sky.StarRow0.xyz), dot(dir, sky.StarRow1.xyz), dot(dir, sky.StarRow2.xyz));
 }
 
 // ---- Shared analytical 2D cloud weather/coverage field ----

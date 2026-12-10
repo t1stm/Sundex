@@ -87,8 +87,7 @@ public sealed partial class ReferenceRenderer3D
                     b.Write(r._hPhase1);
                     b.Write(r._hPhase2);
                     b.Write(r._hTransparent);
-                    var cascadeCount = r._renderLastCascade ? ShadowCascades.CascadeCount : ShadowCascades.CascadeCount - 1;
-                    for (var c = 0; c < cascadeCount; c++) b.Write(r._hCascades[c]);
+                    for (var c = 0; c < r._shadowCascadeCount; c++) b.Write(r._hCascades[c]);
                 },
                 static (cmd, in _, in s) => s.Renderer.CullPhase1(cmd));
         }
@@ -209,8 +208,7 @@ public sealed partial class ReferenceRenderer3D
 
         // The shadow map is allocated on the first frame, so parallel recording starts on the second.
         var parallel = UseParallelShadows && _frameIndex > 1;
-        var shadowCascadeCount = _renderLastCascade ? ShadowCascades.CascadeCount : ShadowCascades.CascadeCount - 1;
-        for (var c = 0; c < shadowCascadeCount; c++)
+        for (var c = 0; c < _shadowCascadeCount; c++)
         {
             _graph.AddPass(CascadePassNames[c], new PassState(this, parallel ? c | 0x100 : c),
                 static (ref b, in s) =>
@@ -431,6 +429,7 @@ public sealed partial class ReferenceRenderer3D
                 static (cmd, in res, in s) => s.Renderer.DispatchRtPathTracer(cmd, res));
         }
 
+        AddExposurePass(state);
         AddUpscalePasses(state);
 
         _graph.AddPass("Bloom", state,

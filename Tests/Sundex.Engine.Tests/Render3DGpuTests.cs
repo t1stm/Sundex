@@ -104,4 +104,64 @@ public class Render3DGpuTests
             SundexEnvironment.VulkanValidation = prevVal;
         }
     }
+
+    [Fact]
+    public void ReferenceRenderer3D_Renders_Night_Sky_With_AutoExposure_WithZeroValidationErrors()
+    {
+        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) &&
+            string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")))
+        {
+            return;
+        }
+
+        GLFWProvider.CheckForMainThread = false;
+        var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
+        if (!backend.Probe(out _))
+            return;
+
+        var prevVal = SundexEnvironment.VulkanValidation;
+        SundexEnvironment.VulkanValidation = new HashSet<string> { "sync" };
+        try
+        {
+            var sink = new CaptureSink();
+            var logger = new LoggerConfiguration().MinimumLevel.Debug().WriteTo.Sink(sink).CreateLogger();
+            var nws = new NativeWindowSettings { ClientSize = new Vector2i(256, 256), Title = "Render3DGpuTests", StartVisible = false };
+            backend.ConfigureWindow(nws);
+
+            using var window = new NativeWindow(nws);
+            using var device = backend.CreateDevice(window, logger);
+            using var scene = ProceduralSceneBuilder.BuildArchitecturalScene(device);
+            using var renderer = new ReferenceRenderer3D(device) { AutoExposure = true, NightVision = new Vector2(0.03f, 0.003f) };
+            // The sun 20° under the northern horizon, a full moon 30° up in the south.
+            var toSun = new Vector3(0f, MathF.Sin(MathHelper.DegreesToRadians(-20f)), -MathF.Cos(MathHelper.DegreesToRadians(-20f)));
+            var toMoon = new Vector3(0f, 0.5f, MathF.Sqrt(0.75f));
+            renderer.Atmosphere.Celestial = new CelestialSky(-toSun, new Vector3(4f), -toMoon, new Vector3(0.1f, 0.11f, 0.15f),
+                Matrix3.Identity, [new SkyPoint(Vector3.Normalize(new Vector3(0.3f, 0.2f, 0.4f)), -4f, 0.8f)]);
+
+            var camera = new PerspectiveCamera(new Vector3(0f, 3.2f, 11.5f), new Vector2i(256, 256))
+            {
+                FieldOfViewY = MathHelper.DegreesToRadians(60f),
+                NearPlane = 0.1f
+            };
+            camera.LookAt(new Vector3(0f, 2.2f, 0f));
+
+            // The moon is the key light; its first frame renders the shadows, then the dark key skips them.
+            scene.Lights.SunDirection = -toMoon;
+            for (var f = 0; f < 8; f++)
+            {
+                scene.Lights.SunIntensity = f == 0 ? 0.1f : 0f;
+                var cmd = device.BeginFrame();
+                renderer.RenderFrame(cmd, scene, camera, 256, 256);
+                device.EndFrame();
+            }
+
+            // The dark scene's histogram came back and opened the exposure.
+            Assert.True(renderer.AutoExposureEv > 0f, $"Expected auto exposure to brighten a night frame, got {renderer.AutoExposureEv} EV.");
+            AssertNoValidationErrors(sink);
+        }
+        finally
+        {
+            SundexEnvironment.VulkanValidation = prevVal;
+        }
+    }
 }

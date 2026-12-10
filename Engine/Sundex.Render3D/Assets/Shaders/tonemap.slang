@@ -4,7 +4,8 @@
 [[vk::binding(4, 0)]] Sampler3D TonyLut;
 
 // Curve: 0 for the ACES fit, 1 for AgX, 2 for AgX with its Punchy look, 3 for Tony McMapface.
-struct TonemapPush { float Exposure; float BloomIntensity; uint Curve; float Pad; };
+// NightVision: scene luminances where rods start and where they take over fully; zero is off.
+struct TonemapPush { float Exposure; float BloomIntensity; uint Curve; float Pad; float2 NightVision; float2 Pad2; };
 [[vk::push_constant]] ConstantBuffer<TonemapPush> Push;
 
 struct FullscreenVertex { float4 Pos : SV_Position; float2 Uv : TEXCOORD0; };
@@ -71,6 +72,23 @@ float3 TonyMcMapface(float3 stimulus)
     return TonyLut.SampleLevel(uvw, 0.0).rgb;
 }
 
+// Rod vision after Jensen et al. 2000: the darker a pixel, the more it shows as scotopic luminance (Larson et
+// al. 1997) under a blue tint, so night foliage goes grey-blue while the moon and lanterns keep their colour.
+float3 NightVision(float3 rgb, float2 range)
+{
+    // Linear sRGB to CIE XYZ.
+    float x = dot(rgb, float3(0.4124, 0.3576, 0.1805));
+    float y = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+    float z = dot(rgb, float3(0.0193, 0.1192, 0.9505));
+    if (y <= 0.0) return rgb;
+    // Divided by D65 white's factor, so white keeps its luminance.
+    float scotopic = y * max(1.33 * (1.0 + (y + z) / max(x, 1e-6)) - 1.68, 0.0) / 2.5731;
+    float rods = 1.0 - smoothstep(log2(range.y), log2(range.x), log2(y));
+    // Luminance 1.
+    const float3 blueTint = float3(0.814, 1.0175, 1.3736);
+    return lerp(rgb, scotopic * blueTint, rods);
+}
+
 float3 SrgbOetf(float3 linear)
 {
     return select(linear <= 0.0031308, linear * 12.92, 1.055 * pow(linear, 1.0 / 2.4) - 0.055);
@@ -80,6 +98,7 @@ float3 SrgbOetf(float3 linear)
 float4 fragmentMain(FullscreenVertex i) : SV_Target0
 {
     float3 hdr = Hdr.SampleLevel(i.Uv, 0.0).rgb + Bloom.SampleLevel(i.Uv, 0.0).rgb * Push.BloomIntensity;
+    if (Push.NightVision.x > 0.0) hdr = NightVision(max(hdr, 0.0), Push.NightVision);
     float3 exposed = max(hdr * Push.Exposure, 0.0);
     float3 color;
     switch (Push.Curve)

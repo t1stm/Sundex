@@ -18,6 +18,8 @@ internal sealed class Render3DShaders : IDisposable
     public Shader Sky { get; }
     public Shader SkyLut { get; }
     public Shader Clouds { get; }
+    public Shader Stars { get; }
+    public Shader ExposureHistogram { get; }
     public Shader Cull { get; }
     public Shader CullFinalize { get; }
     public Shader HiZDepth { get; }
@@ -51,6 +53,8 @@ internal sealed class Render3DShaders : IDisposable
         Sky = Load("sky");
         SkyLut = Load("sky_lut");
         Clouds = Load("clouds");
+        Stars = Load("stars");
+        ExposureHistogram = Load("exposure_histogram");
         Cull = Load("cull");
         CullFinalize = Load("cull_finalize");
         HiZDepth = Load("hiz_depth");

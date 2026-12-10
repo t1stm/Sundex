@@ -25,7 +25,7 @@ public struct RtFrameData
     public float4   CascadeBias;
     public float4   CameraPosNear;      // xyz, near plane
     public float4   SunDirIntensity;    // direction light travels, intensity
-    public float4   SunColor;           // rgb
+    public float4   SunColor;           // rgb, w = scale on the haze glow around the key light
     public float4   AmbientSky;         // rgb, intensity
     public float4   AmbientGround;      // rgb
     public float4   ScreenProj;         // width, height, P00, P11

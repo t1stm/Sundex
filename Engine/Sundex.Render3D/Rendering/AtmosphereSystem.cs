@@ -38,7 +38,12 @@ internal sealed class AtmosphereSystem : IDisposable
         public Vector4 SunDirIntensity;
         public Vector4 SunColorMie;
         public Vector4 SkyIntensity;
+        public Vector4 MoonDirIntensity;
+        public Vector4 MoonColor;
     }
+
+    /// <summary>Where the celestial sun stops lighting the clouds: 3.4° under the horizon.</summary>
+    private const float CloudSunsetY = -0.06f;
 
     private readonly ComputePipeline _skyLutPipeline;
     private readonly ComputePipeline _cloudsPipeline;
@@ -54,11 +59,7 @@ internal sealed class AtmosphereSystem : IDisposable
     private int _pingPong;
     private bool _cloudsInitialized;
     private bool _skyLutValid;
-    private Vector3 _lastSkySunDir;
-    private Vector3 _lastSkySunColor;
-    private float _lastSkySunIntensity;
-    private float _lastSkyMieAnisotropy;
-    private float _lastSkyIntensity;
+    private LutUniforms _lastLut;
 
     public AtmosphereSystem(Render3DShaders shaders)
     {
@@ -126,47 +127,49 @@ internal sealed class AtmosphereSystem : IDisposable
     /// <summary>Marks the cached sky LUT stale so it is rebaked on the next frame.</summary>
     public void InvalidateSkyLut() => _skyLutValid = false;
 
-    /// <summary>
-    ///     Returns whether any input consumed by <c>sky_lut.slang</c> (normalized sun direction, sun colour,
-    ///     sun intensity, Mie anisotropy, sky intensity) changed beyond epsilon or the LUT has not been baked yet.
-    /// </summary>
+    /// <summary>Returns whether any input to <c>sky_lut.slang</c> changed beyond epsilon or the LUT has not been baked yet.</summary>
     public bool IsSkyLutDirty(AtmosphereSettings settings, LightTable lights)
     {
         if (!_skyLutValid) return true;
-        var sunDir = NormalizedSunDirection(lights.SunDirection);
-        return MathF.Abs(sunDir.X - _lastSkySunDir.X) > SkyLutEpsilon
-            || MathF.Abs(sunDir.Y - _lastSkySunDir.Y) > SkyLutEpsilon
-            || MathF.Abs(sunDir.Z - _lastSkySunDir.Z) > SkyLutEpsilon
-            || MathF.Abs(lights.SunColor.X - _lastSkySunColor.X) > SkyLutEpsilon
-            || MathF.Abs(lights.SunColor.Y - _lastSkySunColor.Y) > SkyLutEpsilon
-            || MathF.Abs(lights.SunColor.Z - _lastSkySunColor.Z) > SkyLutEpsilon
-            || MathF.Abs(lights.SunIntensity - _lastSkySunIntensity) > SkyLutEpsilon
-            || MathF.Abs(settings.MieAnisotropy - _lastSkyMieAnisotropy) > SkyLutEpsilon
-            || MathF.Abs(settings.SkyIntensity - _lastSkyIntensity) > SkyLutEpsilon;
+        var u = LutInputs(settings, lights);
+        return !Close(u.SunDirIntensity, _lastLut.SunDirIntensity) || !Close(u.SunColorMie, _lastLut.SunColorMie)
+            || !Close(u.SkyIntensity, _lastLut.SkyIntensity) || !Close(u.MoonDirIntensity, _lastLut.MoonDirIntensity)
+            || !Close(u.MoonColor, _lastLut.MoonColor);
+
+        static bool Close(Vector4 a, Vector4 b) =>
+            MathF.Abs(a.X - b.X) <= SkyLutEpsilon && MathF.Abs(a.Y - b.Y) <= SkyLutEpsilon
+            && MathF.Abs(a.Z - b.Z) <= SkyLutEpsilon && MathF.Abs(a.W - b.W) <= SkyLutEpsilon;
     }
 
     /// <summary>Dispatches the 256×128 physical sky-view LUT compute pass.</summary>
     public void DispatchSkyLut(ICommandList cmd, AtmosphereSettings settings, LightTable lights)
     {
-        var sunDir = NormalizedSunDirection(lights.SunDirection);
-        var u = new LutUniforms
-        {
-            SunDirIntensity = new Vector4(sunDir, lights.SunIntensity),
-            SunColorMie = new Vector4(lights.SunColor, settings.MieAnisotropy),
-            SkyIntensity = new Vector4(settings.SkyIntensity, 0f, 0f, 0f)
-        };
+        var u = LutInputs(settings, lights);
         cmd.SetComputePipeline(_skyLutPipeline);
         cmd.PushUniforms(1, in u);
         cmd.SetStorageTexture(2, _skyLut);
         cmd.Dispatch((SkyLutWidth + 7) / 8, (SkyLutHeight + 7) / 8);
-
-        _lastSkySunDir = sunDir;
-        _lastSkySunColor = lights.SunColor;
-        _lastSkySunIntensity = lights.SunIntensity;
-        _lastSkyMieAnisotropy = settings.MieAnisotropy;
-        _lastSkyIntensity = settings.SkyIntensity;
+        _lastLut = u;
         _skyLutValid = true;
-        _cloudsInitialized = false;
+    }
+
+    // The celestial sky lights the LUT with the true sun and the moon; without it the scene's sun light does.
+    private static LutUniforms LutInputs(AtmosphereSettings settings, LightTable lights)
+    {
+        var u = new LutUniforms { SkyIntensity = new Vector4(settings.SkyIntensity, 0f, 0f, 0f) };
+        if (settings.Celestial is { } sky)
+        {
+            u.SunDirIntensity = new Vector4(NormalizedSunDirection(sky.SunDirection), 1f);
+            u.SunColorMie = new Vector4(sky.SunRadiance, settings.MieAnisotropy);
+            u.MoonDirIntensity = new Vector4(NormalizedSunDirection(sky.MoonDirection), 1f);
+            u.MoonColor = new Vector4(sky.MoonRadiance, 0f);
+        }
+        else
+        {
+            u.SunDirIntensity = new Vector4(NormalizedSunDirection(lights.SunDirection), lights.SunIntensity);
+            u.SunColorMie = new Vector4(lights.SunColor, settings.MieAnisotropy);
+        }
+        return u;
     }
 
     /// <summary>Dispatches the half-resolution volumetric cloud raymarch + temporal reprojection pass.</summary>
@@ -177,15 +180,24 @@ internal sealed class AtmosphereSystem : IDisposable
         var currIdx = 1 - _pingPong;
         var dst = _clouds[currIdx]!;
         var cloudLayer = new Vector4(settings.CloudAltitude, settings.CloudThickness, settings.CloudDensity, 0f);
+        var sunDirIntensity = new Vector4(NormalizedSunDirection(lights.SunDirection), lights.SunIntensity);
         var sunColorCoverage = new Vector4(lights.SunColor, settings.CloudCoverage);
+        // The sun lights the clouds through the air until it is well below the horizon, past the key light's fade.
+        if (settings.Celestial is { } sky && -NormalizedSunDirection(sky.SunDirection).Y > CloudSunsetY)
+        {
+            var sunDir = NormalizedSunDirection(sky.SunDirection);
+            sunDirIntensity = new Vector4(sunDir, 1f);
+            sunColorCoverage = new Vector4(sky.SunRadiance * CelestialSky.Transmittance(-sunDir), settings.CloudCoverage);
+        }
+        // A change of light converges through the history's neighbourhood clamp, so only new clouds reset.
         var reset = !_cloudsInitialized || cloudLayer != _lastCloudUniforms.CloudLayer
-                                        || sunColorCoverage != _lastCloudUniforms.SunColorCoverage;
+                                        || settings.CloudCoverage != _lastCloudUniforms.SunColorCoverage.W;
         var u = new AtmosphereUniforms
         {
             ClipToWorldDirection = clipToWorldDirection,
             PrevViewProj = _lastCloudViewProj,
             CameraPosTime = new Vector4(camPos, time),
-            SunDirIntensity = new Vector4(NormalizedSunDirection(lights.SunDirection), lights.SunIntensity),
+            SunDirIntensity = sunDirIntensity,
             SunColorCoverage = sunColorCoverage,
             CloudLayer = cloudLayer,
             CloudWindOffset = new Vector4(_windOffset.X, _windOffset.Y, 0f, 0f),
@@ -235,6 +247,52 @@ internal sealed class AtmosphereSystem : IDisposable
 
         var scale = MathF.Max(sunIntensity * 0.25f, 0.15f) * skyIntensity * (1f - nightT * 0.6f);
         return (horizon * sunColor * scale, zenith * scale);
+    }
+
+    /// <summary>
+    ///     Horizon and zenith colours for the celestial sky: one estimate per body, sun and moon, over the night
+    ///     floor of <c>r3d_atmosphere.slang</c>.
+    /// </summary>
+    public static (Vector3 Horizon, Vector3 Zenith) EstimateSkyColors(CelestialSky sky, float skyIntensity)
+    {
+        var (sunHorizon, sunZenith) = EstimateBodyColors(sky.SunDirection, sky.SunRadiance, skyIntensity);
+        var (moonHorizon, moonZenith) = EstimateBodyColors(sky.MoonDirection, sky.MoonRadiance, skyIntensity);
+        var floor = NightSkyFloor * skyIntensity;
+        return (sunHorizon + moonHorizon + floor, sunZenith + moonZenith + floor);
+    }
+
+    /// <summary>
+    ///     How bright the celestial sky's estimated colours are next to a clear sky under a sun 60° up, clamped
+    ///     to 1. It scales the ambient light so it follows the sky at night.
+    /// </summary>
+    public static float EstimateSkyBrightness(CelestialSky sky, float skyIntensity, Vector3 horizon, Vector3 zenith)
+    {
+        var (dayHorizon, dayZenith) = EstimateBodyColors(new Vector3(0f, -MathF.Sqrt(3f) / 2f, -0.5f), sky.SunRadiance, skyIntensity);
+        var day = Luminance(dayHorizon + dayZenith);
+        return day > 0f ? Math.Clamp(Luminance(horizon + zenith) / day, 0f, 1f) : 1f;
+    }
+
+    /// <summary>The sky's light with neither sun nor moon up; <c>NightSkyFloor</c> in <c>r3d_atmosphere.slang</c>.</summary>
+    internal static readonly Vector3 NightSkyFloor = new(0.012f, 0.018f, 0.036f);
+
+    private static float Luminance(Vector3 c) => 0.2126f * c.X + 0.7152f * c.Y + 0.0722f * c.Z;
+
+    // The lit-sky part of EstimateSkyColors for one body, with the same warm shift at low altitude.
+    private static (Vector3 Horizon, Vector3 Zenith) EstimateBodyColors(Vector3 direction, Vector3 radiance, float skyIntensity)
+    {
+        var elevation = Math.Clamp(-Vector3.Normalize(direction).Y, -0.2f, 1f);
+        var dayT = SmoothStep(0.02f, 0.42f, elevation);
+        var goldenT = SmoothStep(-0.04f, 0.14f, elevation) * (1f - SmoothStep(0.14f, 0.45f, elevation));
+        var intensity = MathF.Max(radiance.X, MathF.Max(radiance.Y, radiance.Z));
+        if (intensity <= 0f) return default;
+
+        var elevationDeg = MathHelper.RadiansToDegrees(MathF.Asin(elevation));
+        var warmT = 1f - Math.Clamp((elevationDeg - 6f) / 28f, 0f, 1f);
+        var tint = Vector3.Lerp(radiance / intensity, new Vector3(1.0f, 0.66f, 0.36f), warmT);
+        var horizon = new Vector3(0.38f, 0.52f, 0.70f) * dayT + new Vector3(0.76f, 0.46f, 0.24f) * (goldenT * 0.55f);
+        var zenith = new Vector3(0.11f, 0.24f, 0.54f) * dayT + new Vector3(0.14f, 0.20f, 0.38f) * (goldenT * 0.25f);
+        var scale = intensity * 0.25f * skyIntensity;
+        return (horizon * tint * scale, zenith * scale);
     }
 
     /// <summary>

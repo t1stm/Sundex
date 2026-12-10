@@ -65,12 +65,19 @@ public sealed partial class ReferenceRenderer3D
         public uint LightCount;
     }
 
+    /// <summary>Matches <c>SkyUniforms</c> in <c>r3d_atmosphere.slang</c>.</summary>
     [StructLayout(LayoutKind.Sequential)]
-    private struct SkyPush
+    private struct SkyUniforms
     {
         public Matrix4 ClipToWorldDirection;
         public Vector4 SunDirEnabled;
         public Vector4 SunColorInt;
+        public Vector4 MoonDirCelestial;
+        public Vector4 MoonRadiance;
+        public Vector4 StarRow0;
+        public Vector4 StarRow1;
+        public Vector4 StarRow2;
+        public Vector4 Screen;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -85,6 +92,8 @@ public sealed partial class ReferenceRenderer3D
         public float Exposure, BloomIntensity;
         public Tonemapper Curve;
         public float Pad;
+        public Vector2 NightVision;
+        public Vector2 Pad2;
     }
 
     [StructLayout(LayoutKind.Sequential)]

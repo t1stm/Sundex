@@ -28,6 +28,8 @@
     <EmbeddedResource Include="Assets\Shaders\Fsr3\fsr3_*.slang"/>
     <None Include="Assets\Shaders\Fsr3\**\*.h;Assets\Shaders\Fsr3\LICENSE.txt"/>
     <EmbeddedResource Include="Assets\Luts\*.dds"/>
+    <!-- The night sky's sources, credited in Rendering/NightSky.cs. -->
+    <EmbeddedResource Include="Assets\Sky\*.png;Assets\Sky\*.gz"/>
   </ItemGroup>
 
 </Project>

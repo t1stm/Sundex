@@ -229,7 +229,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
         float3 sunL = -normalize(Frame.SunDirIntensity.xyz);
         radiance = ApplyAerialPerspective(
             radiance, primaryWorldPos, Frame.CameraPosNear.xyz, sunL,
-            Frame.SunColor.rgb, Frame.HorizonColor.rgb, Frame.ZenithColor.rgb,
+            Frame.SunColor.rgb * Frame.SunColor.w, Frame.HorizonColor.rgb, Frame.ZenithColor.rgb,
             Frame.AtmosphereFog, Frame.ValleyHaze);
     }
 

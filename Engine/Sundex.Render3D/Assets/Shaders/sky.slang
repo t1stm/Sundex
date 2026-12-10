@@ -1,18 +1,18 @@
-// Physically-based sky dome (from precomputed 256x128 Rayleigh+Mie+Ozone LUT), analytic sun disc,
-// and temporally-reprojected volumetric cloud composite drawn at the reversed-Z far plane.
+// Physically-based sky dome (from precomputed 256x128 Rayleigh+Mie+Ozone LUT), analytic sun disc, the moon
+// and the Milky Way, and temporally-reprojected volumetric cloud composite drawn at the reversed-Z far plane.
 import sundex;
 import r3d_atmosphere;
 
+[[vk::binding(1, 0)]] ConstantBuffer<SkyUniforms> Push;
 [[vk::binding(2, 0)]] Sampler2D SkyLut;
 [[vk::binding(3, 0)]] Sampler2D CloudsTex;
+[[vk::binding(4, 0)]] Sampler2D MoonAlbedo;  // LROC colour, plate carree centred on 0 deg longitude
+[[vk::binding(5, 0)]] Sampler2D MilkyWay;    // J2000 plate carree centred on 0h, right ascension to the left
 
-struct SkyPush
-{
-    float4x4 ClipToWorldDirection;
-    float4 SunDirEnabled; // xyz = SunDir (toward ground), w = 1 if physical atmosphere enabled else 0
-    float4 SunColorInt;   // rgb = SunColor, w = SunIntensity
-};
-[[vk::push_constant]] ConstantBuffer<SkyPush> Push;
+static const float MilkyWayTexelRadians = AtmoPi / 1024.0;
+static const float MilkyWayScale = 0.05;
+static const float3 EarthshineTint = float3(0.82, 0.9, 1.0);
+static const float3 LumaWeights = float3(0.2126, 0.7152, 0.0722);
 
 struct SkyVertex
 {
@@ -52,6 +52,58 @@ float4 UpsampleClouds(float2 uv, float2 size)
     return row0 * a.y + row1 * b.y;
 }
 
+// The moon's disc, shaded by the true sun, over the Milky Way. background is the sky's own light here.
+float3 NightSky(float3 dir, float3 toSun, float3 background)
+{
+    float horizon = smoothstep(-0.005, 0.015, dir.y);
+    float3 toMoon = -normalize(Push.MoonDirCelestial.xyz);
+    float cosMoon = dot(dir, toMoon);
+    float3 offset = dir - toMoon * cosMoon;
+    float rho = length(offset) / MoonSinRadius;
+    // Derivatives before any branch.
+    float edge = max(fwidth(rho), 1e-3);
+    float cover = cosMoon > 0.0 ? saturate((1.0 - rho) / edge + 0.5) : 0.0;
+    float3 light = 0.0;
+
+    if (cover > 0.0)
+    {
+        // The sphere's normal on the side facing us; libration is left out.
+        offset *= min(rho, 1.0) / max(rho, 1e-6);
+        float mu = sqrt(saturate(1.0 - min(rho * rho, 1.0)));
+        float3 normal = offset / MoonSinRadius - toMoon * mu;
+        float3 pole = Push.StarRow2.xyz;
+        float3 north = normalize(pole - toMoon * dot(pole, toMoon));
+        float3 east = cross(toMoon, north);
+        float lon = atan2(dot(normal, east), dot(normal, -toMoon));
+        float lat = asin(clamp(dot(normal, north), -1.0, 1.0));
+        // The visible half of the map, 256 texels across, spans the disc's pixels.
+        float lod = max(log2(256.0 * Push.Screen.z / (2.0 * MoonSinRadius)), 0.0);
+        float3 albedo = MoonAlbedo.SampleLevel(float2(0.5 + lon / (2.0 * AtmoPi), 0.5 - lat / AtmoPi), lod).rgb;
+
+        // Lommel-Seeliger gives the phase and terminator; 1 over a full moon. The phase's light spreads over the
+        // lit fraction, and earthshine lights the rest.
+        float mu0 = dot(normal, toSun);
+        float lit = mu0 > 0.0 ? 2.0 * mu0 / (mu0 + mu) : 0.0;
+        float litFraction = 0.5 - 0.5 * dot(toSun, toMoon);
+        light = albedo * (Push.MoonRadiance.rgb * (lit / max(litFraction, 0.03))
+                          + EarthshineTint * (Push.MoonRadiance.w * (1.0 - litFraction)));
+        light *= cover;
+    }
+
+    // The Milky Way fades as the sky's own light rises, the same contrast that hides faint stars.
+    float darkness = 1.0 - smoothstep(1.15, 2.0, dot(background, LumaWeights) / Push.StarRow1.w);
+    float brightness = Push.StarRow0.w * darkness * (1.0 - cover);
+    if (brightness > 0.0)
+    {
+        float3 eq = WorldToEquatorial(dir, Push);
+        float2 uv = float2(0.5 - atan2(eq.y, eq.x) / (2.0 * AtmoPi), 0.5 - asin(clamp(eq.z, -1.0, 1.0)) / AtmoPi);
+        // An explicit level: implicit derivatives break at the right ascension seam.
+        float lod = max(log2(Push.Screen.z / MilkyWayTexelRadians), 0.0);
+        light += MilkyWay.SampleLevel(uv, lod).rgb * (MilkyWayScale * brightness) * GroundTransmittance(dir);
+    }
+    return light * horizon;
+}
+
 [shader("fragment")]
 float4 fragmentMain(SkyVertex i) : SV_Target0
 {
@@ -80,8 +132,13 @@ float4 fragmentMain(SkyVertex i) : SV_Target0
     float sunVis = smoothstep(-0.02, 0.04, toSun.y) * smoothstep(-0.005, 0.015, dir.y);
     float disc = smoothstep(0.99975, 0.99992, sunDot);
     float corona = pow(saturate(sunDot), 320.0) * 1.4;
-    float3 sunTint = lerp(float3(1.0, 0.55, 0.22), Push.SunColorInt.rgb, smoothstep(0.0, 0.35, toSun.y));
+    bool celestial = Push.MoonDirCelestial.w > 0.5;
+    // The celestial sun's colour already went through the air.
+    float3 sunTint = celestial ? Push.SunColorInt.rgb
+                           : lerp(float3(1.0, 0.55, 0.22), Push.SunColorInt.rgb, smoothstep(0.0, 0.35, toSun.y));
+    float3 background = sky;
     sky += sunTint * ((disc * 32.0 + corona) * Push.SunColorInt.w * 0.35 * sunVis);
+    if (celestial) sky += NightSky(dir, toSun, background);
 
     // 3. Composite temporally-reprojected volumetric clouds (RGB = in-scattered light, A = transmittance).
     float2 cloudSize;

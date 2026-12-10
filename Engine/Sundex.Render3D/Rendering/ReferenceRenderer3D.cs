@@ -43,6 +43,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private readonly CullingPipeline3D _culling;
     private readonly ShadowCascades _cascades = new();
     private readonly AtmosphereSystem _atmosphere;
+    private NightSky? _nightSky;
     private readonly bool _rtSupported;
     private readonly RtSceneManager? _rtScene;
     private readonly RtRadianceCache? _rtCache;
@@ -111,6 +112,9 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private int _frameIndex;
     private float _time;
     private bool _renderLastCascade = true;
+    // The cascades to cull and render this frame: none while the sun light is off, once the map exists.
+    private int _shadowCascadeCount = ShadowCascades.CascadeCount;
+    private bool _shadowMapRendered;
     private bool _hasCachedLastCascade;
     private int _lastCascadeSkippedFrames;
     private Scene3DData? _lastCascadeScene;
@@ -343,6 +347,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         _frameIndex++;
         _time += dt;
         _dt = dt;
+        UpdateAutoExposure(dt);
         _scene = scene;
         _target = target;
 
@@ -418,6 +423,11 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             _rtFinalGather?.InvalidateHistory();
         _culling.Prepare(commands, scene, width, height);
         _atmosphere.BeginFrame(width, height, dt, Atmosphere);
+        if (Atmosphere.Celestial is { } celestial)
+        {
+            _nightSky ??= new NightSky(_shaders);
+            _nightSky.SetPlanets(celestial.Planets);
+        }
 
         var sunDir = scene.Lights.SunDirection;
         var stabilizeLast = LastCascadePlaneBiasMeters > 0f;
@@ -456,6 +466,11 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             _lastCascadeSkippedFrames++;
         }
 
+        // Nothing reads the shadows of a light with no intensity. The map is still rendered once, as passes read it.
+        var sunOff = scene.Lights.SunIntensity <= 0f && _shadowMapRendered;
+        if (sunOff) _hasCachedLastCascade = false;
+        _shadowCascadeCount = sunOff ? 0 : _renderLastCascade ? ShadowCascades.CascadeCount : ShadowCascades.CascadeCount - 1;
+        _shadowMapRendered = true;
         _cascades.Update(camera.Position, camera.Front, sunDir, stabilizeLast, _renderLastCascade);
         BuildFrameData(scene, camera, width, height);
         _customContext = new Render3DContext
@@ -496,6 +511,17 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         var (horizonCol, zenithCol) = AtmosphereSystem.EstimateSkyColors(
             lights.SunDirection, lights.SunColor, lights.SunIntensity, Atmosphere.SkyIntensity);
         var atmoEnabled = Atmosphere.Enabled;
+        // The celestial sky's ambient follows how bright the sky is, so nights go dark.
+        var ambientIntensity = lights.AmbientIntensity;
+        // The haze's glow around the key light was tuned for a high sun; the celestial sky scales it with the key.
+        var hazeGlow = 1f;
+        if (atmoEnabled && Atmosphere.Celestial is { } celestial)
+        {
+            var sun = celestial.SunRadiance;
+            hazeGlow = lights.SunIntensity / MathF.Max(sun.X, MathF.Max(sun.Y, sun.Z));
+            (horizonCol, zenithCol) = AtmosphereSystem.EstimateSkyColors(celestial, Atmosphere.SkyIntensity);
+            ambientIntensity *= AtmosphereSystem.EstimateSkyBrightness(celestial, Atmosphere.SkyIntensity, horizonCol, zenithCol);
+        }
 
         var cacheValid = RtCacheActive && _rtCache is { IsInitialized: true } && _rtCache.HashKeyLo.DeviceAddress != 0;
         var fgValid = RtFinalGatherActive && _rtFinalGather is
@@ -516,8 +542,8 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             CascadeBias = _cascades.DepthBias,
             CameraPosNear = new Vector4(camera.Position, near),
             SunDirIntensity = new Vector4(lights.SunDirection, lights.SunIntensity),
-            SunColor = new Vector4(lights.SunColor, 0f),
-            AmbientSky = new Vector4(atmoEnabled ? Vector3.Lerp(lights.AmbientSky, horizonCol * 0.55f + zenithCol * 0.55f, 0.25f) : lights.AmbientSky, lights.AmbientIntensity),
+            SunColor = new Vector4(lights.SunColor, hazeGlow),
+            AmbientSky = new Vector4(atmoEnabled ? Vector3.Lerp(lights.AmbientSky, horizonCol * 0.55f + zenithCol * 0.55f, 0.25f) : lights.AmbientSky, ambientIntensity),
             AmbientGround = new Vector4(lights.AmbientGround, 0f),
             ScreenProj = new Vector4(width, height, _proj.X, _proj.Y),
             Cluster = new Vector4(far, 1f / MathF.Log(far / near), 0f, 0f),
@@ -599,6 +625,8 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         _culling.Dispose();
         _cascades.Dispose();
         _atmosphere.Dispose();
+        _nightSky?.Dispose();
+        DisposeExposure();
         LastVelocityTexture?.Dispose();
         _tonyMcMapfaceLut?.Dispose();
         _quadPositions.Dispose();

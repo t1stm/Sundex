@@ -174,7 +174,7 @@ public sealed partial class ReferenceRenderer3D
             ClipToPrevClip = _unjitteredInvViewProj * _prevUnjitteredVP,
             Width = (uint)size.X,
             Height = (uint)size.Y,
-            Exposure = Exposure
+            Exposure = AppliedExposure
         });
         cmd.Dispatch((size.X + 7) / 8, (size.Y + 7) / 8);
     }
@@ -192,7 +192,7 @@ public sealed partial class ReferenceRenderer3D
             RenderSize = RenderSize,
             OutputSize = _outputSize,
             Jitter = _jitterPixels,
-            Exposure = Exposure,
+            Exposure = AppliedExposure,
             Sharpness = Math.Clamp(UpscaleSharpness, 0f, 1f),
             DeltaTime = _dt,
             Near = camera.NearPlane,

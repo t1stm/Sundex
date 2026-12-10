@@ -412,7 +412,7 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
     // Physically-inspired exponential aerial perspective matching the physical sky LUT horizon.
     return ApplyAerialPerspective(
         color * lightScale, worldPos, Frame.CameraPosNear.xyz, sunL,
-        Frame.SunColor.rgb, Frame.HorizonColor.rgb, Frame.ZenithColor.rgb, Frame.AtmosphereFog, Frame.ValleyHaze);
+        Frame.SunColor.rgb * Frame.SunColor.w, Frame.HorizonColor.rgb, Frame.ZenithColor.rgb, Frame.AtmosphereFog, Frame.ValleyHaze);
 }
 
 public float3 Shade(Surface s, float3 worldPos, float4 fragCoord, float ambientOcclusion = 1.0,
