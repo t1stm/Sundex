@@ -53,6 +53,45 @@ public class ShaderBundleTests
     }
 
     [Fact]
+    public void LastWriteUtc_FollowsImportsAndIncludes()
+    {
+        var old = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var sources = Directory.CreateTempSubdirectory("sundex-shader-src-");
+        var modules = Directory.CreateTempSubdirectory("sundex-shader-inc-");
+        try
+        {
+            Write(sources, "main.slang", "import shared;\n#include \"pass.slang\"\n// import unrelated;\n");
+            Write(sources, "pass.slang", "import main;\n");
+            Write(sources, "unrelated.slang", "");
+            Write(modules, "shared.slang", "import deep;\n");
+            Write(modules, "deep.slang", "");
+
+            Assert.Equal(old, Newest());
+            File.SetLastWriteTimeUtc(Path.Combine(sources.FullName, "unrelated.slang"), old.AddDays(3));
+            Assert.Equal(old, Newest());
+            File.SetLastWriteTimeUtc(Path.Combine(sources.FullName, "pass.slang"), old.AddDays(1));
+            Assert.Equal(old.AddDays(1), Newest());
+            File.SetLastWriteTimeUtc(Path.Combine(modules.FullName, "deep.slang"), old.AddDays(2));
+            Assert.Equal(old.AddDays(2), Newest());
+        }
+        finally
+        {
+            sources.Delete(recursive: true);
+            modules.Delete(recursive: true);
+        }
+
+        DateTime Newest() =>
+            ShaderBundleCompiler.LastWriteUtc(Path.Combine(sources.FullName, "main.slang"), [modules.FullName]);
+
+        void Write(DirectoryInfo directory, string name, string text)
+        {
+            var path = Path.Combine(directory.FullName, name);
+            File.WriteAllText(path, text);
+            File.SetLastWriteTimeUtc(path, old);
+        }
+    }
+
+    [Fact]
     public void AllSundexShaders_LoadAndValidateSpirvAndGlsl()
     {
         var logger = new LoggerConfiguration().CreateLogger();

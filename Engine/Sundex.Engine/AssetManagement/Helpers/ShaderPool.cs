@@ -13,6 +13,7 @@ public class ShaderPool(ILogger logger, AssetProvider assetProvider)
     private readonly ILogger _logger = logger.ForContext<ShaderPool>();
     private readonly Dictionary<string, Shader> _namedShaders = new();
     private readonly SemaphoreSlim _preloadLock = new(1, 1);
+    private readonly Lock _reloadLock = new();
     private readonly List<(string shaderName, Func<AssetProvider, Shader> createFunction)> _shadersToPreload = [];
 
     /// <summary>
@@ -71,9 +72,14 @@ public class ShaderPool(ILogger logger, AssetProvider assetProvider)
         return shader;
     }
 
+    /// <summary>Recompiles changed shaders in the background. Each one is used as soon as it's ready.</summary>
     public void Reload()
     {
-        foreach (var shader in _namedShaders.Values) shader.ReloadShader();
+        Shader[] shaders = [.. _namedShaders.Values];
+        assetProvider.ThreadRunner.RunTask(() =>
+        {
+            lock (_reloadLock) Parallel.ForEach(shaders, static shader => shader.ReloadShader());
+        });
     }
 
     public void UploadShadersToPreload()

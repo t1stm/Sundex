@@ -7,6 +7,8 @@ namespace Sundex.Engine.Renderer.Shaders;
 public sealed class Shader(AssetProvider? assetProvider, string location, ShaderBundle bundle)
     : IDisposable
 {
+    private DateTime _compiledUtc = DateTime.UtcNow;
+
     internal ResourceBacking Backing { get; } = new();
 
     public static Shader Dummy { get; } = new(null, string.Empty, ShaderBundle.Empty);
@@ -16,41 +18,53 @@ public sealed class Shader(AssetProvider? assetProvider, string location, Shader
     public ShaderReflection Reflection => Bundle.Reflection;
     public int Version { get; private set; }
 
+    /// <summary>
+    ///     Recompiles the shader when its source, or a module it imports, has changed. It can run off
+    ///     the render thread, but not twice at once.
+    /// </summary>
     public void ReloadShader()
     {
         if (assetProvider is null || string.IsNullOrEmpty(Location)) return;
+        // Compiling takes seconds, so it stays outside the lock that drawing takes.
+        if (LoadReplacement(assetProvider) is not { } replacement) return;
 
         lock (Backing)
         {
             Backing.ThrowIfDisposed();
-
-            if (SundexDevelopment.Enabled &&
-                AssetLoader.FindInSourceRoots(Location + ".slang", assetProvider.SourceRoots) is { } sourcePath)
-            {
-                try
-                {
-                    var includes = CollectIncludeDirs(assetProvider.SourceRoots);
-                    var replacement = ShaderBundleCompiler.Compile(sourcePath, new ShaderCompileOptions
-                    {
-                        IncludeDirectories = includes
-                    });
-                    Bundle = replacement;
-                    Version++;
-                    return;
-                }
-                catch (ShaderCompileException exception)
-                {
-                    assetProvider.Logger.Error(exception, "Shader hot reload failed for {Shader}. Keeping the previous shader", Location);
-                    return;
-                }
-            }
-
-            var asset = assetProvider.Load<AssetStream, AssetInfo>(
-                new AssetInfo { Location = Location + ".sxshader" });
-            using var stream = asset.Stream;
-            Bundle = ShaderBundle.Read(stream);
+            Bundle = replacement;
             Version++;
         }
+    }
+
+    private ShaderBundle? LoadReplacement(AssetProvider assets)
+    {
+        if (SundexDevelopment.Enabled &&
+            AssetLoader.FindInSourceRoots(Location + ".slang", assets.SourceRoots) is { } sourcePath)
+        {
+            var started = DateTime.UtcNow;
+            try
+            {
+                var includes = CollectIncludeDirs(assets.SourceRoots);
+                if (ShaderBundleCompiler.LastWriteUtc(sourcePath, includes) <= _compiledUtc) return null;
+
+                var replacement = ShaderBundleCompiler.Compile(sourcePath, new ShaderCompileOptions
+                {
+                    IncludeDirectories = includes
+                });
+                _compiledUtc = started;
+                return replacement;
+            }
+            catch (Exception exception) when (exception is ShaderCompileException or IOException)
+            {
+                assets.Logger.Error(exception, "Shader hot reload failed for {Shader}. Keeping the previous shader", Location);
+                return null;
+            }
+        }
+
+        var asset = assets.Load<AssetStream, AssetInfo>(
+            new AssetInfo { Location = Location + ".sxshader" });
+        using var stream = asset.Stream;
+        return ShaderBundle.Read(stream);
     }
 
     private static List<string> CollectIncludeDirs(string[] sourceRoots)
@@ -59,6 +73,8 @@ public sealed class Shader(AssetProvider? assetProvider, string location, Shader
         foreach (var root in sourceRoots)
         {
             if (Directory.Exists(root)) dirs.Add(root);
+            var shaders = Path.Combine(root, "Assets", "Shaders");
+            if (Directory.Exists(shaders)) dirs.Add(shaders);
             var bt = Path.Combine(root, "buildTransitive");
             if (Directory.Exists(bt)) dirs.Add(bt);
             var engineBt = Path.GetFullPath(Path.Combine(root, "..", "Sundex.Engine", "buildTransitive"));
