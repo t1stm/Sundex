@@ -443,7 +443,8 @@ public sealed partial class ReferenceRenderer3D : IDisposable
                                || width != _lastCascadeWidth
                                || height != _lastCascadeHeight
                                || stabilizeLast != _lastCascadeStabilized
-                               || (sunDir - _lastCascadeSunDir).LengthSquared > 1e-8f
+                               // 0.06°: a running day-night clock moves the sun a little every frame.
+                               || (sunDir - _lastCascadeSunDir).LengthSquared > 1e-6f
                                || (lastCascadeCenter - _lastCascadeCenter).LengthSquared > maxDrift * maxDrift
                                || _lastCascadeSkippedFrames + 1 >= interval;
 
