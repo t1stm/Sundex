@@ -1,0 +1,137 @@
+// AMD GPUOpen procedural mesh-shader grass — LOD1 (Mid) Opaque Forward pass.
+// Exact same 32 blades/patch & shading as LOD0/LOD2, 6 vertices & 4 triangles/blade (192 verts / 128 tris).
+import sundex;
+import r3d_common;
+import foliage_lighting;
+import r3d_forward;
+import wind_field;
+import grass_common;
+import phase3_lighting;
+
+[[vk::binding(10, 0)]] StructuredBuffer<GrassPatch> Patches;
+[[vk::binding(11, 0)]] ConstantBuffer<GrassDrawUniforms> GrassDraw;
+[[vk::binding(12, 0)]] ConstantBuffer<WindFieldParams> Wind;
+[[vk::binding(13, 0)]] Sampler2D WindTex0;
+[[vk::binding(14, 0)]] Sampler2D WindTex1;
+[[vk::binding(15, 0)]] Sampler2DArray TerrainSplat;
+[[vk::binding(16, 0)]] Sampler2DArray WorldHeight;
+[[vk::binding(19, 0)]] Sampler2DArray VistaAtlas;
+// Last frame's wind, for motion vectors.
+[[vk::binding(17, 0)]] ConstantBuffer<WindFieldParams> PrevWind;
+[[vk::binding(18, 0)]] Sampler2D PrevWindTex0;
+[[vk::binding(20, 0)]] Sampler2D PrevWindTex1;
+
+struct GrassForwardVertex
+{
+    float4 Pos : SV_Position;
+    float3 WorldPos : TEXCOORD0;
+    float3 Normal : TEXCOORD1;
+    float2 Uv : TEXCOORD2;
+    float4 CurrClip : TEXCOORD3;
+    float4 PrevClip : TEXCOORD4;
+    float4 Meta : TEXCOORD5;
+    float4 Meta2 : TEXCOORD6;
+};
+
+groupshared uint sAlive;
+
+[shader("mesh")]
+[outputtopology("triangle")]
+[numthreads(32, 1, 1)]
+void meshMain(
+    uint3 groupId : SV_GroupID,
+    uint gtid : SV_GroupIndex,
+    OutputVertices<GrassForwardVertex, 192> verts,
+    OutputIndices<uint3, 128> tris)
+{
+    uint patchIdx = groupId.x + groupId.y * GrassDraw.counts.y;
+    if (patchIdx >= GrassDraw.counts.x)
+    {
+        SetMeshOutputCounts(0u, 0u);
+        return;
+    }
+
+    GrassPatch patch = Patches[patchIdx];
+
+    GrassBlade b = evaluateGrassBlade(
+        patch, gtid, Frame.CameraPosNear.xyz,
+        GrassDraw, Wind, WindTex0, WindTex1, TerrainSplat, WorldHeight, VistaAtlas,
+        PrevWind, PrevWindTex0, PrevWindTex1, true);
+
+    // Only living blades are emitted: dead ones would still cost vertex and primitive exports.
+    if (gtid == 0u) sAlive = 0u;
+    GroupMemoryBarrierWithGroupSync();
+    if (b.alive) InterlockedOr(sAlive, 1u << gtid);
+    GroupMemoryBarrierWithGroupSync();
+    uint alive = countbits(sAlive);
+    SetMeshOutputCounts(alive * 6u, alive * 4u);
+    if (!b.alive) return;
+    uint slot = countbits(sAlive & ((1u << gtid) - 1u));
+
+    for (uint localV = 0u; localV < 6u; ++localV)
+    {
+        uint row = localV >> 1u;
+        float sideSign = (localV & 1u) == 0u ? -1.0 : 1.0;
+
+        float3 worldPos = b.P0;
+        float3 prevWorldPos = b.P0;
+        float3 worldNormal = b.groundNormal;
+        float t = float(row) * 0.5;
+
+        if (b.alive)
+        {
+            float3 center, tanDir;
+            evalGrassBezier(b.P0, b.P1, b.P2, t, center, tanDir);
+            float halfW = b.baseWidth * 0.5 * pow(max(1.0 - t, 0.0), 1.35);
+            worldPos = center + b.side * (sideSign * halfW);
+            float3 prevCenter, prevTanDir;
+            evalGrassBezier(b.P0, b.prevP1, b.prevP2, t, prevCenter, prevTanDir);
+            prevWorldPos = prevCenter + b.side * (sideSign * halfW);
+
+            float3 rawFace = cross(b.side, tanDir);
+            float rawFaceLenSq = dot(rawFace, rawFace);
+            float3 faceN = rawFaceLenSq > 1e-8 ? rawFace * rsqrt(rawFaceLenSq) : float3(0.0, 1.0, 0.0);
+            faceN.y = abs(faceN.y);
+            float farNormalBlend = smoothstep(18.0, 55.0, b.camDist);
+            float3 nearN = normalize(lerp(b.groundNormal, faceN, 0.22 + 0.28 * t) + b.side * (sideSign * 0.28));
+            float3 leanDir = normalize(b.P2 - b.P0 + float3(0.0, 0.01, 0.0));
+            float3 farN = normalize(lerp(b.groundNormal, leanDir, 0.30 * t));
+            worldNormal = normalize(lerp(nearN, farN, farNormalBlend));
+        }
+
+        GrassForwardVertex o;
+        o.Pos = mul(float4(worldPos, 1.0), View.ViewProjection);
+        o.WorldPos = worldPos;
+        o.Normal = worldNormal;
+        o.Uv = float2(sideSign, t);
+        o.CurrClip = mul(float4(worldPos, 1.0), Frame.ViewProjNoJitter);
+        o.PrevClip = mul(float4(prevWorldPos, 1.0), Frame.PrevViewProj);
+        o.Meta = float4(b.lushness, b.bladeHash, b.trample, b.camDist);
+        o.Meta2 = float4(b.dryness, b.clumpAo, b.biome, b.heightRatio);
+        verts[slot * 6u + localV] = o;
+    }
+
+    for (uint seg = 0u; seg < 2u; ++seg)
+    {
+        uint vBase = slot * 6u + seg * 2u;
+        tris[slot * 4u + seg * 2u] = uint3(vBase, vBase + 1u, vBase + 3u);
+        tris[slot * 4u + seg * 2u + 1u] = uint3(vBase, vBase + 3u, vBase + 2u);
+    }
+}
+
+[shader("fragment")]
+ForwardOutput fragmentMain(GrassForwardVertex i, bool isFrontFace : SV_IsFrontFace)
+{
+    float3 n = normalize(i.Normal);
+    if (!isFrontFace) n = normalize(lerp(n, float3(0.0, 1.0, 0.0), 0.28));
+
+    float distantSun = distantGroundSun(WorldHeight, VistaAtlas, i.WorldPos, GrassDraw.terrainSeed, GrassDraw.vistaFeatures);
+    float3 lit = ShadeGrass(n, i.Uv, i.Meta, i.Meta2, i.WorldPos, i.Pos, GrassDraw.counts.w, distantSun, GrassDraw.seasonParams.x);
+
+    float2 curr = i.CurrClip.xy / max(i.CurrClip.w, 1e-4);
+    float2 prev = i.PrevClip.xy / max(i.PrevClip.w, 1e-4);
+    ForwardOutput o;
+    o.Color = float4(lit, 1.0);
+    o.Velocity = (curr - prev) * float2(0.5, -0.5);
+    return o;
+}

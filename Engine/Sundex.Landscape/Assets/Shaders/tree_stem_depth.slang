@@ -1,0 +1,211 @@
+// Depth & shadow cascade mesh shader for GPU-generated Hermite spline stem segments.
+import sundex;
+import r3d_common;
+import tree_common;
+import seasons;
+
+[[vk::binding(11, 0)]] StructuredBuffer<StemSegmentRecord> Segments;
+[[vk::binding(12, 0)]] StructuredBuffer<uint> Counters;
+[[vk::binding(13, 0)]] ConstantBuffer<TreeDrawUniforms> TreeDraw;
+
+struct StemPayload
+{
+    uint Indices[32];
+};
+
+struct StemDepthVertex
+{
+    float4 Pos : SV_Position;
+#ifndef DEPTH_ONLY
+    float3 Normal : TEXCOORD0;
+    nointerpolation float Weight : TEXCOORD1;
+    float3 WorldPos : TEXCOORD2;
+#else
+    nointerpolation float Weight : TEXCOORD0;
+#endif
+};
+
+#ifndef DEPTH_ONLY
+struct DepthNormalCoverageOutput
+{
+    float4 NormalRoughness : SV_Target0;
+    uint Coverage : SV_Coverage;
+};
+#endif
+
+groupshared StemPayload sPayload;
+groupshared uint sCount;
+
+uint RingSides(float3 pos, float radius, uint maxSides, bool shadow)
+{
+    if (shadow)
+        return Push.Cascade >= 2u ? 3u : clamp(min(maxSides, 4u), 3u, 4u);
+    float circumPx = TwoPi * ProjectRadiusPx(pos, radius, Frame.CameraPosNear.xyz, Frame.ScreenProj);
+    float f = circumPx / max(TreeDraw.PixelsPerTri, 1.0);
+    return clamp(uint(ceil(f)), 3u, min(maxSides, 10u));
+}
+
+[shader("amplification")]
+[numthreads(32, 1, 1)]
+void taskMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex)
+{
+    if (lane == 0u) sCount = 0u;
+    GroupMemoryBarrierWithGroupSync();
+
+    uint total = min(Counters[CntSegments], TreeDraw.MaxSegments);
+    uint idx = (groupId.x + groupId.y * MaxGroupsPerDimension) * StemTaskGroupSize + lane;
+    if (idx < total)
+    {
+        StemSegmentRecord seg = Segments[idx];
+        uint visMask = UnpackVisMask(seg.Meta);
+        uint viewBit = Push.Cascade == NoCascade ? 1u : (1u << (Push.Cascade + 1u));
+        bool keep = (visMask & viewBit) != 0u;
+#ifdef SHADOW_PASS
+        // Cull sub-texel twigs in far shadow cascades (C2: 5.37 cm/texel, C3: 12.7 cm/texel).
+        if (keep && Push.Cascade >= 2u)
+        {
+            float minRadius = Push.Cascade == 2u ? 0.022 : 0.055;
+            keep = max(seg.R0, seg.R1) >= minRadius;
+        }
+#endif
+        if (keep)
+        {
+            uint slot;
+            InterlockedAdd(sCount, 1u, slot);
+            sPayload.Indices[slot] = idx;
+        }
+    }
+
+    GroupMemoryBarrierWithGroupSync();
+    DispatchMesh(sCount, 1, 1, sPayload);
+}
+
+[shader("mesh")]
+[outputtopology("triangle")]
+[numthreads(64, 1, 1)]
+void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, in payload StemPayload payload,
+    OutputVertices<StemDepthVertex, 64> verts, OutputIndices<uint3, 124> tris)
+{
+    if (groupId.x >= 32u)
+    {
+        SetMeshOutputCounts(0u, 0u);
+        return;
+    }
+    uint segIdx = min(payload.Indices[groupId.x], max(TreeDraw.MaxSegments, 1u) - 1u);
+    StemSegmentRecord seg = Segments[segIdx];
+    bool isShadow = Push.Cascade != NoCascade;
+    uint maxSides = SegmentMaxSides(seg.Meta);
+
+    float3 dDisp0, dDisp1;
+    float3 p0 = seg.P0 + TreeWindSway(seg.P0, seg.V0, TreeDraw.WindAxisAmp, TreeDraw.WindPhaseTime, dDisp0);
+    float3 p1 = seg.P1 + TreeWindSway(seg.P1, seg.V1, TreeDraw.WindAxisAmp, TreeDraw.WindPhaseTime, dDisp1);
+
+    uint sides0 = RingSides(p0, seg.R0, maxSides, isShadow);
+    uint sides1 = RingSides(p1, seg.R1, maxSides, isShadow);
+    uint sides = max(sides0, sides1);
+
+    uint vSegs = 1u;
+    if (!isShadow)
+    {
+        float segLen = length(p1 - p0);
+        float lenPx = ProjectRadiusPx(0.5 * (p0 + p1), segLen, Frame.CameraPosNear.xyz, Frame.ScreenProj);
+        vSegs = clamp(uint(ceil(lenPx / max(TreeDraw.PixelsPerTri * 3.0, 4.0))), 1u, 4u);
+    }
+
+    uint cols = sides + 1u;
+    uint rows = vSegs + 1u;
+    uint vertCount = cols * rows;
+    uint triCount = sides * vSegs * 2u;
+    SetMeshOutputCounts(vertCount, triCount);
+
+    float3 t0 = normalize(UnpackOct(seg.PackedT0) + dDisp0);
+    float3 t1 = normalize(UnpackOct(seg.PackedT1) + dDisp1);
+    float3 r0 = UnpackOct(seg.PackedRight0);
+    float3 r1 = UnpackOct(seg.PackedRight1);
+    float4x4 vp = CurrentViewProj();
+
+    if (lane < vertCount)
+    {
+        uint row = lane / cols;
+        uint col = lane % cols;
+        float v = float(row) / float(vSegs);
+
+        float3 center, tanDir;
+        EvalHermite(p0, t0, p1, t1, v, center, tanDir);
+
+        float3 rightDir = row == 0u ? r0 : (row == vSegs ? r1 : normalize(lerp(r0, r1, v)));
+        rightDir = normalize(rightDir - tanDir * dot(rightDir, tanDir));
+        float3 upDir = cross(tanDir, rightDir);
+
+        // Snap start/end rings to each ring's own deterministic side count so adjacent segments join without cracks.
+        float angle;
+        if (row == 0u)
+            angle = col == sides ? TwoPi : (float((col * sides0) / sides) / float(sides0)) * TwoPi;
+        else if (row == vSegs)
+            angle = col == sides ? TwoPi : (float((col * sides1) / sides) / float(sides1)) * TwoPi;
+        else
+            angle = (float(col) / float(sides)) * TwoPi;
+
+        float3 normal = rightDir * cos(angle) + upDir * sin(angle);
+        float rootSlope;
+        float rad = StemRadius(seg, v, angle, rootSlope);
+        float3 worldPos = center + normal * rad;
+        if (!isShadow || Push.Cascade < 2u)
+        {
+            float snowAmt = seasonStemSnowMask(worldPos, normal, TreeDraw.Season);
+            worldPos += normalize(normal + float3(0.0, 0.85, 0.0)) * (snowAmt * min(rad * 0.35, 0.045));
+        }
+
+        StemDepthVertex o;
+        o.Pos = mul(float4(worldPos, 1.0), vp);
+#ifndef DEPTH_ONLY
+        o.Normal = normal;
+        o.WorldPos = worldPos;
+#endif
+        o.Weight = isShadow ? float(TreeShadowCoverage(seg.Meta)) * (1.0 / 31.0)
+            : float(TreeCameraCoverage(seg.Meta)) * (1.0 / 63.0);
+        verts[lane] = o;
+    }
+
+    for (uint t = lane; t < triCount; t += 64u)
+    {
+        uint quad = t >> 1u;
+        uint row = quad / sides;
+        uint col = quad % sides;
+        uint a = row * cols + col;
+        uint b = a + 1u;
+        uint c = a + cols;
+        uint d = b + cols;
+        tris[t] = (t & 1u) == 0u ? uint3(a, b, d) : uint3(a, d, c);
+    }
+}
+
+#ifdef SHADOW_PASS
+[shader("fragment")]
+void fragmentMain(StemDepthVertex i)
+{
+    if (i.Weight < 1.0 && OrderedTreeSamples(i.Weight, i.Pos.xy, 1u) == 0u)
+        discard;
+}
+#elif defined(DEPTH_ONLY)
+[shader("fragment")]
+uint fragmentMain(StemDepthVertex i) : SV_Coverage
+{
+    uint coverage = OrderedTreeSamples(i.Weight, i.Pos.xy, TreeDraw.Samples);
+    if (coverage == 0u) discard;
+    return coverage;
+}
+#else
+[shader("fragment")]
+DepthNormalCoverageOutput fragmentMain(StemDepthVertex i)
+{
+    uint coverage = OrderedTreeSamples(i.Weight, i.Pos.xy, TreeDraw.Samples);
+    if (coverage == 0u) discard;
+    float3 n = normalize(i.Normal);
+    float snowAmt = seasonStemSnowMask(i.WorldPos, n, TreeDraw.Season);
+    DepthNormalCoverageOutput o;
+    o.NormalRoughness = float4(n, lerp(0.88, 0.65, snowAmt));
+    o.Coverage = coverage;
+    return o;
+}
+#endif

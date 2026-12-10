@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>true</IsPackable>
+    <!-- Slang modules that other shaders import, not standalone shaders. -->
+    <LandscapeShaderModules>
+      Assets/Shaders/distant_tree_scatter.slang;
+      Assets/Shaders/foliage_features.slang;
+      Assets/Shaders/foliage_lighting.slang;
+      Assets/Shaders/forest_crown.slang;
+      Assets/Shaders/grass_common.slang;
+      Assets/Shaders/meadow_lighting.slang;
+      Assets/Shaders/meadow_surface.slang;
+      Assets/Shaders/perimeter_shrubs.slang;
+      Assets/Shaders/phase3_lighting.slang;
+      Assets/Shaders/seasons.slang;
+      Assets/Shaders/surface_materials.slang;
+      Assets/Shaders/surface_noise.slang;
+      Assets/Shaders/tree_common.slang;
+      Assets/Shaders/tree_twigs.slang;
+      Assets/Shaders/turbulence_field.slang;
+      Assets/Shaders/wind_field.slang;
+      Assets/Shaders/world_terrain.slang
+    </LandscapeShaderModules>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../Sundex.Render3D/Sundex.Render3D.csproj"/>
+    <SundexShaderInclude Include="../Sundex.Render3D/Assets/Shaders"/>
+    <EmbeddedResource Include="Assets/Shaders/*.slang" Exclude="$(LandscapeShaderModules)"/>
+    <None Include="$(LandscapeShaderModules)"/>
+  </ItemGroup>
+
+</Project>

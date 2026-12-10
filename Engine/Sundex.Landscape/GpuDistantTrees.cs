@@ -1,0 +1,318 @@
+using System.Runtime.InteropServices;
+using OpenTK.Mathematics;
+using Sundex.Engine.AssetManagement.Helpers;
+using Sundex.Engine.Renderer;
+using Sundex.Engine.Renderer.Buffers;
+using Sundex.Engine.Renderer.Textures;
+using Sundex.Render3D;
+using BufferUsage = Sundex.Engine.Renderer.Buffers.BufferUsage;
+
+namespace Sundex.Landscape;
+
+/// <summary>Live diagnostics for the GPU procedural distant tree impostor rings.</summary>
+public readonly record struct GpuDistantTreeStats(int VisibleTiles, int RingATiles, int RingBTiles);
+
+/// <summary>
+///     GPU procedural distant forest impostor system extending out to 3,800 m in 360°.
+///     Two concentric camera-following mesh-shader scatter rings sample <see cref="GpuTerrain" />'s
+///     toroidal height &amp; splat clipmaps directly on the GPU — zero CPU tree streaming or texture memory.
+/// </summary>
+public sealed class GpuDistantTrees : ICustomGeometry3D, IDisposable
+{
+    private const int CellsPerTileSide = 8; // 64 candidate trees / mesh workgroup
+    private const float RingACellSize = 9f;
+    private const float RingBCellSize = 20f;
+    // Include the complete ranges of the distance fades and jitter in distant_tree_scatter.slang.
+    private const float RingAOuterRadius = 1640f;
+    private const float RingBInnerRadius = 1340f;
+    private const float RingBOuterJitter = 160f; // Past World.ForestHorizon, where the outer fade can reach.
+    private const int MaxSurvivors = 131_072;
+    private const int SurvivorBytes = 48;
+    private const int IndirectBytes = 16; // [groupCountX, groupCountY, groupCountZ, survivorCount]
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DistantTreeTileGpu
+    {
+        public Vector4 OriginCellRing; // xy = tile origin XZ, z = cellSize, w = ringIndex (0 or 1)
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DistantTreeUniforms
+    {
+        public uint TileCount;
+        public int Seed;
+        public VistaFeatures Features;
+        public uint Samples;
+        public GpuTrees.TreeHandoffUniforms Handoff;
+        public Vector4 SeasonParams;
+        public Vector4 CameraPos;
+        public uint MaxSurvivors;
+        public uint Pad0;
+        public uint Pad1;
+        public uint Pad2;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DrawPush
+    {
+        public uint FirstBatch;
+        public uint Cascade;
+    }
+
+    private readonly record struct ScatterKey(
+        Matrix4 ViewProjection,
+        Vector3 CameraPos,
+        int Seed,
+        VistaFeatures Features,
+        Vector4 ResidentCoverage,
+        Vector2i FirstChunk,
+        uint ActiveSide,
+        float Horizon);
+
+    private readonly World _world;
+    private readonly GpuTerrain _terrain;
+    private readonly GpuTrees _nearTrees;
+    private readonly ComputePipeline _scatterPipeline;
+    private readonly Pipeline _depthPipeline;
+    private readonly Pipeline _depthOnlyPipeline;
+    private readonly Pipeline _forwardPipeline;
+
+    private readonly GpuBuffer<DistantTreeTileGpu> _tileBuffer = new(BufferUsage.Storage) { Placement = MemoryPlacement.DeviceMapped };
+    private readonly GpuOnlyBuffer _survivorBuffer = new(BufferUsage.Storage, MaxSurvivors * SurvivorBytes);
+    private readonly GpuOnlyBuffer _indirectBuffer = new(BufferUsage.Storage | BufferUsage.Indirect, IndirectBytes);
+    private DistantTreeTileGpu[] _tileStaging = new DistantTreeTileGpu[2048];
+    private int _tileCount;
+    private GpuTrees.TreeHandoffUniforms _handoff;
+    private Vector3 _lastCamPos;
+    private bool _hasScattered;
+    private ScatterKey _lastScatterKey;
+
+    internal GpuDistantTrees(World world, GpuTerrain terrain, GpuTrees nearTrees, ShaderPool shaders)
+    {
+        _world = world;
+        _terrain = terrain;
+        _nearTrees = nearTrees;
+
+        _scatterPipeline = new ComputePipeline(shaders.GetOrLoad("Assets/Shaders/distant_trees_scatter_cs"));
+        _depthPipeline = new Pipeline(new PipelineDescription(shaders.GetOrLoad("Assets/Shaders/distant_trees_depth"), [], BlendMode.Opaque)
+        {
+            Depth = new DepthState(Test: true, Write: true, Compare: CompareOp.GreaterOrEqual),
+            Raster = new RasterState(CullMode.None)
+        });
+        _depthOnlyPipeline = new Pipeline(new PipelineDescription(shaders.GetOrLoad("Assets/Shaders/distant_trees_depth_only"), [], BlendMode.Opaque)
+        {
+            Depth = new DepthState(Test: true, Write: true, Compare: CompareOp.GreaterOrEqual),
+            Raster = new RasterState(CullMode.None)
+        });
+        _forwardPipeline = new Pipeline(new PipelineDescription(shaders.GetOrLoad("Assets/Shaders/distant_trees_forward"), [], BlendMode.Opaque)
+        {
+            Depth = new DepthState(Test: true, Write: false, Compare: CompareOp.Equal),
+            Raster = new RasterState(CullMode.None)
+        });
+    }
+
+    public GpuDistantTreeStats LastStats { get; private set; }
+
+    public void Prepare(ICommandList cmd, in Render3DContext ctx)
+    {
+        var handoff = _nearTrees.Handoff;
+        var camPos = ctx.Camera.Position;
+        var key = new ScatterKey(
+            ctx.ViewProjection,
+            camPos,
+            _world.Seed,
+            _world.FrameFeatures,
+            handoff.ResidentCoverage,
+            handoff.FirstChunk,
+            handoff.ActiveSide,
+            _world.ForestHorizon);
+
+        if (_hasScattered && handoff.ActiveSide == 0u && key == _lastScatterKey)
+            return;
+
+        _hasScattered = true;
+        _lastScatterKey = key;
+        _handoff = handoff;
+        _lastCamPos = camPos;
+
+        Span<Vector4> planes = stackalloc Vector4[6];
+        ExtractFrustumPlanes(ctx.ViewProjection, planes);
+
+        var camXZ = camPos.Xz;
+        _tileCount = 0;
+
+        CollectRing(camXZ, RingACellSize, GpuTrees.FullDetailRadius, RingAOuterRadius, 0u, planes);
+        var ringACount = _tileCount;
+
+        CollectRing(camXZ, RingBCellSize, RingBInnerRadius, _world.ForestHorizon + RingBOuterJitter, 1u, planes);
+        var ringBCount = _tileCount - ringACount;
+
+        LastStats = new GpuDistantTreeStats(_tileCount, ringACount, ringBCount);
+        if (_tileCount <= 0) return;
+
+        _tileBuffer.SetData(_tileStaging.AsSpan(0, _tileCount));
+
+        var uniforms = new DistantTreeUniforms
+        {
+            TileCount = (uint)_tileCount,
+            Seed = _world.Seed,
+            Features = _world.FrameFeatures,
+            Samples = (uint)ctx.Samples,
+            Handoff = _handoff,
+            SeasonParams = new Vector4(_world.Season, _world.ForestHorizon, 0f, 0f),
+            CameraPos = new Vector4(camPos, 0f),
+            MaxSurvivors = MaxSurvivors
+        };
+
+        cmd.FillBuffer(_indirectBuffer, 0, IndirectBytes, 0);
+        cmd.SetComputePipeline(_scatterPipeline);
+        cmd.SetStorageBuffer(10, _tileBuffer, writable: false);
+        cmd.PushUniforms(11, in uniforms);
+        cmd.SetStorageBuffer(12, _survivorBuffer, writable: true);
+        cmd.SetStorageBuffer(13, _indirectBuffer, writable: true);
+        cmd.SetTexture(16, _terrain.HeightAtlas, Sampler.LinearMipmapRepeat);
+        cmd.SetTexture(17, _terrain.SplatAtlas, Sampler.LinearMipmapRepeat);
+        cmd.SetStorageBuffer(18, _nearTrees.TreeArrivals, writable: false);
+        cmd.Dispatch(_tileCount, 1, 1);
+    }
+
+    public void DrawDepth(ICommandList cmd, in Render3DContext ctx)
+    {
+        if (_tileCount <= 0) return;
+        BindAndDraw(cmd, ctx.WritesNormalRoughness ? _depthPipeline : _depthOnlyPipeline, (uint)ctx.Samples, bindHeightAtlas: false);
+    }
+
+    public void DrawForward(ICommandList cmd, in Render3DContext ctx)
+    {
+        if (_tileCount <= 0) return;
+        BindAndDraw(cmd, _forwardPipeline, (uint)ctx.Samples, bindHeightAtlas: true);
+    }
+
+    private void BindAndDraw(ICommandList cmd, Pipeline pipeline, uint samples, bool bindHeightAtlas)
+    {
+        var uniforms = new DistantTreeUniforms
+        {
+            TileCount = (uint)_tileCount,
+            Seed = _world.Seed,
+            Features = _world.FrameFeatures,
+            Samples = samples,
+            Handoff = _handoff,
+            SeasonParams = new Vector4(_world.Season, _world.ForestHorizon, 0f, 0f),
+            CameraPos = new Vector4(_lastCamPos, 0f),
+            MaxSurvivors = MaxSurvivors
+        };
+        var push = new DrawPush { FirstBatch = 0u, Cascade = uint.MaxValue };
+
+        cmd.SetPipeline(pipeline);
+        cmd.SetStorageBuffer(10, _survivorBuffer, writable: false);
+        cmd.PushUniforms(11, in uniforms);
+        cmd.SetStorageBuffer(12, _indirectBuffer, writable: false);
+        if (bindHeightAtlas)
+            cmd.SetTexture(16, _terrain.HeightAtlas, Sampler.LinearMipmapRepeat);
+        cmd.PushConstants(in push);
+        cmd.DrawMeshTasksIndirect(_indirectBuffer, 0);
+    }
+
+    private void CollectRing(
+        Vector2 camXZ,
+        float cellSize,
+        float innerRadius,
+        float outerRadius,
+        uint ring,
+        ReadOnlySpan<Vector4> planes)
+    {
+        var tileSize = CellsPerTileSide * cellSize;
+        var halfTile = tileSize * 0.5f;
+        var outerHalf = (int)MathF.Ceiling(outerRadius / tileSize) + 1;
+        var originX = MathF.Floor(camXZ.X / tileSize) * tileSize;
+        var originZ = MathF.Floor(camXZ.Y / tileSize) * tileSize;
+
+        // Trees only grow below timberline (~170 m) + ~24 m max crown height.
+        const float minY = -80f;
+        const float maxY = 200f;
+        const float midY = (minY + maxY) * 0.5f;
+        const float halfY = (maxY - minY) * 0.5f;
+        var halfXZ = halfTile + 12f;
+        var ext = new Vector3(halfXZ, halfY, halfXZ);
+
+        var maxRadiusSq = outerRadius * outerRadius;
+        var minRadiusSq = innerRadius * innerRadius;
+        var resident = _handoff.ResidentCoverage;
+        var fullResidentRadius = MathF.Max(0f, resident.Z - resident.W);
+        var fullResidentRadiusSq = fullResidentRadius * fullResidentRadius;
+
+        for (var tz = -outerHalf; tz < outerHalf; tz++)
+        for (var tx = -outerHalf; tx < outerHalf; tx++)
+        {
+            var ox = originX + tx * tileSize;
+            var oz = originZ + tz * tileSize;
+            var cx = ox + halfTile;
+            var cz = oz + halfTile;
+            var dx = MathF.Abs(cx - camXZ.X);
+            var dz = MathF.Abs(cz - camXZ.Y);
+            var minX = MathF.Max(0f, dx - halfTile);
+            var minZ = MathF.Max(0f, dz - halfTile);
+            if (minX * minX + minZ * minZ >= maxRadiusSq) continue;
+
+            // Drop a whole tile only if every candidate lies outside the shader's visible band.
+            if (FarthestCornerSquared(dx, dz, halfTile) <= minRadiusSq
+                && (ring == 1u || (_handoff.ActiveSide == 0u
+                    && FarthestCornerSquared(MathF.Abs(cx - resident.X), MathF.Abs(cz - resident.Y), halfTile)
+                    <= fullResidentRadiusSq)))
+                continue;
+
+            if (!AabbInFrustum(new Vector3(cx, midY, cz), ext, planes)) continue;
+
+            if (_tileCount >= _tileStaging.Length) Array.Resize(ref _tileStaging, _tileStaging.Length * 2);
+            _tileStaging[_tileCount++] = new DistantTreeTileGpu
+            {
+                OriginCellRing = new Vector4(ox, oz, cellSize, ring)
+            };
+        }
+    }
+
+    private static float FarthestCornerSquared(float dx, float dz, float halfTile)
+    {
+        var x = dx + halfTile;
+        var z = dz + halfTile;
+        return x * x + z * z;
+    }
+
+    private static void ExtractFrustumPlanes(in Matrix4 vp, Span<Vector4> planes)
+    {
+        var c0 = vp.Column0;
+        var c1 = vp.Column1;
+        var c2 = vp.Column2;
+        var c3 = vp.Column3;
+        planes[0] = NormalizePlane(c3 + c0);
+        planes[1] = NormalizePlane(c3 - c0);
+        planes[2] = NormalizePlane(c3 + c1);
+        planes[3] = NormalizePlane(c3 - c1);
+        planes[4] = NormalizePlane(c2);
+        planes[5] = NormalizePlane(c3 - c2);
+    }
+
+    private static Vector4 NormalizePlane(Vector4 p)
+    {
+        var len = p.Xyz.Length;
+        return len > 1e-6f ? p / len : p;
+    }
+
+    private static bool AabbInFrustum(Vector3 center, Vector3 ext, ReadOnlySpan<Vector4> planes)
+    {
+        for (var i = 0; i < planes.Length; i++)
+        {
+            var pl = planes[i];
+            var r = ext.X * MathF.Abs(pl.X) + ext.Y * MathF.Abs(pl.Y) + ext.Z * MathF.Abs(pl.Z);
+            if (Vector3.Dot(pl.Xyz, center) + pl.W < -r) return false;
+        }
+        return true;
+    }
+
+    public void Dispose()
+    {
+        _tileBuffer.Dispose();
+        _survivorBuffer.Dispose();
+        _indirectBuffer.Dispose();
+    }
+}

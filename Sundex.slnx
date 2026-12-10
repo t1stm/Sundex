@@ -3,6 +3,7 @@
     <Project Path="Engine/Sundex.Audio/Sundex.Audio.csproj" />
     <Project Path="Engine/Sundex.Core/Sundex.Core.csproj" />
     <Project Path="Engine/Sundex.Engine/Sundex.Engine.csproj" />
+    <Project Path="Engine/Sundex.Landscape/Sundex.Landscape.csproj" />
     <Project Path="Engine/Sundex.Render3D/Sundex.Render3D.csproj" />
     <Project Path="Engine/Sundex.ShaderCompiler/Sundex.ShaderCompiler.csproj" />
     <Project Path="Engine/Sundex.Slug/Sundex.Slug.csproj" />
