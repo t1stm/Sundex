@@ -4,6 +4,7 @@ module r3d_common;
 
 import sundex;
 import sundex_bindless;
+__exported import r3d_shadow_receivers;
 
 // Material texture fields hold a bindless index plus one; zero means no texture.
 public static const uint NoTexture = 0u;
@@ -50,10 +51,16 @@ public struct FrameData
     public float4 MacroShadowAxes; // right / width, forward / length
     public float2 MacroShadowOrigin;
     public uint MacroShadowTexture; // bindless index plus one
-    public uint MacroShadowPad;
+    public uint ShadowTilesTexture; // bindless index plus one: each cascade tile's caster depth range (shadow_tiles)
     // This frame's view-projection without the sub-pixel jitter. Motion vectors use it, so they hold
     // only the scene's motion and an upscaler can remove the jitter itself.
     public float4x4 ViewProjNoJitter;
+    // Where the culled shadow cascades hold every caster (r3d_shadow_receivers).
+    public ShadowReceivers Receivers;
+    public uint ContactShadowTexture; // bindless index plus one: the sun's screen-space contact shadows (contact_shadows)
+    public uint AmbientOcclusionTexture; // bindless index plus one: screen-space ambient occlusion (gtao_denoise)
+    public float AmbientOcclusionReach;  // meters of view depth a fragment may be from where the AO was computed
+    public uint ScreenTermsPad;
 };
 [[vk::binding(8, 0)]] public ConstantBuffer<FrameData> Frame;
 

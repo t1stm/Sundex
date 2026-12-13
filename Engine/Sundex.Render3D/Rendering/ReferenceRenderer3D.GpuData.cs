@@ -39,8 +39,12 @@ public sealed partial class ReferenceRenderer3D
         public Vector4 MacroShadowAxes;
         public Vector2 MacroShadowOrigin;
         public uint MacroShadowTexture;
-        public uint MacroShadowPad;
+        public uint ShadowTilesTexture;
         public Matrix4 ViewProjNoJitter;
+        public ShadowReceivers3D Receivers;
+        public uint ContactShadowTexture, AmbientOcclusionTexture;
+        public float AmbientOcclusionReach;
+        public uint ScreenTermsPad;
     }
 
     [StructLayout(LayoutKind.Sequential)]

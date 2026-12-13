@@ -122,32 +122,33 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
 
             RtCacheInsertOrTouch(
                 HashKeyLo, HashKeyHi, CellData, CellMeta, CellLastUsed,
-                worldPos, frontN, camPos, Push.FrameIndex, cellFlags, true);
+                worldPos, frontN, camPos, Push.FrameIndex, cellFlags);
 
             // Seed opposite side of thin-transmissive foliage so backlit leaves always have a valid cell.
             if (thinTrans)
             {
                 RtCacheInsertOrTouch(
                     HashKeyLo, HashKeyHi, CellData, CellMeta, CellLastUsed,
-                    worldPos, -frontN, camPos, Push.FrameIndex, cellFlags, true);
+                    worldPos, -frontN, camPos, Push.FrameIndex, cellFlags);
             }
         }
     }
 
     // 2. Seed resolved depth buffer surfaces that diverge from the TLAS hit (grass, shrubs, swayed/archetype stems).
+    // Existing TLAS-seeded slots keep their locked creation anchor (RtCacheInsertOrTouch only refreshes CellLastUsed).
     if (hasDepth && depthDist <= RT_CACHE_FADE_END + 4.0 && (!tlasHit || abs(depthDist - tlasT) > 0.12))
     {
         float3 depthN = EstimateDepthNormal(px, depthPos, rayDir);
         RtCacheInsertOrTouch(
             HashKeyLo, HashKeyHi, CellData, CellMeta, CellLastUsed,
-            depthPos, depthN, camPos, Push.FrameIndex, 0u, !tlasHit);
+            depthPos, depthN, camPos, Push.FrameIndex, 0u);
 
         // Also seed upward normal cell for foreground grass so upward-tilted blades never miss.
         if (depthN.y < 0.7071)
         {
             RtCacheInsertOrTouch(
                 HashKeyLo, HashKeyHi, CellData, CellMeta, CellLastUsed,
-                depthPos, float3(0.0, 1.0, 0.0), camPos, Push.FrameIndex, 0u, false);
+                depthPos, float3(0.0, 1.0, 0.0), camPos, Push.FrameIndex, 0u);
         }
     }
 }

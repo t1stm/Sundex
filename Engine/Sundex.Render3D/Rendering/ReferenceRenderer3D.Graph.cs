@@ -18,7 +18,7 @@ public sealed partial class ReferenceRenderer3D
         var rtPathActive = RtPathTracerActive;
         const TextureUsage depthUsage = TextureUsage.DepthTarget | TextureUsage.Sampled;
         const TextureUsage hdrBaseUsage = TextureUsage.Sampled | TextureUsage.RenderTarget;
-        var hdrResolvedUsage = RtOverridesHdr ? hdrBaseUsage | TextureUsage.Storage : hdrBaseUsage;
+        var hdrResolvedUsage = RtOverridesHdr || Multisampled ? hdrBaseUsage | TextureUsage.Storage : hdrBaseUsage;
         _hDepth = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Depth32Float, depthUsage, MsaaSamples));
         _hHdr = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Rgba16Float,
             Multisampled ? hdrBaseUsage : hdrResolvedUsage, MsaaSamples));
@@ -30,6 +30,24 @@ public sealed partial class ReferenceRenderer3D
             ? _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Rg16Float, Samples: MsaaSamples))
             : _hVelocityResolved;
         _hShadow = _graph.Import(_cascades.ShadowMapArray);
+        if (_buildShadowTiles || _frameData.ShadowTilesTexture != 0) _hShadowTiles = _graph.Import(_shadowTiles!);
+        if (_contactShadowsActive) _hContactShadows = _graph.Import(_contactShadows!);
+        if (_gtaoActive)
+        {
+            const TextureUsage gtaoUsage = TextureUsage.Storage | TextureUsage.Sampled;
+            _hGtao = _graph.Import(_gtaoFinal!);
+            _hGtaoAo = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.R32Float, gtaoUsage));
+            _hGtaoEdges = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.R32Float, gtaoUsage));
+            _hGtaoAoBlurred = Upscaling
+                ? default
+                : _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.R32Float, gtaoUsage));
+        }
+        // Ambient occlusion works from each pixel's nearest depth sample (screen_depth.slang). Contact shadows keep the
+        // farthest: from the nearest, thin grass blades shadow their neighbours into dark speckle.
+        _hScreenDepth = Multisampled && _gtaoActive
+            ? _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.R32Float,
+                TextureUsage.Storage | TextureUsage.Sampled))
+            : _hHiZDepth;
         CreateUpscaleTextures(width, height);
         // Bloom works from what Tonemap reads: the upscaled frame when an upscaler runs.
         var postWidth = Upscaling ? _outputSize.X : width;
@@ -149,7 +167,7 @@ public sealed partial class ReferenceRenderer3D
                 r.DepthPrepass(cmd, res.GetTexture(r._hDepth), r._culling.Phase1, clear: true, resolve, nr, nrResolve);
             });
 
-        if (hasGenericGeometry)
+        if (hasGenericGeometry || _customOcclusion)
         {
             _graph.AddPass("HiZBuild", state,
                 static (ref b, in s) =>
@@ -159,7 +177,10 @@ public sealed partial class ReferenceRenderer3D
                 },
                 static (cmd, in res, in s) =>
                     s.Renderer._culling.BuildHiZ(cmd, res.GetTexture(s.Renderer._hHiZDepth)));
+        }
 
+        if (hasGenericGeometry)
+        {
             _graph.AddPass("CullPhase2", state,
                 static (ref b, in s) =>
                 {
@@ -170,7 +191,7 @@ public sealed partial class ReferenceRenderer3D
                 static (cmd, in _, in s) => s.Renderer.CullPhase2(cmd));
         }
 
-        if (hasOpaque)
+        if (hasOpaque || _customTwoPhase)
         {
             _graph.AddPass("DepthPrepass2", state,
                 static (ref b, in s) =>
@@ -183,7 +204,7 @@ public sealed partial class ReferenceRenderer3D
                         b.Color(r._hNormalRoughness);
                         if (r.Multisampled) b.Color(r._hNormalRoughnessResolved);
                     }
-                    b.Read(r._hPhase2, BufferAccess.Indirect);
+                    if (r._hasOpaqueGeometry) b.Read(r._hPhase2, BufferAccess.Indirect);
                 },
                 static (cmd, in res, in s) =>
                 {
@@ -193,6 +214,57 @@ public sealed partial class ReferenceRenderer3D
                     var nrResolve = r.RtFinalGatherActive && r.Multisampled ? res.GetTexture(r._hNormalRoughnessResolved) : null;
                     r.DepthPrepass(cmd, res.GetTexture(r._hDepth), r._culling.Phase2, clear: false, resolve, nr, nrResolve);
                 });
+        }
+
+        if (_customTwoPhase)
+        {
+            // The finished depth's pyramid: the forward pass culls by it, and the next frame's early cull reads it.
+            _graph.AddPass("HiZBuildFinal", state,
+                static (ref b, in s) =>
+                {
+                    b.Read(s.Renderer._hHiZDepth);
+                    b.SideEffects();
+                },
+                static (cmd, in res, in s) =>
+                    s.Renderer._culling.BuildHiZ(cmd, res.GetTexture(s.Renderer._hHiZDepth), s.Renderer._culling.FinalHiZ!));
+        }
+
+        if (Multisampled && _gtaoActive)
+        {
+            _graph.AddPass("ScreenDepth", state,
+                static (ref b, in s) =>
+                {
+                    b.Read(s.Renderer._hDepth);
+                    b.Write(s.Renderer._hScreenDepth);
+                },
+                static (cmd, in res, in s) => s.Renderer.ResolveScreenDepth(cmd, res.GetTexture(s.Renderer._hDepth),
+                    res.GetTexture(s.Renderer._hScreenDepth)));
+        }
+
+        if (_contactShadowsActive)
+        {
+            _graph.AddPass("ContactShadows", state,
+                static (ref b, in s) =>
+                {
+                    b.Read(s.Renderer._hHiZDepth);
+                    b.Write(s.Renderer._hContactShadows);
+                },
+                static (cmd, in res, in s) => s.Renderer.DrawContactShadows(cmd, res.GetTexture(s.Renderer._hHiZDepth)));
+        }
+
+        if (_gtaoActive)
+        {
+            _graph.AddPass("XeGTAO", state,
+                static (ref b, in s) =>
+                {
+                    var r = s.Renderer;
+                    b.Read(r._hScreenDepth);
+                    b.Write(r._hGtaoAo);
+                    b.Write(r._hGtaoEdges);
+                    if (!r.Upscaling) b.Write(r._hGtaoAoBlurred);
+                    b.Write(r._hGtao);
+                },
+                static (cmd, in res, in s) => s.Renderer.DrawAmbientOcclusion(cmd, in res));
         }
 
         if (scene.Lights.Count > 0)
@@ -220,6 +292,17 @@ public sealed partial class ReferenceRenderer3D
                 },
                 static (cmd, in res, in s) =>
                     s.Renderer.ShadowCascade(cmd, res.GetTexture(s.Renderer._hShadow), s.Index & 0xFF));
+        }
+
+        if (_buildShadowTiles)
+        {
+            _graph.AddPass("ShadowTiles", state,
+                static (ref b, in s) =>
+                {
+                    b.Read(s.Renderer._hShadow);
+                    b.Write(s.Renderer._hShadowTiles);
+                },
+                static (cmd, in res, in s) => s.Renderer.BuildShadowTiles(cmd, res.GetTexture(s.Renderer._hShadow)));
         }
 
         if (scene.Particles is not null)
@@ -356,6 +439,9 @@ public sealed partial class ReferenceRenderer3D
                 if (r.Multisampled) b.Color(r._hVelocityResolved);
                 b.Depth(r._hDepth, readOnly: true);
                 b.Read(r._hShadow);
+                if (r._frameData.ShadowTilesTexture != 0) b.Read(r._hShadowTiles);
+                if (r._contactShadowsActive) b.Read(r._hContactShadows);
+                if (r._gtaoActive) b.Read(r._hGtao);
                 if (r._frameData.MacroShadowTexture != 0) b.Read(r._hMacroShadow);
                 b.Read(r._hClusterCounts);
                 b.Read(r._hClusterIndices);
@@ -383,10 +469,10 @@ public sealed partial class ReferenceRenderer3D
             {
                 var r = s.Renderer;
                 b.Color(r._hHdr);
-                if (r.Multisampled) b.Color(r._hHdrResolved);
                 if (r.Upscaling) b.Write(r._hOpaqueColor);
                 b.Depth(r._hDepth, readOnly: true);
                 b.Read(r._hShadow);
+                if (r._frameData.ShadowTilesTexture != 0) b.Read(r._hShadowTiles);
                 if (r._frameData.MacroShadowTexture != 0) b.Read(r._hMacroShadow);
                 b.Read(r._hClusterCounts);
                 b.Read(r._hClusterIndices);
@@ -400,6 +486,18 @@ public sealed partial class ReferenceRenderer3D
                 }
             },
             static (cmd, in res, in s) => s.Renderer.SkyTransparentParticles(cmd, res));
+
+        if (Multisampled && !RtOverridesHdr)
+        {
+            _graph.AddPass("MsaaResolve", state,
+                static (ref b, in s) =>
+                {
+                    b.Read(s.Renderer._hHdr);
+                    b.Write(s.Renderer._hHdrResolved);
+                },
+                static (cmd, in res, in s) => s.Renderer.ResolveMsaaHdr(cmd, res.GetTexture(s.Renderer._hHdr),
+                    res.GetTexture(s.Renderer._hHdrResolved)));
+        }
 
         if (rtDebugActive)
         {

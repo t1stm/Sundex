@@ -62,6 +62,11 @@ internal sealed class CullingPipeline3D : IDisposable
     private readonly ReadbackBuffer[] _statsReadback = [new(32), new(32), new(32)];
     private readonly bool[] _statsSlotValid = new bool[3];
     private int _visibilityCapacity;
+    // Hi-Z pyramids of each frame's finished depth, alternating: one is written this frame, the other is last frame's.
+    private readonly GPUTexture?[] _finalHiZ = new GPUTexture?[2];
+    private int _finalSlot;
+    private bool _finalBuiltLastFrame;
+    private Matrix4 _finalViewProjection;
     private int _frame;
     private bool _hasActiveWork;
     private bool _statsZeroed;
@@ -90,11 +95,29 @@ internal sealed class CullingPipeline3D : IDisposable
     public DrawList Transparent { get; }
     public DrawList[] Cascades { get; } = new DrawList[ShadowCascades.CascadeCount];
     public GPUTexture? HiZ { get; private set; }
+    /// <summary>This frame's Hi-Z of the finished depth, when <see cref="Prepare" /> was asked for one.</summary>
+    public GPUTexture? FinalHiZ => _finalHiZ[_finalSlot];
+
+    /// <summary>Last frame's <see cref="FinalHiZ" />, when it was built at this frame's size.</summary>
+    public GPUTexture? HistoryHiZ { get; private set; }
+
+    /// <summary>The unjittered view-projection <see cref="HistoryHiZ" /> was drawn with.</summary>
+    public Matrix4 HistoryViewProjection { get; private set; }
+
+    /// <summary>Keeps the history as it is, so what it hid stays hidden while the camera moves.</summary>
+    public bool FreezeHistory { get; set; }
+
+    /// <summary>Whether this frame's history is a frozen one.</summary>
+    public bool HistoryFrozen => FreezeHistory && HistoryHiZ is not null;
+
     public GpuOnlyBuffer PreviousVisibility => _visibility[_frame & 1]!;
     public GpuOnlyBuffer CurrentVisibility => _visibility[(_frame + 1) & 1]!;
 
-    /// <summary>Rebuilds the batches and lists for changed scenes and sizes the Hi-Z pyramid to the frame.</summary>
-    public void Prepare(ICommandList commands, Scene3DData scene, int width, int height)
+    /// <summary>
+    ///     Rebuilds the batches and lists for changed scenes and sizes the Hi-Z pyramid to the frame. With
+    ///     <paramref name="finalHiZ" />, also sizes the pyramid of the finished depth and makes last frame's the history.
+    /// </summary>
+    public void Prepare(ICommandList commands, Scene3DData scene, int width, int height, bool finalHiZ = false)
     {
         _frame++;
         if (Opaque.Update(commands, scene.OpaqueScene, scene.MeshPool, scene.Materials, scene.Lods, transparent: false))
@@ -140,18 +163,62 @@ internal sealed class CullingPipeline3D : IDisposable
         // Power-of-two levels, so each level halves the one above exactly.
         var hizWidth = 1 << Math.Max(0, (int)Math.Log2(Math.Max(1, width)));
         var hizHeight = 1 << Math.Max(0, (int)Math.Log2(Math.Max(1, height)));
-        if (HiZ is not null && HiZ.Width == hizWidth && HiZ.Height == hizHeight) return;
-        HiZ?.Dispose();
-        HiZ = new GPUTexture
+        if (HiZ is null || HiZ.Width != hizWidth || HiZ.Height != hizHeight)
         {
-            Width = hizWidth,
-            Height = hizHeight,
-            Format = TextureFormat.R32Float,
-            Usage = TextureUsage.Storage | TextureUsage.Sampled,
-            MipLevels = (int)Math.Log2(Math.Max(hizWidth, hizHeight)) + 1,
-            MipmapMode = MipmapMode.Disabled
-        };
+            HiZ?.Dispose();
+            HiZ = CreateHiZ(hizWidth, hizHeight);
+        }
+        PrepareFinalHiZ(finalHiZ, hizWidth, hizHeight);
     }
+
+    private void PrepareFinalHiZ(bool wanted, int width, int height)
+    {
+        var builtLastFrame = _finalBuiltLastFrame;
+        _finalBuiltLastFrame = false;
+        if (!wanted)
+        {
+            HistoryHiZ = null;
+            return;
+        }
+
+        var last = _finalHiZ[_finalSlot];
+        if (FreezeHistory && HistoryHiZ is not null && HistoryHiZ.Width == width && HistoryHiZ.Height == height)
+        {
+            // The frozen history keeps its slot; this frame writes the other.
+            _finalSlot = ReferenceEquals(_finalHiZ[0], HistoryHiZ) ? 1 : 0;
+        }
+        else
+        {
+            HistoryHiZ = builtLastFrame && last is not null && last.Width == width && last.Height == height ? last : null;
+            HistoryViewProjection = _finalViewProjection;
+            _finalSlot ^= 1;
+        }
+
+        for (var i = 0; i < 2; i++)
+        {
+            if (_finalHiZ[i] is { } t && t.Width == width && t.Height == height) continue;
+            if (ReferenceEquals(_finalHiZ[i], HistoryHiZ)) HistoryHiZ = null;
+            _finalHiZ[i]?.Dispose();
+            _finalHiZ[i] = CreateHiZ(width, height);
+        }
+    }
+
+    /// <summary>Records that this frame's <see cref="FinalHiZ" /> is built, drawn with <paramref name="viewProjection" />.</summary>
+    public void MarkFinalHiZ(in Matrix4 viewProjection)
+    {
+        _finalBuiltLastFrame = true;
+        _finalViewProjection = viewProjection;
+    }
+
+    private static GPUTexture CreateHiZ(int width, int height) => new()
+    {
+        Width = width,
+        Height = height,
+        Format = TextureFormat.R32Float,
+        Usage = TextureUsage.Storage | TextureUsage.Sampled,
+        MipLevels = (int)Math.Log2(Math.Max(width, height)) + 1,
+        MipmapMode = MipmapMode.Disabled
+    };
 
     /// <summary>Clears every list's draws and the statistics for a new frame.</summary>
     public void ResetLists(ICommandList commands)
@@ -196,9 +263,11 @@ internal sealed class CullingPipeline3D : IDisposable
         commands.Dispatch((batches.BatchCount + 63) / 64);
     }
 
-    public void BuildHiZ(ICommandList commands, GPUTexture depth)
+    public void BuildHiZ(ICommandList commands, GPUTexture depth) => BuildHiZ(commands, depth, HiZ!);
+
+    /// <summary>Builds <paramref name="hiz" />, a pyramid as <see cref="Prepare" /> sizes them, from <paramref name="depth" />.</summary>
+    public void BuildHiZ(ICommandList commands, GPUTexture depth, GPUTexture hiz)
     {
-        var hiz = HiZ!;
         commands.SetComputePipeline(_hizDepth);
         commands.SetTexture(2, depth, Sampler.NearestClamp);
         commands.SetStorageTexture(3, hiz, 0);
@@ -276,5 +345,6 @@ internal sealed class CullingPipeline3D : IDisposable
         _stats.Dispose();
         foreach (var readback in _statsReadback) readback.Dispose();
         HiZ?.Dispose();
+        foreach (var t in _finalHiZ) t?.Dispose();
     }
 }

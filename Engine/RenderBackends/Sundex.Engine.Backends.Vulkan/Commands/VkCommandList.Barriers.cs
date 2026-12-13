@@ -158,6 +158,7 @@ internal unsafe partial class VkCommandList
                             | VkAccessFlagBits2.Access2UniformReadBit
                             | VkAccessFlagBits2.Access2ShaderReadBit
                             | VkAccessFlagBits2.Access2ShaderStorageReadBit
+                            | VkAccessFlagBits2.Access2ShaderStorageWriteBit
         };
         var dep = new VkDependencyInfo
         {

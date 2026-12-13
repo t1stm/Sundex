@@ -1,6 +1,7 @@
 using OpenTK.Mathematics;
 using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.Cameras;
+using Sundex.Engine.Renderer.Textures;
 
 namespace Sundex.Render3D;
 
@@ -27,6 +28,56 @@ public readonly struct Render3DContext
 
     /// <summary>True when a temporal upscaler resolves this frame, so its motion vectors need to be exact.</summary>
     public bool Upscaling { get; init; }
+
+    /// <summary>
+    ///     Where the sun's cascades are read. Casters whose shadow can't reach it may be left out of the culled cascades
+    ///     (<see cref="ShadowReceivers3D.CulledCascades" />, zero without <see cref="ReferenceRenderer3D.ShadowReceiverCulling" />).
+    /// </summary>
+    public ShadowReceivers3D ShadowReceivers { get; init; }
+
+    /// <summary>
+    ///     Last frame's Hi-Z pyramid of the finished depth, for culling what to draw in <see cref="ICustomGeometry3D.DrawDepth" />;
+    ///     null unless occlusion culling is <see cref="CustomOcclusion.TwoPhase" />, or when last frame has none to give. Each texel holds the farthest reversed-Z
+    ///     depth it covers; sample it with <see cref="Sampler.MinReduction" />.
+    /// </summary>
+    public GPUTexture? OcclusionHistory { get; init; }
+
+    /// <summary>The unjittered view-projection <see cref="OcclusionHistory" /> was drawn with.</summary>
+    public Matrix4 OcclusionHistoryViewProjection { get; init; }
+
+    /// <summary>
+    ///     True while the history is frozen: the late and forward culls test against it too, so what it hid stays hidden
+    ///     as the camera moves.
+    /// </summary>
+    public bool OcclusionFrozen { get; init; }
+
+    /// <summary>
+    ///     This frame's Hi-Z pyramid of the early depth prepass, for <see cref="ICustomGeometry3D.DrawDepthLate" />; null
+    ///     without occlusion culling. It is built after <see cref="ICustomGeometry3D.DrawDepth" />.
+    /// </summary>
+    public GPUTexture? OcclusionDepth { get; init; }
+
+    /// <summary>
+    ///     This frame's Hi-Z pyramid of the finished depth, for culling <see cref="ICustomGeometry3D.DrawForward" />; null
+    ///     without occlusion culling. It is built after <see cref="ICustomGeometry3D.DrawDepthLate" />, or without a late
+    ///     prepass is <see cref="OcclusionDepth" />.
+    /// </summary>
+    public GPUTexture? OcclusionFinalDepth { get; init; }
+}
+
+/// <summary>How <see cref="ReferenceRenderer3D" /> helps custom geometry cull itself by occlusion.</summary>
+public enum CustomOcclusion
+{
+    Off,
+
+    /// <summary>A Hi-Z pyramid of the depth prepass, for culling the forward pass.</summary>
+    Forward,
+
+    /// <summary>
+    ///     s&amp;box-style two-phase culling: the depth prepass culls by last frame's depth, a late depth prepass draws
+    ///     what that hid wrongly, and the forward pass culls by the finished depth.
+    /// </summary>
+    TwoPhase
 }
 
 /// <summary>
@@ -41,6 +92,13 @@ public interface ICustomGeometry3D
 
     /// <summary>Draws into the main camera depth prepass. View (binding 0) and Frame (binding 8) are bound.</summary>
     void DrawDepth(ICommandList commands, in Render3DContext context) { }
+
+    /// <summary>
+    ///     With <see cref="CustomOcclusion.TwoPhase" /> occlusion culling, draws into the late depth prepass what <see cref="DrawDepth" /> left out because
+    ///     <see cref="Render3DContext.OcclusionHistory" /> hid it, but <see cref="Render3DContext.OcclusionDepth" />
+    ///     doesn't. View (binding 0) and Frame (binding 8) are bound.
+    /// </summary>
+    void DrawDepthLate(ICommandList commands, in Render3DContext context) { }
 
     /// <summary>Draws into shadow cascade <paramref name="cascade" />. View (binding 0) and Frame (binding 8) are bound.</summary>
     void DrawShadow(ICommandList commands, in Render3DContext context, int cascade) { }

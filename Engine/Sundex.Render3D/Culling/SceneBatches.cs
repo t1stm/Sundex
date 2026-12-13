@@ -16,7 +16,8 @@ internal sealed class SceneBatches(int bucketCount) : IDisposable
     public const int VertexCommandWords = 5;
     public const int MeshCommandWords = 3;
 
-    private int _builtInstances = -1;
+    private GpuScene? _builtScene;
+    private long _builtStructureVersion = -1;
 
     public int BatchCount { get; private set; }
     public int InstanceCount { get; private set; }
@@ -34,12 +35,12 @@ internal sealed class SceneBatches(int bucketCount) : IDisposable
     public GpuBuffer<uint> VertexTemplate { get; } = Storage<uint>(BufferUsage.Storage);
     public GpuBuffer<uint> BucketCounts { get; } = Storage<uint>(BufferUsage.Storage | BufferUsage.Indirect);
 
-    /// <summary>Rebuilds the batches when the instance count changed. Returns whether it did.</summary>
+    /// <summary>Rebuilds the batches when the scene or its instance structure changed. Returns whether it did.</summary>
     public bool Update(ICommandList commands, GpuScene scene, MeshPool pool, MaterialTable materials, MeshLods lods, bool transparent)
     {
-        // ponytail: instances never change mesh or material after AddInstance, so the count is the only trigger.
-        if (scene.InstanceCount == _builtInstances) return false;
-        _builtInstances = scene.InstanceCount;
+        if (ReferenceEquals(scene, _builtScene) && scene.StructureVersion == _builtStructureVersion) return false;
+        _builtScene = scene;
+        _builtStructureVersion = scene.StructureVersion;
         InstanceCount = scene.InstanceCount;
 
         var meshCount = Math.Max(1, pool.Meshes.Count);

@@ -24,6 +24,14 @@ internal sealed class Render3DShaders : IDisposable
     public Shader CullFinalize { get; }
     public Shader HiZDepth { get; }
     public Shader HiZReduce { get; }
+    public Shader ShadowTiles { get; }
+    public Shader ShadowTilesWiden { get; }
+    public Shader ContactShadows { get; }
+    public Shader GtaoPrefilter { get; }
+    public Shader GtaoMain { get; }
+    public Shader GtaoDenoise { get; }
+    public Shader ScreenDepth { get; }
+    public Shader MsaaResolve { get; }
     public Shader Cluster { get; }
     public Shader ParticleSim { get; }
     public Shader ParticleDraw { get; }
@@ -59,6 +67,14 @@ internal sealed class Render3DShaders : IDisposable
         CullFinalize = Load("cull_finalize");
         HiZDepth = Load("hiz_depth");
         HiZReduce = Load("hiz_reduce");
+        ShadowTiles = Load("shadow_tiles");
+        ShadowTilesWiden = Load("shadow_tiles_widen");
+        ContactShadows = Load("contact_shadows");
+        GtaoPrefilter = Load("gtao_prefilter");
+        GtaoMain = Load("gtao_main");
+        GtaoDenoise = Load("gtao_denoise");
+        ScreenDepth = Load("screen_depth");
+        MsaaResolve = Load("msaa_resolve");
         Cluster = Load("cluster");
         ParticleSim = Load("particle_sim");
         ParticleDraw = Load("particle_draw");

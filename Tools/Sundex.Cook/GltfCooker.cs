@@ -10,12 +10,29 @@ using Vector4 = OpenTK.Mathematics.Vector4;
 
 namespace Sundex.Cook;
 
+/// <summary>One texture extracted or referenced by a glTF/GLB model, ready to be cooked to <c>.ktx2</c>.</summary>
+public sealed record CookedModelTexture(string OutputFileName, byte[] EncodedBytes, bool Srgb);
+
+/// <summary>Result of cooking a single glTF/GLB model together with all external, <c>data:</c> URI, and GLB-packed images.</summary>
+public sealed record CookedModelResult(CookedMesh Mesh, IReadOnlyList<CookedModelTexture> Textures);
+
 public static class GltfCooker
 {
-    public static CookedMesh Cook(string gltfOrGlbPath, bool quantizePositions = true)
+    public static CookedMesh Cook(string gltfOrGlbPath, bool quantizePositions = true) =>
+        CookInternal(gltfOrGlbPath, quantizePositions, extractTextures: false).Mesh;
+
+    /// <summary>
+    ///     Cooks a <c>.gltf</c> or <c>.glb</c> together with every referenced texture (external file, GLB
+    ///     <c>bufferView</c>, or <c>data:</c> URI), rewriting material texture names to safe flat <c>.ktx2</c> filenames.
+    /// </summary>
+    public static CookedModelResult CookWithTextures(string gltfOrGlbPath, bool quantizePositions = true) =>
+        CookInternal(gltfOrGlbPath, quantizePositions, extractTextures: true);
+
+    private static CookedModelResult CookInternal(string gltfOrGlbPath, bool quantizePositions, bool extractTextures)
     {
         var fullPath = Path.GetFullPath(gltfOrGlbPath);
         var baseDir = Path.GetDirectoryName(fullPath) ?? ".";
+        var modelStem = SanitizeName(Path.GetFileNameWithoutExtension(fullPath));
         var ext = Path.GetExtension(fullPath).ToLowerInvariant();
 
         byte[]? glbBin = null;
@@ -35,7 +52,8 @@ public static class GltfCooker
         var buffers = LoadBuffers(root, baseDir, glbBin);
         var bufferViews = root.TryGetProperty("bufferViews", out var bvEl) ? bvEl : default;
         var accessors = root.TryGetProperty("accessors", out var accEl) ? accEl : default;
-        var materials = LoadMaterials(root);
+        var extractedTextures = new List<CookedModelTexture>();
+        var materials = LoadMaterials(root, baseDir, modelStem, bufferViews, buffers, extractTextures, extractedTextures);
 
         var positions = new List<Vector3>();
         var normals = new List<Vector3>();
@@ -272,7 +290,7 @@ public static class GltfCooker
         result.Lods = [new LodDescriptor { SubmeshOffset = 0, SubmeshCount = (uint)submeshes.Count, ScreenError = 0f }];
         result.Materials = materials.Length > 0 ? materials : [new CookedMaterial()];
 
-        return result;
+        return new CookedModelResult(result, extractedTextures);
     }
 
     private static (string Json, byte[]? Bin) ReadGlb(string path)
@@ -329,28 +347,105 @@ public static class GltfCooker
         return list;
     }
 
-    private static CookedMaterial[] LoadMaterials(JsonElement root)
+    private static CookedMaterial[] LoadMaterials(
+        JsonElement root,
+        string baseDir,
+        string modelStem,
+        JsonElement bufferViews,
+        byte[][] buffers,
+        bool extractTextures,
+        List<CookedModelTexture> extractedTextures)
     {
         if (!root.TryGetProperty("materials", out var matsEl)) return [];
-        var texSources = new List<string?>();
-        if (root.TryGetProperty("textures", out var texEl) && root.TryGetProperty("images", out var imgEl))
+
+        var hasImages = root.TryGetProperty("images", out var imgEl);
+        var texImageIndices = new List<int>();
+        if (root.TryGetProperty("textures", out var texEl) && hasImages)
         {
             foreach (var t in texEl.EnumerateArray())
             {
-                if (t.TryGetProperty("source", out var sEl))
-                {
-                    var img = imgEl[sEl.GetInt32()];
-                    texSources.Add(img.TryGetProperty("uri", out var u) ? u.GetString() : null);
-                }
-                else texSources.Add(null);
+                texImageIndices.Add(t.TryGetProperty("source", out var sEl) ? sEl.GetInt32() : -1);
             }
         }
 
-        string? TexPath(JsonElement parent, string prop)
+        // Cache extracted image indices so shared images aren't cooked twice.
+        var extractedByKey = new Dictionary<(int ImageIndex, bool Srgb), string>();
+
+        string? ResolveTexture(JsonElement parent, string prop, bool srgb)
         {
             if (!parent.TryGetProperty(prop, out var p) || !p.TryGetProperty("index", out var idx)) return null;
-            var i = idx.GetInt32();
-            return i >= 0 && i < texSources.Count ? texSources[i] : null;
+            var texIdx = idx.GetInt32();
+            if (texIdx < 0 || texIdx >= texImageIndices.Count) return null;
+            var imgIdx = texImageIndices[texIdx];
+            if (imgIdx < 0 || !hasImages || imgIdx >= imgEl.GetArrayLength()) return null;
+
+            var img = imgEl[imgIdx];
+            var hasUri = img.TryGetProperty("uri", out var uriEl);
+            var uri = hasUri ? uriEl.GetString() : null;
+
+            if (!extractTextures)
+            {
+                // Preserve existing scene-cook behavior for external URIs, but still provide a deterministic
+                // embedded name for GLB bufferView/data URI images so Cook() + SceneCooker match.
+                if (!string.IsNullOrEmpty(uri) && !uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                    return uri;
+                return $"{modelStem}_tex{imgIdx}.ktx2";
+            }
+
+            if (extractedByKey.TryGetValue((imgIdx, srgb), out var cachedName))
+                return cachedName;
+
+            byte[]? encoded = null;
+            string outName;
+
+            if (!string.IsNullOrEmpty(uri))
+            {
+                if (uri.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                {
+                    var comma = uri.IndexOf(',');
+                    if (comma >= 0)
+                        encoded = Convert.FromBase64String(uri[(comma + 1)..]);
+                    outName = $"{modelStem}_tex{imgIdx}.ktx2";
+                }
+                else
+                {
+                    var decoded = Uri.UnescapeDataString(uri);
+                    var srcPath = Path.Combine(baseDir, decoded);
+                    if (File.Exists(srcPath))
+                        encoded = File.ReadAllBytes(srcPath);
+                    var rawStem = SanitizeName(Path.GetFileNameWithoutExtension(decoded));
+                    outName = $"{(string.IsNullOrEmpty(rawStem) ? $"{modelStem}_tex{imgIdx}" : rawStem)}.ktx2";
+                }
+            }
+            else if (img.TryGetProperty("bufferView", out var bvIdxEl) && bufferViews.ValueKind == JsonValueKind.Array)
+            {
+                var bv = bufferViews[bvIdxEl.GetInt32()];
+                var bufIdx = bv.TryGetProperty("buffer", out var bi) ? bi.GetInt32() : 0;
+                var byteOffset = bv.TryGetProperty("byteOffset", out var bo) ? bo.GetInt32() : 0;
+                var byteLength = bv.GetProperty("byteLength").GetInt32();
+                if (bufIdx >= 0 && bufIdx < buffers.Length && byteOffset >= 0 && byteOffset + byteLength <= buffers[bufIdx].Length)
+                {
+                    encoded = new byte[byteLength];
+                    Buffer.BlockCopy(buffers[bufIdx], byteOffset, encoded, 0, byteLength);
+                }
+                var imgName = img.TryGetProperty("name", out var nm) ? SanitizeName(nm.GetString() ?? "") : "";
+                outName = string.IsNullOrEmpty(imgName) ? $"{modelStem}_tex{imgIdx}.ktx2" : $"{modelStem}_{imgName}_{imgIdx}.ktx2";
+            }
+            else
+            {
+                return null;
+            }
+
+            if (encoded is null || encoded.Length == 0)
+                return null;
+
+            // Avoid filename collisions if the same image index is ever used as both sRGB and linear.
+            if (extractedTextures.Any(t => string.Equals(t.OutputFileName, outName, StringComparison.OrdinalIgnoreCase)))
+                outName = Path.GetFileNameWithoutExtension(outName) + (srgb ? "_srgb.ktx2" : "_lin.ktx2");
+
+            extractedTextures.Add(new CookedModelTexture(outName, encoded, srgb));
+            extractedByKey[(imgIdx, srgb)] = outName;
+            return outName;
         }
 
         var mats = new CookedMaterial[matsEl.GetArrayLength()];
@@ -367,11 +462,11 @@ public static class GltfCooker
                     cm.BaseColorFactor = new Vector4(bc[0].GetSingle(), bc[1].GetSingle(), bc[2].GetSingle(), bc[3].GetSingle());
                 if (pbr.TryGetProperty("metallicFactor", out var mf)) cm.MetallicFactor = mf.GetSingle();
                 if (pbr.TryGetProperty("roughnessFactor", out var rf)) cm.RoughnessFactor = rf.GetSingle();
-                cm.BaseColorTexture = TexPath(pbr, "baseColorTexture");
-                cm.MetallicRoughnessTexture = TexPath(pbr, "metallicRoughnessTexture");
+                cm.BaseColorTexture = ResolveTexture(pbr, "baseColorTexture", srgb: true);
+                cm.MetallicRoughnessTexture = ResolveTexture(pbr, "metallicRoughnessTexture", srgb: false);
             }
-            cm.NormalTexture = TexPath(m, "normalTexture");
-            cm.EmissiveTexture = TexPath(m, "emissiveTexture");
+            cm.NormalTexture = ResolveTexture(m, "normalTexture", srgb: false);
+            cm.EmissiveTexture = ResolveTexture(m, "emissiveTexture", srgb: true);
             if (m.TryGetProperty("emissiveFactor", out var ef) && ef.GetArrayLength() == 3)
                 cm.EmissiveFactor = new Vector3(ef[0].GetSingle(), ef[1].GetSingle(), ef[2].GetSingle());
             if (m.TryGetProperty("alphaMode", out var am))
@@ -387,6 +482,15 @@ public static class GltfCooker
             mats[i] = cm;
         }
         return mats;
+    }
+
+    private static string SanitizeName(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        var sb = new StringBuilder(raw.Length);
+        foreach (var ch in raw)
+            sb.Append(char.IsLetterOrDigit(ch) || ch is '_' or '-' ? ch : '_');
+        return sb.ToString().Trim('_');
     }
 
     private static Matrix4 ReadNodeTransform(JsonElement node)

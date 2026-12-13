@@ -21,9 +21,13 @@ struct RtCacheEvictPush
 };
 [[vk::push_constant]] ConstantBuffer<RtCacheEvictPush> Push;
 
-groupshared uint gsCount;
-groupshared uint gsBase;
-groupshared uint gsSlots[256];
+groupshared uint gsColdCount;
+groupshared uint gsColdBase;
+groupshared uint gsWarmCount;
+groupshared uint gsWarmBase;
+groupshared uint gsWarmTake;
+groupshared uint gsColdSlots[256];
+groupshared uint gsWarmSlots[256];
 
 [shader("compute")]
 [numthreads(256, 1, 1)]
@@ -78,8 +82,11 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
 
     if (lane == 0u)
     {
-        gsCount = 0u;
-        gsBase = 0u;
+        gsColdCount = 0u;
+        gsColdBase = Push.MaxUpdates;
+        gsWarmCount = 0u;
+        gsWarmBase = Push.MaxUpdates;
+        gsWarmTake = 0u;
     }
     GroupMemoryBarrierWithGroupSync();
 
@@ -114,18 +121,17 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
             float maxDist = RtCacheLodEvictDist(lod, Push.CameraPosMaxDist.w);
             uint maxAge = Push.EvictAge;
             if (distSq > 64.0 * 64.0)
-                maxAge = min(maxAge, 28u);
+                maxAge = min(maxAge, 96u);
             else if (distSq > 32.0 * 32.0)
-                maxAge = min(maxAge, 36u);
+                maxAge = min(maxAge, 120u);
 
             bool evict = (distSq > maxDist * maxDist) || (age > maxAge);
             float sampleCount = 0.0;
-            if (!evict && (age <= 4u || age > 8u))
+            if (!evict)
             {
                 sampleCount = CellData[slot].w;
-                // Dead unpopulated placeholders (sampleCount == 0, age > 8) always miss lookups
-                // and are ineligible for ActiveCellList (age > 4); evict immediately.
-                if (age > 8u && sampleCount <= 0.0)
+                // Give newly seeded cells 16+ grace frames before reclaiming dead unpopulated placeholders.
+                if (age > 20u && sampleCount <= 0.0)
                     evict = true;
             }
 
@@ -136,21 +142,36 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
                 CellData[slot] = float4(0.0, 0.0, 0.0, 0.0);
                 CellLastUsed[slot] = 0u;
             }
-            else if (age <= 4u)
+            else if (sampleCount < 4.0)
             {
-                // Prioritize newly seeded low-sample cells (update every frame); stripe converged distant LOD cells.
-                uint stride = 1u;
-                if (sampleCount >= 4.0)
-                {
-                    stride = lod <= 1u ? 1u : (lod <= 3u ? 2u : 4u);
-                    if (age > 1u) stride *= 2u;
-                }
-
-                if (((slot + Push.FrameIndex) % stride) == 0u)
+                // Cold cells (especially newly seeded sampleCount < 1.0) get extended grace and priority budget.
+                uint coldGrace = sampleCount < 1.0 ? 16u : 8u;
+                if (age <= coldGrace)
                 {
                     uint localIdx;
-                    InterlockedAdd(gsCount, 1u, localIdx);
-                    gsSlots[localIdx] = slot;
+                    InterlockedAdd(gsColdCount, 1u, localIdx);
+                    gsColdSlots[localIdx] = slot;
+                }
+            }
+            else
+            {
+                uint warmGrace = sampleCount < 8.0 ? 8u : 4u;
+                if (age <= warmGrace)
+                {
+                    // Skip striping for warming cells (sampleCount < 8.0); stripe converged distant LOD cells.
+                    uint stride = 1u;
+                    if (sampleCount >= 8.0)
+                    {
+                        stride = lod <= 1u ? 1u : (lod <= 3u ? 2u : 4u);
+                        if (age > 1u) stride *= 2u;
+                    }
+
+                    if (((slot + Push.FrameIndex) % stride) == 0u)
+                    {
+                        uint localIdx;
+                        InterlockedAdd(gsWarmCount, 1u, localIdx);
+                        gsWarmSlots[localIdx] = slot;
+                    }
                 }
             }
         }
@@ -158,26 +179,60 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
 
     GroupMemoryBarrierWithGroupSync();
 
-    uint count = gsCount;
-    if (count == 0u) return;
+    uint coldCount = gsColdCount;
+    uint warmCount = gsWarmCount;
+    if (coldCount == 0u && warmCount == 0u) return;
 
     if (lane == 0u)
     {
-        InterlockedAdd(DispatchArgs[3], count, gsBase);
-        uint endIdx = min(gsBase + count, Push.MaxUpdates);
-        if (endIdx > 0u)
+        uint maxEndIdx = 0u;
+
+        // Cold cells always reserve from the full Push.MaxUpdates budget.
+        if (coldCount > 0u)
         {
-            uint neededGroups = (endIdx + 63u) >> 6u;
+            uint coldBase;
+            InterlockedAdd(DispatchArgs[3], coldCount, coldBase);
+            gsColdBase = coldBase;
+            maxEndIdx = max(maxEndIdx, min(coldBase + coldCount, Push.MaxUpdates));
+        }
+
+        // Cap warm/converged cells at 80% of Push.MaxUpdates so cold cells always have reserved slots.
+        if (warmCount > 0u)
+        {
+            uint warmCap = (Push.MaxUpdates * 4u) / 5u;
+            uint curActive = DispatchArgs[3];
+            if (curActive < warmCap)
+            {
+                uint take = min(warmCount, warmCap - curActive);
+                uint warmBase;
+                InterlockedAdd(DispatchArgs[3], take, warmBase);
+                gsWarmBase = warmBase;
+                gsWarmTake = take;
+                maxEndIdx = max(maxEndIdx, min(warmBase + take, Push.MaxUpdates));
+            }
+        }
+
+        if (maxEndIdx > 0u)
+        {
+            uint neededGroups = (maxEndIdx + 63u) >> 6u;
             InterlockedMax(DispatchArgs[0], neededGroups);
         }
     }
 
     GroupMemoryBarrierWithGroupSync();
 
-    if (lane < count)
+    if (lane < coldCount)
     {
-        uint dstIdx = gsBase + lane;
+        uint dstIdx = gsColdBase + lane;
         if (dstIdx < Push.MaxUpdates)
-            ActiveCellList[dstIdx] = gsSlots[lane];
+            ActiveCellList[dstIdx] = gsColdSlots[lane];
+    }
+
+    uint warmTake = gsWarmTake;
+    if (lane < warmTake)
+    {
+        uint dstIdx = gsWarmBase + lane;
+        if (dstIdx < Push.MaxUpdates)
+            ActiveCellList[dstIdx] = gsWarmSlots[lane];
     }
 }

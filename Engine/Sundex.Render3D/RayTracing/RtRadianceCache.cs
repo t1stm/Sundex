@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using OpenTK.Mathematics;
 using Sundex.Engine.Renderer;
@@ -17,8 +18,10 @@ public sealed class RtRadianceCache : IDisposable
     public const int TableSize = 1 << 20; // 1,048,576 slots
     public const int DefaultMaxUpdatesPerFrame = 20480; // 320 workgroups x 64 threads
     public const int MaxActiveListCapacity = 32768;
-    public const uint DefaultEvictAge = 48u;
+    public const uint DefaultEvictAge = 160u;
     public const float DefaultMaxEvictDist = 145f;
+    private const float SteadyAlphaFloor = 0.015f;
+    private const float DynamicAlphaFloor = 0.15f;
 
     private readonly ComputePipeline _seedPipeline;
     private readonly ComputePipeline _evictPipeline;
@@ -26,6 +29,11 @@ public sealed class RtRadianceCache : IDisposable
     private bool _initialized;
     private bool _forceClearNextFrame;
     private bool _disposed;
+    private bool _hasPrevLighting;
+    private Vector3 _prevSunDir;
+    private float _prevSunIntensity;
+    private Vector3 _prevSunColor;
+    private float _lightingDelta;
 
     internal RtRadianceCache(Render3DShaders shaders)
     {
@@ -57,7 +65,12 @@ public sealed class RtRadianceCache : IDisposable
     public bool IsInitialized => _initialized;
 
     /// <summary>Schedules a full table clear on the next cache eviction pass.</summary>
-    public void RequestClear() => _forceClearNextFrame = true;
+    public void RequestClear()
+    {
+        _forceClearNextFrame = true;
+        _hasPrevLighting = false;
+        _lightingDelta = 0f;
+    }
 
     /// <summary>
     ///     Lazily allocates and zeroes GPU cache buffers on first active use so disabled RTGI pays zero VRAM cost.
@@ -180,6 +193,7 @@ public sealed class RtRadianceCache : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var maxUpdates = (uint)Math.Clamp(MaxUpdatesPerFrame, 64, MaxActiveListCapacity);
+        var alphaFloor = ComputeAlphaFloor(in frameData, recordCount);
 
         cmd.SetComputePipeline(_updatePipeline);
         cmd.SetAccelerationStructure(0, tlas);
@@ -204,9 +218,53 @@ public sealed class RtRadianceCache : IDisposable
             AtmosphereEnabled = atmosphereEnabled ? 1u : 0u,
             RaysPerCell = Math.Clamp(RaysPerCell, 1u, 8u),
             MaxUpdates = maxUpdates,
-            UseShadowMap = useShadowMap ? 1u : 0u
+            UseShadowMap = useShadowMap ? 1u : 0u,
+            AlphaFloor = alphaFloor
         });
         cmd.DispatchIndirect(DispatchArgs, 0);
+    }
+
+    private uint _prevRecordCount;
+
+    private float ComputeAlphaFloor<TFrameData>(in TFrameData frameData, uint recordCount) where TFrameData : unmanaged
+    {
+        if (Unsafe.SizeOf<TFrameData>() < Unsafe.SizeOf<FrameDataLightingPrefix>())
+            return SteadyAlphaFloor;
+
+        ref readonly var prefix = ref Unsafe.As<TFrameData, FrameDataLightingPrefix>(ref Unsafe.AsRef(in frameData));
+        var sunDir = prefix.SunDirIntensity.Xyz;
+        var sunDirLen = sunDir.Length;
+        if (sunDirLen > 1e-5f) sunDir /= sunDirLen;
+        var sunIntensity = prefix.SunDirIntensity.W;
+        var sunColor = prefix.SunColor.Xyz;
+
+        if (_hasPrevLighting)
+        {
+            var dirDot = Math.Clamp(Vector3.Dot(sunDir, _prevSunDir), -1f, 1f);
+            var angleDelta = MathF.Sqrt(MathF.Max((1f - dirDot) * 2f, 0f));
+            var intensityDenom = MathF.Max(MathF.Max(sunIntensity, _prevSunIntensity), 0.25f);
+            var intensityDelta = MathF.Abs(sunIntensity - _prevSunIntensity) / intensityDenom;
+            var colorDenom = MathF.Max(MathF.Max(sunColor.Length, _prevSunColor.Length), 0.25f);
+            var colorDelta = (sunColor - _prevSunColor).Length / colorDenom;
+            // Boost convergence transiently while tree archetype BLASes / large TLAS chunks stream in at startup.
+            var recDiff = recordCount > _prevRecordCount ? recordCount - _prevRecordCount : _prevRecordCount - recordCount;
+            var geomDelta = recDiff > Math.Max(8u, _prevRecordCount / 10u) ? 1f : 0f;
+
+            var instantDelta = MathF.Max(0f, angleDelta - 0.0005f) * 20f
+                             + MathF.Max(0f, intensityDelta - 0.002f) * 2.5f
+                             + MathF.Max(0f, colorDelta - 0.002f) * 2.0f
+                             + geomDelta;
+            _lightingDelta = MathF.Max(Math.Clamp(instantDelta, 0f, 1f), _lightingDelta * 0.85f);
+            if (_lightingDelta < 0.001f) _lightingDelta = 0f;
+        }
+
+        _prevSunDir = sunDir;
+        _prevSunIntensity = sunIntensity;
+        _prevSunColor = sunColor;
+        _prevRecordCount = recordCount;
+        _hasPrevLighting = true;
+
+        return SteadyAlphaFloor + _lightingDelta * (DynamicAlphaFloor - SteadyAlphaFloor);
     }
 
     public void Dispose()
@@ -244,6 +302,18 @@ public sealed class RtRadianceCache : IDisposable
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct FrameDataLightingPrefix
+    {
+        public Matrix4 PrevViewProj;
+        public Matrix4 ViewMatrix;
+        public Matrix4 CascadeVP0, CascadeVP1, CascadeVP2, CascadeVP3;
+        public Vector4 CascadeBias;
+        public Vector4 CameraPosNear;
+        public Vector4 SunDirIntensity;
+        public Vector4 SunColor;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct UpdatePush
     {
         public uint FrameIndex;
@@ -252,7 +322,7 @@ public sealed class RtRadianceCache : IDisposable
         public uint RaysPerCell;
         public uint MaxUpdates;
         public uint UseShadowMap;
-        public uint Pad1;
+        public float AlphaFloor;
         public uint Pad2;
     }
 }

@@ -30,6 +30,12 @@ public sealed class GpuScene : IDisposable
 
     public int InstanceCount { get; private set; }
 
+    /// <summary>Bumped on <see cref="AddInstance" /> and <see cref="RemoveInstance" /> (batch structure changes).</summary>
+    public long StructureVersion { get; private set; }
+
+    /// <summary>Bumped on add, remove, and <see cref="UpdateTransform" /> (shadow/RT caches).</summary>
+    public long ChangeVersion { get; private set; }
+
     /// <summary>The world transform of each instance, by instance index.</summary>
     public ReadOnlySpan<Matrix4> Transforms => _transforms.AsSpan(0, InstanceCount);
 
@@ -92,7 +98,39 @@ public sealed class GpuScene : IDisposable
         _bounds[idx] = WorldBounds(_localBounds[idx], transform);
         _flags[idx] = PackFlags(idx, rayMask);
         _dirty = true;
+        StructureVersion++;
+        ChangeVersion++;
         return idx;
+    }
+
+    /// <summary>
+    ///     Swap-removes the instance at <paramref name="instanceIndex" />. Returns the former index of the instance
+    ///     that was moved into <paramref name="instanceIndex" />, or <c>-1</c> if the removed slot was the last one.
+    /// </summary>
+    public int RemoveInstance(int instanceIndex)
+    {
+        if ((uint)instanceIndex >= (uint)InstanceCount)
+            throw new ArgumentOutOfRangeException(nameof(instanceIndex));
+
+        var last = --InstanceCount;
+        var movedFrom = -1;
+        if (instanceIndex != last)
+        {
+            _transforms[instanceIndex] = _transforms[last];
+            _syncedTransforms[instanceIndex] = _syncedTransforms[last];
+            _prevTransforms[instanceIndex] = _prevTransforms[last];
+            _meshIndices[instanceIndex] = _meshIndices[last];
+            _materialIndices[instanceIndex] = _materialIndices[last];
+            _localBounds[instanceIndex] = _localBounds[last];
+            _bounds[instanceIndex] = _bounds[last];
+            _flags[instanceIndex] = PackFlags(instanceIndex, UnpackRayMask(_flags[last]));
+            movedFrom = last;
+        }
+
+        _dirty = true;
+        StructureVersion++;
+        ChangeVersion++;
+        return movedFrom;
     }
 
     public void UpdateTransform(int instanceIndex, in Matrix4 transform)
@@ -100,6 +138,7 @@ public sealed class GpuScene : IDisposable
         _transforms[instanceIndex] = transform;
         _bounds[instanceIndex] = WorldBounds(_localBounds[instanceIndex], transform);
         _dirty = true;
+        ChangeVersion++;
     }
 
     /// <summary>
@@ -108,7 +147,13 @@ public sealed class GpuScene : IDisposable
     /// </summary>
     public void SyncToGpu(ICommandList commands)
     {
-        if ((!_dirty && !_prevStale) || InstanceCount == 0) return;
+        if (InstanceCount == 0)
+        {
+            _dirty = false;
+            _prevStale = false;
+            return;
+        }
+        if (!_dirty && !_prevStale) return;
 
         // ponytail: whole-array copies and uploads; upload only the moved ranges if large animated scenes need it.
         Array.Copy(_syncedTransforms, _prevTransforms, InstanceCount);

@@ -8,6 +8,7 @@ import sundex_bindless;
 import r3d_rt_common;
 import r3d_atmosphere;
 import r3d_macro_shadow;
+import r3d_shadow_receivers;
 
 public static const float RtPi            = 3.14159265359;
 public static const uint  RtNoTexture     = 0u;
@@ -52,7 +53,13 @@ public struct RtFrameData
     public float4 MacroShadowAxes; // world-to-U and world-to-V axes
     public float2 MacroShadowOrigin;
     public uint MacroShadowTexture; // bindless index plus one
-    public uint MacroShadowPad;
+    public uint ShadowTilesTexture;
+    public float4x4 ViewProjNoJitter;
+    public ShadowReceivers Receivers;
+    public uint ContactShadowTexture;
+    public uint AmbientOcclusionTexture;
+    public float AmbientOcclusionReach;
+    public uint ScreenTermsPad;
 };
 
 // Binary-identical to MaterialRecord in r3d_common.slang.
@@ -539,7 +546,10 @@ public bool TrySampleRtShadowMap(
     {
         float4 sc = mul(float4(samplePos, 1.0), frame.CascadeVP[c]);
         float2 uv = float2(sc.x * 0.5 + 0.5, 0.5 - sc.y * 0.5);
-        if (all(uv > float2(0.01)) && all(uv < float2(0.99)) && sc.z > 0.0 && sc.z < 1.0)
+        // A cascade that leaves out casters the camera can't see the shadows of holds them all only in its receivers'
+        // space; elsewhere the next cascade, or a traced ray, has them.
+        if (all(uv > float2(0.01)) && all(uv < float2(0.99)) && sc.z > 0.0 && sc.z < 1.0
+            && ShadowReceiverContains(frame.Receivers, c, samplePos))
         {
             visibility = shadowMap.SampleCmpLevelZero(float3(uv, float(c)), sc.z + frame.CascadeBias[c]);
             return true;
@@ -717,10 +727,14 @@ public float3 EvaluateDirectHitRadianceWithShadowMap(
                 hit.WorldPos, sunL, frame.CloudShadowInfo.xy, frame.CloudShadowInfo.z,
                 frame.CloudShadowInfo.w, frame.HorizonColor.w, frame.CloudShadowContrast);
 
+            // Static rest-pose RT tree archetypes must not sample wind-swaying rasterized shadow cascades,
+            // which otherwise modulate bounce illumination on the ~2.26 s wind sway cycle.
+            bool traceTreeSunRay = (hit.Kind == RT_KIND_TREE_LEAF || hit.Kind == RT_KIND_TREE_STEM);
+
             if (nl > 0.0)
             {
                 float sunVis;
-                if (!TrySampleRtShadowMap(shadowMap, frame, hit.WorldPos + geoN * 0.06 + sunL * 0.04, sunVis))
+                if (traceTreeSunRay || !TrySampleRtShadowMap(shadowMap, frame, hit.WorldPos + geoN * 0.06 + sunL * 0.04, sunVis))
                 {
                     sunVis = TraceRtVisibility(
                         tlas, records, recordCount, materials,
@@ -734,7 +748,7 @@ public float3 EvaluateDirectHitRadianceWithShadowMap(
             {
                 float backVis;
                 // Push toward the sun so thin leaf cards don't self-shadow in the shadow map.
-                if (!TrySampleRtShadowMap(shadowMap, frame, hit.WorldPos + sunL * 0.14, backVis))
+                if (traceTreeSunRay || !TrySampleRtShadowMap(shadowMap, frame, hit.WorldPos + sunL * 0.14, backVis))
                 {
                     backVis = TraceRtVisibility(
                         tlas, records, recordCount, materials,

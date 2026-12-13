@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <UseMicrosoftTestingPlatformRunner>true</UseMicrosoftTestingPlatformRunner>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\Engine\Sundex.Render3D.Landscape\Sundex.Render3D.Landscape.csproj"/>
+    <ProjectReference Include="..\..\Engine\Sundex.Render3D\Sundex.Render3D.csproj"/>
+    <ProjectReference Include="..\..\Engine\Sundex.Engine\Sundex.Engine.csproj"/>
+    <ProjectReference Include="..\..\Engine\Sundex.Core\Sundex.Core.csproj"/>
+    <ProjectReference Include="..\..\Engine\RenderBackends\Sundex.Engine.Backends.Vulkan\Sundex.Engine.Backends.Vulkan.csproj"/>
+    <ProjectReference Include="..\..\Tools\Sundex.Cook\Sundex.Cook.csproj"/>
+    <ProjectReference Include="..\..\Tools\Sundex.Editor\Sundex.Editor.csproj"/>
+    <ProjectReference Include="..\Sundex.Testing\Sundex.Testing.csproj"/>
+    <SundexShaderInclude Include="..\..\Engine\Sundex.Render3D.Landscape\Assets\Shaders"/>
+    <SundexShaderInclude Include="..\..\Engine\Sundex.Render3D\Assets\Shaders"/>
+    <EmbeddedResource Include="Assets/Shaders/*.slang"/>
+  </ItemGroup>
+
+  <ItemGroup>
+    <RuntimeHostConfigurationOption Include="Sundex.Development" Value="true"/>
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.11.0"/>
+    <PackageReference Include="xunit.runner.visualstudio" Version="4.0.1">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
+    <PackageReference Include="xunit.v3" Version="4.0.2"/>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="Xunit"/>
+  </ItemGroup>
+
+</Project>

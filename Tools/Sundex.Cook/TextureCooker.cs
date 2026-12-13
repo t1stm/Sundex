@@ -10,11 +10,21 @@ public static class TextureCooker
     public static Ktx2Image Cook(string imagePath, bool srgb = true)
     {
         using var img = Image.Load<Rgba32>(imagePath);
+        return CookImage(img, srgb);
+    }
+
+    public static Ktx2Image Cook(ReadOnlySpan<byte> encodedBytes, bool srgb = true)
+    {
+        using var img = Image.Load<Rgba32>(encodedBytes);
+        return CookImage(img, srgb);
+    }
+
+    private static Ktx2Image CookImage(Image<Rgba32> img, bool srgb)
+    {
         var w = img.Width;
         var h = img.Height;
         var mip0 = new byte[w * h * 4];
         img.CopyPixelDataTo(mip0);
-
         return CookRgba8(mip0, w, h, srgb);
     }
 

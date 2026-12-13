@@ -154,10 +154,14 @@ public sealed partial class ReferenceRenderer3D
         var lightCount = _scene.Lights.Count;
         var sunDir = _scene.Lights.SunDirection;
 
+        var opaqueChangeVer = _scene.OpaqueScene.ChangeVersion;
+        var transparentChangeVer = _scene.TransparentScene.ChangeVersion;
         var reset = _rtPathFrameCount == 0
                     || !MatricesClose(in _unjitteredVP, in _rtPathLastVP)
                     || (sunDir - _rtPathLastSunDir).LengthSquared > 1e-10f
                     || recordCount != _rtPathLastRecordCount
+                    || opaqueChangeVer != _rtPathLastOpaqueChangeVersion
+                    || transparentChangeVer != _rtPathLastTransparentChangeVersion
                     || lightCount != _rtPathLastLightCount
                     || _frameData.MacroShadowTexture != _rtPathLastMacroShadowTexture;
         if (reset)
@@ -166,6 +170,8 @@ public sealed partial class ReferenceRenderer3D
             _rtPathLastVP = _unjitteredVP;
             _rtPathLastSunDir = sunDir;
             _rtPathLastRecordCount = recordCount;
+            _rtPathLastOpaqueChangeVersion = opaqueChangeVer;
+            _rtPathLastTransparentChangeVersion = transparentChangeVer;
             _rtPathLastLightCount = lightCount;
             _rtPathLastMacroShadowTexture = _frameData.MacroShadowTexture;
         }
@@ -227,15 +233,20 @@ public sealed partial class ReferenceRenderer3D
         }
         cmd.BeginPass(pass);
         cmd.SetView(_viewProj);
-        if (clear && _scene.CustomGeometry.Count > 0)
+        // The early prepass draws all custom geometry; the late one, only what occlusion culling held back.
+        var drawsCustom = _scene.CustomGeometry.Count > 0 && (clear || _customTwoPhase);
+        if (drawsCustom)
             cmd.PushUniforms(8, _frameData);
         var depthPipelines = normalRoughness is not null ? _depthNormal : _depth;
         for (var bucket = 0; bucket < 2; bucket++)
             DrawGeometry(cmd, _scene.OpaqueScene, _culling.Opaque, list, bucket, depthPipelines[bucket], NoCascade);
-        if (clear && _scene.CustomGeometry.Count > 0)
+        if (drawsCustom)
         {
             foreach (var custom in _scene.CustomGeometry)
-                custom.DrawDepth(cmd, in _customContext);
+            {
+                if (clear) custom.DrawDepth(cmd, in _customContext);
+                else custom.DrawDepthLate(cmd, in _customContext);
+            }
         }
         cmd.EndPass();
     }
@@ -321,8 +332,7 @@ public sealed partial class ReferenceRenderer3D
     private void SkyTransparentParticles(ICommandList cmd, in PassResources res)
     {
         var colors = new ColorAttachments();
-        colors[0] = new ColorAttachment(res.GetTexture(_hHdr), Clear: null,
-            Resolve: Multisampled ? res.GetTexture(_hHdrResolved) : null);
+        colors[0] = new ColorAttachment(res.GetTexture(_hHdr), Clear: null);
         cmd.BeginPass(new PassDescription
         {
             Colors = colors,
@@ -366,9 +376,12 @@ public sealed partial class ReferenceRenderer3D
         {
             cmd.SetPipeline(_transparent);
             BindLighting(cmd, res);
-            // Transparents sample the Phase 5 world-space cache rather than opaque screen-space final gather.
+            // Transparents sample the Phase 5 world-space cache rather than opaque screen-space final gather,
+            // and aren't in the depth prepass that contact shadows and ambient occlusion were built from.
             var transparentFrame = _frameData;
             transparentFrame.RtGiFlags &= ~2u;
+            transparentFrame.ContactShadowTexture = 0u;
+            transparentFrame.AmbientOcclusionTexture = 0u;
             cmd.PushUniforms(8, transparentFrame);
 
             if (batches.BatchCount > 0)

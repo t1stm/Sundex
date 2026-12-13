@@ -64,7 +64,7 @@ public sealed partial class ReferenceRenderer3D
 
         var target = Math.Clamp(-AutoExposureStrength * (MeanEv(bins) - MathF.Log2(KeyLuminance)),
             AutoExposureRangeEv.X, AutoExposureRangeEv.Y);
-        if (_snapExposure || _resetHistory)
+        if (_snapExposure)
         {
             AutoExposureEv = target;
             _snapExposure = false;

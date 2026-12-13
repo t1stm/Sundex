@@ -56,6 +56,8 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private Matrix4 _rtPathLastVP;
     private Vector3 _rtPathLastSunDir;
     private int _rtPathLastRecordCount;
+    private long _rtPathLastOpaqueChangeVersion = -1;
+    private long _rtPathLastTransparentChangeVersion = -1;
     private int _rtPathLastLightCount;
     private uint _rtPathLastMacroShadowTexture;
     private Matrix4 _unjitteredVP = Matrix4.Identity;
@@ -74,6 +76,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private GPUTexture? _tonyMcMapfaceLut;
     private readonly ComputePipeline _cluster;
     private readonly ComputePipeline _particleSim;
+    private ComputePipeline? _msaaResolve;
     private readonly GpuBuffer<float> _quadPositions = new(BufferUsage.Vertex);
     private readonly GpuBuffer<int> _quadIndices = new(BufferUsage.Index);
 
@@ -118,7 +121,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private bool _hasCachedLastCascade;
     private int _lastCascadeSkippedFrames;
     private Scene3DData? _lastCascadeScene;
-    private int _lastCascadeOpaqueCount;
+    private long _lastCascadeOpaqueVersion = -1;
     private int _lastCascadeCustomCount;
     private int _lastCascadeWidth;
     private int _lastCascadeHeight;
@@ -212,8 +215,50 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         _quadIndices.SetData([0, 1, 2, 0, 2, 3]);
     }
 
-    public bool UseAsyncCompute { get; set; }
-    public bool UseParallelShadows { get; set; }
+    public bool UseAsyncCompute { get; set; } = true;
+
+    /// <summary>
+    ///     Gives custom geometry the depth pyramids it needs to cull itself by occlusion
+    ///     (<see cref="Render3DContext.OcclusionDepth" /> and the rest).
+    /// </summary>
+    public CustomOcclusion CustomOcclusionCulling { get; set; }
+
+    /// <summary>
+    ///     With <see cref="CustomOcclusion.TwoPhase" />, keeps the occlusion history as it is, so what it hid stays hidden
+    ///     while the camera moves.
+    /// </summary>
+    public bool FreezeOcclusion
+    {
+        get => _culling.FreezeHistory;
+        set => _culling.FreezeHistory = value;
+    }
+
+    private bool _customOcclusion, _customTwoPhase;
+
+    /// <summary>
+    ///     Lets custom geometry leave out of the first three sun cascades the casters whose shadow, swept the way the
+    ///     light travels, can't reach the camera's view (<see cref="Render3DContext.ShadowReceivers" />). Ray-traced GI
+    ///     then reads those cascades only inside that space, and the last cascade, or a traced ray, elsewhere.
+    /// </summary>
+    public bool ShadowReceiverCulling { get; set; }
+
+    /// <summary>
+    ///     After the sun cascades, keeps the nearest and farthest caster depth of each 32x32 texel tile, widened over its
+    ///     neighbours, so the lit shaders take one read instead of the nine-tap filter where a tile settles it: fully lit
+    ///     or fully shadowed (after s&amp;box's shadow tiles, MIT). The picture doesn't change.
+    /// </summary>
+    public bool ShadowTiles { get; set; }
+
+    private GPUTexture? _shadowTilesRaw, _shadowTiles;
+    private TextureHandle _hShadowTiles;
+    private ComputePipeline? _shadowTilesPipeline, _shadowTilesWidenPipeline;
+    private int _shadowTilesIndex = -1;
+    // Every cascade's tiles were built since the textures were made, and each since its cascade was drawn.
+    private bool _shadowTilesReady, _buildShadowTiles;
+
+    /// <summary>Margin around the camera's view for <see cref="ShadowReceiverCulling" />, in meters.</summary>
+    public float ShadowReceiverMarginMeters { get; set; } = 1f;
+    public bool UseParallelShadows { get; set; } = true;
 
     /// <summary>Runtime quality tier for ray-traced global illumination (overridable via <c>SUNDEX_RTGI</c>).</summary>
     public RtGiQuality RtGiQuality
@@ -421,7 +466,9 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             _rtFinalGather!.BeginFrame(_device, width, height, RtFinalGatherHalfRes);
         else
             _rtFinalGather?.InvalidateHistory();
-        _culling.Prepare(commands, scene, width, height);
+        _customOcclusion = CustomOcclusionCulling != CustomOcclusion.Off && scene.CustomGeometry.Count > 0;
+        _customTwoPhase = _customOcclusion && CustomOcclusionCulling == CustomOcclusion.TwoPhase;
+        _culling.Prepare(commands, scene, width, height, _customTwoPhase);
         _atmosphere.BeginFrame(width, height, dt, Atmosphere);
         if (Atmosphere.Celestial is { } celestial)
         {
@@ -438,7 +485,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         var forceLastCascade = interval <= 1
                                || !_hasCachedLastCascade
                                || !ReferenceEquals(scene, _lastCascadeScene)
-                               || scene.OpaqueScene.InstanceCount != _lastCascadeOpaqueCount
+                               || scene.OpaqueScene.ChangeVersion != _lastCascadeOpaqueVersion
                                || scene.CustomGeometry.Count != _lastCascadeCustomCount
                                || width != _lastCascadeWidth
                                || height != _lastCascadeHeight
@@ -454,7 +501,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             _hasCachedLastCascade = true;
             _lastCascadeSkippedFrames = 0;
             _lastCascadeScene = scene;
-            _lastCascadeOpaqueCount = scene.OpaqueScene.InstanceCount;
+            _lastCascadeOpaqueVersion = scene.OpaqueScene.ChangeVersion;
             _lastCascadeCustomCount = scene.CustomGeometry.Count;
             _lastCascadeWidth = width;
             _lastCascadeHeight = height;
@@ -471,6 +518,9 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         var sunOff = scene.Lights.SunIntensity <= 0f && _shadowMapRendered;
         if (sunOff) _hasCachedLastCascade = false;
         _shadowCascadeCount = sunOff ? 0 : _renderLastCascade ? ShadowCascades.CascadeCount : ShadowCascades.CascadeCount - 1;
+        PrepareShadowTiles();
+        PrepareContactShadows(width, height, scene.Lights.SunDirection, sunOff);
+        PrepareAmbientOcclusion(width, height);
         _shadowMapRendered = true;
         _cascades.Update(camera.Position, camera.Front, sunDir, stabilizeLast, _renderLastCascade);
         BuildFrameData(scene, camera, width, height);
@@ -488,8 +538,16 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             FrameIndex = _frameIndex,
             Samples = MsaaSamples,
             WritesNormalRoughness = RtFinalGatherActive,
-            Upscaling = Upscaling
+            Upscaling = Upscaling,
+            OcclusionHistory = _customTwoPhase ? _culling.HistoryHiZ : null,
+            OcclusionHistoryViewProjection = _culling.HistoryViewProjection,
+            OcclusionFrozen = _customTwoPhase && _culling.HistoryFrozen,
+            ShadowReceivers = _frameData.Receivers,
+            OcclusionDepth = _customOcclusion ? _culling.HiZ : null,
+            // Without a late prepass, the early prepass's depth is as finished as custom geometry gets.
+            OcclusionFinalDepth = _customTwoPhase ? _culling.FinalHiZ : _customOcclusion ? _culling.HiZ : null
         };
+        if (_customTwoPhase) _culling.MarkFinalHiZ(unjitteredVP);
 
         if (_culling.TryUpdateStats() && Logger is not null && SundexDevelopment.Enabled)
         {
@@ -535,6 +593,8 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         {
             PrevViewProj = _prevUnjitteredVP,
             ViewProjNoJitter = _unjitteredVP,
+            Receivers = ShadowReceivers3D.For(_unjitteredVP, camera.Position, camera.Front, near, cascades,
+                lights.SunDirection, ShadowReceiverCulling ? 3 : 0, ShadowReceiverMarginMeters),
             ViewMatrix = _view,
             CascadeVP0 = cascades[0],
             CascadeVP1 = cascades[1],
@@ -570,7 +630,12 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             RtIndirectGiTex = fgValid ? (uint)_rtFinalGather!.IndirectGiBindlessIndex : 0u,
             RtNormalRoughnessTex = fgValid ? (uint)_rtFinalGather!.NormalRoughnessBindlessIndex : 0u,
             RtFgFadeStart = fgFadeStart,
-            RtFgFadeEnd = fgFadeEnd
+            RtFgFadeEnd = fgFadeEnd,
+            ShadowTilesTexture = _shadowTilesReady && _shadowCascadeCount > 0 ? (uint)_shadowTilesIndex + 1u : 0u,
+            ContactShadowTexture = _contactShadowsActive ? (uint)_contactShadows!.BindlessIndex + 1u : 0u,
+            AmbientOcclusionTexture = _gtaoActive ? (uint)_gtaoFinal!.BindlessIndex + 1u : 0u,
+            // XeGTAO looks for occluders this far out, so its occlusion holds about as far.
+            AmbientOcclusionReach = AmbientOcclusionRadius
         };
 
         if (scene.SunShadowHeight is { } macro)
@@ -625,6 +690,10 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         _rtPathAccum?.Dispose();
         _culling.Dispose();
         _cascades.Dispose();
+        _shadowTilesRaw?.Dispose();
+        _contactShadows?.Dispose();
+        DisposeAmbientOcclusion();
+        _shadowTiles?.Dispose();
         _atmosphere.Dispose();
         _nightSky?.Dispose();
         DisposeExposure();

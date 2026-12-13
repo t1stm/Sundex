@@ -8,6 +8,28 @@ namespace Sundex.Render3D;
 
 public sealed partial class ReferenceRenderer3D
 {
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MsaaResolvePush
+    {
+        public Vector2i Size;
+        public uint Samples;
+        public float Exposure;
+    }
+
+    private void ResolveMsaaHdr(ICommandList cmd, GPUTexture hdr, GPUTexture resolved)
+    {
+        cmd.SetComputePipeline(_msaaResolve ??= new ComputePipeline(_shaders.MsaaResolve));
+        cmd.SetTexture(2, hdr, Sampler.NearestClamp);
+        cmd.SetStorageTexture(3, resolved);
+        cmd.PushConstants(new MsaaResolvePush
+        {
+            Size = new Vector2i(resolved.Width, resolved.Height),
+            Samples = (uint)MsaaSamples,
+            Exposure = AppliedExposure
+        });
+        cmd.Dispatch((resolved.Width + 7) / 8, (resolved.Height + 7) / 8);
+    }
+
     private void Bloom(ICommandList cmd, in PassResources res)
     {
         cmd.BeginPass(new PassDescription(res.GetTexture(_hBloom[0]), Vector4.Zero));

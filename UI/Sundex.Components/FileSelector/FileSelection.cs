@@ -51,6 +51,7 @@ public sealed class FileSelection : FlexPanel
     private readonly TextInput _pathInput;
     private readonly List<FileRow> _rows = [];
     private readonly string? _workspaceRoot;
+    private readonly bool _folderMode;
     private bool _useHostStyle;
 
     /// <summary>The keyboard's row in <see cref="_rows" />; -1 for none.</summary>
@@ -91,12 +92,23 @@ public sealed class FileSelection : FlexPanel
     /// <summary>Creates an open dialog that lists files matching any of the given extensions.</summary>
     public static FileSelection Open(UIContext context, IReadOnlyList<string> extensions, string confirmLabel = "Open",
         string? directory = null, string title = "Open file", string? workspaceRoot = null) =>
-        new(context, null, null, confirmLabel, directory, title, workspaceRoot, [.. extensions]);
+        new(context, null, null, confirmLabel, directory, title, workspaceRoot, [.. extensions], folderMode: false);
+
+    /// <summary>Creates a folder-open dialog whose <see cref="SelectedPath" /> is the current folder.</summary>
+    public static FileSelection OpenFolder(UIContext context, string confirmLabel = "Open folder",
+        string? directory = null, string title = "Open folder", string? workspaceRoot = null) =>
+        new(context, null, null, confirmLabel, directory, title, workspaceRoot, [], folderMode: true);
+
+    /// <summary>Creates a folder-save dialog that picks a folder name inside <see cref="CurrentPath" />.</summary>
+    public static FileSelection SaveFolder(UIContext context, string saveFolderName, string confirmLabel = "Save",
+        string? directory = null, string title = "Save folder", string? workspaceRoot = null) =>
+        new(context, saveFolderName, null, confirmLabel, directory, title, workspaceRoot, [], folderMode: true);
 
     private FileSelection(UIContext context, string? saveFileName, string? extensionFilter, string confirmLabel,
-        string? directory, string title, string? workspaceRoot, string[] extensions) : base(context)
+        string? directory, string title, string? workspaceRoot, string[] extensions, bool folderMode = false) : base(context)
     {
         Direction = LayoutDirection.Vertical;
+        _folderMode = folderMode;
         ExtensionFilter = extensionFilter;
         _extensions = extensions;
         _extensionDescription = extensions.Length == 0 ? null : string.Join(", ", extensions);
@@ -234,20 +246,21 @@ public sealed class FileSelection : FlexPanel
     {
         get
         {
-            if (_nameInput == null) return SelectedFile;
+            if (_nameInput == null) return _folderMode ? CurrentPath : SelectedFile;
 
             var name = _nameInput.Value.Trim();
             if (name.Length == 0) return null;
             if (_workspaceRoot != null && (name is "." or ".." || name.Contains('/') || name.Contains('\\') ||
                                            Path.IsPathRooted(name))) return null;
-            if (ExtensionFilter != null && !name.EndsWith(ExtensionFilter, StringComparison.OrdinalIgnoreCase))
+            if (!_folderMode && ExtensionFilter != null && !name.EndsWith(ExtensionFilter, StringComparison.OrdinalIgnoreCase))
                 name += ExtensionFilter;
             return Path.Combine(CurrentPath, name);
         }
     }
 
-    /// <summary>Whether confirming would write over a file that is already there (save mode only).</summary>
-    public bool Overwrites => _nameInput != null && SelectedPath is { } path && File.Exists(path);
+    /// <summary>Whether confirming would write over a file or folder that is already there (save mode only).</summary>
+    public bool Overwrites => _nameInput != null && SelectedPath is { } path
+                              && (_folderMode ? Directory.Exists(path) : File.Exists(path));
 
     public Button CancelButton { get; }
 
@@ -534,10 +547,12 @@ public sealed class FileSelection : FlexPanel
                 .Where(info => (info.Attributes & FileAttributes.Hidden) == 0)
                 .OrderBy(info => info.Name, StringComparer.OrdinalIgnoreCase)
                 .ToArray();
-            var files = new DirectoryInfo(CurrentPath).GetFiles()
-                .Where(info => MatchesExtension(info.Name))
-                .OrderBy(info => info.Name, StringComparer.OrdinalIgnoreCase)
-                .ToArray();
+            var files = _folderMode
+                ? []
+                : new DirectoryInfo(CurrentPath).GetFiles()
+                    .Where(info => MatchesExtension(info.Name))
+                    .OrderBy(info => info.Name, StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
 
             if (directories.Length == 0 && files.Length == 0)
             {

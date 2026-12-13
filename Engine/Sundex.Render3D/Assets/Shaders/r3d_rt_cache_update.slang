@@ -26,14 +26,14 @@ import r3d_rt_cache_common;
 
 struct RtCacheUpdatePush
 {
-    uint FrameIndex;
-    uint RecordCount;
-    uint AtmosphereEnabled;
-    uint RaysPerCell;
-    uint MaxUpdates;
-    uint UseShadowMap;
-    uint Pad1;
-    uint Pad2;
+    uint  FrameIndex;
+    uint  RecordCount;
+    uint  AtmosphereEnabled;
+    uint  RaysPerCell;
+    uint  MaxUpdates;
+    uint  UseShadowMap;
+    float AlphaFloor;
+    uint  Pad2;
 };
 [[vk::push_constant]] ConstantBuffer<RtCacheUpdatePush> Push;
 
@@ -106,12 +106,22 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     bool atmoEnabled = Push.AtmosphereEnabled != 0u;
     uint raysPerCell = clamp(Push.RaysPerCell, 1u, 8u);
 
+    float4 prev = CellData[slot];
+    float3 prevRad = (any(isnan(prev.xyz)) || any(isinf(prev.xyz))) ? float3(0.0) : max(prev.xyz, float3(0.0));
+    float prevCount = (isnan(prev.w) || isinf(prev.w)) ? 0.0 : max(prev.w, 0.0);
+
+    // Advance R2 consecutively through the cell's own sample count while warming up so striped updates never skip
+    // low-discrepancy strata, then continue advancing with masked FrameIndex at steady state.
+    uint cellStep = prevCount < (RT_CACHE_MAX_SAMPLES - 0.5)
+        ? uint(prevCount)
+        : (uint(RT_CACHE_MAX_SAMPLES) + (Push.FrameIndex & 0xFFFFu));
+
     float3 sumRadiance = float3(0.0);
     float invRays = rcp(float(raysPerCell));
 
     for (uint r = 0u; r < raysPerCell; r++)
     {
-        float2 xi = SampleR2(slot, Push.FrameIndex * raysPerCell + r);
+        float2 xi = SampleR2(slot, cellStep * raysPerCell + r);
         // Stratify elevation across rays within the same frame to cut single-frame variance.
         float u1 = (float(r) + xi.x) * invRays;
         float3 rayDir = SampleCosineHemisphere(normal, u1, xi.y);
@@ -142,7 +152,11 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
             uint hitSlot;
             if (LookupCacheBounce(hit.WorldPos, N, camPos, cacheFront, hitSlot))
             {
-                bounce += cacheFront * (hit.Albedo * (1.0 - hit.Metallic));
+                float3 diffuseAlbedo = hit.Albedo * (1.0 - hit.Metallic);
+                // Slightly dampen recursive leaf-to-leaf feedback to eliminate chromatic crown oscillation.
+                if (hit.Kind == RT_KIND_TREE_LEAF)
+                    diffuseAlbedo *= 0.85;
+                bounce += cacheFront * diffuseAlbedo;
                 if (hitSlot < RT_CACHE_TABLE_SIZE)
                     CellLastUsed[hitSlot] = Push.FrameIndex;
             }
@@ -152,7 +166,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
                 uint hitFlags = (hit.Flags & RT_FLAG_THIN_TRANSMISSIVE) != 0u ? 1u : 0u;
                 RtCacheInsertOrTouch(
                     HashKeyLo, HashKeyHi, CellData, CellMeta, CellLastUsed,
-                    hit.WorldPos, N, camPos, Push.FrameIndex, hitFlags, false);
+                    hit.WorldPos, N, camPos, Push.FrameIndex, hitFlags);
             }
 
             if ((hit.Flags & RT_FLAG_THIN_TRANSMISSIVE) != 0u && any(hit.TransmissionAlbedo > 0.0))
@@ -161,13 +175,15 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
                 uint backSlot;
                 if (LookupCacheBounce(hit.WorldPos, -N, camPos, cacheBack, backSlot))
                 {
-                    bounce += cacheBack * hit.TransmissionAlbedo;
+                    bounce += cacheBack * (hit.TransmissionAlbedo * 0.72);
+                    if (backSlot < RT_CACHE_TABLE_SIZE)
+                        CellLastUsed[backSlot] = Push.FrameIndex;
                 }
                 else if (r == 0u && length(hit.WorldPos - camPos) < 72.0)
                 {
                     RtCacheInsertOrTouch(
                         HashKeyLo, HashKeyHi, CellData, CellMeta, CellLastUsed,
-                        hit.WorldPos, -N, camPos, Push.FrameIndex, 1u, false);
+                        hit.WorldPos, -N, camPos, Push.FrameIndex, 1u);
                 }
             }
 
@@ -180,28 +196,37 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
 
         if (any(isnan(rayRad)) || any(isinf(rayRad)))
             rayRad = float3(0.0);
-        sumRadiance += max(rayRad, float3(0.0));
+        rayRad = max(rayRad, float3(0.0));
+        float rayLuma = RtLuminance(rayRad);
+        if (rayLuma > 16.0)
+            rayRad *= 16.0 * rcp(rayLuma);
+        sumRadiance += rayRad;
     }
 
     float3 avgRad = sumRadiance * invRays;
+    float alphaFloor = clamp(Push.AlphaFloor > 0.0 ? Push.AlphaFloor : 0.015, 0.01, 0.25);
 
-    float4 prev = CellData[slot];
-    float3 prevRad = (any(isnan(prev.xyz)) || any(isinf(prev.xyz))) ? float3(0.0) : max(prev.xyz, float3(0.0));
-    float prevCount = (isnan(prev.w) || isinf(prev.w)) ? 0.0 : max(prev.w, 0.0);
-
-    // Clamp outlier fireflies relative to the running cell mean once established.
-    if (prevCount >= 2.0)
+    // Hue-preserving luminance firefly clamp once the cell mean is established (relaxed during lighting changes).
+    if (prevCount >= 4.0)
     {
-        float3 maxAllowed = max(prevRad * 8.0, float3(6.0));
-        avgRad = min(avgRad, maxAllowed);
+        float prevLuma = RtLuminance(prevRad);
+        float curLuma = RtLuminance(avgRad);
+        float changeBoost = saturate((alphaFloor - 0.015) / (0.15 - 0.015));
+        float maxLuma = max(
+            prevLuma * lerp(3.0, 8.0, changeBoost) + lerp(0.35, 2.0, changeBoost),
+            lerp(1.5, 6.0, changeBoost));
+        if (curLuma > maxLuma && curLuma > 1e-5)
+            avgRad *= maxLuma * rcp(curLuma);
     }
     else
     {
-        avgRad = min(avgRad, float3(16.0));
+        float curLuma = RtLuminance(avgRad);
+        if (curLuma > 16.0)
+            avgRad *= 16.0 * rcp(curLuma);
     }
 
     float newCount = min(prevCount + 1.0, RT_CACHE_MAX_SAMPLES);
-    float alpha = prevCount < 0.5 ? 1.0 : max(rcp(newCount), 0.06);
+    float alpha = prevCount < 0.5 ? 1.0 : max(rcp(newCount), alphaFloor);
     float3 newRad = lerp(prevRad, avgRad, alpha);
     CellData[slot] = float4(newRad, newCount);
 }

@@ -1,5 +1,6 @@
 using OpenTK.Graphics.Vulkan;
 using Sundex.Engine.Renderer.Buffers;
+using Sundex.Engine.Renderer.Shaders;
 using Sundex.Reactive;
 using BufferUsage = Sundex.Engine.Renderer.Buffers.BufferUsage;
 
@@ -29,6 +30,7 @@ internal unsafe partial class VkCommandList
         }
 
         Vk.CmdDraw(MainCommandBuffer, (uint)vertexCount, (uint)instanceCount, (uint)firstVertex, (uint)firstInstance);
+        MarkDrawStorageWrites();
     }
 
     public void DrawIndexed(int indexCount, int instanceCount = 1, int firstIndex = 0, int vertexOffset = 0,
@@ -53,6 +55,7 @@ internal unsafe partial class VkCommandList
         Vk.CmdBindIndexBuffer(MainCommandBuffer, indexBuf.ActiveBuffer, 0, _indexType);
         Vk.CmdDrawIndexed(MainCommandBuffer, (uint)indexCount, (uint)instanceCount, (uint)firstIndex, vertexOffset,
             (uint)firstInstance);
+        MarkDrawStorageWrites();
     }
 
     public void DrawIndexedIndirect(GpuBuffer arguments, int byteOffset, int drawCount, int stride = 20)
@@ -71,6 +74,7 @@ internal unsafe partial class VkCommandList
         Vk.CmdBindIndexBuffer(MainCommandBuffer, indexBuf.ActiveBuffer, 0, _indexType);
         Vk.CmdDrawIndexedIndirect(MainCommandBuffer, argRes.ActiveBuffer, (ulong)byteOffset, (uint)drawCount,
             (uint)stride);
+        MarkDrawStorageWrites();
     }
 
     public void DrawIndexedIndirectCount(GpuBuffer arguments, int byteOffset, GpuBuffer count, int countOffset,
@@ -91,6 +95,7 @@ internal unsafe partial class VkCommandList
         Vk.CmdBindIndexBuffer(MainCommandBuffer, indexBuf.ActiveBuffer, 0, _indexType);
         Vk.CmdDrawIndexedIndirectCount(MainCommandBuffer, argRes.ActiveBuffer, (ulong)byteOffset,
             cntRes.ActiveBuffer, (ulong)countOffset, (uint)maxDrawCount, (uint)stride);
+        MarkDrawStorageWrites();
     }
 
     public void DrawMeshTasks(int groupsX, int groupsY = 1, int groupsZ = 1)
@@ -104,6 +109,7 @@ internal unsafe partial class VkCommandList
 
         PushDescriptorsIfNeeded(shaderRes, shaderRes.PipelineLayout, VkPipelineBindPoint.PipelineBindPointGraphics);
         Vk.CmdDrawMeshTasksEXT(MainCommandBuffer, (uint)groupsX, (uint)groupsY, (uint)groupsZ);
+        MarkDrawStorageWrites();
     }
 
     public void DrawMeshTasksIndirect(GpuBuffer arguments, int byteOffset, int drawCount = 1, int stride = 12)
@@ -122,6 +128,7 @@ internal unsafe partial class VkCommandList
 
         Vk.CmdDrawMeshTasksIndirectEXT(MainCommandBuffer, argRes.ActiveBuffer, (ulong)byteOffset,
             (uint)drawCount, (uint)stride);
+        MarkDrawStorageWrites();
     }
 
     public void DrawMeshTasksIndirectCount(GpuBuffer arguments, int byteOffset, GpuBuffer count, int countOffset,
@@ -144,6 +151,7 @@ internal unsafe partial class VkCommandList
 
         Vk.CmdDrawMeshTasksIndirectCountEXT(MainCommandBuffer, argRes.ActiveBuffer, (ulong)byteOffset,
             cntRes.ActiveBuffer, (ulong)countOffset, (uint)maxDrawCount, (uint)stride);
+        MarkDrawStorageWrites();
     }
 
     private void PushPulledStreams(Pipeline pipeline, VkPipelineLayout pipeLayout, int instanceCount)
@@ -220,5 +228,21 @@ internal unsafe partial class VkCommandList
         }
 
         Vk.CmdBindVertexBuffers(MainCommandBuffer, 0, (uint)bindingCount, vkBuffers, vkOffsets);
+    }
+
+    // Storage buffers a draw's shaders may write, so the next pass's BeginPass, or the next read outside a pass,
+    // waits for the writes.
+    private void MarkDrawStorageWrites()
+    {
+        if (_shaderRes is not { } shaderRes || _storageBuffers.Count == 0) return;
+        var bindings = shaderRes.Reflection.Bindings;
+        for (var i = 0; i < bindings.Count; i++)
+        {
+            var b = bindings[i];
+            if (b is { Set: 0, Type: ShaderBindingType.StorageBuffer } &&
+                _storageBuffers.TryGetValue(b.Binding, out var sb) && sb.Writable)
+                MarkBufferWritten(sb.Resource, VkPipelineStageFlagBits2.PipelineStage2AllGraphicsBit,
+                    VkAccessFlagBits2.Access2ShaderStorageWriteBit);
+        }
     }
 }

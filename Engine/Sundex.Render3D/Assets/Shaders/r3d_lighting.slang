@@ -156,6 +156,23 @@ public float DistantSunWeight(float3 worldPos)
     return 1.0 - LastCascadeWeight(shadowClip);
 }
 
+// 32x32 texel tiles of each 2048-texel cascade (ShadowCascades.Resolution), side by side in Frame.ShadowTilesTexture.
+static const uint ShadowTilesPerSide = 64u;
+
+// 1 when every caster depth the filter around uv can read passes the comparison for references between referenceLo
+// and referenceHi, 0 when none does, and -1 when the filter has to decide. After s&box's shadow tiles (MIT).
+float ShadowTileVisibility(float2 uv, uint cascade, float referenceLo, float referenceHi)
+{
+    if (Frame.ShadowTilesTexture == 0u) return -1.0;
+    uint2 tile = min(uint2(uv * float(ShadowTilesPerSide)), ShadowTilesPerSide - 1u);
+    float2 range = sxTextures[NonUniformResourceIndex(Frame.ShadowTilesTexture - 1u)]
+        .Load(int3(int(cascade * ShadowTilesPerSide + tile.x), int(tile.y), 0)).xy;
+    // The comparison passes where the reference is at least the stored depth (reversed-Z: nearer the light).
+    if (referenceLo >= range.y) return 1.0;
+    if (referenceHi < range.x) return 0.0;
+    return -1.0;
+}
+
 float2 ReceiverPlaneDepthGradient(float3 worldNormal, float4x4 vp)
 {
     float3 x = float3(vp[0][0], vp[1][0], vp[2][0]);
@@ -188,13 +205,21 @@ float CascadeSunShadow(float3 worldPos, float3 receiverNormal, float2 fragPos, f
         ShadowMap.GetDimensions(w, h, layers);
         float2 texel = 1.0 / float2(w, h);
         float reference = sc.z + Frame.CascadeBias[c];
-        float lit = 0.0;
-        if (c == LastSunCascade && Frame.LastCascadePlaneBias > 0.0)
+        bool planeBias = c == LastSunCascade && Frame.LastCascadePlaneBias > 0.0;
+        float2 gradient = float2(0.0);
+        float limit = 0.0;
+        if (planeBias)
         {
-            float2 gradient = ReceiverPlaneDepthGradient(receiverNormal, Frame.CascadeVP[c]);
-            float limit = Frame.LastCascadePlaneBias;
+            gradient = ReceiverPlaneDepthGradient(receiverNormal, Frame.CascadeVP[c]);
+            limit = Frame.LastCascadePlaneBias;
             // The comparison sampler also filters between texel centers.
             reference += min(0.5 * dot(abs(gradient), texel), limit * 0.35);
+        }
+        // A tile whose casters are all behind the receiver, or all in front of it, settles the filter in one read.
+        float lit = ShadowTileVisibility(uv, c, reference - limit, reference + limit) * 9.0;
+        if (lit < 0.0 && planeBias)
+        {
+            lit = 0.0;
             [unroll]
             for (int k = 0; k < 9; k++)
             {
@@ -205,8 +230,9 @@ float CascadeSunShadow(float3 worldPos, float3 receiverNormal, float2 fragPos, f
                 lit += ShadowMap.SampleCmpLevelZero(float3(uv + offset, float(c)), reference + correction);
             }
         }
-        else
+        else if (lit < 0.0)
         {
+            lit = 0.0;
             [unroll]
             for (int k = 0; k < 9; k++)
             {
@@ -235,11 +261,28 @@ public float MacroSunCoverage(float3 worldPos)
     return MacroShadowCoverage(worldPos, Frame.MacroShadowOrigin, Frame.MacroShadowAxes, Frame.MacroShadowTexture, uv);
 }
 
-float SunShadow(float3 worldPos, float3 receiverNormal, float2 fragPos, float distantVisibility)
+// A screen-space term at this pixel, packed with the depth it was computed for (contact_shadows, gtao_denoise), for
+// a fragment whose depth changes by depthWidth across the pixel; textureIndex is the bindless index plus one. With
+// MSAA a pixel can hold several surfaces, and the term is one of them: the farthest for contact shadows, the nearest
+// for ambient occlusion (screen_depth). Other fragments get 1, unless they are within reachMeters of it in view
+// depth, for a term that changes slowly enough to share.
+float PackedScreenTerm(uint textureIndex, float4 fragCoord, float depthWidth, float reachMeters = 0.0)
+{
+    if (textureIndex == 0u) return 1.0;
+    uint packed = asuint(sxTextures[NonUniformResourceIndex(textureIndex - 1u)]
+        .Load(int3(int2(fragCoord.xy), 0)).r);
+    float depth = asfloat(packed & ~0xFFu);
+    float near = Frame.CameraPosNear.w;
+    bool same = abs(fragCoord.z - depth) <= max(2.0 * depthWidth, 0.002 * depth)
+        || abs(near / max(fragCoord.z, 1e-20) - near / max(depth, 1e-20)) <= reachMeters;
+    return same ? float(packed & 0xFFu) * (1.0 / 255.0) : 1.0;
+}
+
+float SunShadow(float3 worldPos, float3 receiverNormal, float2 fragPos, float distantVisibility, float contact)
 {
     float macroVis = MacroSunVisibility(worldPos);
     if (macroVis <= 0.0) return 0.0;
-    return macroVis * CascadeSunShadow(worldPos, receiverNormal, fragPos, distantVisibility);
+    return macroVis * contact * CascadeSunShadow(worldPos, receiverNormal, fragPos, distantVisibility);
 }
 
 public uint ClusterIndex(float2 fragCoord, float viewDepth)
@@ -302,8 +345,8 @@ public float3 SampleGlobalIndirectDiffuse(float3 worldPos, float3 normal, float2
 
 // Lit color of a surface point. fragCoord is SV_Position: pixel position and reversed-Z depth.
 public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoord,
-    float3 v, float3 sunL, DirectSurfaceLighting direct, float ambientOcclusion, float lightScale = 1.0,
-    float sunVisibility = 1.0, float distantSunVisibility = 1.0)
+    float3 v, float3 sunL, DirectSurfaceLighting direct, float materialOcclusion, float lightScale = 1.0,
+    float sunVisibility = 1.0, float distantSunVisibility = 1.0, float3 giOffset = float3(0.0))
 {
     float3 aaNormal = direct.SpecularRoughness > 0.0 ? direct.SpecularNormal : s.Normal;
     float specAaVariance = GeometricSpecularAaVariance(aaNormal);
@@ -315,6 +358,16 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
         float normalLengthSq = dot(planeNormal, planeNormal);
         if (normalLengthSq > 1e-12) receiverNormal = planeNormal * rsqrt(normalLengthSq);
     }
+    float contact = 1.0;
+    float ambientOcclusion = materialOcclusion;
+    // Frame.* is uniform across the quad, so taking fwidth inside this guard stays in uniform control flow.
+    if ((Frame.ContactShadowTexture | Frame.AmbientOcclusionTexture) != 0u)
+    {
+        float depthWidth = fwidth(fragCoord.z);
+        contact = PackedScreenTerm(Frame.ContactShadowTexture, fragCoord, depthWidth);
+        ambientOcclusion = min(materialOcclusion,
+            PackedScreenTerm(Frame.AmbientOcclusionTexture, fragCoord, depthWidth, Frame.AmbientOcclusionReach));
+    }
 
     if (dot(s.Normal, sunL) > 0.0 ||
         (direct.SpecularRoughness > 0.0 && dot(direct.SpecularNormal, sunL) > 0.0) ||
@@ -325,7 +378,7 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
             Frame.CloudShadowInfo.w, Frame.HorizonColor.w, Frame.CloudShadowContrast);
         float3 sunRadiance = Frame.SunColor.rgb * Frame.SunDirIntensity.w;
         color += (Brdf(s, v, sunL, sunRadiance, direct, specAaVariance) + sunRadiance * direct.SunTransmission)
-            * (SunShadow(worldPos, receiverNormal, fragCoord.xy, distantSunVisibility) * cloudShadow * sunVisibility);
+            * (SunShadow(worldPos, receiverNormal, fragCoord.xy, distantSunVisibility, contact) * cloudShadow * sunVisibility);
     }
 
     // Reversed-Z with an infinite far plane: depth = near / view depth.
@@ -382,8 +435,8 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
                 if (w > 0.001)
                 {
                     float3 sampledFg = sxTextures[NonUniformResourceIndex(Frame.RtIndirectGiTex)]
-                        .SampleLevel(sxSamplers[0u], screenUv, 0.0).rgb;
-                    if (!any(isnan(sampledFg)) && !any(isinf(sampledFg)))
+                        .Load(int3(int2(fragCoord.xy), 0)).rgb;
+                    if (dot(sampledFg, float3(1.0)) > 1e-6 && !any(isnan(sampledFg)) && !any(isinf(sampledFg)))
                     {
                         fgGi = max(sampledFg, float3(0.0));
                         fgWeight = w;
@@ -399,7 +452,8 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
     else
     {
         // Defer Phase 5 BDA cache probes to MSAA edge sub-samples and distances past RtFgFadeStart.
-        float3 cacheIndirect = SampleGlobalIndirectDiffuse(worldPos, s.Normal, fragCoord.xy, fallbackAmbient);
+        // giOffset lets wind-swayed/shadow-biased foliage probe the cache at its rest-pose position (matching the static TLAS).
+        float3 cacheIndirect = SampleGlobalIndirectDiffuse(worldPos + giOffset, s.Normal, fragCoord.xy, fallbackAmbient);
         indirectIrradianceOverPi = fgWeight > 0.001 ? lerp(cacheIndirect, fgGi, fgWeight) : cacheIndirect;
     }
     float3 fAmbient = f0 + (max(float3(1.0 - s.Roughness), f0) - f0) * pow(1.0 - max(dot(s.Normal, v), 0.0), 5.0);
@@ -416,10 +470,11 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
 }
 
 public float3 Shade(Surface s, float3 worldPos, float4 fragCoord, float ambientOcclusion = 1.0,
-    float sunVisibility = 1.0, float distantSunVisibility = 1.0)
+    float sunVisibility = 1.0, float distantSunVisibility = 1.0, float3 giOffset = float3(0.0))
 {
     float3 v = normalize(Frame.CameraPosNear.xyz - worldPos);
     float3 sunL = -normalize(Frame.SunDirIntensity.xyz);
     DirectSurfaceLighting direct = (DirectSurfaceLighting)0;
-    return ShadeWithDirectLighting(s, worldPos, fragCoord, v, sunL, direct, ambientOcclusion, 1.0, sunVisibility, distantSunVisibility);
+    return ShadeWithDirectLighting(s, worldPos, fragCoord, v, sunL, direct, ambientOcclusion, 1.0,
+        sunVisibility, distantSunVisibility, giOffset);
 }

@@ -12,8 +12,8 @@ public static const uint  RT_CACHE_MAX_LOD        = 5u;
 public static const float RT_CACHE_BASE_CELL      = 0.25;  // meters at LOD 0 (< 8 m)
 public static const float RT_CACHE_FADE_START     = 95.0;  // meters
 public static const float RT_CACHE_FADE_END       = 125.0; // meters
-public static const float RT_CACHE_MAX_SAMPLES    = 24.0;
-public static const uint  RT_CACHE_EVICT_AGE      = 48u;
+public static const float RT_CACHE_MAX_SAMPLES    = 80.0;
+public static const uint  RT_CACHE_EVICT_AGE      = 160u;
 public static const float RT_CACHE_EVICT_MAX_DIST = 145.0; // outside RT_CACHE_FADE_END + 8.0 (133 m)
 
 // Metadata per hash table slot (exact 16 bytes, std430 stride 16).
@@ -356,8 +356,8 @@ public bool RtCacheProbeBuffers(
 // Pass 1 scans read-only to EMPTY or MAX_PROBES (zero atomics on the common hit path) and records the
 // earliest reusable TOMBSTONE or EMPTY slot. Pass 2 claims via 32-bit atomic CAS on HashKeyLo, retrying
 // forward if another thread concurrently claims a slot.
-// When updateAnchor is true, refreshes CellMeta with the latest visible surface anchor point
-// for free spatial super-sampling across the cell footprint.
+// CellMeta is locked on initial slot allocation and never overwritten on subsequent touches, preventing
+// non-atomic races and anchor-position thrashing from jittered screen-tile seed rays.
 public uint RtCacheInsertOrTouch(
     RWStructuredBuffer<uint> keyLoBuf,
     RWStructuredBuffer<uint> keyHiBuf,
@@ -368,8 +368,7 @@ public uint RtCacheInsertOrTouch(
     float3 normal,
     float3 camPos,
     uint frameIndex,
-    uint flags,
-    bool updateAnchor)
+    uint flags)
 {
     float dist = length(worldPos - camPos);
     if (dist > RT_CACHE_FADE_END + 8.0)
@@ -405,13 +404,6 @@ public uint RtCacheInsertOrTouch(
             if (existingHi == keyHi)
             {
                 lastUsedBuf[slot] = frameIndex;
-                if (updateAnchor)
-                {
-                    RtCacheMeta m;
-                    m.Position = worldPos;
-                    m.PackedNormalLodFlags = RtCachePackMeta(normal, lod, faceId, flags);
-                    metaBuf[slot] = m;
-                }
                 return slot;
             }
             if (existingHi == 0u)
@@ -457,13 +449,6 @@ public uint RtCacheInsertOrTouch(
             if (existingHi == keyHi)
             {
                 lastUsedBuf[slot] = frameIndex;
-                if (updateAnchor)
-                {
-                    RtCacheMeta m;
-                    m.Position = worldPos;
-                    m.PackedNormalLodFlags = RtCachePackMeta(normal, lod, faceId, flags);
-                    metaBuf[slot] = m;
-                }
                 return slot;
             }
             if (existingHi == 0u)

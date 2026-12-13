@@ -34,29 +34,7 @@ switch (kind)
     case "scene":
     {
         var quantize = !args.Contains("--float3");
-        Directory.CreateDirectory(output);
-        foreach (var file in Directory.EnumerateFiles(input, "*.*", SearchOption.AllDirectories))
-        {
-            var ext = Path.GetExtension(file).ToLowerInvariant();
-            var rel = Path.GetRelativePath(input, file);
-            if (ext is ".gltf" or ".glb")
-            {
-                var dst = Path.Combine(output, Path.ChangeExtension(rel, ".sxms"));
-                var cooked = GltfCooker.Cook(file, quantize);
-                cooked.Save(dst);
-                Console.WriteLine($"Mesh: {rel} -> {dst} ({cooked.Meshlets.Length} meshlets)");
-            }
-            else if (ext is ".png" or ".jpg" or ".jpeg")
-            {
-                var dst = Path.Combine(output, Path.ChangeExtension(rel, ".ktx2"));
-                var srgb = !rel.Contains("normal", StringComparison.OrdinalIgnoreCase) &&
-                           !rel.Contains("rough", StringComparison.OrdinalIgnoreCase) &&
-                           !rel.Contains("metal", StringComparison.OrdinalIgnoreCase);
-                var cooked = TextureCooker.Cook(file, srgb);
-                cooked.Save(dst);
-                Console.WriteLine($"Texture: {rel} -> {dst} ({cooked.MipLevels.Length} mips)");
-            }
-        }
+        SceneCooker.CookScene(input, output, quantize, Console.WriteLine);
         return 0;
     }
     default:

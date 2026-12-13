@@ -3,7 +3,7 @@
     <Project Path="Engine/Sundex.Audio/Sundex.Audio.csproj" />
     <Project Path="Engine/Sundex.Core/Sundex.Core.csproj" />
     <Project Path="Engine/Sundex.Engine/Sundex.Engine.csproj" />
-    <Project Path="Engine/Sundex.Landscape/Sundex.Landscape.csproj" />
+    <Project Path="Engine/Sundex.Render3D.Landscape/Sundex.Render3D.Landscape.csproj" />
     <Project Path="Engine/Sundex.Render3D/Sundex.Render3D.csproj" />
     <Project Path="Engine/Sundex.ShaderCompiler/Sundex.ShaderCompiler.csproj" />
     <Project Path="Engine/Sundex.Slug/Sundex.Slug.csproj" />
@@ -24,6 +24,7 @@
     <Project Path="Tests/Sundex.Audio.Tests/Sundex.Audio.Tests.csproj" />
     <Project Path="Tests/Sundex.Components.Tests/Sundex.Components.Tests.csproj" />
     <Project Path="Tests/Sundex.Engine.Tests/Sundex.Engine.Tests.csproj" />
+    <Project Path="Tests/Sundex.Render3D.Landscape.Tests/Sundex.Render3D.Landscape.Tests.csproj" />
     <Project Path="Tests/Sundex.Markup.Tests/Sundex.Markup.Tests.csproj" />
     <Project Path="Tests/Sundex.Reactive.Tests/Sundex.Reactive.Tests.csproj" />
     <Project Path="Tests/Sundex.Slug.Tests/Sundex.Slug.Tests.csproj" />
@@ -41,5 +42,6 @@
   </Folder>
   <Folder Name="/Tools/">
     <Project Path="Tools/Sundex.Cook/Sundex.Cook.csproj" />
+    <Project Path="Tools/Sundex.Editor/Sundex.Editor.csproj" />
   </Folder>
 </Solution>

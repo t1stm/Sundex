@@ -1,0 +1,217 @@
+<sundex version="2.0" component="editor-overlay">
+  <style language="sundex" src="Markup/Editor.snx.ss"/>
+
+  <layout>
+    <flex class="editor-root">
+      <!-- Top toolbar -->
+      <flex class="top-bar">
+        <button on.click="{() => Context.OnNewLevel?.Invoke()}"><label class="btn-text" value="New"/></button>
+        <button on.click="{() => Context.OnOpenLevel?.Invoke()}"><label class="btn-text" value="Open"/></button>
+        <button on.click="{() => Context.OnSaveLevel?.Invoke()}"><label class="btn-text" value="Save"/></button>
+        <if condition="{Context.CanBake.Value}">
+          <button on.click="{() => Context.OnBakeLevel?.Invoke()}"><label class="btn-text" value="Bake"/></button>
+        </if>
+        <panel class="bar-sep"/>
+        <button on.click="{() => Context.OnUndo?.Invoke()}"><label class="btn-text" value="Undo"/></button>
+        <button on.click="{() => Context.OnRedo?.Invoke()}"><label class="btn-text" value="Redo"/></button>
+        <panel class="bar-sep"/>
+        <button class="tool-btn" class.active="{Context.Tool.Value == EditorTool.Select}"
+                on.click="{() => Context.SelectTool(EditorTool.Select)}">
+          <label class="btn-text" value="Select"/>
+        </button>
+        <button class="tool-btn" class.active="{Context.Tool.Value == EditorTool.Sculpt}"
+                on.click="{() => Context.SelectTool(EditorTool.Sculpt)}">
+          <label class="btn-text" value="Sculpt"/>
+        </button>
+        <button class="tool-btn" class.active="{Context.Tool.Value == EditorTool.Paint}"
+                on.click="{() => Context.SelectTool(EditorTool.Paint)}">
+          <label class="btn-text" value="Paint"/>
+        </button>
+        <button class="tool-btn" class.active="{Context.Tool.Value == EditorTool.Place}"
+                on.click="{() => Context.SelectTool(EditorTool.Place)}">
+          <label class="btn-text" value="Place"/>
+        </button>
+        <panel class="spacer"/>
+        <label class="status-text" value="{Context.LevelTitle.Value}"/>
+        <panel class="bar-sep"/>
+        <label class="fps-label" value="{Context.FpsText.Value}"/>
+      </flex>
+
+      <!-- Middle row: left palette, transparent 3D viewport hole, right inspector -->
+      <flex id="middle-row" class="middle-row">
+        <!-- Left panel: Materials & Level models -->
+        <flex class="side-panel">
+          <label class="section-title" value="MATERIALS"/>
+          <scroll-view class="list-scroll">
+            <flex class="list-col">
+              <each items="{Context.Materials.Value}" as="mat" key="{mat.Id}">
+                <button class="mat-row" class.active="{Context.SelectedMaterialId.Value == mat.Id}"
+                        on.click="{() => Context.OnSelectMaterial?.Invoke(mat.Id)}">
+                  <label class="mat-name" value="{mat.Name}"/>
+                </button>
+              </each>
+            </flex>
+          </scroll-view>
+          <button class="full-btn" on.click="{() => Context.OnAddMaterialVariant?.Invoke()}">
+            <label class="btn-text" value="+ New variant"/>
+          </button>
+
+          <label class="section-title" value="MODELS"/>
+          <button class="full-btn" on.click="{() => Context.OnImportModel?.Invoke()}">
+            <label class="btn-text" value="Import glTF / GLB"/>
+          </button>
+          <flex class="list-col">
+            <each items="{Context.LevelMeshes.Value}" as="mesh" key="{mesh}">
+              <button class="mat-row" class.active="{Context.ActivePlaceMesh.Value == mesh}"
+                      on.click="{() => Context.OnSelectPlaceMesh?.Invoke(mesh)}">
+                <label class="mat-name" value="{System.IO.Path.GetFileNameWithoutExtension(mesh)}"/>
+              </button>
+            </each>
+          </flex>
+        </flex>
+
+        <!-- Center viewport (pointer-events none so 3D view receives clicks) -->
+        <panel id="viewport-hole" class="viewport-hole" pointer-events="None"/>
+
+        <!-- Right panel: Brush, Material, Object, Environment -->
+        <flex class="side-panel">
+          <scroll-view class="list-scroll">
+            <flex class="list-col">
+              <label class="section-title" value="BRUSH"/>
+              <flex class="mode-row">
+                <button class="mode-btn" class.active="{Context.SculptMode.Value == SculptMode.Raise}"
+                        on.click="{() => Context.SelectSculptMode(SculptMode.Raise)}">
+                  <label class="btn-small" value="Raise"/>
+                </button>
+                <button class="mode-btn" class.active="{Context.SculptMode.Value == SculptMode.Lower}"
+                        on.click="{() => Context.SelectSculptMode(SculptMode.Lower)}">
+                  <label class="btn-small" value="Lower"/>
+                </button>
+                <button class="mode-btn" class.active="{Context.SculptMode.Value == SculptMode.Smooth}"
+                        on.click="{() => Context.SelectSculptMode(SculptMode.Smooth)}">
+                  <label class="btn-small" value="Smooth"/>
+                </button>
+                <button class="mode-btn" class.active="{Context.SculptMode.Value == SculptMode.Flatten}"
+                        on.click="{() => Context.SelectSculptMode(SculptMode.Flatten)}">
+                  <label class="btn-small" value="Flat"/>
+                </button>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="{&quot;Size &quot; + Context.BrushRadius.Value.ToString(&quot;F0&quot;) + &quot;m&quot;}"/>
+                <slider class="prop-slider" min="1" max="40" value="{Context.BrushRadius.Value}"
+                        on.input="{s => Context.BrushRadius.Value = s.Value}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="{&quot;Str &quot; + Context.BrushStrength.Value.ToString(&quot;F2&quot;)}"/>
+                <slider class="prop-slider" min="0.05" max="1" value="{Context.BrushStrength.Value}"
+                        on.input="{s => Context.BrushStrength.Value = s.Value}"/>
+              </flex>
+
+              <label class="section-title" value="{&quot;MATERIAL: &quot; + Context.SelectedMaterialName.Value}"/>
+              <flex class="prop-row">
+                <label class="prop-label" value="Low R"/>
+                <slider class="prop-slider" min="0" max="1" value="{Context.MatLowR.Value}"
+                        on.input="{s => { Context.MatLowR.Value = s.Value; Context.NotifyMaterialSliderChanged(); }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Low G"/>
+                <slider class="prop-slider" min="0" max="1" value="{Context.MatLowG.Value}"
+                        on.input="{s => { Context.MatLowG.Value = s.Value; Context.NotifyMaterialSliderChanged(); }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Low B"/>
+                <slider class="prop-slider" min="0" max="1" value="{Context.MatLowB.Value}"
+                        on.input="{s => { Context.MatLowB.Value = s.Value; Context.NotifyMaterialSliderChanged(); }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="High R"/>
+                <slider class="prop-slider" min="0" max="1" value="{Context.MatHighR.Value}"
+                        on.input="{s => { Context.MatHighR.Value = s.Value; Context.NotifyMaterialSliderChanged(); }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="High G"/>
+                <slider class="prop-slider" min="0" max="1" value="{Context.MatHighG.Value}"
+                        on.input="{s => { Context.MatHighG.Value = s.Value; Context.NotifyMaterialSliderChanged(); }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="High B"/>
+                <slider class="prop-slider" min="0" max="1" value="{Context.MatHighB.Value}"
+                        on.input="{s => { Context.MatHighB.Value = s.Value; Context.NotifyMaterialSliderChanged(); }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="{&quot;Grass &quot; + Context.MatGrass.Value.ToString(&quot;F2&quot;)}"/>
+                <slider class="prop-slider" min="0" max="1" value="{Context.MatGrass.Value}"
+                        on.input="{s => { Context.MatGrass.Value = s.Value; Context.NotifyMaterialSliderChanged(); }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="{&quot;Trees &quot; + Context.MatTrees.Value.ToString(&quot;F2&quot;)}"/>
+                <slider class="prop-slider" min="0" max="1" value="{Context.MatTrees.Value}"
+                        on.input="{s => { Context.MatTrees.Value = s.Value; Context.NotifyMaterialSliderChanged(); }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="{&quot;Rough &quot; + Context.MatRoughness.Value.ToString(&quot;F2&quot;)}"/>
+                <slider class="prop-slider" min="0.1" max="1" value="{Context.MatRoughness.Value}"
+                        on.input="{s => { Context.MatRoughness.Value = s.Value; Context.NotifyMaterialSliderChanged(); }}"/>
+              </flex>
+
+              <if condition="{Context.HasSelectedObject.Value}">
+                <label class="section-title" value="{&quot;OBJECT: &quot; + Context.SelectedObjectName.Value}"/>
+                <flex class="prop-row">
+                  <label class="prop-label" value="Pos X"/>
+                  <numeric-input class="prop-num" step="0.5" value="{Context.ObjPosX.Value}"
+                                 on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.ObjPosX.Value = ni.Value; Context.NotifyObjectTransformChanged(); } }}"/>
+                </flex>
+                <flex class="prop-row">
+                  <label class="prop-label" value="Pos Y"/>
+                  <numeric-input class="prop-num" step="0.5" value="{Context.ObjPosY.Value}"
+                                 on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.ObjPosY.Value = ni.Value; Context.NotifyObjectTransformChanged(); } }}"/>
+                </flex>
+                <flex class="prop-row">
+                  <label class="prop-label" value="Pos Z"/>
+                  <numeric-input class="prop-num" step="0.5" value="{Context.ObjPosZ.Value}"
+                                 on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.ObjPosZ.Value = ni.Value; Context.NotifyObjectTransformChanged(); } }}"/>
+                </flex>
+                <flex class="prop-row">
+                  <label class="prop-label" value="Rot Y"/>
+                  <numeric-input class="prop-num" step="5" value="{Context.ObjRotY.Value}"
+                                 on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.ObjRotY.Value = ni.Value; Context.NotifyObjectTransformChanged(); } }}"/>
+                </flex>
+                <flex class="prop-row">
+                  <label class="prop-label" value="Scale"/>
+                  <numeric-input class="prop-num" min="0.05" max="100" step="0.5" value="{Context.ObjScale.Value}"
+                                 on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.ObjScale.Value = ni.Value; Context.NotifyObjectTransformChanged(); } }}"/>
+                </flex>
+                <button class="full-btn danger-btn" on.click="{() => Context.OnDeleteSelectedObject?.Invoke()}">
+                  <label class="btn-text" value="Delete object"/>
+                </button>
+              </if>
+
+              <label class="section-title" value="ENVIRONMENT"/>
+              <flex class="prop-row">
+                <label class="prop-label" value="{&quot;Time &quot; + Context.TimeOfDay.Value.ToString(&quot;F1&quot;)}"/>
+                <slider class="prop-slider" min="0" max="23.95" value="{Context.TimeOfDay.Value}"
+                        on.input="{s => { Context.TimeOfDay.Value = s.Value; Context.NotifyEnvironmentChanged(); }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="{&quot;Season &quot; + Context.Season.Value.ToString(&quot;F2&quot;)}"/>
+                <slider class="prop-slider" min="0" max="3.99" value="{Context.Season.Value}"
+                        on.input="{s => { Context.Season.Value = s.Value; Context.NotifyEnvironmentChanged(); }}"/>
+              </flex>
+              <button class="full-btn" on.click="{() => Context.OnCycleWeather?.Invoke()}">
+                <label class="btn-text" value="{&quot;Weather: &quot; + Context.WeatherLabel.Value}"/>
+              </button>
+            </flex>
+          </scroll-view>
+        </flex>
+      </flex>
+
+      <!-- Bottom status bar -->
+      <flex class="status-bar">
+        <label class="status-text" value="{Context.CursorCoordsText.Value}"/>
+        <panel class="spacer"/>
+        <label class="status-text" value="{Context.StatusMessage.Value}"/>
+        <label class="status-text" value="{Context.ChunksText.Value}"/>
+      </flex>
+    </flex>
+  </layout>
+</sundex>
