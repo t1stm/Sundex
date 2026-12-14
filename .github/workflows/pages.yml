@@ -24,6 +24,33 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.x
+      # The same two steps as build.yml, cache key and all: change them together.
+      - name: Cache shader tools
+        id: cache-shader-tools
+        uses: actions/cache@v4
+        with:
+          path: ~/.sundex-shader-tools
+          key: shader-tools-slang-2026.18.2-spirvcross-1.4.363.0
+      - name: Install shader tools
+        run: |
+          TOOLS_DIR="$HOME/.sundex-shader-tools"
+          if [ ! -x "$TOOLS_DIR/bin/slangc" ] || [ ! -x "$TOOLS_DIR/bin/spirv-cross" ]; then
+            mkdir -p "$TOOLS_DIR/bin" "$TOOLS_DIR/lib"
+            mkdir -p /tmp/slang-2026.18.2-linux-x86_64
+            curl -fsSL https://github.com/shader-slang/slang/releases/download/v2026.18.2/slang-2026.18.2-linux-x86_64.tar.gz \
+              | tar -xz -C /tmp/slang-2026.18.2-linux-x86_64
+            cp /tmp/slang-2026.18.2-linux-x86_64/bin/slangc "$TOOLS_DIR/bin/slangc"
+            cp -a /tmp/slang-2026.18.2-linux-x86_64/lib/*.so* "$TOOLS_DIR/lib/" 2>/dev/null || true
+            curl -fsSL https://github.com/KhronosGroup/SPIRV-Cross/archive/refs/tags/vulkan-sdk-1.4.363.0.tar.gz \
+              | tar -xz -C /tmp
+            cmake -S /tmp/SPIRV-Cross-vulkan-sdk-1.4.363.0 -B /tmp/spirv-cross-build \
+              -DCMAKE_BUILD_TYPE=Release -DSPIRV_CROSS_ENABLE_TESTS=OFF
+            cmake --build /tmp/spirv-cross-build -j"$(nproc)" --target spirv-cross
+            cp /tmp/spirv-cross-build/spirv-cross "$TOOLS_DIR/bin/spirv-cross"
+            rm -rf /tmp/slang-2026.18.2-linux-x86_64 /tmp/SPIRV-Cross-vulkan-sdk-1.4.363.0 /tmp/spirv-cross-build
+          fi
+          echo "$TOOLS_DIR/bin" >> "$GITHUB_PATH"
+          echo "LD_LIBRARY_PATH=$TOOLS_DIR/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
       - name: Publish Flying Moai for the browser
         run: |
           (cd Samples/FlyingMoai.WASM && dotnet workload restore)
