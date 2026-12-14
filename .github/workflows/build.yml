@@ -86,8 +86,9 @@ jobs:
           TOOLS_DIR="$HOME/.sundex-shader-tools"
           if [ ! -x "$TOOLS_DIR/bin/slangc" ] || [ ! -x "$TOOLS_DIR/bin/spirv-cross" ]; then
             mkdir -p "$TOOLS_DIR/bin" "$TOOLS_DIR/lib"
+            mkdir -p /tmp/slang-2026.18.2-linux-x86_64
             curl -fsSL https://github.com/shader-slang/slang/releases/download/v2026.18.2/slang-2026.18.2-linux-x86_64.tar.gz \
-              | tar -xz -C /tmp
+              | tar -xz -C /tmp/slang-2026.18.2-linux-x86_64
             cp /tmp/slang-2026.18.2-linux-x86_64/bin/slangc "$TOOLS_DIR/bin/slangc"
             cp -a /tmp/slang-2026.18.2-linux-x86_64/lib/*.so* "$TOOLS_DIR/lib/" 2>/dev/null || true
             curl -fsSL https://github.com/KhronosGroup/SPIRV-Cross/archive/refs/tags/vulkan-sdk-1.4.363.0.tar.gz \
@@ -105,8 +106,8 @@ jobs:
           dotnet build Sundex.slnx -c "$CONFIGURATION" -p:Version="$VERSION"
           dotnet test --solution Sundex.slnx -c "$CONFIGURATION" --no-build
           dotnet pack Sundex.slnx -c "$CONFIGURATION" --no-build -p:Version="$VERSION" -o artifacts
-          test "$(find artifacts -maxdepth 1 -name '*.nupkg' | wc -l)" -eq 14
-          test "$(find artifacts -maxdepth 1 -name '*.snupkg' | wc -l)" -eq 14
+          test "$(find artifacts -maxdepth 1 -name '*.nupkg' | wc -l)" -eq 16
+          test "$(find artifacts -maxdepth 1 -name '*.snupkg' | wc -l)" -eq 16
       - uses: actions/upload-artifact@v4
         with:
           name: sundex-packages
