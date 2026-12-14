@@ -7,6 +7,7 @@ import world_terrain;
 import level_data;
 import meadow_surface;
 import r3d_rt_common;
+import sundex_bindless;
 import seasons;
 
 [[vk::binding(0, 0)]] RWStructuredBuffer<RtVertex> OutVertices;
@@ -117,11 +118,15 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
         float bF = float((packed >> 16u) & 0xFFu) * (1.0 / 255.0);
         SurfaceMaterialGpu mA = SurfaceMaterials[packed & 0xFFu];
         SurfaceMaterialGpu mB = SurfaceMaterials[(packed >> 8u) & 0xFFu];
-        float3 colA = lerp(mA.LowColorRoughness.rgb, mA.HighColorGrass.rgb, mA.Variant == VariantRock ? nMacro : nMed);
-        float3 colB = lerp(mB.LowColorRoughness.rgb, mB.HighColorGrass.rgb, mB.Variant == VariantRock ? nMacro : nMed);
+        float3 colA = mA.Variant == VariantTextured && mA.AlbedoTexIdx != 0u
+            ? sxTextures[NonUniformResourceIndex(mA.AlbedoTexIdx - 1u)].SampleLevel(sxSamplers[4u], worldXZ / max(mA.TileMeters, 0.1), 0.0).rgb * max(mA.HighColorGrass.rgb, float3(0.01))
+            : lerp(mA.LowColorRoughness.rgb, mA.HighColorGrass.rgb, mA.Variant == VariantRock ? nMacro : nMed);
+        float3 colB = mB.Variant == VariantTextured && mB.AlbedoTexIdx != 0u
+            ? sxTextures[NonUniformResourceIndex(mB.AlbedoTexIdx - 1u)].SampleLevel(sxSamplers[4u], worldXZ / max(mB.TileMeters, 0.1), 0.0).rgb * max(mB.HighColorGrass.rgb, float3(0.01))
+            : lerp(mB.LowColorRoughness.rgb, mB.HighColorGrass.rgb, mB.Variant == VariantRock ? nMacro : nMed);
         if (mA.Variant == VariantMeadow) colA *= seasonMeadowProxyTint(season);
         if (mB.Variant == VariantMeadow) colB *= seasonMeadowProxyTint(season);
-        float3 paintAlbedo = lerp(colA, colB, bF) * lerp(0.90, 1.10, nMacro);
+        float3 paintAlbedo = lerp(colA, colB, bF) * (mA.Variant == VariantTextured && mB.Variant == VariantTextured ? 1.0 : lerp(0.90, 1.10, nMacro));
         float paintRough = lerp(mA.LowColorRoughness.w, mB.LowColorRoughness.w, bF);
         float paintSnow = lerp(mA.SnowResponse, mB.SnowResponse, bF);
         linearAlbedo = lerp(linearAlbedo, paintAlbedo, coverF);

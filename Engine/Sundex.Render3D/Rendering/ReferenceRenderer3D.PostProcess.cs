@@ -60,6 +60,9 @@ public sealed partial class ReferenceRenderer3D
         cmd.EndPass();
     }
 
+    // tonemap.slang's curve that only encodes for the display.
+    private const uint PassthroughCurve = 4;
+
     private void Tonemap(ICommandList cmd, in PassResources res)
     {
         cmd.BeginPass(new PassDescription(_target, new Vector4(0, 0, 0, 1)));
@@ -69,14 +72,25 @@ public sealed partial class ReferenceRenderer3D
         cmd.SetTexture(3, res.GetTexture(_hBloom[0]), Sampler.LinearClamp);
         // Bound whatever the curve, since the shader declares it.
         cmd.SetTexture(4, _tonyMcMapfaceLut ??= LoadTonyMcMapface(), Sampler.LinearClamp);
+        // A debug view shows its term as it is: no exposure, bloom, night vision or curve.
+        var debugView = ShadingView != ShadingView.Lit;
         cmd.PushConstants(new TonemapPush
         {
-            Exposure = RtDebugActive ? 1f : AppliedExposure,
-            BloomIntensity = RtOverridesHdr ? 0f : BloomIntensity,
-            Curve = Tonemapper,
-            NightVision = RtDebugActive ? Vector2.Zero : NightVision
+            Exposure = RtDebugActive || debugView ? 1f : AppliedExposure,
+            BloomIntensity = RtOverridesHdr || debugView ? 0f : BloomIntensity,
+            Curve = debugView ? PassthroughCurve : (uint)Tonemapper,
+            NightVision = RtDebugActive || debugView ? Vector2.Zero : NightVision
         });
         cmd.Draw(3);
+        cmd.EndPass();
+    }
+
+    private void DrawOverlays(ICommandList cmd, in PassResources res)
+    {
+        var context = _customContext with { SceneDepth = res.GetTexture(_hHiZDepth) };
+        cmd.BeginPass(new PassDescription(_target));
+        foreach (var custom in _scene.CustomGeometry)
+            if (custom.DrawsOverlay) custom.DrawOverlay(cmd, in context);
         cmd.EndPass();
     }
 

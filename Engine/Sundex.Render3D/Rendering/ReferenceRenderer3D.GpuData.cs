@@ -19,7 +19,7 @@ public sealed partial class ReferenceRenderer3D
         public Vector4 AmbientGround;
         public Vector4 ScreenProj;
         public Vector4 Cluster;
-        public uint LightCount, Pad0, Pad1, Pad2;
+        public uint LightCount, ShadingView, Pad1, Pad2;
         public Vector4 AtmosphereFog;
         public Vector4 CloudShadowInfo;
         public Vector4 HorizonColor;
@@ -94,7 +94,7 @@ public sealed partial class ReferenceRenderer3D
     private struct TonemapPush
     {
         public float Exposure, BloomIntensity;
-        public Tonemapper Curve;
+        public uint Curve;
         public float Pad;
         public Vector2 NightVision;
         public Vector2 Pad2;

@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
+using System.Text.Json;
 using OpenTK.Mathematics;
 
 namespace Sundex.Render3D.Landscape.Levels;
@@ -34,24 +35,83 @@ public readonly record struct LevelBounds(Vector2i MinChunk, Vector2i MaxChunk)
         && z >= MinChunk.Y * LevelChunk.Side && z <= MaxChunk.Y * LevelChunk.Side;
 }
 
-/// <summary>Player/camera spawn pose in a level.</summary>
-public readonly record struct LevelSpawn(Vector2 Position, float Yaw = -90f, float Pitch = 0f);
+/// <summary>Player/camera spawn pose in a level. The height comes from the terrain under <see cref="Position" />.</summary>
+public readonly record struct LevelSpawn(Vector2 Position, float Yaw = -90f, float Pitch = 0f)
+{
+    public string Id { get; init; } = "spawn_main";
+    public string Name { get; init; } = "Default Spawn";
+    public IReadOnlyList<string> Tags { get; init; } = ["player"];
 
-/// <summary>Time, season, calendar year, and weather defaults saved in a level.</summary>
+    public bool Equals(LevelSpawn other) =>
+        Position == other.Position && Yaw == other.Yaw && Pitch == other.Pitch && Id == other.Id && Name == other.Name
+        && Tags.SequenceEqual(other.Tags);
+
+    public override int GetHashCode() => HashCode.Combine(Position, Yaw, Pitch, Id, Name);
+}
+
+/// <summary>The terrain heights a level's sculpting is clamped to, in metres.</summary>
+public readonly record struct LevelHeightRange(float Min, float Max)
+{
+    public LevelHeightRange() : this(Level.MinSculptHeight, Level.MaxSculptHeight) { }
+}
+
+/// <summary>
+///     A shared asset library a level uses: a folder resolved against the level folder or the host's search roots.
+///     Assets in it are referenced as <c>$alias/path</c>, or by plain relative path when it has no alias.
+/// </summary>
+public sealed record LevelImport(string Path, string? Alias = null);
+
+/// <summary>How a placed object collides.</summary>
+public enum ColliderMode : byte
+{
+    None,
+    Box,
+    Convex,
+    TriMesh
+}
+
+/// <summary>Time, season, calendar year, weather, wind, atmosphere, and tonemapper defaults saved in a level.</summary>
 public readonly record struct LevelEnvironment(
     float Season = Seasons.Summer,
-    float Time = 16.83f,
+    float Time = 16f + 50f / 60f,
     int Year = 2027,
-    WeatherMode Weather = WeatherMode.Auto);
+    WeatherMode Weather = WeatherMode.Auto,
+    float DayLengthMinutes = 0f,
+    float WindDirectionDeg = 35f,
+    float WindStrength = 1.0f,
+    float HazeDensity = 0.00050f,
+    float HazeHeightFalloff = 0.016f,
+    float CloudCoverage = 0.54f,
+    Tonemapper Tonemapper = Tonemapper.TonyMcMapface);
 
-/// <summary>A placed 3D model instance in a level. Rotation is Euler degrees [X, Y, Z] applied Rx * Ry * Rz.</summary>
+/// <summary>
+///     A placed 3D model instance in a level. Rotation is Euler degrees [X, Y, Z] applied Rx * Ry * Rz. Undo, the
+///     editor and games refer to it by <see cref="Id" />, which stays the same across saves.
+/// </summary>
 public sealed record LevelObject
 {
+    public Guid Id { get; init; } = Guid.NewGuid();
+    public Guid? ParentId { get; init; }
+    public Guid? PrefabInstanceId { get; init; }
+    public string? PrefabMemberId { get; init; }
     public string Name { get; init; } = "Object";
     public string Mesh { get; init; } = "";
     public Vector3 Position { get; init; }
     public Vector3 Rotation { get; init; }
-    public float Scale { get; init; } = 1f;
+    public Vector3 Scale { get; init; } = Vector3.One;
+    public string Layer { get; init; } = "";
+    public IReadOnlyList<string> Tags { get; init; } = [];
+    public bool Static { get; init; } = true;
+    public bool CastShadows { get; init; } = true;
+    public ColliderMode Collider { get; init; } = ColliderMode.None;
+
+    /// <summary>Extra horizontal radius in metres around this object's footprint where grass and trees are suppressed.</summary>
+    public float ClearVegetationPadding { get; init; }
+
+    /// <summary>Game-specific values, kept as JSON so the level format doesn't need to know the game's types.</summary>
+    public IReadOnlyDictionary<string, JsonElement> Properties { get; init; } = EmptyProperties;
+
+    private static readonly Dictionary<string, JsonElement> EmptyProperties = [];
 
     public Matrix4 BuildWorldMatrix() =>
         Matrix4.CreateScale(Scale)
@@ -75,7 +135,7 @@ public readonly record struct LevelDirtyRect(
 /// </summary>
 public sealed class Level
 {
-    public const int FormatVersion = 1;
+    public const int FormatVersion = 2;
     public const int MaxChunks = 16_384;
     public const float MinSculptHeight = -80f;
     public const float MaxSculptHeight = 310f;
@@ -109,20 +169,97 @@ public sealed class Level
     private long _materialRevision = 1;
     private long _treeBarkRevision = 1;
     private long _structureRevision = 1;
+    private long _exclusionRevision = 1;
 
+    private sealed record ExclusionSnapshot(VegetationExclusion[] Boxes, Vector2 MinXZ, Vector2 MaxXZ);
+    private ExclusionSnapshot? _exclusionSnapshot;
+    private VegetationExclusion[] _objectExclusions = [];
+    private VegetationExclusion[] _volumeExclusions = [];
+
+    public Guid Id { get; set; } = Guid.NewGuid();
     public string Name { get; set; } = "Untitled";
+    public string Author { get; set; } = "";
+    public string Description { get; set; } = "";
+    public List<string> Tags { get; } = [];
+    public List<LevelImport> Imports { get; } = [];
+    public LevelHeightRange HeightRange { get; set; } = new(MinSculptHeight, MaxSculptHeight);
     public LevelBounds? Bounds { get; set; }
     public LevelOutside Outside { get; set; } = LevelOutside.Base;
     public LevelGenerator Generator { get; set; } = LevelGenerator.Forest;
     public int Seed { get; set; } = 1337;
-    public LevelSpawn Spawn { get; set; } = new(new Vector2(-1104f, 996f));
-    public LevelEnvironment Environment { get; set; } = new();
+    public List<LevelSpawn> Spawns { get; } = [new(new Vector2(-1104f, 996f))];
+
+    /// <summary>The first spawn, which editors and games start at unless they ask for one by tag.</summary>
+    public LevelSpawn Spawn
+    {
+        get => Spawns.Count > 0 ? Spawns[0] : new LevelSpawn(new Vector2(-1104f, 996f));
+        set
+        {
+            if (Spawns.Count > 0) Spawns[0] = value;
+            else Spawns.Add(value);
+        }
+    }
+
+    /// <summary>The first spawn carrying <paramref name="tag" />, or <see cref="Spawn" /> when none does.</summary>
+    public LevelSpawn GetSpawn(string tag)
+    {
+        foreach (var spawn in Spawns)
+            if (spawn.Tags.Contains(tag))
+                return spawn;
+        return Spawn;
+    }
+
+    /// <summary>The placed object with <paramref name="id" />, or null.</summary>
+    public LevelObject? FindObject(Guid id)
+    {
+        foreach (var obj in Objects)
+            if (obj.Id == id)
+                return obj;
+        return null;
+    }
+
+    /// <summary>The placed light with <paramref name="id" />, or null.</summary>
+    public LevelLight? FindLight(Guid id)
+    {
+        foreach (var light in Lights)
+            if (light.Id == id)
+                return light;
+        return null;
+    }
+
+    /// <summary>The placed volume with <paramref name="id" />, or null.</summary>
+    public LevelVolume? FindVolume(Guid id)
+    {
+        foreach (var volume in Volumes)
+            if (volume.Id == id)
+                return volume;
+        return null;
+    }
+
+    /// <summary>The prefab instance with <paramref name="id" />, or null.</summary>
+    public LevelPrefabInstance? FindPrefabInstance(Guid id)
+    {
+        foreach (var inst in PrefabInstances)
+            if (inst.Id == id)
+                return inst;
+        return null;
+    }
+
+    public LevelEnvironment Environment { get; set; } = new(Seasons.Summer);
     public byte[] TreeBark { get; } = [SurfaceMaterialTable.BuiltInOakBark, SurfaceMaterialTable.BuiltInBirchBark, SurfaceMaterialTable.BuiltInSpruceBark];
     public SurfaceMaterialTable Materials { get; } = new();
     public List<LevelObject> Objects { get; } = [];
+    public List<LevelLight> Lights { get; } = [];
+    public List<LevelVolume> Volumes { get; } = [];
+    public List<LevelSpline> Splines { get; } = [];
+    public List<LevelPrefabInstance> PrefabInstances { get; } = [];
+    public List<VegetationExclusion> VegetationExclusions { get; } = [];
 
     /// <summary>Current folder path if loaded from or saved to disk.</summary>
     public string? FolderPath { get; set; }
+
+    /// <summary>Path to the packed <c>.snx.lvl</c> archive when loaded from a single-file level bundle.</summary>
+    public string? ArchivePath { get; set; }
 
     public int ChunkCount => Volatile.Read(ref _chunkCount);
     public long Revision => Volatile.Read(ref _revision);
@@ -130,6 +267,154 @@ public sealed class Level
     public long MaterialRevision => Volatile.Read(ref _materialRevision);
     public long TreeBarkRevision => Volatile.Read(ref _treeBarkRevision);
     public long StructureRevision => Volatile.Read(ref _structureRevision);
+    public long ExclusionRevision => Volatile.Read(ref _exclusionRevision);
+
+    /// <summary>Combined explicit and per-object vegetation exclusion OBBs mirrored to the GPU.</summary>
+    public ReadOnlySpan<VegetationExclusion> ActiveExclusions =>
+        Volatile.Read(ref _exclusionSnapshot) is { } snap ? snap.Boxes : ReadOnlySpan<VegetationExclusion>.Empty;
+
+    /// <summary>True when (x, z) falls inside any explicit or per-object vegetation exclusion rectangle.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool IsVegetationExcluded(float x, float z)
+    {
+        var snap = Volatile.Read(ref _exclusionSnapshot);
+        if (snap is null) return false;
+        if (x < snap.MinXZ.X || x > snap.MaxXZ.X || z < snap.MinXZ.Y || z > snap.MaxXZ.Y) return false;
+        var boxes = snap.Boxes;
+        for (var i = 0; i < boxes.Length; i++)
+            if (boxes[i].ContainsXZ(x, z))
+                return true;
+        return false;
+    }
+
+    /// <summary>Publishes the per-object exclusion boxes computed by <see cref="LevelRuntime" /> and refreshes the active snapshot.</summary>
+    public void SetObjectExclusions(IReadOnlyList<VegetationExclusion> objectExclusions)
+    {
+        var arr = objectExclusions.Count == 0 ? [] : objectExclusions.ToArray();
+        _objectExclusions = arr;
+        RebuildExclusionSnapshot();
+    }
+
+    /// <summary>Publishes the exclusion boxes produced by <see cref="LevelVolumeKind.VegetationExclusion" /> volumes.</summary>
+    public void SetVolumeExclusions(IReadOnlyList<VegetationExclusion> volumeExclusions)
+    {
+        var arr = volumeExclusions.Count == 0 ? [] : volumeExclusions.ToArray();
+        _volumeExclusions = arr;
+        RebuildExclusionSnapshot();
+    }
+
+    /// <summary>Rebuilds the lock-free exclusion snapshot after editing <see cref="VegetationExclusions" />.</summary>
+    public void NotifyExclusionsChanged() => RebuildExclusionSnapshot();
+
+    private void RebuildExclusionSnapshot()
+    {
+        var explicitList = VegetationExclusions;
+        var objArr = _objectExclusions;
+        var volArr = _volumeExclusions;
+        var total = explicitList.Count + objArr.Length + volArr.Length;
+        ExclusionSnapshot? next = null;
+        if (total > 0)
+        {
+            var boxes = new VegetationExclusion[total];
+            var cursor = 0;
+            for (var i = 0; i < explicitList.Count; i++) boxes[cursor++] = explicitList[i];
+            for (var i = 0; i < objArr.Length; i++) boxes[cursor++] = objArr[i];
+            for (var i = 0; i < volArr.Length; i++) boxes[cursor++] = volArr[i];
+            var minXZ = new Vector2(float.MaxValue, float.MaxValue);
+            var maxXZ = new Vector2(float.MinValue, float.MinValue);
+            for (var i = 0; i < boxes.Length; i++)
+            {
+                var (bMin, bMax) = boxes[i].WorldAabb();
+                minXZ = Vector2.ComponentMin(minXZ, bMin);
+                maxXZ = Vector2.ComponentMax(maxXZ, bMax);
+            }
+            next = new ExclusionSnapshot(boxes, minXZ, maxXZ);
+        }
+
+        var prev = Volatile.Read(ref _exclusionSnapshot);
+        if (prev is null && next is null) return;
+        if (prev is not null && next is not null && prev.Boxes.AsSpan().SequenceEqual(next.Boxes))
+            return;
+
+        Volatile.Write(ref _exclusionSnapshot, next);
+        var rev = Interlocked.Increment(ref _revision);
+        Interlocked.Increment(ref _exclusionRevision);
+        Volatile.Write(ref _globalRevision, rev);
+        lock (_dirtyLock)
+        {
+            _gpuNeedsFullRebuild = true;
+        }
+    }
+
+    /// <summary>The spline with <paramref name="id" />, or null.</summary>
+    public LevelSpline? FindSpline(Guid id)
+    {
+        foreach (var spline in Splines)
+            if (spline.Id == id)
+                return spline;
+        return null;
+    }
+
+    /// <summary>Counts how many edited chunk samples reference <paramref name="materialId" />.</summary>
+    public int CountMaterialUsage(byte materialId)
+    {
+        var count = 0;
+        foreach (var chunk in _chunks.Values)
+        {
+            if (!chunk.HasSurfaceEdits) continue;
+            var surf = chunk.Surface;
+            for (var i = 0; i < surf.Length; i++)
+            {
+                var packed = surf[i];
+                if (packed == 0u) continue;
+                var (matA, matB, blendB, cover) = LevelChunk.UnpackSurface(packed);
+                if (cover > 0 && (matA == materialId || (blendB > 0 && matB == materialId)))
+                    count++;
+            }
+        }
+        return count;
+    }
+
+    /// <summary>Replaces every reference to <paramref name="oldId" /> in edited chunks with <paramref name="newId" />.</summary>
+    public List<(Vector2i Coord, LevelChunk? Before, LevelChunk? After)> RemapMaterialInChunks(byte oldId, byte newId)
+    {
+        var changes = new List<(Vector2i Coord, LevelChunk? Before, LevelChunk? After)>();
+        foreach (var chunk in _chunks.Values.ToArray())
+        {
+            if (!chunk.HasSurfaceEdits) continue;
+            var src = chunk.Surface;
+            var touched = false;
+            for (var i = 0; i < src.Length; i++)
+            {
+                var packed = src[i];
+                if (packed == 0u) continue;
+                var (matA, matB, blendB, cover) = LevelChunk.UnpackSurface(packed);
+                if (cover > 0 && (matA == oldId || (blendB > 0 && matB == oldId)))
+                {
+                    touched = true;
+                    break;
+                }
+            }
+            if (!touched) continue;
+
+            var (heights, surfaces) = chunk.CloneBuffers();
+            for (var i = 0; i < surfaces.Length; i++)
+            {
+                var packed = surfaces[i];
+                if (packed == 0u) continue;
+                var (matA, matB, blendB, cover) = LevelChunk.UnpackSurface(packed);
+                if (cover == 0) continue;
+                if (matA == oldId) matA = newId;
+                if (matB == oldId) matB = newId;
+                if (matA == matB) blendB = 0;
+                surfaces[i] = LevelChunk.PackSurface(matA, matB, blendB, cover);
+            }
+            var updated = new LevelChunk(chunk.Coord, heights, surfaces, 0);
+            if (TrySetChunk(chunk.Coord, updated, heightChanged: false, surfaceChanged: true))
+                changes.Add((chunk.Coord, chunk, TryGetChunk(chunk.Coord)));
+        }
+        return changes;
+    }
 
     public bool IsVoidOutside => Bounds.HasValue && Outside == LevelOutside.Void;
 
@@ -513,11 +798,13 @@ public sealed class Level
     public static Level BakeFixedToFlat(World sourceWorld, LevelBounds bounds, string name = "Baked level",
         LevelOutside outside = LevelOutside.Void)
     {
+        var heightRange = sourceWorld.Level?.HeightRange ?? new LevelHeightRange();
         var baked = new Level
         {
             Name = name,
             Bounds = bounds,
             Outside = outside,
+            HeightRange = heightRange,
             Generator = LevelGenerator.Flat,
             Seed = sourceWorld.Seed,
             Spawn = new LevelSpawn(sourceWorld.SpawnPosition),
@@ -546,7 +833,7 @@ public sealed class Level
                 var wz = oz + lz;
                 var idx = (lz << 5) | lx;
 
-                heights[idx] = Math.Clamp(sourceWorld.EvalHeight(wx, wz), MinSculptHeight, MaxSculptHeight);
+                heights[idx] = Math.Clamp(sourceWorld.EvalHeight(wx, wz), heightRange.Min, heightRange.Max);
                 var vista = sourceWorld.VistaSurfaceAt(wx, wz, bakeFeatures);
                 surfaces[idx] = EncodeForestVistaAsSurface(vista);
             }

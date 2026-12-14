@@ -1,0 +1,66 @@
+<sundex version="2.0" component="editor-viewport-hud">
+  <style language="sundex" src="Markup/Editor.snx.ss"/>
+
+  <layout>
+    <flex class="hud" pointer-events="Children">
+      <flex class="view-bar" pointer-events="Children">
+        <button class="hud-btn" class.active="{Context.GizmoMode.Value == global::Sundex.Editor.Gizmos.GizmoMode.Translate}"
+                on.click="{() => Context.SelectGizmo(global::Sundex.Editor.Gizmos.GizmoMode.Translate)}">
+          <label class="btn-small" value="Move T"/>
+        </button>
+        <button class="hud-btn" class.active="{Context.GizmoMode.Value == global::Sundex.Editor.Gizmos.GizmoMode.Rotate}"
+                on.click="{() => Context.SelectGizmo(global::Sundex.Editor.Gizmos.GizmoMode.Rotate)}">
+          <label class="btn-small" value="Rotate R"/>
+        </button>
+        <button class="hud-btn" class.active="{Context.GizmoMode.Value == global::Sundex.Editor.Gizmos.GizmoMode.Scale}"
+                on.click="{() => Context.SelectGizmo(global::Sundex.Editor.Gizmos.GizmoMode.Scale)}">
+          <label class="btn-small" value="Scale Y"/>
+        </button>
+        <panel class="bar-sep"/>
+        <button class="hud-btn" on.click="{() => Context.LocalSpace.Value = !Context.LocalSpace.Value}">
+          <label class="btn-small" value="{Context.LocalSpace.Value ? &quot;Local X&quot; : &quot;World X&quot;}"/>
+        </button>
+        <button class="hud-btn" on.click="{() => Context.PivotActive.Value = !Context.PivotActive.Value}">
+          <label class="btn-small" value="{Context.PivotActive.Value ? &quot;Pivot: active&quot; : &quot;Pivot: centre&quot;}"/>
+        </button>
+        <button class="hud-btn" class.active="{Context.AlignToNormal.Value}"
+                on.click="{() => Context.AlignToNormal.Value = !Context.AlignToNormal.Value}">
+          <label class="btn-small" value="Align to ground"/>
+        </button>
+      </flex>
+      <flex class="view-bar" pointer-events="Children">
+        <button class="hud-btn" class.active="{Context.ViewMode.Value == EditorViewMode.Lit}"
+                on.click="{() => Context.SelectViewMode(EditorViewMode.Lit)}"><label class="btn-small" value="Lit"/></button>
+        <button class="hud-btn" class.active="{Context.ViewMode.Value == EditorViewMode.Albedo}"
+                on.click="{() => Context.SelectViewMode(EditorViewMode.Albedo)}"><label class="btn-small" value="Albedo"/></button>
+        <button class="hud-btn" class.active="{Context.ViewMode.Value == EditorViewMode.Normals}"
+                on.click="{() => Context.SelectViewMode(EditorViewMode.Normals)}"><label class="btn-small" value="Normals"/></button>
+        <button class="hud-btn" class.active="{Context.ViewMode.Value == EditorViewMode.Roughness}"
+                on.click="{() => Context.SelectViewMode(EditorViewMode.Roughness)}"><label class="btn-small" value="Rough"/></button>
+        <button class="hud-btn" class.active="{Context.ViewMode.Value == EditorViewMode.Cascades}"
+                on.click="{() => Context.SelectViewMode(EditorViewMode.Cascades)}"><label class="btn-small" value="Cascades"/></button>
+        <button class="hud-btn" class.active="{Context.ViewMode.Value == EditorViewMode.Wireframe}"
+                on.click="{() => Context.SelectViewMode(EditorViewMode.Wireframe)}"><label class="btn-small" value="Wire"/></button>
+        <button class="hud-btn" class.active="{Context.ViewMode.Value == EditorViewMode.Chunks}"
+                on.click="{() => Context.SelectViewMode(EditorViewMode.Chunks)}"><label class="btn-small" value="Chunks"/></button>
+        <button class="hud-btn" class.active="{Context.ViewMode.Value == EditorViewMode.Collision}"
+                on.click="{() => Context.SelectViewMode(EditorViewMode.Collision)}"><label class="btn-small" value="Collision"/></button>
+        <if condition="{Context.RayTracingAvailable.Value}">
+          <button class="hud-btn" class.active="{Context.ViewMode.Value == EditorViewMode.RtNormals}"
+                  on.click="{() => Context.SelectViewMode(EditorViewMode.RtNormals)}"><label class="btn-small" value="RT"/></button>
+        </if>
+        <panel class="bar-sep"/>
+        <button class="hud-btn" class.active="{Context.ShowGpuTimings.Value}"
+                on.click="{() => Context.ShowGpuTimings.Value = !Context.ShowGpuTimings.Value}"><label class="btn-small" value="GPU"/></button>
+      </flex>
+      <label class="hud-text" pointer-events="None" value="{Context.HudText.Value}"/>
+      <if condition="{Context.ShowGpuTimings.Value}">
+        <flex class="hud-col" pointer-events="None">
+          <each items="{Context.GpuTimings.Value}" as="line" key="{line}">
+            <label class="hud-mono" pointer-events="None" value="{line}"/>
+          </each>
+        </flex>
+      </if>
+    </flex>
+  </layout>
+</sundex>

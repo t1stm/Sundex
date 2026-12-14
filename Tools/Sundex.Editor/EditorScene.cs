@@ -6,7 +6,9 @@ using Sundex.Components;
 using Sundex.Components.Abstractions;
 using Sundex.Components.FileSelector;
 using Sundex.Components.Panels;
+using Sundex.Editor.Gizmos;
 using Sundex.Editor.Markup;
+using Sundex.Editor.Picking;
 using Sundex.Engine;
 using Sundex.Engine.Input;
 using Sundex.Engine.Renderer.Cameras;
@@ -21,92 +23,85 @@ using Sundex.Render3D;
 namespace Sundex.Editor;
 
 /// <summary>Live 3D level editor scene: sculpts terrain, paints materials, places/edits objects, and saves level folders.</summary>
-public sealed class EditorScene(GameRuntime runtime, string? initialLevelPath = null) : Scene(runtime)
+public sealed partial class EditorScene(GameRuntime runtime, string? initialLevelPath = null) : Scene(runtime)
 {
+    // Seconds between autosaves of unsaved changes.
+    private const float AutosaveSeconds = 60f;
+
     private readonly ReferenceRenderer3D _renderer = LandscapeRenderer.Create(runtime.Device);
     private readonly PerspectiveCamera _camera = new(Vector3.Zero, (1, 1));
     private readonly EditorCamera _editorCamera = new();
-    private readonly DayNight _dayNight = new() { DayLengthMinutes = 0f };
     private readonly TerrainBrush _brush = new();
     private readonly UndoStack _undo = new();
     private readonly EditorState _state = new();
     private readonly ObjectManager _objects = new();
+    private readonly ScenePicker _picker = new();
+    private readonly TransformGizmo _gizmo = new();
+    private DebugDraw3D _debug = null!;
 
-    private World _world = null!;
-    private Level _level = null!;
-    private Scene3DData _data = null!;
+    private LevelRuntime _runtime = null!;
     private GPUTexture? _frame;
+    private Task? _autosave;
+    private float _autosaveTimer;
+    private bool _closeConfirmed;
 
     private UICamera _uiCamera = null!;
     private UIContext _ui = null!;
     private Panel _overlay = null!;
     private UIElement? _middleRow;
     private UIElement? _viewportHole;
+    private ToastHost? _toastHost;
 
     private KeyboardInput _keys;
     private PointerInput _lastPointer;
     private bool _rmbCaptured;
     private bool _skipFirstDelta;
     private bool _lmbStrokeActive;
-    private int _selectedObjectIndex = -1;
-    private bool _draggingObject;
-    private LevelObject? _dragStartObject;
     private bool _hasCursorHit;
     private Vector3 _cursorHit;
     private double _fpsTimer;
     private int _fpsFrames;
 
-    public Level ActiveLevel => _level;
-    public World ActiveWorld => _world;
+    public LevelRuntime LevelRuntime => _runtime;
+    public Level ActiveLevel => _runtime.Level;
+    public World ActiveWorld => _runtime.World;
     public ObjectManager Objects => _objects;
     public ReferenceRenderer3D Renderer => _renderer;
-    public Scene3DData SceneData => _data;
+    public Scene3DData SceneData => _runtime.Scene;
 
     public override void Initialize(InitArguments initArguments)
     {
         _renderer.Logger = Logger;
 
-        if (!string.IsNullOrWhiteSpace(initialLevelPath) && Directory.Exists(initialLevelPath))
+        var level = CreateDefaultForestLevel();
+        if (!string.IsNullOrWhiteSpace(initialLevelPath) && (Directory.Exists(initialLevelPath) || File.Exists(initialLevelPath)))
         {
             try
             {
-                _level = LevelFile.Load(initialLevelPath);
+                level = LevelFile.Load(initialLevelPath);
+                EditorSession.AddRecent(level.FolderPath!);
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
             {
                 Logger.Error(ex, "Failed to open initial level '{Path}', falling back to default Forest level", initialLevelPath);
-                _level = CreateDefaultForestLevel();
             }
         }
-        else
-        {
-            _level = CreateDefaultForestLevel();
-        }
 
-        _world = new World(_level, VistaFeatures.All);
-        _data = _world.CreateSceneData(Runtime.Device, Runtime.AssetProvider.ShaderPool, grass: true);
-        _objects.ReloadLevelObjects(Runtime.Device, _data, _renderer, _level);
-        ApplyEnvironmentFromLevel();
-        _editorCamera.JumpToSpawn(_level.Spawn, _world);
+        _runtime = new LevelRuntime(Runtime.Device, Runtime.AssetProvider.ShaderPool, _renderer, level,
+            new LevelRuntimeOptions { StagingFolder = _objects.StagingFolder, EnablePhysics = true });
+        _debug = new DebugDraw3D();
+        _runtime.Scene.CustomGeometry.Add(_debug);
+        _state.RayTracingAvailable.Value = _renderer.SupportsRayTracing;
+        _editorCamera.JumpToSpawn(level.Spawn, _runtime.World);
         _editorCamera.ApplyTo(_camera);
 
         WireStateCallbacks();
         BuildOverlay(Runtime.ClientSize, Runtime.FramebufferSize);
         SyncAllUiState();
+        OfferRecovery();
     }
 
-    private static Level CreateDefaultForestLevel()
-    {
-        var probe = new World(1337);
-        return new Level
-        {
-            Name = "Forest spawn",
-            Generator = LevelGenerator.Forest,
-            Seed = 1337,
-            Spawn = new LevelSpawn(probe.SpawnPosition, -90f, 0f),
-            Environment = new LevelEnvironment(Seasons.Summer, 16.83f, 2027, WeatherMode.Auto)
-        };
-    }
+    private static Level CreateDefaultForestLevel() => LevelRuntime.CreateProceduralLevel(1337, "Forest spawn");
 
     private void WireStateCallbacks()
     {
@@ -114,9 +109,16 @@ public sealed class EditorScene(GameRuntime runtime, string? initialLevelPath = 
             EditorDialogs.ShowNewLevelDialog(_ui, _overlay, SwitchLevel));
 
         _state.OnOpenLevel = () => GuardUnsaved("open another level", () =>
-            EditorDialogs.ShowFolderOpen(_ui, _overlay, _level.FolderPath, OpenLevelFromFolder));
+            EditorDialogs.ShowFolderOpen(_ui, _overlay, ActiveLevel.FolderPath, OpenLevelFromFolder));
 
         _state.OnSaveLevel = SaveCurrentLevel;
+
+        _state.OnSaveLevelAs = () => EditorDialogs.ShowFolderSave(_ui, _overlay, SanitizeFolderName(ActiveLevel.Name),
+            ActiveLevel.FolderPath is { } folder ? Path.GetDirectoryName(folder) : Environment.CurrentDirectory,
+            SaveToFolder);
+
+        _state.OnRecentLevels = () => EditorDialogs.ShowRecentLevels(_ui, _overlay, EditorSession.LoadRecent(),
+            path => GuardUnsaved("open another level", () => OpenLevelFromFolder(path)));
 
         _state.OnBakeLevel = BakeCurrentLevel;
 
@@ -125,7 +127,7 @@ public sealed class EditorScene(GameRuntime runtime, string? initialLevelPath = 
             if (_undo.Undo())
             {
                 _state.StatusMessage.Value = "Undone";
-                SyncUndoAndChunksUi();
+                AfterUndoRedo();
             }
         };
 
@@ -134,29 +136,32 @@ public sealed class EditorScene(GameRuntime runtime, string? initialLevelPath = 
             if (_undo.Redo())
             {
                 _state.StatusMessage.Value = "Redone";
-                SyncUndoAndChunksUi();
+                AfterUndoRedo();
             }
         };
 
         _state.OnSelectMaterial = id =>
         {
             _state.SelectedMaterialId.Value = id;
-            _state.SyncSelectedMaterialSliders(_level);
-            if (_state.Tool.Peek == EditorTool.Select)
+            _state.SyncSelectedMaterialSliders(ActiveLevel);
+            _state.RightTab.Value = "material";
+            if (_state.Tool.Peek == EditorTool.Select && ActiveLevel.Materials[id]?.Paintable == true)
                 _state.Tool.Value = EditorTool.Paint;
         };
 
         _state.OnAddMaterialVariant = () =>
         {
-            var template = _level.Materials[_state.SelectedMaterialId.Peek]
-                           ?? _level.Materials[SurfaceMaterialTable.BuiltInDirt]!;
+            var level = ActiveLevel;
+            var template = level.Materials[_state.SelectedMaterialId.Peek]
+                           ?? level.Materials[SurfaceMaterialTable.BuiltInDirt]!;
             try
             {
-                var added = _level.Materials.AddVariant(template);
-                _level.NotifyMaterialChanged(affectsVegetation: false);
-                _undo.MarkDirty();
+                var added = level.Materials.AddVariant(template);
+                level.NotifyMaterialChanged(affectsVegetation: false);
+                _undo.Push(new MaterialEditCommand(level, null, added, SyncMaterialsUi));
                 _state.SelectedMaterialId.Value = added.Id;
-                _state.SyncMaterialsFromLevel(_level);
+                _state.SyncMaterialsFromLevel(level);
+                SyncUndoAndChunksUi();
                 _state.StatusMessage.Value = $"Added material '{added.Name}' (ID {added.Id})";
             }
             catch (InvalidOperationException ex)
@@ -165,89 +170,77 @@ public sealed class EditorScene(GameRuntime runtime, string? initialLevelPath = 
             }
         };
 
-        _state.OnMaterialSlidersChanged = ApplyMaterialSliders;
+        _state.OnMaterialSlidersChanged = ApplyCompleteMaterialEdit;
 
-        _state.OnEnvironmentChanged = () =>
+        _state.OnEnvironmentChanged = () => EditEnvironment(ActiveLevel.Environment with
         {
-            var env = _level.Environment with
-            {
-                Time = (float)_state.TimeOfDay.Peek,
-                Season = Seasons.Wrap((float)_state.Season.Peek)
-            };
-            _level.Environment = env;
-            ApplyEnvironmentFromLevel();
-            _undo.MarkDirty();
-        };
+            Time = (float)_state.TimeOfDay.Peek,
+            Season = Seasons.Wrap((float)_state.Season.Peek)
+        });
 
-        _state.OnCycleWeather = () =>
+        _state.OnCycleWeather = () => EditEnvironment(ActiveLevel.Environment with
         {
-            var next = (WeatherMode)(((int)_level.Environment.Weather + 1) % 6);
-            _level.Environment = _level.Environment with { Weather = next };
-            _state.WeatherLabel.Value = next.ToString();
-            ApplyEnvironmentFromLevel();
-            _undo.MarkDirty();
-        };
+            Weather = (WeatherMode)(((int)ActiveLevel.Environment.Weather + 1) % 6)
+        });
 
         _state.OnImportModel = () =>
-            EditorDialogs.ShowModelOpen(_ui, _overlay, _level.FolderPath, path => ImportModelFile(path));
+            EditorDialogs.ShowModelOpen(_ui, _overlay, ActiveLevel.FolderPath, path => ImportModelFile(path));
 
         _state.OnSelectPlaceMesh = mesh =>
         {
             _state.ActivePlaceMesh.Value = mesh;
+            _state.ActivePlacePrefab.Value = "";
             _state.Tool.Value = EditorTool.Place;
         };
 
-        _state.OnSelectedObjectTransformChanged = ApplySelectedObjectInspector;
-        _state.OnDeleteSelectedObject = DeleteSelectedObject;
+        _state.OnSelectedObjectTransformChanged = () => ApplyInspectorField("transform");
+        _state.OnDeleteSelectedObject = DeleteSelection;
+        WireObjectCallbacks();
+        WirePhase2Callbacks();
+        WirePhase3Callbacks();
+        WirePhase4Callbacks();
     }
 
-    private void ApplyMaterialSliders()
+    private void SyncMaterialsUi() => _state.SyncMaterialsFromLevel(ActiveLevel);
+
+    private void EditEnvironment(LevelEnvironment after)
     {
-        var id = _state.SelectedMaterialId.Peek;
-        if (_level.Materials[id] is not { } current) return;
-
-        var newGrass = (float)_state.MatGrass.Peek;
-        var newTrees = (float)_state.MatTrees.Peek;
-        var vegChanged = MathF.Abs(newGrass - current.Grass) > 1e-4f || MathF.Abs(newTrees - current.Trees) > 1e-4f;
-
-        var updated = current with
-        {
-            Low = new Vector3((float)_state.MatLowR.Peek, (float)_state.MatLowG.Peek, (float)_state.MatLowB.Peek),
-            High = new Vector3((float)_state.MatHighR.Peek, (float)_state.MatHighG.Peek, (float)_state.MatHighB.Peek),
-            Grass = newGrass,
-            Trees = newTrees,
-            Snow = (float)_state.MatSnow.Peek,
-            Roughness = (float)_state.MatRoughness.Peek
-        };
-        _level.Materials.Set(updated);
-        _level.NotifyMaterialChanged(affectsVegetation: vegChanged, affectsBark: updated.IsBark);
-        _undo.MarkDirty();
-    }
-
-    private void ApplyEnvironmentFromLevel()
-    {
-        _world.Season = _level.Environment.Season;
-        _world.Weather = _level.Environment.Weather;
-        _dayNight.TimeOfDay = _level.Environment.Time;
-        _dayNight.Year = _level.Environment.Year;
-        _dayNight.MoonAge = Ephemeris.MoonAgeOn(Ephemeris.Day(_dayNight.Year, _world.Season, _dayNight.TimeOfDay));
-        _dayNight.Update(0f, 0f, _world, _data.Lights, _renderer.Atmosphere);
-        _data.Lights.AmbientGround = Seasons.AmbientGroundColor(_world.Season);
+        var before = ActiveLevel.Environment;
+        if (after == before) return;
+        ActiveLevel.Environment = after;
+        _runtime.ApplyEnvironment();
+        _state.SyncEnvironmentFromLevel(ActiveLevel);
+        _undo.Push(new EnvironmentEditCommand(_runtime, before, after, () => _state.SyncEnvironmentFromLevel(ActiveLevel)));
+        SyncUndoAndChunksUi();
     }
 
     public void SwitchLevel(Level level)
     {
-        _level = level;
-        _world.SetLevel(level);
+        ResetAutosave();
         _undo.Clear();
-        SelectObject(-1);
-        _objects.ReloadLevelObjects(Runtime.Device, _data, _renderer, _level);
-        ApplyEnvironmentFromLevel();
-        _editorCamera.JumpToSpawn(level.Spawn, _world);
-        _editorCamera.ApplyTo(_camera);
-        _renderer.ResetTemporalHistory();
-        SyncAllUiState();
+        ShowLevel(level, jumpToSpawn: true);
         _state.StatusMessage.Value = $"Loaded '{level.Name}'";
+    }
+
+    // Puts a level in the view without touching the undo history, which baking and undoing a bake need.
+    private void ShowLevel(Level level, bool jumpToSpawn)
+    {
+        StopWalking();
+        _hidden.Clear();
+        _locked.Clear();
+        _selectedLightId = null;
+        _selectedVolumeId = null;
+        _selectedSpawnIndex = -1;
+        SetSelection([]);
+        _runtime.SwitchLevel(level);
+        foreach (var meshRef in level.Objects.Select(o => o.Mesh).Where(m => m.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase))
+            _picker.PrebuildAsync(_runtime, meshRef);
+        if (jumpToSpawn)
+        {
+            _editorCamera.JumpToSpawn(level.Spawn, _runtime.World);
+            _editorCamera.ApplyTo(_camera);
+        }
+        SyncAllUiState();
     }
 
     public void OpenLevelFromFolder(string folderPath)
@@ -256,8 +249,9 @@ public sealed class EditorScene(GameRuntime runtime, string? initialLevelPath = 
         {
             var loaded = LevelFile.Load(folderPath);
             SwitchLevel(loaded);
+            EditorSession.AddRecent(loaded.FolderPath!);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
         {
             Logger.Error(ex, "Failed to open level from '{Path}'", folderPath);
             MessageDialog.Show(_ui, _overlay, "Failed to open level", ex.Message);
@@ -266,30 +260,33 @@ public sealed class EditorScene(GameRuntime runtime, string? initialLevelPath = 
 
     public void SaveCurrentLevel()
     {
-        if (string.IsNullOrWhiteSpace(_level.FolderPath))
+        if (string.IsNullOrWhiteSpace(ActiveLevel.FolderPath))
         {
-            var safeName = SanitizeFolderName(_level.Name);
-            EditorDialogs.ShowFolderSave(_ui, _overlay, safeName, Environment.CurrentDirectory, path =>
-            {
-                SaveToFolder(path);
-            });
+            _state.OnSaveLevelAs?.Invoke();
             return;
         }
-        SaveToFolder(_level.FolderPath);
+        SaveToFolder(ActiveLevel.FolderPath);
     }
 
     private void SaveToFolder(string folderPath)
     {
+        var level = ActiveLevel;
+        var oldRoot = _objects.GetAssetsRoot(level);
         try
         {
+            _autosave?.Wait();
             Directory.CreateDirectory(folderPath);
-            _objects.CopyStagedAssetsTo(folderPath);
-            LevelFile.Save(_level, folderPath);
+            ObjectManager.CopyAssets(oldRoot, folderPath);
+            LevelFile.Save(level, folderPath);
+            DeleteAutosave(oldRoot);
             _undo.MarkSaved();
-            _state.StatusMessage.Value = $"Saved to {Path.GetFileName(folderPath)}";
-            SyncUndoAndChunksUi();
+            EditorSession.AddRecent(folderPath);
+            _state.StatusMessage.Value = $"Saved to {Path.GetFileName(Path.TrimEndingDirectorySeparator(folderPath))}";
+            ShowToast(_state.StatusMessage.Peek, ToastSeverity.Success);
+            SyncAllUiState();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException
+                                       or UnauthorizedAccessException)
         {
             Logger.Error(ex, "Failed to save level to '{Path}'", folderPath);
             MessageDialog.Show(_ui, _overlay, "Save failed", ex.Message);
@@ -298,20 +295,37 @@ public sealed class EditorScene(GameRuntime runtime, string? initialLevelPath = 
 
     private void BakeCurrentLevel()
     {
-        if (_level.Bounds is not { } bounds || _level.Generator != LevelGenerator.Forest) return;
+        var before = ActiveLevel;
+        if (before.Bounds is not { } bounds || before.Generator != LevelGenerator.Forest) return;
         try
         {
-            var baked = Level.BakeFixedToFlat(_world, bounds, _level.Name, _level.Outside);
-            baked.FolderPath = _level.FolderPath;
-            foreach (var mat in _level.Materials.CustomMaterials)
+            var baked = Level.BakeFixedToFlat(_runtime.World, bounds, before.Name, before.Outside);
+            baked.Id = before.Id;
+            baked.Author = before.Author;
+            baked.Description = before.Description;
+            baked.Tags.AddRange(before.Tags);
+            baked.Imports.AddRange(before.Imports);
+            baked.HeightRange = before.HeightRange;
+            baked.Environment = before.Environment;
+            baked.Spawns.Clear();
+            baked.Spawns.AddRange(before.Spawns);
+            baked.FolderPath = before.FolderPath;
+            for (var i = 0; i < before.TreeBark.Length; i++) baked.TreeBark[i] = before.TreeBark[i];
+            foreach (var mat in before.Materials.CustomMaterials)
                 baked.Materials.Set(mat);
-            foreach (var obj in _level.Objects)
-                baked.Objects.Add(obj);
-            SwitchLevel(baked);
-            _undo.MarkDirty();
+            baked.Objects.AddRange(before.Objects);
+            baked.Lights.AddRange(before.Lights);
+            baked.Volumes.AddRange(before.Volumes);
+            baked.Splines.AddRange(before.Splines);
+            baked.PrefabInstances.AddRange(before.PrefabInstances);
+            baked.VegetationExclusions.AddRange(before.VegetationExclusions);
+            baked.NotifyExclusionsChanged();
+            ShowLevel(baked, jumpToSpawn: false);
+            _undo.Push(new SwitchLevelCommand("Bake level", before, baked, l => ShowLevel(l, jumpToSpawn: false)));
+            SyncUndoAndChunksUi();
             _state.StatusMessage.Value = $"Baked {baked.ChunkCount} chunks onto flat base";
         }
-        catch (Exception ex)
+        catch (InvalidOperationException ex)
         {
             MessageDialog.Show(_ui, _overlay, "Bake failed", ex.Message);
         }
@@ -322,19 +336,22 @@ public sealed class EditorScene(GameRuntime runtime, string? initialLevelPath = 
         _state.StatusMessage.Value = $"Cooking {Path.GetFileName(sourcePath)}...";
         _objects.ImportModelAsync(
             sourcePath,
-            _level,
+            ActiveLevel,
             relPath =>
             {
                 try
                 {
-                    _objects.LoadOrReuseAsset(Runtime.Device, _data, _level, relPath);
+                    _runtime.LoadMesh(relPath);
+                    _picker.PrebuildAsync(_runtime, relPath);
                     RefreshLevelMeshesUi();
+                    RefreshContentBrowser();
                     _state.ActivePlaceMesh.Value = relPath;
                     _state.Tool.Value = EditorTool.Place;
                     _state.StatusMessage.Value = $"Imported {Path.GetFileNameWithoutExtension(relPath)}";
+                    ShowToast(_state.StatusMessage.Peek, ToastSeverity.Success);
                     onImported?.Invoke(relPath);
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException)
                 {
                     Logger.Error(ex, "Failed to load cooked model '{Path}'", relPath);
                     MessageDialog.Show(_ui, _overlay, "Import failed", ex.Message);
@@ -347,90 +364,17 @@ public sealed class EditorScene(GameRuntime runtime, string? initialLevelPath = 
             });
     }
 
-    private void SelectObject(int index)
+    private void AfterUndoRedo()
     {
-        _selectedObjectIndex = index >= 0 && index < _objects.Objects.Count ? index : -1;
-        _state.SyncSelectedObject(_selectedObjectIndex >= 0 ? _objects.Objects[_selectedObjectIndex].Data : null);
-    }
-
-    private void PlaceActiveMeshAt(Vector3 worldPos)
-    {
-        var relMesh = _state.ActivePlaceMesh.Peek;
-        if (string.IsNullOrWhiteSpace(relMesh)) return;
-        var obj = new LevelObject
-        {
-            Name = Path.GetFileNameWithoutExtension(relMesh),
-            Mesh = relMesh,
-            Position = worldPos,
-            Rotation = Vector3.Zero,
-            Scale = 1f
-        };
-        var idx = _objects.SpawnObject(Runtime.Device, _data, _renderer, _level, obj);
-        SelectObject(idx);
-        _undo.Push(new ActionUndoCommand(
-            $"Place {obj.Name}",
-            () =>
-            {
-                var cur = _level.Objects.IndexOf(obj);
-                if (cur >= 0) _objects.RemoveObject(_data, _renderer, _level, cur);
-                SelectObject(-1);
-            },
-            () =>
-            {
-                var i = _objects.SpawnObject(Runtime.Device, _data, _renderer, _level, obj);
-                SelectObject(i);
-            }));
+        SetSelection(_selection, showInspector: false);
+        RefreshLevelMeshesUi();
+        SyncPhase3Ui();
         SyncUndoAndChunksUi();
-        _state.StatusMessage.Value = $"Placed {obj.Name}";
-    }
-
-    private void ApplySelectedObjectInspector()
-    {
-        if (_selectedObjectIndex < 0 || _selectedObjectIndex >= _objects.Objects.Count) return;
-        var cur = _objects.Objects[_selectedObjectIndex].Data;
-        var updated = cur with
-        {
-            Position = new Vector3(
-                (float)(_state.ObjPosX.Peek ?? cur.Position.X),
-                (float)(_state.ObjPosY.Peek ?? cur.Position.Y),
-                (float)(_state.ObjPosZ.Peek ?? cur.Position.Z)),
-            Rotation = new Vector3(
-                (float)(_state.ObjRotX.Peek ?? cur.Rotation.X),
-                (float)(_state.ObjRotY.Peek ?? cur.Rotation.Y),
-                (float)(_state.ObjRotZ.Peek ?? cur.Rotation.Z)),
-            Scale = MathF.Max(0.05f, (float)(_state.ObjScale.Peek ?? cur.Scale))
-        };
-        _objects.UpdateTransform(_data, _renderer, _level, _selectedObjectIndex, updated);
-        _undo.MarkDirty();
-        SyncUndoAndChunksUi();
-    }
-
-    private void DeleteSelectedObject()
-    {
-        if (_selectedObjectIndex < 0 || _selectedObjectIndex >= _objects.Objects.Count) return;
-        var removedIdx = _selectedObjectIndex;
-        if (_objects.RemoveObject(_data, _renderer, _level, removedIdx) is not { } removed) return;
-        SelectObject(-1);
-        _undo.Push(new ActionUndoCommand(
-            $"Delete {removed.Name}",
-            () =>
-            {
-                var i = _objects.SpawnObject(Runtime.Device, _data, _renderer, _level, removed);
-                SelectObject(i);
-            },
-            () =>
-            {
-                var cur = _level.Objects.IndexOf(removed);
-                if (cur >= 0) _objects.RemoveObject(_data, _renderer, _level, cur);
-                SelectObject(-1);
-            }));
-        SyncUndoAndChunksUi();
-        _state.StatusMessage.Value = $"Deleted {removed.Name}";
     }
 
     private void RefreshLevelMeshesUi()
     {
-        var meshes = _objects.DiscoverLevelMeshes(_level);
+        var meshes = _objects.DiscoverLevelMeshes(ActiveLevel);
         _state.LevelMeshes.Value = meshes;
         if (string.IsNullOrWhiteSpace(_state.ActivePlaceMesh.Peek) && meshes.Count > 0)
             _state.ActivePlaceMesh.Value = meshes[0];
@@ -446,11 +390,18 @@ public sealed class EditorScene(GameRuntime runtime, string? initialLevelPath = 
 
     private void SyncAllUiState()
     {
-        _state.LevelTitle.Value = _level.Name;
-        _state.CanBake.Value = _level.Bounds.HasValue && _level.Generator == LevelGenerator.Forest;
-        _state.SyncMaterialsFromLevel(_level);
-        _state.SyncEnvironmentFromLevel(_level);
+        var level = ActiveLevel;
+        _state.LevelTitle.Value = level.Name;
+        _state.CanBake.Value = level.Bounds.HasValue && level.Generator == LevelGenerator.Forest;
+        _state.SyncMaterialsFromLevel(level);
+        _state.SyncEnvironmentFromLevel(level);
+        _state.SyncHeightRangeFromLevel(level);
         RefreshLevelMeshesUi();
+        RefreshOutliner();
+        SyncSplineUi();
+        SyncScatterUi();
+        SyncPhase3Ui();
+        RefreshContentBrowser();
         SyncUndoAndChunksUi();
     }
 
@@ -459,9 +410,9 @@ public sealed class EditorScene(GameRuntime runtime, string? initialLevelPath = 
         _state.CanUndo.Value = _undo.CanUndo;
         _state.CanRedo.Value = _undo.CanRedo;
         var dirtyMark = _undo.IsDirty ? " *" : "";
-        _state.LevelTitle.Value = _level.Name + dirtyMark;
+        _state.LevelTitle.Value = ActiveLevel.Name + dirtyMark;
         _state.ChunksText.Value = string.Create(CultureInfo.InvariantCulture,
-            $"{_level.ChunkCount:N0} of {Level.MaxChunks:N0} chunks");
+            $"{ActiveLevel.ChunkCount:N0} of {Level.MaxChunks:N0} chunks");
     }
 
     private void BuildOverlay(Vector2i clientSize, Vector2i framebufferSize)
@@ -472,7 +423,23 @@ public sealed class EditorScene(GameRuntime runtime, string? initialLevelPath = 
         _overlay.DrawTo(_ui);
         _middleRow = FindById(_overlay, "middle-row");
         _viewportHole = FindById(_overlay, "viewport-hole");
+        _toastHost = new ToastHost(_ui)
+        {
+            X = 0,
+            Y = 0,
+            Padding = 12
+        };
+        if (_viewportHole is Panel holePanel)
+        {
+            holePanel.AddChild(_toastHost);
+            _toastHost.DrawTo(_ui);
+        }
         ResizeUi(clientSize, framebufferSize);
+    }
+
+    internal void ShowToast(string message, ToastSeverity severity = ToastSeverity.Info, float durationSeconds = 3.5f)
+    {
+        _toastHost?.Show(message, severity, durationSeconds);
     }
 
     private void ResizeUi(Vector2i clientSize, Vector2i framebufferSize)
@@ -500,61 +467,6 @@ public sealed class EditorScene(GameRuntime runtime, string? initialLevelPath = 
                && !ReferenceEquals(hit, _viewportHole);
     }
 
-    public override void Update(UpdateArguments updateArgs)
-    {
-        _objects.DrainMainThreadQueue();
-        var dt = (float)updateArgs.Delta;
-        var uiBlockingKeys = HasOpenModal() || _ui.FocusedElement is not null;
-        if (!uiBlockingKeys && (_rmbCaptured || !_lastPointer.IsButtonDown(MouseButton.Left)))
-        {
-            _editorCamera.Update(_keys, dt);
-        }
-        _editorCamera.ApplyTo(_camera);
-
-        // Apply active terrain brush stroke on LMB hold.
-        if (_lmbStrokeActive && _hasCursorHit)
-        {
-            var tool = _state.Tool.Peek;
-            var radius = (float)_state.BrushRadius.Peek;
-            var strength = (float)_state.BrushStrength.Peek;
-            if (tool == EditorTool.Sculpt)
-                _brush.ApplySculpt(_world, _level, _cursorHit.Xz, radius, strength, _state.SculptMode.Peek, dt);
-            else if (tool == EditorTool.Paint)
-                _brush.ApplyPaint(_level, _cursorHit.Xz, radius, strength, _state.SelectedMaterialId.Peek, dt);
-
-            _brush.FlushFrame(_level);
-            if (_brush.HitChunkLimit)
-                _state.StatusMessage.Value = $"Chunk limit reached ({Level.MaxChunks:N0} chunks)";
-            SyncUndoAndChunksUi();
-        }
-
-        _dayNight.Update(dt, 0f, _world, _data.Lights, _renderer.Atmosphere);
-        _data.Lights.AmbientGround = Seasons.AmbientGroundColor(_world.Season);
-        _keys = default;
-
-        // Update brush ground ring in terrain_forward.
-        if (_world.GpuTerrain is { } terrain)
-        {
-            var showRing = _hasCursorHit && !_rmbCaptured && !HasOpenModal()
-                           && _state.Tool.Peek is EditorTool.Sculpt or EditorTool.Paint;
-            terrain.BrushParams = showRing
-                ? new Vector4(_cursorHit.X, _cursorHit.Z, (float)_state.BrushRadius.Peek,
-                    _state.Tool.Peek == EditorTool.Paint ? 1f : 0f)
-                : Vector4.Zero;
-        }
-
-        // FPS counter
-        _fpsTimer += updateArgs.Delta;
-        _fpsFrames++;
-        if (_fpsTimer >= 0.25)
-        {
-            _state.FpsText.Value = $"{_fpsFrames / _fpsTimer:F0} fps";
-            _fpsTimer = 0;
-            _fpsFrames = 0;
-        }
-        _overlay.Layout();
-    }
-
     public override void RenderOffscreen(RenderArguments renderArgs)
     {
         var size = Runtime.FramebufferSize;
@@ -575,15 +487,20 @@ public sealed class EditorScene(GameRuntime runtime, string? initialLevelPath = 
             _camera.UpdateMatrix();
         }
 
-        _world.BeginVistaFrame(VistaFeatures.All, _camera.Position);
-        var baseAltitude = _world.ValleyBaselineAt(_camera.Position.Xz);
-        _renderer.Atmosphere.ValleyHaze = (_world.FrameFeatures & VistaFeatures.ValleyHaze) != 0
-            ? new Vector4(0.00052f, 1f / 28f, baseAltitude, 0.44f) : Vector4.Zero;
+        if (_pendingPreviewExport is { } pending)
+        {
+            _pendingPreviewExport = null;
+            _debug.Clear();
+            _runtime.PrepareFrame(_camera.Position);
+            _renderer.RenderFrame(renderArgs.Commands, _runtime.Scene, _camera, size.X, size.Y, (float)renderArgs.Delta, _frame);
+            var preview = CaptureCleanFramePng(size);
+            FinishPendingExport(pending, preview);
+            return;
+        }
 
-        _data.SunShadowHeight = _data.Lights.SunIntensity > 0f
-            ? _world.GpuTerrain?.GetSunShadowHeight(_camera.Position.Xz, -_data.Lights.SunDirection)
-            : null;
-        _renderer.RenderFrame(renderArgs.Commands, _data, _camera, size.X, size.Y, (float)renderArgs.Delta, _frame);
+        DrawViewportOverlay();
+        _runtime.PrepareFrame(_camera.Position);
+        _renderer.RenderFrame(renderArgs.Commands, _runtime.Scene, _camera, size.X, size.Y, (float)renderArgs.Delta, _frame);
     }
 
     public override void Render(RenderArguments renderArgs)
@@ -593,200 +510,6 @@ public sealed class EditorScene(GameRuntime runtime, string? initialLevelPath = 
     }
 
     public override void Keyboard(KeyboardInput state) => _keys = state;
-
-    public override void Mouse(PointerInput mouseState, KeyboardInput keyboardState)
-    {
-        _lastPointer = mouseState;
-        var host = Runtime.Host;
-
-        if (_rmbCaptured)
-        {
-            if (_skipFirstDelta)
-            {
-                _skipFirstDelta = false;
-            }
-            else
-            {
-                _editorCamera.Look(mouseState.Delta);
-            }
-
-            if (!mouseState.IsButtonDown(MouseButton.Right))
-            {
-                _rmbCaptured = false;
-                host.CursorCaptured = false;
-            }
-            return;
-        }
-
-        var overUi = IsPointerOverUi(mouseState.X, mouseState.Y);
-        _ui.UpdatePointer(
-            _overlay,
-            mouseState.X,
-            mouseState.Y,
-            mouseState.IsButtonDown(MouseButton.Left),
-            mouseState.IsButtonPressed(MouseButton.Left),
-            mouseState.IsButtonReleased(MouseButton.Left),
-            mouseState.ScrollDelta,
-            mouseState.IsButtonDown(MouseButton.Right));
-
-        // RMB started off UI enters look mode.
-        if (mouseState.IsButtonPressed(MouseButton.Right) && !overUi && !HasOpenModal())
-        {
-            _rmbCaptured = true;
-            _skipFirstDelta = true;
-            host.CursorCaptured = true;
-            return;
-        }
-
-        // Raymarch cursor against terrain when over viewport.
-        var (rayOrigin, rayDir) = _editorCamera.BuildPickRay(new Vector2(mouseState.X, mouseState.Y), Runtime.ClientSize, _camera);
-        if (!overUi && !HasOpenModal())
-        {
-            _hasCursorHit = EditorCamera.RayMarchTerrain(_world, rayOrigin, rayDir, 600f, out _cursorHit);
-            if (_hasCursorHit)
-            {
-                var surf = _world.SurfaceAt(_cursorHit.X, _cursorHit.Z);
-                _state.CursorCoordsText.Value = string.Create(CultureInfo.InvariantCulture,
-                    $"x {_cursorHit.X:F1}   z {_cursorHit.Z:F1}   h {_cursorHit.Y:F1} m   {surf}");
-            }
-        }
-        else
-        {
-            _hasCursorHit = false;
-        }
-
-        // LMB actions by active tool.
-        var tool = _state.Tool.Peek;
-        if (mouseState.IsButtonPressed(MouseButton.Left) && !overUi && !HasOpenModal())
-        {
-            if (tool is EditorTool.Sculpt or EditorTool.Paint && _hasCursorHit)
-            {
-                var desc = tool == EditorTool.Sculpt ? $"Sculpt ({_state.SculptMode.Peek})" : "Paint material";
-                _brush.BeginStroke(desc, _cursorHit.Y);
-                _lmbStrokeActive = true;
-            }
-            else if (tool == EditorTool.Place && _hasCursorHit)
-            {
-                PlaceActiveMeshAt(_cursorHit);
-            }
-            else if (tool == EditorTool.Select)
-            {
-                if (_objects.PickObject(rayOrigin, rayDir, out var hitIdx, out _))
-                {
-                    SelectObject(hitIdx);
-                    _draggingObject = true;
-                    _dragStartObject = _objects.Objects[hitIdx].Data;
-                }
-                else
-                {
-                    SelectObject(-1);
-                }
-            }
-        }
-
-        if (_draggingObject && _selectedObjectIndex >= 0 && _hasCursorHit && mouseState.IsButtonDown(MouseButton.Left))
-        {
-            var cur = _objects.Objects[_selectedObjectIndex].Data;
-            if ((cur.Position - _cursorHit).LengthSquared > 1e-4f)
-            {
-                var moved = cur with { Position = _cursorHit };
-                _objects.UpdateTransform(_data, _renderer, _level, _selectedObjectIndex, moved);
-                _state.SyncSelectedObject(moved);
-            }
-        }
-
-        if (_draggingObject && (!mouseState.IsButtonDown(MouseButton.Left) || mouseState.IsButtonReleased(MouseButton.Left)))
-        {
-            _draggingObject = false;
-            if (_dragStartObject is { } before && _selectedObjectIndex >= 0 && _selectedObjectIndex < _objects.Objects.Count)
-            {
-                var after = _objects.Objects[_selectedObjectIndex].Data;
-                if (after != before)
-                {
-                    var idx = _selectedObjectIndex;
-                    _undo.Push(new ActionUndoCommand(
-                        $"Move {after.Name}",
-                        () =>
-                        {
-                            if (idx < _objects.Objects.Count)
-                            {
-                                _objects.UpdateTransform(_data, _renderer, _level, idx, before);
-                                SelectObject(idx);
-                            }
-                        },
-                        () =>
-                        {
-                            if (idx < _objects.Objects.Count)
-                            {
-                                _objects.UpdateTransform(_data, _renderer, _level, idx, after);
-                                SelectObject(idx);
-                            }
-                        }));
-                    SyncUndoAndChunksUi();
-                }
-            }
-            _dragStartObject = null;
-        }
-
-        if (_lmbStrokeActive && (!mouseState.IsButtonDown(MouseButton.Left) || mouseState.IsButtonReleased(MouseButton.Left)))
-        {
-            _lmbStrokeActive = false;
-            if (_brush.EndStroke(_level) is { } cmd)
-            {
-                _undo.Push(cmd);
-                SyncUndoAndChunksUi();
-            }
-        }
-    }
-
-    public override void KeyDown(KeyboardKeyEventArgs args)
-    {
-        if (_ui.DispatchKeyDown(args)) return;
-
-        // Forward keys to open FileSelection / ModalLayer before editor shortcuts.
-        foreach (var child in _overlay.Children)
-        {
-            if (child is ModalLayer modal)
-            {
-                if (args.Key == Keys.Escape)
-                {
-                    _overlay.RemoveChild(modal);
-                    return;
-                }
-                foreach (var inner in modal.Children)
-                    if (inner.HandleKeyDown(args)) return;
-                return;
-            }
-        }
-
-        if (args.Control && !args.IsRepeat)
-        {
-            if (args.Key == Keys.Z) { _state.OnUndo?.Invoke(); return; }
-            if (args.Key == Keys.Y) { _state.OnRedo?.Invoke(); return; }
-            if (args.Key == Keys.S) { _state.OnSaveLevel?.Invoke(); return; }
-        }
-
-        if (args.Key == Keys.LeftBracket)
-        {
-            _state.BrushRadius.Value = Math.Clamp(_state.BrushRadius.Peek - 1.0, 1.0, 40.0);
-            return;
-        }
-        if (args.Key == Keys.RightBracket)
-        {
-            _state.BrushRadius.Value = Math.Clamp(_state.BrushRadius.Peek + 1.0, 1.0, 40.0);
-            return;
-        }
-        if (args.Key == Keys.Home && !args.IsRepeat)
-        {
-            _editorCamera.JumpToSpawn(_level.Spawn, _world);
-            return;
-        }
-        if (args.Key == Keys.Delete && !args.IsRepeat)
-        {
-            _state.OnDeleteSelectedObject?.Invoke();
-            return;
-        }
-    }
 
     public override void TextInput(TextInputEventArgs args) => _ui.DispatchTextInput(args);
 
@@ -816,12 +539,134 @@ public sealed class EditorScene(GameRuntime runtime, string? initialLevelPath = 
     public override void Start() { }
     public override void TransitionedTo() { }
 
+    public override bool CloseRequested()
+    {
+        if (_closeConfirmed || !_undo.IsDirty) return true;
+        if (!HasOpenModal())
+            EditorDialogs.ShowUnsavedConfirm(_ui, _overlay, "quit", () =>
+            {
+                _closeConfirmed = true;
+                Runtime.Host.Close();
+            });
+        return false;
+    }
+
     public override void Shutdown()
     {
+        // Closing goes through CloseRequested, so whatever is unsaved now was discarded on purpose.
+        StopWalking();
+        ResetAutosave();
+        _cameraLink?.Dispose();
+        _cameraLink = null;
         _objects.Dispose();
         _renderer.Dispose();
-        _data?.Dispose();
+        _runtime?.Dispose();
         _frame?.Dispose();
+    }
+
+    private void OfferRecovery()
+    {
+        if (EditorSession.LoadRecovery() is not { } info) return;
+        if (!LevelFile.IsLevelFolder(info.Autosave))
+        {
+            EditorSession.ClearRecovery();
+            return;
+        }
+
+        var when = info.SavedUtc.ToLocalTime().ToString("g", CultureInfo.CurrentCulture);
+        EditorDialogs.ShowChoice(_ui, _overlay, "Recover unsaved work",
+            $"The editor closed with unsaved changes to '{info.LevelName}' (autosaved {when}). Recover them?",
+            "Recover", () => Recover(info), cancelLabel: "Discard", onCancel: () =>
+            {
+                TryDeleteFolder(info.Autosave);
+                if (info.StagingFolder is { } staging && !string.Equals(staging, _objects.StagingFolder, StringComparison.Ordinal))
+                    TryDeleteFolder(staging);
+                EditorSession.ClearRecovery();
+            });
+    }
+
+    private void Recover(RecoveryInfo info)
+    {
+        try
+        {
+            var level = LevelFile.Load(info.Autosave);
+            level.FolderPath = info.LevelFolder;
+            if (info.StagingFolder is { } staging && Directory.Exists(staging))
+            {
+                _objects.AdoptStagingFolder(staging);
+                _runtime.StagingFolder = staging;
+            }
+            SwitchLevel(level);
+            _undo.MarkUnsaved();
+            SyncUndoAndChunksUi();
+            // Write a fresh autosave on the next frame, since switching cleared the one just read.
+            _autosaveTimer = AutosaveSeconds;
+            _state.StatusMessage.Value = $"Recovered '{level.Name}'";
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
+        {
+            Logger.Error(ex, "Failed to recover the autosave in '{Path}'", info.Autosave);
+            MessageDialog.Show(_ui, _overlay, "Recovery failed", ex.Message);
+        }
+    }
+
+    // Writes unsaved changes to the level's .autosave folder off the main thread; the snapshot is taken here.
+    private void Autosave()
+    {
+        if (!_undo.IsDirty || _autosave is { IsCompleted: false }) return;
+        var level = ActiveLevel;
+        LevelFile.LevelSnapshot snapshot;
+        try
+        {
+            snapshot = LevelFile.Capture(level);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or InvalidOperationException)
+        {
+            Logger.Warning(ex, "Skipped autosave: the level can't be saved as it is");
+            return;
+        }
+
+        var folder = Path.Combine(_objects.GetAssetsRoot(level), LevelFile.AutosaveDirName);
+        EditorSession.SaveRecovery(new RecoveryInfo(folder, level.FolderPath,
+            level.FolderPath is null ? _objects.StagingFolder : null, level.Name, DateTime.UtcNow));
+        var logger = Logger;
+        _autosave = Task.Run(() =>
+        {
+            try
+            {
+                snapshot.WriteTo(folder);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logger.Warning(ex, "Autosave to '{Folder}' failed", folder);
+            }
+        });
+    }
+
+    // Drops the current level's autosave, once it is saved or its changes are discarded.
+    private void ResetAutosave()
+    {
+        _autosave?.Wait();
+        _autosaveTimer = 0f;
+        if (_runtime is not null) DeleteAutosave(_objects.GetAssetsRoot(ActiveLevel));
+    }
+
+    private static void DeleteAutosave(string root)
+    {
+        TryDeleteFolder(Path.Combine(root, LevelFile.AutosaveDirName));
+        EditorSession.ClearRecovery();
+    }
+
+    private static void TryDeleteFolder(string folder)
+    {
+        try
+        {
+            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // A leftover autosave only takes disk space; recovery reads the marker, not the folder.
+        }
     }
 
     private static UIElement? FindById(UIElement root, string id)

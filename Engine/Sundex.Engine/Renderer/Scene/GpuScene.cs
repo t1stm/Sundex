@@ -5,7 +5,10 @@ namespace Sundex.Engine.Renderer.Scene;
 
 public sealed class GpuScene : IDisposable
 {
-    public const int MaxInstanceId = 0x00FF_FFFF;
+    public const int MaxInstanceId = 0x007F_FFFF;
+
+    /// <summary>Flag bit (bit 23) set when an instance does not cast shadows in cascade or RT shadow passes.</summary>
+    public const uint NoShadowFlag = 0x0080_0000u;
 
     private int _capacity;
     private bool _dirty;
@@ -19,7 +22,7 @@ public sealed class GpuScene : IDisposable
     private uint[] _materialIndices;
     private Vector4[] _localBounds;
     private Vector4[] _bounds;
-    private uint[] _flags; // low 24 bits: instanceId, high 8 bits: rayMask
+    private uint[] _flags; // low 23 bits: instanceId, bit 23: noShadow, high 8 bits: rayMask
 
     public GpuBuffer<Matrix4> TransformBuffer { get; }
     public GpuBuffer<Matrix4> PrevTransformBuffer { get; }
@@ -45,7 +48,7 @@ public sealed class GpuScene : IDisposable
     /// <summary>The material table index of each instance, by instance index.</summary>
     public ReadOnlySpan<uint> MaterialIndices => _materialIndices.AsSpan(0, InstanceCount);
 
-    /// <summary>The packed instance flags (low 24 bits: instanceId, high 8 bits: rayMask), by instance index.</summary>
+    /// <summary>The packed instance flags (low 23 bits: instanceId, bit 23: noShadow, high 8 bits: rayMask), by instance index.</summary>
     public ReadOnlySpan<uint> Flags => _flags.AsSpan(0, InstanceCount);
 
     public GpuScene(int initialCapacity = 1024)
@@ -68,21 +71,23 @@ public sealed class GpuScene : IDisposable
         FlagBuffer = CreateStorage<uint>();
     }
 
-    public static uint PackFlags(int instanceId, byte rayMask = 0xFF)
+    public static uint PackFlags(int instanceId, byte rayMask = 0xFF, bool castShadows = true)
     {
         if ((uint)instanceId > MaxInstanceId)
-            throw new ArgumentOutOfRangeException(nameof(instanceId), "Instance ID must fit in 24 bits.");
-        return ((uint)rayMask << 24) | ((uint)instanceId & MaxInstanceId);
+            throw new ArgumentOutOfRangeException(nameof(instanceId), "Instance ID must fit in 23 bits.");
+        return ((uint)rayMask << 24) | (castShadows ? 0u : NoShadowFlag) | ((uint)instanceId & MaxInstanceId);
     }
 
     public static int UnpackInstanceId(uint flags) => (int)(flags & MaxInstanceId);
     public static byte UnpackRayMask(uint flags) => (byte)(flags >> 24);
+    public static bool UnpackCastShadows(uint flags) => (flags & NoShadowFlag) == 0u;
 
     public int AddInstance(
         in Matrix4 transform,
         in MeshHandle mesh,
         uint materialIndex,
-        byte rayMask = 0xFF)
+        byte rayMask = 0xFF,
+        bool castShadows = true)
     {
         var idx = InstanceCount;
         if (idx >= _capacity)
@@ -96,7 +101,7 @@ public sealed class GpuScene : IDisposable
         _materialIndices[idx] = materialIndex;
         _localBounds[idx] = new Vector4(mesh.BoundsCenter, mesh.BoundsRadius);
         _bounds[idx] = WorldBounds(_localBounds[idx], transform);
-        _flags[idx] = PackFlags(idx, rayMask);
+        _flags[idx] = PackFlags(idx, rayMask, castShadows);
         _dirty = true;
         StructureVersion++;
         ChangeVersion++;
@@ -123,7 +128,7 @@ public sealed class GpuScene : IDisposable
             _materialIndices[instanceIndex] = _materialIndices[last];
             _localBounds[instanceIndex] = _localBounds[last];
             _bounds[instanceIndex] = _bounds[last];
-            _flags[instanceIndex] = PackFlags(instanceIndex, UnpackRayMask(_flags[last]));
+            _flags[instanceIndex] = PackFlags(instanceIndex, UnpackRayMask(_flags[last]), UnpackCastShadows(_flags[last]));
             movedFrom = last;
         }
 
@@ -137,6 +142,17 @@ public sealed class GpuScene : IDisposable
     {
         _transforms[instanceIndex] = transform;
         _bounds[instanceIndex] = WorldBounds(_localBounds[instanceIndex], transform);
+        _dirty = true;
+        ChangeVersion++;
+    }
+
+    /// <summary>Updates whether the instance at <paramref name="instanceIndex" /> casts shadows.</summary>
+    public void UpdateCastShadows(int instanceIndex, bool castShadows)
+    {
+        var current = _flags[instanceIndex];
+        var updated = PackFlags(instanceIndex, UnpackRayMask(current), castShadows);
+        if (updated == current) return;
+        _flags[instanceIndex] = updated;
         _dirty = true;
         ChangeVersion++;
     }

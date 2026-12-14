@@ -52,6 +52,7 @@ public static class RtRayMask
     public const byte TreeStem = 0x04;
     public const byte TreeLeaf = 0x08;
     public const byte VistaProxy = 0x10;
+    public const byte MeshPoolNoShadow = 0x20;
     public const byte All = 0xFF;
 }
 

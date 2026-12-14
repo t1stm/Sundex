@@ -91,9 +91,13 @@ public sealed class SourceWatcher : IDisposable
         // A stylesheet alone can be applied to the tree that is already up; markup and
         // logic cannot. When a batch mixes the two the wider scope wins, so saving a
         // layout and its sheet together still rebuilds once.
-        var scope = args.Name?.EndsWith(".snx.ss", StringComparison.OrdinalIgnoreCase) == true
-            ? ReloadScope.Styles
-            : ReloadScope.Full;
+        // Other .snx.* files (levels, cooked meshes, shader sources) aren't UI, so saving them reloads nothing here.
+        var name = args.Name;
+        ReloadScope scope;
+        if (name?.EndsWith(".snx.ss", StringComparison.OrdinalIgnoreCase) == true) scope = ReloadScope.Styles;
+        else if (name?.EndsWith(".snx.xml", StringComparison.OrdinalIgnoreCase) == true ||
+                 name?.EndsWith(".snx.csx", StringComparison.OrdinalIgnoreCase) == true) scope = ReloadScope.Full;
+        else return;
 
         lock (_lock)
         {

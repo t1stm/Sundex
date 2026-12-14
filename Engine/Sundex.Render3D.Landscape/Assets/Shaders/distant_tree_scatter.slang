@@ -225,7 +225,8 @@ public ScatteredTree scatterTree(uint treeIdx, float2 tileOrigin, float cellSize
     float groundY = alive ? sampleClipmapHeight(heightAtlas, treeXZ, clipLevel) : 0.0;
     if ((draw.Features & ForestEdges) == 0u)
     {
-        alive = alive && groundY < 320.0;
+        float maxGroundY = draw.SeasonParams.z > 0.0 ? draw.SeasonParams.z : 320.0;
+        alive = alive && groundY < maxGroundY;
         speciesHeight = groundY;
     }
     if (!alive) return result;

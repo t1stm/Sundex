@@ -124,6 +124,12 @@ public sealed class WindField : ICustomGeometry3D, IDisposable
     /// <summary>Base wind speed in m/s before macro gusts.</summary>
     public float BaseWindSpeed { get; set; } = 2.6f;
 
+    /// <summary>Prevailing wind direction in degrees (0° = +X, 90° = +Z).</summary>
+    public float WindDirectionDegrees { get; set; } = 35f;
+
+    /// <summary>Multiplier on <see cref="BaseWindSpeed" /> and gust intensity.</summary>
+    public float WindStrength { get; set; } = 1f;
+
     /// <summary>Current frame's Cascade 0 (near, 32 m) wind texture after <see cref="Prepare" />.</summary>
     public GPUTexture Cascade0Texture => _cascade0[_pingPong];
 
@@ -186,9 +192,11 @@ public sealed class WindField : ICustomGeometry3D, IDisposable
         UpdateObstacleMask(camPos.Xz);
 
         // 3. Macro weather evaluation (slow wind direction drift + rolling gust envelope).
-        var windAngle = 0.55f + MathF.Sin(time * 0.045f) * 0.35f + MathF.Sin(time * 0.017f) * 0.2f;
-        var gustEnvelope = 0.72f + 0.38f * MathF.Sin(time * 0.23f) + 0.22f * MathF.Sin(time * 0.61f + 1.3f);
-        var globalWindDir = new Vector2(MathF.Cos(windAngle), MathF.Sin(windAngle)) * BaseWindSpeed;
+        var baseAngle = MathHelper.DegreesToRadians(WindDirectionDegrees);
+        var strength = Math.Clamp(WindStrength, 0f, 5f);
+        var windAngle = baseAngle + MathF.Sin(time * 0.045f) * 0.35f + MathF.Sin(time * 0.017f) * 0.2f;
+        var gustEnvelope = (0.72f + 0.38f * MathF.Sin(time * 0.23f) + 0.22f * MathF.Sin(time * 0.61f + 1.3f)) * strength;
+        var globalWindDir = new Vector2(MathF.Cos(windAngle), MathF.Sin(windAngle)) * (BaseWindSpeed * strength);
 
         // 4. Filter dynamic interactors against active Cascade 1 bounds on CPU before uploading.
         var activeCount = 0;

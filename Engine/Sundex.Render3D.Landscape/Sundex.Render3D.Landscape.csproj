@@ -35,6 +35,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../Sundex.Render3D/Sundex.Render3D.csproj"/>
+    <ProjectReference Include="../Sundex.Physics/Sundex.Physics.csproj"/>
     <SundexShaderInclude Include="../Sundex.Render3D/Assets/Shaders"/>
     <EmbeddedResource Include="Assets/Shaders/*.slang" Exclude="$(LandscapeShaderModules)"/>
     <None Include="$(LandscapeShaderModules)"/>

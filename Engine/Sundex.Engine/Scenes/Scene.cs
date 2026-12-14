@@ -60,6 +60,12 @@ public abstract class Scene(GameRuntime runtime)
     public abstract void Shutdown();
 
     /// <summary>
+    ///     Asked when the window is about to close. Return false to keep it open, for example to ask about unsaved
+    ///     work first; close it later with <see cref="IGameHost.Close" />.
+    /// </summary>
+    public virtual bool CloseRequested() => true;
+
+    /// <summary>
     ///     Triggered when a file is dropped on the window.
     /// </summary>
     /// <param name="locations">The location of the dropped files.</param>

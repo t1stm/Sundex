@@ -11,7 +11,7 @@ using Vector4 = OpenTK.Mathematics.Vector4;
 namespace Sundex.Cook;
 
 /// <summary>One texture extracted or referenced by a glTF/GLB model, ready to be cooked to <c>.ktx2</c>.</summary>
-public sealed record CookedModelTexture(string OutputFileName, byte[] EncodedBytes, bool Srgb);
+public sealed record CookedModelTexture(string OutputFileName, byte[] EncodedBytes, bool Srgb, bool IsNormalMap = false);
 
 /// <summary>Result of cooking a single glTF/GLB model together with all external, <c>data:</c> URI, and GLB-packed images.</summary>
 public sealed record CookedModelResult(CookedMesh Mesh, IReadOnlyList<CookedModelTexture> Textures);
@@ -290,6 +290,9 @@ public static class GltfCooker
         result.Lods = [new LodDescriptor { SubmeshOffset = 0, SubmeshCount = (uint)submeshes.Count, ScreenError = 0f }];
         result.Materials = materials.Length > 0 ? materials : [new CookedMaterial()];
 
+        MeshOptimizer.Optimize(result);
+        MeshOptimizer.CookCollider(result);
+
         return new CookedModelResult(result, extractedTextures);
     }
 
@@ -369,9 +372,9 @@ public static class GltfCooker
         }
 
         // Cache extracted image indices so shared images aren't cooked twice.
-        var extractedByKey = new Dictionary<(int ImageIndex, bool Srgb), string>();
+        var extractedByKey = new Dictionary<(int ImageIndex, bool Srgb, bool IsNormal), string>();
 
-        string? ResolveTexture(JsonElement parent, string prop, bool srgb)
+        string? ResolveTexture(JsonElement parent, string prop, bool srgb, bool isNormal = false)
         {
             if (!parent.TryGetProperty(prop, out var p) || !p.TryGetProperty("index", out var idx)) return null;
             var texIdx = idx.GetInt32();
@@ -392,7 +395,7 @@ public static class GltfCooker
                 return $"{modelStem}_tex{imgIdx}.ktx2";
             }
 
-            if (extractedByKey.TryGetValue((imgIdx, srgb), out var cachedName))
+            if (extractedByKey.TryGetValue((imgIdx, srgb, isNormal), out var cachedName))
                 return cachedName;
 
             byte[]? encoded = null;
@@ -443,8 +446,8 @@ public static class GltfCooker
             if (extractedTextures.Any(t => string.Equals(t.OutputFileName, outName, StringComparison.OrdinalIgnoreCase)))
                 outName = Path.GetFileNameWithoutExtension(outName) + (srgb ? "_srgb.ktx2" : "_lin.ktx2");
 
-            extractedTextures.Add(new CookedModelTexture(outName, encoded, srgb));
-            extractedByKey[(imgIdx, srgb)] = outName;
+            extractedTextures.Add(new CookedModelTexture(outName, encoded, srgb, isNormal));
+            extractedByKey[(imgIdx, srgb, isNormal)] = outName;
             return outName;
         }
 
@@ -465,7 +468,7 @@ public static class GltfCooker
                 cm.BaseColorTexture = ResolveTexture(pbr, "baseColorTexture", srgb: true);
                 cm.MetallicRoughnessTexture = ResolveTexture(pbr, "metallicRoughnessTexture", srgb: false);
             }
-            cm.NormalTexture = ResolveTexture(m, "normalTexture", srgb: false);
+            cm.NormalTexture = ResolveTexture(m, "normalTexture", srgb: false, isNormal: true);
             cm.EmissiveTexture = ResolveTexture(m, "emissiveTexture", srgb: true);
             if (m.TryGetProperty("emissiveFactor", out var ef) && ef.GetArrayLength() == 3)
                 cm.EmissiveFactor = new Vector3(ef[0].GetSingle(), ef[1].GetSingle(), ef[2].GetSingle());

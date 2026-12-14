@@ -11,6 +11,8 @@ dotnet test --solution Sundex.slnx
 
 `Sundex.Audio` builds its native audio library, miniaudio and the `sundex_audio` shim, for the host machine. On Linux and macOS the build runs `build/audio-native.sh` with `cc`, or `$CC` if set. On Windows the build skips it. Run `sh build/audio-native.sh win-x64 clang` from Git Bash, or take `sundex_audio.dll` from a CI build. Pass `-p:SundexSkipAudioNative=true` to skip the native build.
 
+`Sundex.Physics` builds its native physics library, Box3D and the `sundex_physics` shim, the same way with `build/physics-native.sh`. On Windows, run `sh build/physics-native.sh win-x64 clang` from Git Bash, or take `sundex_physics.dll` from a CI build. Pass `-p:SundexSkipPhysicsNative=true` to skip it.
+
 Debug builds need nothing else. Release builds validate the ImageSharp license, so set `SIXLABORS_LICENSE_KEY` in the environment or add a `sixlabors.lic` file.
 
 To test an app against local changes, pack the libraries to a folder and use it as a package source.
@@ -19,7 +21,7 @@ To test an app against local changes, pack the libraries to a folder and use it 
 dotnet pack Sundex.slnx -c Release -o artifacts -p:Version=0.0.1-local.1
 ```
 
-A local pack ships only the audio libraries present under `Engine/Sundex.Audio/Native/runtimes`. Usually that is just the host's.
+A local pack ships only the native libraries present under `Engine/Sundex.Audio/Native/runtimes` and `Engine/Sundex.Physics/Native/runtimes`. Usually that is just the host's.
 
 ## Start a new app
 

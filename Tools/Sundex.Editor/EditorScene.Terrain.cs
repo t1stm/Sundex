@@ -1,0 +1,792 @@
+using System.Globalization;
+using OpenTK.Mathematics;
+using Sundex.Components.Panels;
+using Sundex.Editor.Terrain;
+using Sundex.Render3D.Landscape;
+using Sundex.Render3D.Landscape.Levels;
+
+namespace Sundex.Editor;
+
+// Phase 2 authoring: expanded terrain brushes, heightmap/splatmap I/O, complete material workbench,
+// tree bark assignments, non-destructive splines, and prop scatter brush.
+public sealed partial class EditorScene
+{
+    private readonly PropScatterBrush _scatter = new();
+    private readonly List<ScatterPaletteEntry> _scatterPalette = [];
+    private AlphaStamp _activeStamp = AlphaStamp.CreatePreset("cone");
+
+    // Ramp A -> B interactive state
+    private Vector3? _rampStart;
+
+    // Spline editing state
+    private Guid? _activeSplineId;
+    private int _selectedSplinePoint = -1;
+    private SplineHandleKind _dragSplineHandle;
+    private LevelSpline? _splineDragBefore;
+    private bool _draggingSpline;
+
+    private bool _scatterStrokeActive;
+
+    private void WirePhase2Callbacks()
+    {
+        _state.OnAddBarkVariant = AddBarkVariant;
+        _state.OnDeleteSelectedMaterial = DeleteSelectedMaterial;
+        _state.OnPickMaterialTexture = PickMaterialTexture;
+        _state.OnCycleTreeBark = CycleTreeBark;
+        _state.OnHeightRangeChanged = ApplyHeightRange;
+
+        _state.OnSelectStampPreset = preset =>
+        {
+            _activeStamp = AlphaStamp.CreatePreset(preset);
+            _state.ActiveStampName.Value = _activeStamp.Name;
+            _state.StatusMessage.Value = $"Stamp: {_activeStamp.Name}";
+        };
+        _state.OnLoadStampFile = () => EditorDialogs.ShowFileOpen(_ui, _overlay,
+            [".png", ".raw", ".r16", ".r32", ".exr"], "Load", ActiveLevel.FolderPath, "Load alpha stamp", path =>
+            {
+                try
+                {
+                    _activeStamp = AlphaStamp.Load(path);
+                    _state.ActiveStampName.Value = _activeStamp.Name;
+                    _state.StatusMessage.Value = $"Loaded stamp '{_activeStamp.Name}' ({_activeStamp.Width}×{_activeStamp.Height})";
+                }
+                catch (Exception ex) when (ex is IOException or InvalidDataException or NotSupportedException)
+                {
+                    MessageDialog.Show(_ui, _overlay, "Stamp load failed", ex.Message);
+                }
+            });
+
+        _state.OnClearRampStart = () =>
+        {
+            _rampStart = null;
+            _state.RampStatus.Value = "Click start A on terrain";
+        };
+
+        _state.OnImportHeightmap = () =>
+        {
+            if (!ActiveLevel.Bounds.HasValue)
+            {
+                _state.StatusMessage.Value = "Heightmap import requires a fixed-bounds level";
+                return;
+            }
+            EditorDialogs.ShowFileOpen(_ui, _overlay, [".png", ".raw", ".r16", ".r32", ".exr"], "Import",
+                ActiveLevel.FolderPath, "Import heightmap", path =>
+                {
+                    try
+                    {
+                        if (HeightmapIO.ImportHeightmap(_runtime.World, ActiveLevel, path) is { } cmd)
+                        {
+                            _undo.Push(cmd);
+                            SyncUndoAndChunksUi();
+                            _state.StatusMessage.Value = $"Imported heightmap '{Path.GetFileName(path)}'";
+                        }
+                    }
+                    catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or NotSupportedException)
+                    {
+                        MessageDialog.Show(_ui, _overlay, "Heightmap import failed", ex.Message);
+                    }
+                });
+        };
+
+        _state.OnExportHeightmap = () =>
+        {
+            if (!ActiveLevel.Bounds.HasValue)
+            {
+                _state.StatusMessage.Value = "Heightmap export requires a fixed-bounds level";
+                return;
+            }
+            EditorDialogs.ShowFileSave(_ui, _overlay, SanitizeFolderName(ActiveLevel.Name) + "_height.png",
+                [".png", ".raw", ".r16", ".r32", ".exr"], "Export", ActiveLevel.FolderPath, "Export heightmap", path =>
+                {
+                    try
+                    {
+                        HeightmapIO.ExportHeightmap(_runtime.World, ActiveLevel, path);
+                        _state.StatusMessage.Value = $"Exported heightmap '{Path.GetFileName(path)}'";
+                    }
+                    catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+                    {
+                        MessageDialog.Show(_ui, _overlay, "Heightmap export failed", ex.Message);
+                    }
+                });
+        };
+
+        _state.OnImportSplatmap = () =>
+        {
+            if (!ActiveLevel.Bounds.HasValue)
+            {
+                _state.StatusMessage.Value = "Splatmap import requires a fixed-bounds level";
+                return;
+            }
+            EditorDialogs.ShowFileOpen(_ui, _overlay, [".png"], "Import",
+                ActiveLevel.FolderPath, "Import RGBA splatmap", path =>
+                {
+                    try
+                    {
+                        if (HeightmapIO.ImportSplatmap(ActiveLevel, path) is { } cmd)
+                        {
+                            _undo.Push(cmd);
+                            SyncUndoAndChunksUi();
+                            _state.StatusMessage.Value = $"Imported splatmap '{Path.GetFileName(path)}'";
+                        }
+                    }
+                    catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException)
+                    {
+                        MessageDialog.Show(_ui, _overlay, "Splatmap import failed", ex.Message);
+                    }
+                });
+        };
+
+        _state.OnExportSplatmap = () =>
+        {
+            if (!ActiveLevel.Bounds.HasValue)
+            {
+                _state.StatusMessage.Value = "Splatmap export requires a fixed-bounds level";
+                return;
+            }
+            EditorDialogs.ShowFileSave(_ui, _overlay, SanitizeFolderName(ActiveLevel.Name) + "_splat.png",
+                [".png"], "Export", ActiveLevel.FolderPath, "Export RGBA splatmap", path =>
+                {
+                    try
+                    {
+                        HeightmapIO.ExportSplatmap(ActiveLevel, path);
+                        _state.StatusMessage.Value = $"Exported splatmap '{Path.GetFileName(path)}'";
+                    }
+                    catch (Exception ex) when (ex is IOException or InvalidOperationException or UnauthorizedAccessException)
+                    {
+                        MessageDialog.Show(_ui, _overlay, "Splatmap export failed", ex.Message);
+                    }
+                });
+        };
+
+        _state.OnAutoPaintLevel = ApplyAutoPaintRule;
+
+        _state.OnNewSpline = CreateNewSpline;
+        _state.OnDeleteSpline = DeleteActiveSpline;
+        _state.OnSelectSpline = id =>
+        {
+            _activeSplineId = id;
+            _selectedSplinePoint = -1;
+            _state.Tool.Value = EditorTool.Spline;
+            _state.RightTab.Value = "spline";
+            SyncSplineUi();
+        };
+        _state.OnSplinePropertiesChanged = ApplySplineProperties;
+        _state.OnSplineUseSelectedRoadMat = () =>
+        {
+            if (ActiveSpline() is not { } sp) return;
+            var matId = _state.SelectedMaterialId.Peek;
+            if (ActiveLevel.Materials[matId] is not { Paintable: true }) return;
+            CommitSplineEdit(sp, sp with { MaterialId = matId });
+        };
+        _state.OnSplineSetBankMat = useSelected =>
+        {
+            if (ActiveSpline() is not { } sp) return;
+            byte? next = useSelected && ActiveLevel.Materials[_state.SelectedMaterialId.Peek] is { Paintable: true }
+                ? _state.SelectedMaterialId.Peek
+                : null;
+            CommitSplineEdit(sp, sp with { BankMaterialId = next });
+        };
+        _state.OnStampSpline = StampActiveSpline;
+        _state.OnScatterSpline = ScatterAlongActiveSpline;
+
+        _state.OnScatterAddActiveMesh = AddActiveMeshToScatterPalette;
+        _state.OnScatterRemoveMesh = RemoveMeshFromScatterPalette;
+        _state.OnScatterClearPalette = () =>
+        {
+            _scatterPalette.Clear();
+            SyncScatterUi();
+        };
+    }
+
+    private BrushOptions CurrentBrushOptions() => new()
+    {
+        Falloff = _state.BrushFalloff.Peek,
+        Hardness = (float)_state.BrushHardness.Peek,
+        Spacing = (float)_state.BrushSpacing.Peek,
+        Jitter = (float)_state.BrushJitter.Peek,
+        TargetHeight = (float)(_state.BrushTargetHeight.Peek ?? 0.0),
+        LockFlattenHeight = _state.LockFlattenHeight.Peek,
+        TerraceStep = (float)_state.TerraceStep.Peek,
+        TerraceSoftness = (float)_state.TerraceSoftness.Peek,
+        NoiseScale = (float)_state.NoiseScale.Peek,
+        NoiseRidged = _state.NoiseRidged.Peek,
+        ErosionHydraulic = (float)_state.ErosionHydraulic.Peek,
+        StampRotationDeg = (float)_state.StampRotationDeg.Peek,
+        StampInvert = _state.StampInvert.Peek,
+        Stamp = _activeStamp,
+        ResetTarget = _state.ResetTarget.Peek
+    };
+
+    private ScatterBrushSettings CurrentScatterSettings()
+    {
+        var minScale = (float)_state.ScatterMinScale.Peek;
+        var maxScale = MathF.Max(minScale, (float)_state.ScatterMaxScale.Peek);
+        var entries = new List<ScatterPaletteEntry>(_scatterPalette.Count);
+        foreach (var e in _scatterPalette)
+        {
+            entries.Add(e with
+            {
+                MinScale = minScale,
+                MaxScale = maxScale,
+                MaxTiltDeg = (float)_state.ScatterMaxTilt.Peek,
+                RandomYaw = _state.ScatterRandomYaw.Peek,
+                AlignToNormal = _state.ScatterAlignNormal.Peek,
+                ClearVegetationPadding = MathF.Max(0f, (float)(_state.ScatterClearVegPad.Peek ?? 0.0)),
+                Collider = _state.ScatterCollider.Peek
+            });
+        }
+        return new ScatterBrushSettings
+        {
+            Entries = entries,
+            MinSpacing = (float)_state.ScatterMinSpacing.Peek,
+            Density = (float)_state.ScatterDensity.Peek,
+            MinSlopeDeg = (float)_state.ScatterMinSlope.Peek,
+            MaxSlopeDeg = (float)_state.ScatterMaxSlope.Peek,
+            MaterialFilter = _state.ScatterFilterMaterial.Peek ? _state.SelectedMaterialId.Peek : null,
+            EraseMode = _state.ScatterEraseMode.Peek
+        };
+    }
+
+    private void ApplyCompleteMaterialEdit()
+    {
+        var level = ActiveLevel;
+        var id = _state.SelectedMaterialId.Peek;
+        if (level.Materials[id] is not { } current) return;
+
+        var name = _state.SelectedMaterialName.Peek.Trim();
+        var variant = _state.SelectedMaterialVariantEnum.Peek;
+        var settings = new SurfaceMaterialSettings(
+            scale: Math.Clamp((float)_state.MatScale.Peek, 0.2f, 32f),
+            noiseOctaves: (uint)Math.Clamp((int)Math.Round(_state.MatNoiseOctaves.Peek), 1, 8),
+            warpStrength: Math.Clamp((float)_state.MatWarp.Peek, 0f, 2f),
+            displacementHeight: Math.Clamp((float)_state.MatDisplacement.Peek, 0f, 0.5f),
+            normalIntensity: Math.Clamp((float)_state.MatNormalIntensity.Peek, 0f, 0.5f));
+
+        var updated = current with
+        {
+            Name = name.Length > 0 ? name : current.Name,
+            Variant = variant,
+            Low = _state.MatLow.Peek,
+            High = _state.MatHigh.Peek,
+            Accent = _state.MatAccent.Peek,
+            Secondary = _state.MatSecondary.Peek,
+            Grass = (float)_state.MatGrass.Peek,
+            Trees = (float)_state.MatTrees.Peek,
+            Snow = (float)_state.MatSnow.Peek,
+            Roughness = (float)_state.MatRoughness.Peek,
+            RoughnessHigh = (float)_state.MatRoughnessHigh.Peek,
+            UnderstoryWeight = (float)_state.MatUnderstory.Peek,
+            Settings = settings,
+            FootstepTag = _state.MatFootstepTag.Peek.Trim(),
+            AlbedoTexture = _state.MatAlbedoTex.Peek.Trim(),
+            NormalTexture = _state.MatNormalTex.Peek.Trim(),
+            OrmTexture = _state.MatOrmTex.Peek.Trim(),
+            TileMeters = Math.Clamp((float)_state.MatTileMeters.Peek, 0.1f, 256f)
+        };
+        if (updated == current) return;
+
+        level.Materials.Set(updated);
+        var vegChanged = updated.Variant != current.Variant
+                         || MathF.Abs(updated.Grass - current.Grass) > 1e-4f
+                         || MathF.Abs(updated.Trees - current.Trees) > 1e-4f;
+        level.NotifyMaterialChanged(affectsVegetation: vegChanged, affectsBark: current.IsBark || updated.IsBark);
+        _undo.Push(new MaterialEditCommand(level, current, updated, SyncMaterialsUi));
+        if (updated.Name != current.Name || updated.Variant != current.Variant)
+            _state.SyncMaterialsFromLevel(level);
+        SyncUndoAndChunksUi();
+    }
+
+    private void AddBarkVariant()
+    {
+        var level = ActiveLevel;
+        var template = level.Materials[SurfaceMaterialTable.BuiltInOakBark]!;
+        try
+        {
+            var added = level.Materials.AddVariant(template, "Custom bark");
+            level.NotifyMaterialChanged(affectsVegetation: false, affectsBark: true);
+            _undo.Push(new MaterialEditCommand(level, null, added, SyncMaterialsUi));
+            _state.SelectedMaterialId.Value = added.Id;
+            _state.SyncMaterialsFromLevel(level);
+            SyncUndoAndChunksUi();
+            _state.StatusMessage.Value = $"Added bark '{added.Name}' (ID {added.Id})";
+        }
+        catch (InvalidOperationException ex)
+        {
+            _state.StatusMessage.Value = ex.Message;
+        }
+    }
+
+    private void DeleteSelectedMaterial()
+    {
+        var level = ActiveLevel;
+        var id = _state.SelectedMaterialId.Peek;
+        if (id < SurfaceMaterialTable.FirstCustomId || level.Materials[id] is not { } mat)
+        {
+            _state.StatusMessage.Value = "Built-in materials cannot be deleted";
+            return;
+        }
+
+        var usage = level.CountMaterialUsage(id);
+        var usedByBark = false;
+        for (var i = 0; i < 3; i++)
+            if (level.TreeBark[i] == id) usedByBark = true;
+
+        void PerformDelete()
+        {
+            var commands = new List<IUndoCommand>();
+            if (usage > 0)
+            {
+                var chunkChanges = level.RemapMaterialInChunks(id, SurfaceMaterialTable.BuiltInDirt);
+                if (chunkChanges.Count > 0)
+                    commands.Add(new ChunkEditCommand(level, $"Remap '{mat.Name}' chunks", chunkChanges));
+            }
+            for (var s = 0; s < 3; s++)
+            {
+                if (level.TreeBark[s] == id)
+                {
+                    var fallback = (byte)(SurfaceMaterialTable.BuiltInOakBark + s);
+                    level.SetTreeBark(s, fallback);
+                    commands.Add(new TreeBarkEditCommand(level, s, id, fallback, SyncMaterialsUi));
+                }
+            }
+            level.Materials.RemoveCustom(id);
+            level.NotifyMaterialChanged(affectsVegetation: usage > 0, affectsBark: mat.IsBark || usedByBark);
+            commands.Add(new MaterialEditCommand(level, mat, null, SyncMaterialsUi));
+
+            _undo.Push(commands.Count == 1 ? commands[0] : new CompositeUndoCommand($"Delete material '{mat.Name}'", commands));
+            _state.SelectedMaterialId.Value = SurfaceMaterialTable.BuiltInDirt;
+            _state.SyncMaterialsFromLevel(level);
+            SyncUndoAndChunksUi();
+            _state.StatusMessage.Value = $"Deleted material '{mat.Name}'";
+        }
+
+        if (usage > 0 || usedByBark)
+        {
+            EditorDialogs.ShowChoice(_ui, _overlay, "Delete material in use?",
+                $"'{mat.Name}' is used in {usage:N0} terrain samples{(usedByBark ? " and tree bark" : "")}. Delete and remap to Dirt/default bark?",
+                "Delete & Remap", PerformDelete, danger: true);
+        }
+        else
+        {
+            PerformDelete();
+        }
+    }
+
+    private void PickMaterialTexture(string channel)
+    {
+        EditorDialogs.ShowFileOpen(_ui, _overlay, [".ktx2", ".png", ".jpg", ".jpeg", ".tga", ".bmp"], "Select",
+            ActiveLevel.FolderPath, $"Select {channel} texture", fullPath =>
+            {
+                try
+                {
+                    var root = _objects.GetAssetsRoot(ActiveLevel);
+                    var assetsDir = Path.Combine(root, LevelFile.AssetsDirName);
+                    var cookedFull = Sundex.Cook.SceneCooker.CookTexture(
+                        fullPath,
+                        assetsDir,
+                        srgb: channel == "albedo",
+                        isNormalMap: channel == "normal");
+                    var fileName = Path.GetFileName(cookedFull);
+                    var relPath = $"{LevelFile.AssetsDirName}/{fileName}";
+                    switch (channel)
+                    {
+                        case "albedo": _state.MatAlbedoTex.Value = relPath; break;
+                        case "normal": _state.MatNormalTex.Value = relPath; break;
+                        case "orm": _state.MatOrmTex.Value = relPath; break;
+                    }
+                    ApplyCompleteMaterialEdit();
+                    _state.StatusMessage.Value = $"Cooked {channel} texture '{fileName}'";
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    MessageDialog.Show(_ui, _overlay, "Texture load failed", ex.Message);
+                }
+            });
+    }
+
+    private void CycleTreeBark(int speciesIndex)
+    {
+        var level = ActiveLevel;
+        var barkIds = new List<byte>();
+        foreach (var mat in level.Materials.All)
+            if (mat.IsBark) barkIds.Add(mat.Id);
+        if (barkIds.Count == 0) return;
+
+        var before = level.TreeBark[speciesIndex];
+        var pos = barkIds.IndexOf(before);
+        var after = barkIds[(pos + 1) % barkIds.Count];
+        if (after == before) return;
+
+        level.SetTreeBark(speciesIndex, after);
+        _undo.Push(new TreeBarkEditCommand(level, speciesIndex, before, after, SyncMaterialsUi));
+        SyncMaterialsUi();
+        SyncUndoAndChunksUi();
+        var speciesName = speciesIndex == 0 ? "Oak" : speciesIndex == 1 ? "Birch" : "Spruce";
+        _state.StatusMessage.Value = $"{speciesName} bark -> {level.Materials[after]?.Name}";
+    }
+
+    private void ApplyHeightRange()
+    {
+        var level = ActiveLevel;
+        var min = (float)(_state.HeightRangeMin.Peek ?? level.HeightRange.Min);
+        var max = (float)(_state.HeightRangeMax.Peek ?? level.HeightRange.Max);
+        if (!float.IsFinite(min) || !float.IsFinite(max) || max <= min + 1f) return;
+        var next = new LevelHeightRange(min, max);
+        var before = level.HeightRange;
+        if (next == before) return;
+
+        level.HeightRange = next;
+        _undo.Push(new HeightRangeEditCommand(level, before, next, () => _state.SyncHeightRangeFromLevel(ActiveLevel)));
+        SyncUndoAndChunksUi();
+    }
+
+    private void ApplyAutoPaintRule()
+    {
+        var matId = _state.SelectedMaterialId.Peek;
+        if (ActiveLevel.Materials[matId] is not { Paintable: true })
+        {
+            _state.StatusMessage.Value = "Select a paintable material first";
+            return;
+        }
+        var rule = new AutoPaintRule
+        {
+            MaterialId = matId,
+            MinSlopeDeg = (float)_state.AutoMinSlope.Peek,
+            MaxSlopeDeg = (float)_state.AutoMaxSlope.Peek,
+            MinAltitude = (float)(_state.AutoMinAlt.Peek ?? ActiveLevel.HeightRange.Min),
+            MaxAltitude = (float)(_state.AutoMaxAlt.Peek ?? ActiveLevel.HeightRange.Max),
+            MinCurvature = (float)_state.AutoMinCurvature.Peek,
+            MaxCurvature = (float)_state.AutoMaxCurvature.Peek,
+            NoiseScale = _state.AutoNoiseThresh.Peek > 0.01 ? (float)_state.AutoNoiseScale.Peek : 0f,
+            NoiseThreshold = (float)_state.AutoNoiseThresh.Peek,
+            Feather = (float)_state.AutoFeather.Peek,
+            Strength = (float)_state.BrushStrength.Peek
+        };
+
+        try
+        {
+            ChunkEditCommand? cmd;
+            if (ActiveLevel.Bounds.HasValue)
+            {
+                cmd = AutoPaint.ApplyRules(_runtime.World, ActiveLevel, [rule]);
+            }
+            else if (_hasCursorHit)
+            {
+                cmd = AutoPaint.ApplyRules(_runtime.World, ActiveLevel, [rule], _cursorHit.Xz, (float)_state.BrushRadius.Peek * 2f);
+            }
+            else
+            {
+                cmd = AutoPaint.ApplyRules(_runtime.World, ActiveLevel, [rule], _camera.Position.Xz, 64f);
+            }
+
+            if (cmd is not null)
+            {
+                _undo.Push(cmd);
+                SyncUndoAndChunksUi();
+                _state.StatusMessage.Value = $"Auto-painted '{ActiveLevel.Materials[matId]?.Name}'";
+            }
+            else
+            {
+                _state.StatusMessage.Value = "Auto-paint matched no terrain samples";
+            }
+        }
+        catch (InvalidOperationException ex)
+        {
+            _state.StatusMessage.Value = ex.Message;
+        }
+    }
+
+    // ---- Splines ----
+
+    private LevelSpline? ActiveSpline() => _activeSplineId is { } id ? ActiveLevel.FindSpline(id) : null;
+
+    private void CreateNewSpline()
+    {
+        var spline = new LevelSpline
+        {
+            Name = $"Spline {ActiveLevel.Splines.Count + 1}",
+            MaterialId = ActiveLevel.Materials[_state.SelectedMaterialId.Peek] is { Paintable: true }
+                ? _state.SelectedMaterialId.Peek
+                : SurfaceMaterialTable.BuiltInDirt
+        };
+        var idx = ActiveLevel.Splines.Count;
+        ActiveLevel.Splines.Add(spline);
+        _activeSplineId = spline.Id;
+        _selectedSplinePoint = -1;
+        _undo.Push(new SplineEditCommand(ActiveLevel, null, spline, idx, SyncSplineUi));
+        _state.Tool.Value = EditorTool.Spline;
+        _state.RightTab.Value = "spline";
+        SyncSplineUi();
+        SyncUndoAndChunksUi();
+        _state.StatusMessage.Value = $"Created '{spline.Name}' — click terrain to place points";
+    }
+
+    private void DeleteActiveSpline()
+    {
+        if (ActiveSpline() is not { } sp) return;
+        var idx = ActiveLevel.Splines.FindIndex(s => s.Id == sp.Id);
+        if (idx < 0) return;
+        ActiveLevel.Splines.RemoveAt(idx);
+        _activeSplineId = ActiveLevel.Splines.Count > 0 ? ActiveLevel.Splines[0].Id : null;
+        _selectedSplinePoint = -1;
+        _undo.Push(new SplineEditCommand(ActiveLevel, sp, null, idx, SyncSplineUi));
+        SyncSplineUi();
+        SyncUndoAndChunksUi();
+        _state.StatusMessage.Value = $"Deleted spline '{sp.Name}'";
+    }
+
+    private void CommitSplineEdit(LevelSpline before, LevelSpline after)
+    {
+        if (before == after) return;
+        var idx = ActiveLevel.Splines.FindIndex(s => s.Id == before.Id);
+        if (idx < 0) return;
+        ActiveLevel.Splines[idx] = after;
+        _undo.Push(new SplineEditCommand(ActiveLevel, before, after, idx, SyncSplineUi));
+        SyncSplineUi();
+        SyncUndoAndChunksUi();
+    }
+
+    private void ApplySplineProperties()
+    {
+        if (ActiveSpline() is not { } sp) return;
+        var name = _state.ActiveSplineName.Peek.Trim();
+        var updated = sp with
+        {
+            Name = name.Length > 0 ? name : sp.Name,
+            Kind = _state.ActiveSplineKind.Peek,
+            Closed = _state.ActiveSplineClosed.Peek,
+            Width = (float)_state.ActiveSplineWidth.Peek,
+            BlendWidth = (float)_state.ActiveSplineBlend.Peek,
+            ClearVegetation = _state.ActiveSplineClearVeg.Peek,
+            ScatterSpacing = (float)_state.ActiveSplineScatterSpacing.Peek,
+            ScatterOffset = (float)_state.ActiveSplineScatterOffset.Peek,
+            ScatterAlignTangent = _state.ActiveSplineAlignTangent.Peek
+        };
+        CommitSplineEdit(sp, updated);
+    }
+
+    private void StampActiveSpline()
+    {
+        if (ActiveSpline() is not { Points.Count: >= 2 } sp)
+        {
+            _state.StatusMessage.Value = "Spline needs at least 2 points to stamp";
+            return;
+        }
+        if (SplineTool.StampToTerrain(_runtime.World, ActiveLevel, sp) is { } cmd)
+        {
+            _undo.Push(cmd);
+            SyncUndoAndChunksUi();
+            _state.StatusMessage.Value = $"Stamped '{sp.Name}' to terrain";
+        }
+    }
+
+    private void ScatterAlongActiveSpline()
+    {
+        if (ActiveSpline() is not { Points.Count: >= 2 } sp)
+        {
+            _state.StatusMessage.Value = "Spline needs at least 2 points";
+            return;
+        }
+        var mesh = string.IsNullOrWhiteSpace(sp.ScatterMesh) ? _state.ActivePlaceMesh.Peek : sp.ScatterMesh;
+        if (string.IsNullOrWhiteSpace(mesh))
+        {
+            _state.StatusMessage.Value = "Select a model in the Models tab first";
+            return;
+        }
+        var effective = sp with
+        {
+            ScatterMesh = mesh,
+            ScatterSpacing = (float)_state.ActiveSplineScatterSpacing.Peek,
+            ScatterOffset = (float)_state.ActiveSplineScatterOffset.Peek,
+            ScatterAlignTangent = _state.ActiveSplineAlignTangent.Peek
+        };
+        var objects = SplineTool.BuildScatteredObjects(_runtime.World, effective);
+        if (objects.Count == 0) return;
+
+        var changes = new List<ObjectChange>(objects.Count);
+        foreach (var obj in objects)
+        {
+            _runtime.AddObject(obj);
+            changes.Add(new ObjectChange(obj.Id, null, obj, _runtime.IndexOf(obj.Id)));
+        }
+        PushObjectChanges($"Scatter {objects.Count} along '{sp.Name}'", changes);
+        _state.StatusMessage.Value = $"Scattered {objects.Count} props along '{sp.Name}'";
+    }
+
+    private void SyncSplineUi()
+    {
+        var splines = ActiveLevel.Splines;
+        if (_activeSplineId is { } aid && ActiveLevel.FindSpline(aid) is null)
+            _activeSplineId = splines.Count > 0 ? splines[0].Id : null;
+
+        var rows = new List<SplineRow>(splines.Count);
+        foreach (var sp in splines)
+            rows.Add(new SplineRow(sp.Id, sp.Name, sp.Kind.ToString(), sp.Points.Count, sp.Id == _activeSplineId));
+        _state.SplineRows.Value = rows;
+
+        var active = ActiveSpline();
+        _state.HasActiveSpline.Value = active is not null;
+        if (active is null) return;
+
+        _state.ActiveSplineName.Value = active.Name;
+        _state.ActiveSplineKind.Value = active.Kind;
+        _state.ActiveSplineClosed.Value = active.Closed;
+        _state.ActiveSplineWidth.Value = active.Width;
+        _state.ActiveSplineBlend.Value = active.BlendWidth;
+        _state.ActiveSplineClearVeg.Value = active.ClearVegetation;
+        _state.ActiveSplineMatName.Value = ActiveLevel.Materials[active.MaterialId]?.Name ?? $"ID {active.MaterialId}";
+        _state.ActiveSplineBankMatName.Value = active.BankMaterialId is { } bm
+            ? (ActiveLevel.Materials[bm]?.Name ?? $"ID {bm}")
+            : "None";
+        _state.ActiveSplineScatterSpacing.Value = active.ScatterSpacing;
+        _state.ActiveSplineScatterOffset.Value = active.ScatterOffset;
+        _state.ActiveSplineAlignTangent.Value = active.ScatterAlignTangent;
+    }
+
+    private void HandleSplinePress(Vector3 rayOrigin, Vector3 rayDir, bool shiftDown)
+    {
+        if (SplineTool.PickHandle(ActiveLevel.Splines, _activeSplineId, _selectedSplinePoint,
+                rayOrigin, rayDir, 0.7f, out var hitSpline, out var hitPoint, out var kind))
+        {
+            _activeSplineId = hitSpline;
+            _selectedSplinePoint = hitPoint;
+            _dragSplineHandle = kind;
+            _splineDragBefore = ActiveSpline();
+            _draggingSpline = true;
+            SyncSplineUi();
+            return;
+        }
+
+        if (!_hasCursorHit) return;
+        var sp = ActiveSpline();
+        if (sp is null)
+        {
+            CreateNewSpline();
+            sp = ActiveSpline()!;
+        }
+
+        if (shiftDown && sp.Points.Count >= 2)
+        {
+            var updated = SplineTool.InsertPointOnClosestSegment(sp, _cursorHit, out var inserted);
+            _selectedSplinePoint = inserted;
+            CommitSplineEdit(sp, updated);
+            return;
+        }
+
+        var pts = new List<LevelSplinePoint>(sp.Points) { new(_cursorHit) };
+        // Seed smooth Catmull-Rom tangents on newly added points so tangent handles are immediately visible and draggable.
+        if (pts.Count >= 2)
+        {
+            var last = pts.Count - 1;
+            var dir = pts[last].Position - pts[last - 1].Position;
+            var handle = dir * 0.25f;
+            if (handle.LengthSquared > 1e-4f)
+            {
+                pts[last] = pts[last] with { TangentIn = -handle, TangentOut = handle };
+                if (pts[last - 1].TangentOut.LengthSquared < 1e-4f)
+                    pts[last - 1] = pts[last - 1] with { TangentOut = handle, TangentIn = pts[last - 1].TangentIn.LengthSquared < 1e-4f ? -handle : pts[last - 1].TangentIn };
+            }
+        }
+        _selectedSplinePoint = pts.Count - 1;
+        CommitSplineEdit(sp, sp with { Points = pts });
+    }
+
+    private void HandleSplineDrag()
+    {
+        if (!_draggingSpline || !_hasCursorHit || ActiveSpline() is not { } sp) return;
+        if (_selectedSplinePoint < 0 || _selectedSplinePoint >= sp.Points.Count) return;
+
+        var pts = new List<LevelSplinePoint>(sp.Points);
+        var cur = pts[_selectedSplinePoint];
+        pts[_selectedSplinePoint] = _dragSplineHandle switch
+        {
+            SplineHandleKind.TangentIn => cur with { TangentIn = _cursorHit - cur.Position },
+            SplineHandleKind.TangentOut => cur with { TangentOut = _cursorHit - cur.Position },
+            _ => cur with { Position = _cursorHit }
+        };
+        var idx = ActiveLevel.Splines.FindIndex(s => s.Id == sp.Id);
+        if (idx >= 0) ActiveLevel.Splines[idx] = sp with { Points = pts };
+    }
+
+    private void HandleSplineRelease()
+    {
+        if (!_draggingSpline) return;
+        _draggingSpline = false;
+        if (_splineDragBefore is { } before && ActiveSpline() is { } after && after != before)
+        {
+            var idx = ActiveLevel.Splines.FindIndex(s => s.Id == before.Id);
+            if (idx >= 0)
+            {
+                _undo.Push(new SplineEditCommand(ActiveLevel, before, after, idx, SyncSplineUi));
+                SyncUndoAndChunksUi();
+            }
+        }
+        _splineDragBefore = null;
+        SyncSplineUi();
+    }
+
+    private bool DeleteSelectedSplinePoint()
+    {
+        if (_state.Tool.Peek != EditorTool.Spline || ActiveSpline() is not { } sp) return false;
+        if (_selectedSplinePoint < 0 || _selectedSplinePoint >= sp.Points.Count) return false;
+        var pts = new List<LevelSplinePoint>(sp.Points);
+        pts.RemoveAt(_selectedSplinePoint);
+        _selectedSplinePoint = Math.Min(_selectedSplinePoint, pts.Count - 1);
+        CommitSplineEdit(sp, sp with { Points = pts });
+        return true;
+    }
+
+    // ---- Prop Scatter Palette ----
+
+    private void AddActiveMeshToScatterPalette()
+    {
+        var mesh = _state.ActivePlaceMesh.Peek;
+        if (string.IsNullOrWhiteSpace(mesh))
+        {
+            _state.StatusMessage.Value = "Select a model in the Models tab first";
+            return;
+        }
+        if (_scatterPalette.Any(e => string.Equals(e.Mesh, mesh, StringComparison.Ordinal))) return;
+        _scatterPalette.Add(new ScatterPaletteEntry { Mesh = mesh });
+        SyncScatterUi();
+        _state.StatusMessage.Value = $"Added '{Path.GetFileNameWithoutExtension(mesh)}' to scatter palette";
+    }
+
+    private void RemoveMeshFromScatterPalette(string mesh)
+    {
+        _scatterPalette.RemoveAll(e => string.Equals(e.Mesh, mesh, StringComparison.Ordinal));
+        SyncScatterUi();
+    }
+
+    private void SyncScatterUi()
+    {
+        var rows = new List<ScatterEntryRow>(_scatterPalette.Count);
+        foreach (var e in _scatterPalette)
+            rows.Add(new ScatterEntryRow(e.Mesh, Path.GetFileNameWithoutExtension(e.Mesh).Split('.')[0], e.Weight));
+        _state.ScatterEntries.Value = rows;
+    }
+
+    // ---- Eyedropper ----
+
+    private void RunTerrainEyedropper()
+    {
+        if (!_hasCursorHit) return;
+        var tool = _state.Tool.Peek;
+        if (tool == EditorTool.Sculpt)
+        {
+            var h = Math.Round(_cursorHit.Y, 2);
+            _state.BrushTargetHeight.Value = h;
+            ShowHud(string.Create(CultureInfo.InvariantCulture, $"Sampled height {h:F2} m"));
+        }
+        else if (tool == EditorTool.Paint)
+        {
+            var surf = _runtime.QuerySurface(_cursorHit.X, _cursorHit.Z);
+            if (ActiveLevel.Materials[surf.MaterialId] is { Paintable: true } mat)
+            {
+                _state.SelectedMaterialId.Value = mat.Id;
+                _state.SyncSelectedMaterialSliders(ActiveLevel);
+                ShowHud($"Sampled material: {mat.Name}");
+            }
+        }
+    }
+}

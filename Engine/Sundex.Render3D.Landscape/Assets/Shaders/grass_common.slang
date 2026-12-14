@@ -469,10 +469,11 @@ float proxyGrassCover(float2 worldXZ, uint level, float morph, float legacyDensi
     float density = legacyDensity;
     if ((features & VistaPlacement) != 0u)
     {
+        float4 splat = sampleClipmapSplat(splatTex, worldXZ, level, morph);
         float4 surface = sampleVistaSurface(vistaTex, worldXZ, level, morph);
-        float splatDensity = (features & GeologicalMaterials) != 0u
-            ? 0.0 : sampleClipmapSplat(splatTex, worldXZ, level, morph).r;
-        density = vistaGrassDensity(splatDensity, surface, features);
+        float excl = smoothstep(0.02, 0.16, splat.g);
+        float splatDensity = (features & GeologicalMaterials) != 0u ? 0.0 : splat.r;
+        density = vistaGrassDensity(splatDensity, surface, features) * excl;
     }
     float fadeIn = smoothstep(lod2Distances.x - 4.0, lod2Distances.y - 2.0, dist);
     if ((features & L2Feathering) != 0u)

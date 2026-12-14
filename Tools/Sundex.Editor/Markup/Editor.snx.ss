@@ -33,6 +33,17 @@ component button {
     state[hovered] = { fill = $surface_hover; };
 }
 
+component text-input {
+    height = 24px;
+    font = "Lato Regular";
+    font-size = 12px;
+    font-color = $ink;
+    fill = #0c1017;
+    border-radius = 4px;
+    border-width = 1px;
+    border-color = $rim;
+}
+
 component slider {
     height = 14px;
 }
@@ -120,8 +131,50 @@ class side-panel {
 }
 
 class viewport-hole {
+    width = 0px;
     grow = 1;
     height = 100%;
+    direction = "vertical";
+}
+
+class hud {
+    direction = "vertical";
+    gap = 4px;
+    padding = 6px;
+}
+
+class view-bar {
+    direction = "horizontal";
+    align-items = "center";
+    gap = 3px;
+}
+
+class hud-btn {
+    min-height = 22px;
+    padding-left = 7px;
+    padding-right = 7px;
+    padding-top = 2px;
+    padding-bottom = 2px;
+    fill = $panel_bg;
+}
+
+class hud-text {
+    font = "Lato Bold";
+    font-size = 13px;
+    font-color = $ink;
+}
+
+class hud-col {
+    direction = "vertical";
+    gap = 1px;
+    padding = 6px;
+    fill = $panel_bg;
+    border-radius = 6px;
+}
+
+class hud-mono {
+    font-size = 11px;
+    font-color = $ink;
 }
 
 class section-title {
@@ -224,4 +277,150 @@ class fps-label {
 
 class full-btn {
     width = 100%;
+}
+
+class tight {
+    gap = 2px;
+}
+
+class grow {
+    grow = 1;
+}
+
+class hint {
+    font-size = 11px;
+    font-color = $dim;
+}
+
+class icon {
+    font = "Lucide";
+    font-size = 13px;
+    font-color = $dim;
+}
+
+class search {
+    width = 100%;
+    height = 24px;
+}
+
+class prop-text {
+    grow = 1;
+    height = 24px;
+}
+
+class prop-key {
+    width = 76px;
+    height = 24px;
+}
+
+class tree-header {
+    width = 100%;
+    direction = "horizontal";
+    align-items = "center";
+    min-height = 22px;
+}
+
+class tree-row {
+    width = 100%;
+    direction = "horizontal";
+    align-items = "center";
+    gap = 2px;
+    border-radius = 5px;
+}
+
+class lead {
+    border-width = 1px;
+    border-color = #f2cf5a;
+}
+
+class tree-indent {
+    height = 1px;
+}
+
+class tree-name {
+    grow = 1;
+    min-height = 24px;
+    justify = "start";
+    gap = 6px;
+    padding-left = 6px;
+    fill = #00000000;
+    border-width = 0px;
+}
+
+class tree-flag {
+    min-height = 22px;
+    padding-left = 5px;
+    padding-right = 5px;
+    fill = #00000000;
+    border-width = 0px;
+}
+
+class bottom-drawer {
+    width = 100%;
+    height = 128px;
+    direction = "vertical";
+    gap = 6px;
+    padding = 8px;
+    fill = $panel_bg;
+    border-width = 1px;
+    border-color = $rim;
+}
+
+class drawer-header {
+    width = 100%;
+    direction = "horizontal";
+    align-items = "center";
+    gap = 6px;
+}
+
+class drawer-search {
+    width = 160px;
+    height = 22px;
+}
+
+class drawer-scroll {
+    width = 100%;
+    grow = 1;
+}
+
+class asset-strip {
+    width = 100%;
+    direction = "horizontal";
+    gap = 6px;
+}
+
+class asset-card {
+    min-width = 160px;
+    height = 68px;
+    border-radius = 6px;
+    fill = $surface_bg;
+    border-width = 1px;
+    border-color = $rim;
+}
+
+class asset-card-btn {
+    width = 100%;
+    height = 100%;
+    direction = "horizontal";
+    align-items = "center";
+    justify = "start";
+    gap = 8px;
+    padding-left = 8px;
+    padding-right = 8px;
+    fill = #00000000;
+    border-width = 0px;
+}
+
+class asset-thumb {
+    width = 52px;
+    height = 52px;
+    border-radius = 4px;
+}
+
+class asset-meta {
+    direction = "vertical";
+    align-items = "start";
+    justify = "center";
+    gap = 2px;
+    grow = 1;
 }

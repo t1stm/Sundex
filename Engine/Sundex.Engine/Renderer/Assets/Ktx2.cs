@@ -16,6 +16,14 @@ public sealed class Ktx2Image
     public int FaceCount { get; init; } = 1;
     public byte[][] MipLevels { get; init; } = [];
 
+    /// <summary>Picks the matching sRGB or linear variant of <see cref="Format" /> without altering block-compressed formats.</summary>
+    public TextureFormat ResolveColorSpace(bool srgb) => Format switch
+    {
+        TextureFormat.Rgba8Unorm or TextureFormat.Rgba8Srgb => srgb ? TextureFormat.Rgba8Srgb : TextureFormat.Rgba8Unorm,
+        TextureFormat.Bc7Unorm or TextureFormat.Bc7Srgb => srgb ? TextureFormat.Bc7Srgb : TextureFormat.Bc7Unorm,
+        _ => Format
+    };
+
     /// <summary>Creates a texture with every level queued for upload. <paramref name="format" /> reinterprets same-size texel data, such as sRGB as linear.</summary>
     public GPUTexture CreateTexture(TextureUsage usage = TextureUsage.Sampled, TextureFormat? format = null)
     {

@@ -12,7 +12,7 @@ import r3d_rt_cache_common;
 [[vk::binding(1, 0)]] StructuredBuffer<RtGeometryRecord> RtRecords;
 [[vk::binding(2, 0)]] StructuredBuffer<RtMaterialRecord> Materials;
 [[vk::binding(3, 0)]] StructuredBuffer<float4> LightBounds;
-[[vk::binding(4, 0)]] StructuredBuffer<float4> LightShades;
+[[vk::binding(4, 0)]] StructuredBuffer<RtLightShade> LightShades;
 [[vk::binding(5, 0)]] Sampler2D SkyLut;
 [[vk::binding(6, 0)]] RWStructuredBuffer<uint> HashKeyLo;
 [[vk::binding(7, 0)]] RWStructuredBuffer<uint> HashKeyHi;

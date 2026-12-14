@@ -20,6 +20,23 @@ public enum SurfaceType : byte
     Tree
 }
 
+/// <summary>
+///     The ground at a point, for footsteps and friction: the material that covers most of it there (painted, or the
+///     built-in one the generator puts there), its footstep tag and roughness, how much snow lies on it, and its normal.
+/// </summary>
+public readonly record struct SurfaceSample(byte MaterialId, string FootstepTag, float Roughness, float SnowWeight, Vector3 Normal);
+
+/// <summary>A tree's species. Its order matches <see cref="Levels.Level.TreeBark" />.</summary>
+public enum TreeKind : byte
+{
+    Oak,
+    Birch,
+    Spruce
+}
+
+/// <summary>A tree's trunk for collision: where it meets the ground, its approximate radius and height in metres.</summary>
+public readonly record struct TreeTrunkInfo(Vector3 Position, float Radius, float Height, TreeKind Species);
+
 /// <summary>Precipitation weather mode. Auto triggers snowfall in winter and stays clear in summer.</summary>
 public enum WeatherMode : byte
 {
@@ -217,6 +234,9 @@ public sealed class World
 
     /// <summary>Active editable level, or null for pure procedural Forest.</summary>
     public Level? Level => Volatile.Read(ref _level);
+
+    /// <summary>Height clamping and frustum/sun-march ceiling range for this world.</summary>
+    public LevelHeightRange TerrainHeightRange => Level?.HeightRange ?? new LevelHeightRange();
 
     /// <summary>Monotonic revision of the active level (0 when no level is attached).</summary>
     public long LevelRevision => Level?.Revision ?? 0L;
@@ -416,9 +436,62 @@ public sealed class World
         return Classify(x, z, h, ny);
     }
 
+    /// <summary>The ground at world (x, z). See <see cref="SurfaceSample" />.</summary>
+    public SurfaceSample QuerySurface(float x, float z)
+    {
+        var id = SurfaceAt(x, z) switch
+        {
+            SurfaceType.Dirt => SurfaceMaterialTable.BuiltInDirt,
+            SurfaceType.Stone => SurfaceMaterialTable.BuiltInStone,
+            SurfaceType.Tree => SurfaceMaterialTable.BuiltInForestFloor,
+            _ => SurfaceMaterialTable.BuiltInGrass
+        };
+        var level = Level;
+        if (level is not null)
+        {
+            var (matA, matB, blendB, cover) =
+                LevelChunk.UnpackSurface(level.SampleSurfacePackedGrid((int)MathF.Round(x), (int)MathF.Round(z)));
+            if (cover >= 128) id = blendB >= 128 ? matB : matA;
+        }
+
+        var material = (level?.Materials ?? BuiltInMaterials)[id] ?? BuiltInMaterials[SurfaceMaterialTable.BuiltInGrass]!;
+        // ponytail: snow is the season's snow weight times the material's response, not the shader's slope-aware cover.
+        var snow = Math.Clamp(Seasons.SnowWeight(_season) * material.Snow, 0f, 1f);
+        return new SurfaceSample(id, material.EffectiveFootstepTag, material.Roughness, snow, NormalAt(x, z));
+    }
+
+    /// <summary>
+    ///     Adds the trunks of every tree standing in the rectangle from <paramref name="minXZ" /> to
+    ///     <paramref name="maxXZ" /> to <paramref name="results" />, as the trees currently drawn place them.
+    /// </summary>
+    public void QueryTreeTrunks(Vector2 minXZ, Vector2 maxXZ, List<TreeTrunkInfo> results)
+    {
+        var features = ActivePlacement.Features;
+        var cx0 = (int)MathF.Floor(minXZ.X / ChunkSize);
+        var cz0 = (int)MathF.Floor(minXZ.Y / ChunkSize);
+        var cx1 = (int)MathF.Floor(maxXZ.X / ChunkSize);
+        var cz1 = (int)MathF.Floor(maxXZ.Y / ChunkSize);
+        for (var cz = cz0; cz <= cz1; cz++)
+        for (var cx = cx0; cx <= cx1; cx++)
+        {
+            foreach (var tree in GetChunk(new Vector2i(cx, cz), features).Trees)
+            {
+                var p = tree.Position;
+                if (p.X < minXZ.X || p.X > maxXZ.X || p.Z < minXZ.Y || p.Z > maxXZ.Y) continue;
+                // ponytail: species-average trunk size scaled per tree; the baked variants vary their height a little.
+                var height = tree.Species.Height * tree.Scale;
+                var kind = (TreeKind)Math.Max(0, Array.IndexOf(TreeSpecies.All, tree.Species));
+                results.Add(new TreeTrunkInfo(p, height * tree.Species.Ratio, height, kind));
+            }
+        }
+    }
+
+    private static readonly SurfaceMaterialTable BuiltInMaterials = new();
+
     /// <summary>Feathered grass allowance [0..1] at world (x, z) matching <c>terrain_clipmap.slang</c>.</summary>
     public float GrassDensityAt(float x, float z)
     {
+        if (Level?.IsVegetationExcluded(x, z) == true) return 0f;
         const float r = 0.9f;
         var c = RawGrassDensity(x, z, SurfaceAt(x, z));
         var n0 = RawGrassDensity(x - r, z, SurfaceAt(x - r, z));
@@ -432,9 +505,10 @@ public sealed class World
     /// <summary>Full RGBA grass splat sample (R=density, G=height, B=lushness, A=biome tag) matching GPU clipmap.</summary>
     public Vector4 GrassSplatAt(float x, float z, VistaFeatures features = VistaFeatures.None)
     {
+        var excluded = Level?.IsVegetationExcluded(x, z) == true;
         var surface = SurfaceAt(x, z);
         var geological = (features & VistaFeatures.GeologicalMaterials) != 0;
-        var density = geological ? 0f : GrassDensityAt(x, z);
+        var density = excluded || geological ? 0f : GrassDensityAt(x, z);
         float heightMul;
         float biome;
         switch (surface)
@@ -456,15 +530,16 @@ public sealed class World
                 biome = 0.0f;
                 break;
         }
+        if (excluded) heightMul = 0f;
         var tint = Fbm(x / 26f, z / 26f, 3, 10);
         if ((features & VistaFeatures.Placement) != 0)
         {
             var vista = VistaSurfaceAt(x, z, features);
-            density = VistaGrassDensity(density, vista, geological);
+            density = excluded ? 0f : VistaGrassDensity(density, vista, geological);
             if (geological)
             {
                 tint = float.Lerp(tint, vista.Z, 0.67f);
-                heightMul = float.Lerp(0.62f, 1.0f, tint);
+                heightMul = excluded ? 0f : float.Lerp(0.62f, 1.0f, tint);
                 if (biome < 0.55f) biome = 1.0f;
             }
             if ((features & VistaFeatures.ForestEdges) != 0)
@@ -649,6 +724,7 @@ public sealed class World
             }
             else
             {
+                if (Level?.IsVegetationExcluded(x, z) == true) continue;
                 if (Classify(x, z, h, ny) != SurfaceType.Tree) continue;
                 coverage = StandCoverage(x, z, h, ny, Timberline(x, z));
             }
@@ -820,7 +896,7 @@ public sealed class World
     private float StandCoverage(float x, float z, float h, float ny, float tl)
     {
         var lvl = Level;
-        if (lvl is not null && lvl.IsOutsideVoid(x, z))
+        if (lvl is not null && (lvl.IsOutsideVoid(x, z) || lvl.IsVegetationExcluded(x, z)))
             return 0f;
 
         var baseCov = lvl is { Generator: LevelGenerator.Flat }
@@ -913,11 +989,15 @@ public sealed class World
             }
         }
 
+        if (lvl is not null && lvl.IsVegetationExcluded(x, z))
+            coverage = 0f;
+
         return new Vector4(soil, rock, moisture, coverage);
     }
 
     public float GrassDensityAt(float x, float z, VistaFeatures features)
     {
+        if (Level?.IsVegetationExcluded(x, z) == true) return 0f;
         if ((features & VistaFeatures.Placement) == 0) return GrassDensityAt(x, z);
         var geological = (features & VistaFeatures.GeologicalMaterials) != 0;
         return VistaGrassDensity(geological ? 0f : GrassDensityAt(x, z), VistaSurfaceAt(x, z, features), geological);

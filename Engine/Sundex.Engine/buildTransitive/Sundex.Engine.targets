@@ -10,7 +10,7 @@
       <_SundexShaderCompilerRepo>$(MSBuildThisFileDirectory)../../Sundex.ShaderCompiler/bin/$(Configuration)/net10.0/Sundex.ShaderCompiler.dll</_SundexShaderCompilerRepo>
       <_SundexShaderCompiler Condition="Exists('$(_SundexShaderCompilerPackaged)')">$(_SundexShaderCompilerPackaged)</_SundexShaderCompiler>
       <_SundexShaderCompiler Condition="'$(_SundexShaderCompiler)' == ''">$(_SundexShaderCompilerRepo)</_SundexShaderCompiler>
-      <_SundexShaderOutDir>$(IntermediateOutputPath)sxshaders/</_SundexShaderOutDir>
+      <_SundexShaderOutDir>$(IntermediateOutputPath)snx-shaders/</_SundexShaderOutDir>
       <_SundexShaderManifest>$(IntermediateOutputPath)sundex-shaders.manifest</_SundexShaderManifest>
     </PropertyGroup>
 
@@ -21,10 +21,15 @@
 
     <ItemGroup Condition="'@(_SundexSlangShaders)' != ''">
       <_SundexSlangShaders Update="@(_SundexSlangShaders)">
-        <_OutPath Condition="'%(_SundexSlangShaders.Link)' != ''">$(_SundexShaderOutDir)$([System.IO.Path]::ChangeExtension('%(_SundexSlangShaders.Link)', '.sxshader'))</_OutPath>
-        <_OutPath Condition="'%(_SundexSlangShaders.Link)' == ''">$(_SundexShaderOutDir)%(RelativeDir)%(Filename).sxshader</_OutPath>
-        <_LinkPath Condition="'%(_SundexSlangShaders.Link)' != ''">$([System.IO.Path]::ChangeExtension('%(_SundexSlangShaders.Link)', '.sxshader'))</_LinkPath>
-        <_LinkPath Condition="'%(_SundexSlangShaders.Link)' == ''">%(RelativeDir)%(Filename).sxshader</_LinkPath>
+        <_SundexShaderLink>$([System.Text.RegularExpressions.Regex]::Replace('%(_SundexSlangShaders.Link)', '(\.snx)?\.slang$', '.snx.shader'))</_SundexShaderLink>
+        <_SundexShaderLink Condition="'%(_SundexSlangShaders.Link)' == ''">%(RelativeDir)$([System.Text.RegularExpressions.Regex]::Replace('%(Filename)', '\.snx$', '')).snx.shader</_SundexShaderLink>
+      </_SundexSlangShaders>
+    </ItemGroup>
+
+    <ItemGroup Condition="'@(_SundexSlangShaders)' != ''">
+      <_SundexSlangShaders Update="@(_SundexSlangShaders)">
+        <_OutPath>$(_SundexShaderOutDir)%(_SundexSlangShaders._SundexShaderLink)</_OutPath>
+        <_LinkPath>%(_SundexSlangShaders._SundexShaderLink)</_LinkPath>
       </_SundexSlangShaders>
     </ItemGroup>
 

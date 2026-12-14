@@ -263,7 +263,8 @@ public float vistaGrassDensity(float legacyDensity, float4 surface, uint feature
 
 public float4 applyVistaGrassSplat(float4 splat, float4 surface, uint features)
 {
-    splat.r = vistaGrassDensity(splat.r, surface, features);
+    float excl = smoothstep(0.02, 0.16, splat.g);
+    splat.r = vistaGrassDensity(splat.r, surface, features) * excl;
     if ((features & GeologicalMaterials) != 0u)
     {
         splat.b = lerp(splat.b, surface.b, 0.67);
@@ -394,7 +395,7 @@ public float evalLevelStandCoverage(
     StructuredBuffer<uint> levelData,
     StructuredBuffer<SurfaceMaterialGpu> materials)
 {
-    if (levelPointOutsideVoid(levelData, p))
+    if (levelPointOutsideVoid(levelData, p) || levelIsVegetationExcluded(levelData, p))
         return 0.0;
 
     uint gen = levelGenerator(levelData);
@@ -415,7 +416,7 @@ public float evalLevelVistaTreeCoverage(
     StructuredBuffer<SurfaceMaterialGpu> materials,
     out float h)
 {
-    if (levelPointOutsideVoid(levelData, p))
+    if (levelPointOutsideVoid(levelData, p) || levelIsVegetationExcluded(levelData, p))
     {
         h = 0.0;
         return 0.0;
@@ -459,7 +460,8 @@ public float4 evalLevelVistaSurface(
     uint gen = levelGenerator(levelData);
     bool isVoid = levelIsVoidOutside(levelData);
     uint chunks = levelChunkCount(levelData);
-    if (gen == LevelGenForest && !isVoid && chunks == 0u)
+    bool excluded = levelIsVegetationExcluded(levelData, p);
+    if (gen == LevelGenForest && !isVoid && chunks == 0u && !excluded)
         return evalVistaSurface(p, seed, features);
 
     float h = evalLevelHeight(p, seed, levelData);
@@ -521,6 +523,9 @@ public float4 evalLevelVistaSurface(
                 coverage = lerp(coverage, avgTrees, paintWeight);
         }
     }
+
+    if (excluded)
+        coverage = 0.0;
 
     return float4(soil, rock, moisture, coverage);
 }

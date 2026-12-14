@@ -9,9 +9,15 @@ public unsafe partial class VkGraphicsDevice
         private readonly VkDevice _device;
         private readonly uint _graphicsFamily;
         private readonly List<Action> _retired = [];
+        private readonly List<VkCommandBuffer> _extraMainCommands = [];
+        private readonly List<VkCommandBuffer> _extraUploadCommands = [];
+        private readonly List<VkCommandBuffer> _pendingGraphicsCommands = [];
         private readonly List<VkCommandPool> _workerPools = [];
         private readonly List<VkCommandBuffer> _workerCommands = [];
         private readonly Lock _workerLock = new();
+        private int _mainIndex;
+        private int _uploadIndex;
+        private int _workerCursor;
         public readonly VkCommandPool CommandPool;
         public readonly VkCommandPool ComputeCommandPool;
         public readonly VkCommandBuffer UploadCommandBuffer;
@@ -21,7 +27,47 @@ public unsafe partial class VkGraphicsDevice
         public VkHostRing? HostRing { get; private set; }
         public ulong TimelineValue { get; set; }
 
+        public VkCommandBuffer CurrentMainCommandBuffer =>
+            _mainIndex == 0 ? MainCommandBuffer : _extraMainCommands[_mainIndex - 1];
+
+        public VkCommandBuffer CurrentUploadCommandBuffer =>
+            _uploadIndex == 0 ? UploadCommandBuffer : _extraUploadCommands[_uploadIndex - 1];
+
+        public IReadOnlyList<VkCommandBuffer> PendingGraphicsCommands => _pendingGraphicsCommands;
+
         public void AddRetired(Action action) => _retired.Add(action);
+        public void QueueGraphicsCommand(VkCommandBuffer cmd) => _pendingGraphicsCommands.Add(cmd);
+        public void ClearPendingGraphicsCommands() => _pendingGraphicsCommands.Clear();
+
+        public VkCommandBuffer AdvanceMainCommandBuffer()
+        {
+            _mainIndex++;
+            if (_extraMainCommands.Count < _mainIndex)
+                _extraMainCommands.Add(AllocatePrimaryFromGraphicsPool());
+            return CurrentMainCommandBuffer;
+        }
+
+        public VkCommandBuffer AdvanceUploadCommandBuffer()
+        {
+            _uploadIndex++;
+            if (_extraUploadCommands.Count < _uploadIndex)
+                _extraUploadCommands.Add(AllocatePrimaryFromGraphicsPool());
+            return CurrentUploadCommandBuffer;
+        }
+
+        private VkCommandBuffer AllocatePrimaryFromGraphicsPool()
+        {
+            VkCommandBuffer cmd;
+            var allocInfo = new VkCommandBufferAllocateInfo
+            {
+                sType = VkStructureType.StructureTypeCommandBufferAllocateInfo,
+                commandPool = CommandPool,
+                level = VkCommandBufferLevel.CommandBufferLevelPrimary,
+                commandBufferCount = 1
+            };
+            Check(Vk.AllocateCommandBuffers(_device, &allocInfo, &cmd), "vkAllocateCommandBuffers(extra)");
+            return cmd;
+        }
 
         public FrameSlot(VkDevice device, uint graphicsFamily, uint computeFamily)
         {
@@ -72,11 +118,13 @@ public unsafe partial class VkGraphicsDevice
                 Check(Vk.CreateSemaphore(device, &semInfo, null, pSem), "vkCreateSemaphore(acquire)");
         }
 
-        public VkCommandBuffer RentWorkerCommandBuffer(int workerIndex)
+        public void RentWorkerCommandBuffers(Span<VkCommandBuffer> dst)
         {
             lock (_workerLock)
             {
-                while (_workerPools.Count <= workerIndex)
+                var start = _workerCursor;
+                _workerCursor += dst.Length;
+                while (_workerPools.Count < _workerCursor)
                 {
                     var poolInfo = new VkCommandPoolCreateInfo
                     {
@@ -98,21 +146,31 @@ public unsafe partial class VkGraphicsDevice
                     _workerPools.Add(pool);
                     _workerCommands.Add(cmd);
                 }
-                return _workerCommands[workerIndex];
+                for (var i = 0; i < dst.Length; i++)
+                    dst[i] = _workerCommands[start + i];
             }
         }
 
         public void InitializeHostRing(VkMemoryAllocator allocator) =>
             HostRing = new VkHostRing(allocator);
 
-        public void Reset()
+        public void ResetCommandPools()
         {
-            foreach (var action in _retired) action();
-            _retired.Clear();
+            _mainIndex = 0;
+            _uploadIndex = 0;
+            _workerCursor = 0;
+            _pendingGraphicsCommands.Clear();
             Check(Vk.ResetCommandPool(_device, CommandPool, 0), "vkResetCommandPool");
             Check(Vk.ResetCommandPool(_device, ComputeCommandPool, 0), "vkResetCommandPool(compute)");
             foreach (var wp in _workerPools)
                 Check(Vk.ResetCommandPool(_device, wp, 0), "vkResetCommandPool(worker)");
+        }
+
+        public void Reset()
+        {
+            foreach (var action in _retired) action();
+            _retired.Clear();
+            ResetCommandPools();
             HostRing?.Reset();
         }
 

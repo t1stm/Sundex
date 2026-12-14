@@ -571,7 +571,7 @@ float3 EvaluateDirectLocalLights(
     uint recordCount,
     StructuredBuffer<RtMaterialRecord> materials,
     StructuredBuffer<float4> lightBounds,
-    StructuredBuffer<float4> lightShades)
+    StructuredBuffer<RtLightShade> lightShades)
 {
     float3 radiance = float3(0.0);
     uint lightCount = min(frame.Counts.x, 64u);
@@ -589,11 +589,14 @@ float3 EvaluateDirectLocalLights(
         float backNl = thinTransmissive ? dot(-N, L) : 0.0;
         if (nl <= 0.0 && backNl <= 0.0) continue;
 
+        RtLightShade shade = lightShades[i];
+        float spot = saturate(dot(-L, shade.SpotDirScale.xyz) + shade.SpotDirScale.w);
+        if (spot <= 0.0) continue;
+
         float r2 = r * r;
         float window = saturate(1.0 - (d2 * d2) / (r2 * r2));
-        float attenuation = window * window / (d2 + 1.0);
-        float4 shade = lightShades[i];
-        float3 lightRad = shade.rgb * (shade.w * attenuation);
+        float attenuation = (window * window * spot * spot) / (d2 + 1.0);
+        float3 lightRad = shade.ColorIntensity.rgb * (shade.ColorIntensity.w * attenuation);
 
         if (nl > 0.0)
         {
@@ -625,7 +628,7 @@ public float3 EvaluateDirectHitRadiance(
     uint recordCount,
     StructuredBuffer<RtMaterialRecord> materials,
     StructuredBuffer<float4> lightBounds,
-    StructuredBuffer<float4> lightShades)
+    StructuredBuffer<RtLightShade> lightShades)
 {
     float3 V = -rayDir;
     float3 geoN = dot(hit.GeoNormal, V) < 0.0 ? -hit.GeoNormal : hit.GeoNormal;
@@ -691,7 +694,7 @@ public float3 EvaluateDirectHitRadianceWithShadowMap(
     uint recordCount,
     StructuredBuffer<RtMaterialRecord> materials,
     StructuredBuffer<float4> lightBounds,
-    StructuredBuffer<float4> lightShades,
+    StructuredBuffer<RtLightShade> lightShades,
     Sampler2DArrayShadow shadowMap,
     bool useShadowMap)
 {

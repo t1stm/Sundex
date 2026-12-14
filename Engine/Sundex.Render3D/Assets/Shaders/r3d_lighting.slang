@@ -8,8 +8,14 @@ import r3d_atmosphere;
 import r3d_rt_cache_common;
 import r3d_macro_shadow;
 
-[[vk::binding(3, 0)]] StructuredBuffer<float4> LightBounds;   // xyz position, radius
-[[vk::binding(4, 0)]] StructuredBuffer<float4> LightShades;   // rgb color, intensity
+public struct LightShade
+{
+    public float4 ColorIntensity; // rgb color, intensity
+    public float4 SpotDirScale;   // xyz = unitDir * scale, w = offset; (0,0,0,1) for point light
+};
+
+[[vk::binding(3, 0)]] StructuredBuffer<float4> LightBounds;      // xyz position, radius
+[[vk::binding(4, 0)]] StructuredBuffer<LightShade> LightShades;  // color/intensity + spot cone
 [[vk::binding(5, 0)]] StructuredBuffer<uint> ClusterCounts;
 [[vk::binding(6, 0)]] StructuredBuffer<uint> ClusterIndices;
 [[vk::binding(7, 0)]] Sampler2DArrayShadow ShadowMap;
@@ -343,11 +349,33 @@ public float3 SampleGlobalIndirectDiffuse(float3 worldPos, float3 normal, float2
     return lerp(fallbackAmbient, cacheRad, fadeOut);
 }
 
+// ShadingView's debug terms, in linear light: the tonemap pass only encodes them for the display.
+float3 DebugShading(uint view, Surface s, float3 worldPos)
+{
+    switch (view)
+    {
+    case 1u: return s.BaseColor;
+    // Encoded values shown as they are, so undo the display encoding to come.
+    case 2u: return pow(s.Normal * 0.5 + 0.5, 2.2);
+    case 3u: return pow(s.Roughness, 2.2);
+    default:
+        static const float3 tints[4] = { float3(1.0, 0.2, 0.2), float3(0.2, 1.0, 0.2), float3(0.25, 0.4, 1.0), float3(1.0, 0.9, 0.2) };
+        float shade = 0.25 + 0.75 * dot(s.BaseColor, float3(0.2126, 0.7152, 0.0722));
+        for (uint c = 0u; c < 4u; c++)
+        {
+            float4 sc = mul(float4(worldPos, 1.0), Frame.CascadeVP[c]);
+            if (ContainsShadowReceiver(ShadowUv(sc.xyz), sc.z)) return tints[c] * shade;
+        }
+        return float3(0.3) * shade;
+    }
+}
+
 // Lit color of a surface point. fragCoord is SV_Position: pixel position and reversed-Z depth.
 public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoord,
     float3 v, float3 sunL, DirectSurfaceLighting direct, float materialOcclusion, float lightScale = 1.0,
     float sunVisibility = 1.0, float distantSunVisibility = 1.0, float3 giOffset = float3(0.0))
 {
+    if (Frame.Counts.y != 0u) return DebugShading(Frame.Counts.y, s, worldPos);
     float3 aaNormal = direct.SpecularRoughness > 0.0 ? direct.SpecularNormal : s.Normal;
     float specAaVariance = GeometricSpecularAaVariance(aaNormal);
     float3 color = 0.0;
@@ -389,15 +417,18 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
     {
         uint index = ClusterIndices[cluster * MaxLightsPerCluster + i];
         float4 bounds = LightBounds[index];
-        float4 shade = LightShades[index];
+        LightShade shade = LightShades[index];
         float3 toLight = bounds.xyz - worldPos;
         float d2 = dot(toLight, toLight);
         float r = bounds.w;
         if (d2 >= r * r) continue;
-        // Inverse square, windowed to reach zero at the light's radius.
+        float3 l = toLight * rsqrt(max(d2, 1e-12));
+        float spot = saturate(dot(-l, shade.SpotDirScale.xyz) + shade.SpotDirScale.w);
+        if (spot <= 0.0) continue;
+        // Inverse square, windowed to reach zero at the light's radius, modulated by spot cone.
         float window = saturate(1.0 - (d2 * d2) / (r * r * r * r));
-        float attenuation = window * window / (d2 + 1.0);
-        color += Brdf(s, v, toLight * rsqrt(d2), shade.rgb * shade.w * attenuation, direct, specAaVariance);
+        float attenuation = (window * window * spot * spot) / (d2 + 1.0);
+        color += Brdf(s, v, l, shade.ColorIntensity.rgb * shade.ColorIntensity.w * attenuation, direct, specAaVariance);
     }
 
     float3 f0 = lerp(float3(0.04), s.BaseColor, s.Metallic);

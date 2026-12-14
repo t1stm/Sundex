@@ -45,7 +45,7 @@ public sealed class LevelFileTests
                 Mesh = "Assets/building_home_B_red.sxms",
                 Position = new Vector3(10f, 20.5f, 96f),
                 Rotation = new Vector3(0f, 20f, 0f),
-                Scale = 7f
+                Scale = new Vector3(7f)
             });
 
             var (h, s) = LevelChunk.CreateEmptyBuffers();
@@ -72,7 +72,9 @@ public sealed class LevelFileTests
             Assert.Equal("Packed earth", loaded.Materials[packedEarth.Id]!.Name);
             Assert.Single(loaded.Objects);
             Assert.Equal("House", loaded.Objects[0].Name);
-            Assert.Equal(7f, loaded.Objects[0].Scale);
+            Assert.Equal(new Vector3(7f), loaded.Objects[0].Scale);
+            Assert.Equal(level.Objects[0].Id, loaded.Objects[0].Id);
+            Assert.Equal(level.Id, loaded.Id);
 
             var chunk = loaded.TryGetChunk(new Vector2i(-1, 3));
             Assert.NotNull(chunk);
@@ -98,39 +100,39 @@ public sealed class LevelFileTests
             LevelFile.Save(valid, dir);
 
             // 1. Asset path escape
-            var escapeJson = File.ReadAllText(Path.Combine(dir, "level.json"))
+            var escapeJson = File.ReadAllText(Path.Combine(dir, LevelFile.ManifestFileName))
                 .Replace("\"objects\": []", "\"objects\": [{\"name\":\"Bad\",\"mesh\":\"../outside.sxms\",\"position\":[0,0,0],\"rotation\":[0,0,0],\"scale\":1}]");
-            File.WriteAllText(Path.Combine(dir, "level.json"), escapeJson);
+            File.WriteAllText(Path.Combine(dir, LevelFile.ManifestFileName), escapeJson);
             Assert.Throws<InvalidDataException>(() => LevelFile.Load(dir));
 
             // Restore valid manifest
             LevelFile.Save(valid, dir);
 
-            // 2. Corrupt chunks.bin magic
-            WriteBrotli(Path.Combine(dir, "chunks.bin"), [0xDE, 0xAD, 0xBE, 0xEF, 1, 0, 0, 0, 0, 0, 0, 0]);
+            // 2. Corrupt chunk store magic
+            WriteBrotli(Path.Combine(dir, LevelFile.ChunksFileName), [0xDE, 0xAD, 0xBE, 0xEF, 1, 0, 0, 0, 0, 0, 0, 0]);
             Assert.Throws<InvalidDataException>(() => LevelFile.Load(dir));
 
-            // 3. Truncated chunks.bin
-            WriteBrotli(Path.Combine(dir, "chunks.bin"), [0x53, 0x58, 0x4C, 0x56, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0]);
+            // 3. Truncated chunk store
+            WriteBrotli(Path.Combine(dir, LevelFile.ChunksFileName), [0x53, 0x58, 0x4C, 0x56, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0]);
             Assert.Throws<InvalidDataException>(() => LevelFile.Load(dir));
 
-            // 4. NaN height in chunks.bin
+            // 4. NaN height in the chunk store
             var nanBody = new byte[12 + 8 + LevelChunk.ByteSize];
             BitConverter.GetBytes(0x564C5853u).CopyTo(nanBody, 0);
             BitConverter.GetBytes(1u).CopyTo(nanBody, 4);
             BitConverter.GetBytes(1).CopyTo(nanBody, 8);
             BitConverter.GetBytes(float.NaN).CopyTo(nanBody, 20);
-            WriteBrotli(Path.Combine(dir, "chunks.bin"), nanBody);
+            WriteBrotli(Path.Combine(dir, LevelFile.ChunksFileName), nanBody);
             Assert.Throws<InvalidDataException>(() => LevelFile.Load(dir));
 
-            // 5. Unknown material ID in chunks.bin
+            // 5. Unknown material ID in the chunk store
             var badMatBody = new byte[12 + 8 + LevelChunk.ByteSize];
             BitConverter.GetBytes(0x564C5853u).CopyTo(badMatBody, 0);
             BitConverter.GetBytes(1u).CopyTo(badMatBody, 4);
             BitConverter.GetBytes(1).CopyTo(badMatBody, 8);
             var badPacked = LevelChunk.PackSurface(200, 0, 0, 255);
             BitConverter.GetBytes(badPacked).CopyTo(badMatBody, 20 + LevelChunk.SampleCount * 4);
-            WriteBrotli(Path.Combine(dir, "chunks.bin"), badMatBody);
+            WriteBrotli(Path.Combine(dir, LevelFile.ChunksFileName), badMatBody);
             Assert.Throws<InvalidDataException>(() => LevelFile.Load(dir));
 
             // 6. Duplicate chunk coordinates
@@ -138,7 +140,7 @@ public sealed class LevelFileTests
             BitConverter.GetBytes(0x564C5853u).CopyTo(dupBody, 0);
             BitConverter.GetBytes(1u).CopyTo(dupBody, 4);
             BitConverter.GetBytes(2).CopyTo(dupBody, 8);
-            WriteBrotli(Path.Combine(dir, "chunks.bin"), dupBody);
+            WriteBrotli(Path.Combine(dir, LevelFile.ChunksFileName), dupBody);
             Assert.Throws<InvalidDataException>(() => LevelFile.Load(dir));
         }
         finally
@@ -174,11 +176,11 @@ public sealed class LevelFileTests
             Assert.Equal(240, loaded.Materials.CustomMaterials.Count());
 
             // Inject a 257th material entry with ID 256 -> must fail validation.
-            var json = File.ReadAllText(Path.Combine(dir, "level.json"));
+            var json = File.ReadAllText(Path.Combine(dir, LevelFile.ManifestFileName));
             var idx = json.LastIndexOf("  ],", StringComparison.Ordinal);
             Assert.True(idx > 0);
             var patched = json.Insert(idx, ",{\"id\":256,\"name\":\"TooMany\",\"variant\":\"soil\",\"low\":[0.1,0.1,0.1],\"high\":[0.2,0.2,0.2]}\n");
-            File.WriteAllText(Path.Combine(dir, "level.json"), patched);
+            File.WriteAllText(Path.Combine(dir, LevelFile.ManifestFileName), patched);
             Assert.Throws<InvalidDataException>(() => LevelFile.Load(dir));
         }
         finally

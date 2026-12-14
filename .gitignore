@@ -9,5 +9,6 @@ node_modules/
 *.vsix
 /docs/handover/
 /Engine/Sundex.Audio/Native/runtimes/
+/Engine/Sundex.Physics/Native/runtimes/
 Assets3D/
 *plan.md

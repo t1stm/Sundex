@@ -137,9 +137,9 @@ public unsafe partial class VkGraphicsDevice
 
             ConvertToRgba8(stagingAlloc.MappedPtr, srcFmt, rgba8, size.X * size.Y);
 
-            // Reset command pool & start fresh command buffer for the remainder of the frame.
+            // Reset command pools & start fresh command buffer for the remainder of the frame.
             HasRecordedUploadsThisFrame = false;
-            Check(Vk.ResetCommandPool(_device, CurrentFrame.CommandPool, 0), "vkResetCommandPool(readpixels)");
+            CurrentFrame.ResetCommandPools();
             _commands.ResumeAfterReadPixels();
         }
         finally

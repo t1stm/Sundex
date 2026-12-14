@@ -166,7 +166,7 @@ public sealed class GpuDistantTrees : ICustomGeometry3D, IDisposable
             Features = _world.FrameFeatures,
             Samples = (uint)ctx.Samples,
             Handoff = _handoff,
-            SeasonParams = new Vector4(_world.Season, _world.ForestHorizon, 0f, 0f),
+            SeasonParams = new Vector4(_world.Season, _world.ForestHorizon, _world.TerrainHeightRange.Max + 10f, 0f),
             CameraPos = new Vector4(camPos, 0f),
             MaxSurvivors = MaxSurvivors
         };
@@ -206,7 +206,7 @@ public sealed class GpuDistantTrees : ICustomGeometry3D, IDisposable
             Features = _world.FrameFeatures,
             Samples = samples,
             Handoff = _handoff,
-            SeasonParams = new Vector4(_world.Season, _world.ForestHorizon, 0f, 0f),
+            SeasonParams = new Vector4(_world.Season, _world.ForestHorizon, _world.TerrainHeightRange.Max + 10f, 0f),
             CameraPos = new Vector4(_lastCamPos, 0f),
             MaxSurvivors = MaxSurvivors,
             BarkId0 = bark is not null ? bark[0] : SurfaceMaterialTable.BuiltInOakBark,
@@ -241,11 +241,12 @@ public sealed class GpuDistantTrees : ICustomGeometry3D, IDisposable
         var originX = MathF.Floor(camXZ.X / tileSize) * tileSize;
         var originZ = MathF.Floor(camXZ.Y / tileSize) * tileSize;
 
-        // Sculpted ground can rise up to 310 m + ~30 m crown height.
-        const float minY = -80f;
-        const float maxY = 340f;
-        const float midY = (minY + maxY) * 0.5f;
-        const float halfY = (maxY - minY) * 0.5f;
+        // Sculpted ground can rise up to Level.HeightRange.Max + ~30 m crown height.
+        var heightRange = _world.TerrainHeightRange;
+        var minY = heightRange.Min;
+        var maxY = heightRange.Max + 30f;
+        var midY = (minY + maxY) * 0.5f;
+        var halfY = (maxY - minY) * 0.5f;
         var halfXZ = halfTile + 12f;
         var ext = new Vector3(halfXZ, halfY, halfXZ);
         var voidLevel = _world.Level is { IsVoidOutside: true, Bounds: not null };

@@ -56,3 +56,6 @@ view: its inset matrix and log range from `config.ocio`, and its contrast curve 
 (MIT, Copyright 2023 Tomasz Stachowiak) unchanged, and samples it as its `tony_mc_mapface.hlsl` does.
 
 Audio is played by a wrapper of [miniaudio](https://github.com/mackron/miniaudio) by David Reid
+
+Physics is simulated by a wrapper of [Box3D](https://github.com/erincatto/box3d) by Erin Catto (MIT,
+Copyright 2026 Erin Catto), which `Sundex.Physics` ships unchanged.

@@ -1,0 +1,74 @@
+<sundex version="2.0" component="editor-toolbar">
+  <style language="sundex" src="Markup/Editor.snx.ss"/>
+
+  <layout>
+    <flex class="top-bar">
+      <button on.click="{() => Context.OnNewLevel?.Invoke()}"><label class="btn-text" value="New"/></button>
+      <button on.click="{() => Context.OnOpenLevel?.Invoke()}"><label class="btn-text" value="Open"/></button>
+      <button on.click="{() => Context.OnRecentLevels?.Invoke()}"><label class="btn-text" value="Recent"/></button>
+      <button on.click="{() => Context.OnSaveLevel?.Invoke()}"><label class="btn-text" value="Save"/></button>
+      <button on.click="{() => Context.OnSaveLevelAs?.Invoke()}"><label class="btn-text" value="Save As"/></button>
+      <button on.click="{() => Context.OnExportLevel?.Invoke()}"><label class="btn-text" value="Export"/></button>
+      <if condition="{Context.CanBake.Value}">
+        <button on.click="{() => Context.OnBakeLevel?.Invoke()}"><label class="btn-text" value="Bake"/></button>
+      </if>
+      <panel class="bar-sep"/>
+      <button on.click="{() => Context.OnUndo?.Invoke()}"><label class="btn-text" value="Undo"/></button>
+      <button on.click="{() => Context.OnRedo?.Invoke()}"><label class="btn-text" value="Redo"/></button>
+      <panel class="bar-sep"/>
+      <button class="tool-btn" class.active="{Context.Tool.Value == EditorTool.Select}"
+              on.click="{() => Context.SelectTool(EditorTool.Select)}">
+        <label class="btn-text" value="Select"/>
+      </button>
+      <button class="tool-btn" class.active="{Context.Tool.Value == EditorTool.Sculpt}"
+              on.click="{() => Context.SelectTool(EditorTool.Sculpt)}">
+        <label class="btn-text" value="Sculpt"/>
+      </button>
+      <button class="tool-btn" class.active="{Context.Tool.Value == EditorTool.Paint}"
+              on.click="{() => Context.SelectTool(EditorTool.Paint)}">
+        <label class="btn-text" value="Paint"/>
+      </button>
+      <button class="tool-btn" class.active="{Context.Tool.Value == EditorTool.Spline}"
+              on.click="{() => Context.SelectTool(EditorTool.Spline)}">
+        <label class="btn-text" value="Spline"/>
+      </button>
+      <button class="tool-btn" class.active="{Context.Tool.Value == EditorTool.Scatter}"
+              on.click="{() => Context.SelectTool(EditorTool.Scatter)}">
+        <label class="btn-text" value="Scatter"/>
+      </button>
+      <button class="tool-btn" class.active="{Context.Tool.Value == EditorTool.Place}"
+              on.click="{() => Context.SelectTool(EditorTool.Place)}">
+        <label class="btn-text" value="Place"/>
+      </button>
+      <button class="tool-btn" class.active="{Context.Tool.Value == EditorTool.Light}"
+              on.click="{() => Context.SelectTool(EditorTool.Light)}">
+        <label class="btn-text" value="Light"/>
+      </button>
+      <button class="tool-btn" class.active="{Context.Tool.Value == EditorTool.Volume}"
+              on.click="{() => Context.SelectTool(EditorTool.Volume)}">
+        <label class="btn-text" value="Volume"/>
+      </button>
+      <panel class="bar-sep"/>
+      <button class="tool-btn" on.click="{() => Context.OnDropSpawnAtCamera?.Invoke()}">
+        <label class="btn-small" value="Drop Spawn"/>
+      </button>
+      <button class="tool-btn" on.click="{() => Context.OnJumpToSelectedSpawn?.Invoke()}">
+        <label class="btn-small" value="Jump Spawn"/>
+      </button>
+      <panel class="bar-sep"/>
+      <button class="tool-btn" class.active="{Context.Walking.Value}" on.click="{() => Context.OnToggleWalk?.Invoke()}">
+        <label class="btn-text" value="Walk"/>
+      </button>
+      <button class="tool-btn" class.active="{Context.ShowContentBrowser.Value}" on.click="{() => Context.ShowContentBrowser.Value = !Context.ShowContentBrowser.Value}">
+        <label class="btn-small" value="Assets"/>
+      </button>
+      <button class="tool-btn" class.active="{Context.LiveCameraLinkActive.Value}" on.click="{() => Context.OnToggleLiveCameraLink?.Invoke()}">
+        <label class="btn-small" value="Cam Link"/>
+      </button>
+      <panel class="spacer"/>
+      <label class="status-text" value="{Context.LevelTitle.Value}"/>
+      <panel class="bar-sep"/>
+      <label class="fps-label" value="{Context.FpsText.Value}"/>
+    </flex>
+  </layout>
+</sundex>

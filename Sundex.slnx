@@ -3,6 +3,7 @@
     <Project Path="Engine/Sundex.Audio/Sundex.Audio.csproj" />
     <Project Path="Engine/Sundex.Core/Sundex.Core.csproj" />
     <Project Path="Engine/Sundex.Engine/Sundex.Engine.csproj" />
+    <Project Path="Engine/Sundex.Physics/Sundex.Physics.csproj" />
     <Project Path="Engine/Sundex.Render3D.Landscape/Sundex.Render3D.Landscape.csproj" />
     <Project Path="Engine/Sundex.Render3D/Sundex.Render3D.csproj" />
     <Project Path="Engine/Sundex.ShaderCompiler/Sundex.ShaderCompiler.csproj" />
@@ -26,6 +27,7 @@
     <Project Path="Tests/Sundex.Engine.Tests/Sundex.Engine.Tests.csproj" />
     <Project Path="Tests/Sundex.Render3D.Landscape.Tests/Sundex.Render3D.Landscape.Tests.csproj" />
     <Project Path="Tests/Sundex.Markup.Tests/Sundex.Markup.Tests.csproj" />
+    <Project Path="Tests/Sundex.Physics.Tests/Sundex.Physics.Tests.csproj" />
     <Project Path="Tests/Sundex.Reactive.Tests/Sundex.Reactive.Tests.csproj" />
     <Project Path="Tests/Sundex.Slug.Tests/Sundex.Slug.Tests.csproj" />
     <Project Path="Tests/Sundex.Style.DSL.Tests/Sundex.Style.DSL.Tests.csproj" />

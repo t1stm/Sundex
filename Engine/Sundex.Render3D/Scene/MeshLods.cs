@@ -14,11 +14,43 @@ public sealed class MeshLods
 
     private readonly Dictionary<int, (int Next, float MinScreenSize)> _links = [];
 
+    /// <summary>Number of registered mesh-to-LOD links.</summary>
+    public int Count => _links.Count;
+
+    internal int Version { get; private set; }
+
     /// <summary>
     ///     Draws <paramref name="next" /> in place of <paramref name="mesh" /> for instances that cover less than
     ///     <paramref name="minScreenSize" /> of the screen's height.
     /// </summary>
-    public void Link(MeshHandle mesh, MeshHandle next, float minScreenSize) => _links[mesh.Id] = (next.Id, minScreenSize);
+    public void Link(MeshHandle mesh, MeshHandle next, float minScreenSize)
+    {
+        _links[mesh.Id] = (next.Id, minScreenSize);
+        Version++;
+    }
+
+    /// <summary>Removes every registered LOD link.</summary>
+    public void Clear()
+    {
+        if (_links.Count == 0) return;
+        _links.Clear();
+        Version++;
+    }
+
+    /// <summary>Removes any LOD link whose source or target mesh ID is at or above <paramref name="minMeshId" />.</summary>
+    public void RemoveFrom(int minMeshId)
+    {
+        if (_links.Count == 0) return;
+        List<int>? stale = null;
+        foreach (var (meshId, link) in _links)
+        {
+            if (meshId >= minMeshId || link.Next >= minMeshId)
+                (stale ??= []).Add(meshId);
+        }
+        if (stale is null) return;
+        foreach (var id in stale) _links.Remove(id);
+        Version++;
+    }
 
     internal bool TryGetNext(int mesh, out int next, out float minScreenSize)
     {

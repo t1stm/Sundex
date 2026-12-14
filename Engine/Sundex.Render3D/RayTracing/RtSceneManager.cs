@@ -21,6 +21,7 @@ public sealed class RtSceneManager : IDisposable
     private readonly Dictionary<int, GpuAccelerationStructure> _meshBlases = [];
     private readonly RtInstanceCollector _collector = new();
     private MeshPool? _cachedMeshPool;
+    private int _cachedMeshPoolGeneration;
     private bool _buffersInitialized;
     private bool _disposed;
 
@@ -67,14 +68,15 @@ public sealed class RtSceneManager : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        commands.CompactPendingBlases();
-
         var pool = context.Scene.MeshPool;
-        if (!ReferenceEquals(_cachedMeshPool, pool))
+        if (!ReferenceEquals(_cachedMeshPool, pool) || _cachedMeshPoolGeneration != pool.Generation)
         {
             ClearMeshBlases();
             _cachedMeshPool = pool;
+            _cachedMeshPoolGeneration = pool.Generation;
         }
+
+        commands.CompactPendingBlases();
 
         var budget = new RtBuildBudget(MaxBlasBuildsPerFrame, MaxScratchBytesPerFrame);
         BuildMissingMeshBlases(commands, pool, ref budget);
@@ -191,7 +193,10 @@ public sealed class RtSceneManager : IDisposable
 
             var rawMask = GpuScene.UnpackRayMask(flags[i]);
             if (rawMask == 0) continue;
-            var rayMask = rawMask == 0xFF ? RtRayMask.MeshPool : rawMask;
+            var castShadows = GpuScene.UnpackCastShadows(flags[i]);
+            var rayMask = rawMask == 0xFF
+                ? (castShadows ? RtRayMask.MeshPool : RtRayMask.MeshPoolNoShadow)
+                : rawMask;
 
             var matId = materialIndices[i];
             var rtFlags = RtGeometryFlags.None;

@@ -50,6 +50,8 @@ public sealed partial class ReferenceRenderer3D
     /// <summary>Moves <see cref="AutoExposureEv" /> toward the target from the histogram of a few frames ago.</summary>
     private void UpdateAutoExposure(float dt)
     {
+        // A debug view isn't exposed, so exposure holds where the lit frame left it.
+        if (ShadingView != ShadingView.Lit) return;
         if (!AutoExposure || RtDebugActive)
         {
             AutoExposureEv = 0f;
@@ -95,7 +97,7 @@ public sealed partial class ReferenceRenderer3D
 
     private void AddExposurePass(PassState state)
     {
-        if (!AutoExposure || RtDebugActive) return;
+        if (!AutoExposure || RtDebugActive || ShadingView != ShadingView.Lit) return;
         _hExposureHistogram = _graph.Import(_exposureHistogram);
         _graph.AddPass("ExposureHistogram", state,
             static (ref b, in s) =>

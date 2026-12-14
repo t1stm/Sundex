@@ -2,6 +2,7 @@
 // Exact vertex parity with terrain_depth.slang + multi-scale procedural surface shading from
 // 0 m earthy thatch/dirt/stratified cliffs out to 14+ km wooded ridges and alpine peaks.
 import sundex;
+import sundex_bindless;
 import r3d_common;
 import r3d_lighting;
 import r3d_forward;
@@ -31,6 +32,8 @@ public struct TerrainDrawUniforms
     public float4 GrassHandoff;
     public float4 LevelBounds; // minX, minZ, maxX, maxZ
     public float4 BrushParams; // xy = center XZ, z = radius (<= 0 disabled), w = flags
+    public float4 BrushParams2; // x = innerHardnessRadius, y = contourIntervalMeters, z = maxTerrainHeight, w = brushColorMode
+    public float4 RampLine;     // xy = start XZ, zw = end XZ
     public uint LevelFlags;
     public uint Pad0;
     public uint Pad1;
@@ -135,6 +138,93 @@ float hash21(float2 p)
     p = frac(p * float2(123.34, 456.21));
     p += dot(p, p + 45.32);
     return frac(p.x * p.y);
+}
+
+float2 hash22(float2 p)
+{
+    float3 p3 = frac(float3(p.xyx) * float3(0.1031, 0.1030, 0.0973));
+    p3 += dot(p3, p3.yzx + 33.33);
+    return frac((p3.xx + p3.yz) * p3.zy);
+}
+
+// Stochastic hex-tiling texture lookup using analytic screen-space derivatives (zero mip seams at cell borders).
+float4 sampleHexTiled(uint texIdx, float2 uv, float2 dx, float2 dy)
+{
+    float2 skewed = float2(uv.x - uv.y * 0.57735027, uv.y * 1.15470054);
+    float2 cell = floor(skewed);
+    float2 f = frac(skewed);
+    float2 v1, v2, v3;
+    float w1, w2, w3;
+    if (f.x + f.y < 1.0)
+    {
+        v1 = cell;
+        v2 = cell + float2(1.0, 0.0);
+        v3 = cell + float2(0.0, 1.0);
+        w1 = 1.0 - f.x - f.y;
+        w2 = f.x;
+        w3 = f.y;
+    }
+    else
+    {
+        v1 = cell + float2(1.0, 1.0);
+        v2 = cell + float2(1.0, 0.0);
+        v3 = cell + float2(0.0, 1.0);
+        w1 = f.x + f.y - 1.0;
+        w2 = 1.0 - f.y;
+        w3 = 1.0 - f.x;
+    }
+    float3 w = pow(max(float3(w1, w2, w3), 1e-4), 4.0);
+    w /= (w.x + w.y + w.z);
+    float2 o1 = hash22(v1);
+    float2 o2 = hash22(v2);
+    float2 o3 = hash22(v3);
+    let tex = sxTextures[NonUniformResourceIndex(texIdx - 1u)];
+    let samp = sxSamplers[RepeatSampler];
+    return tex.SampleGrad(samp, uv + o1, dx, dy) * w.x
+         + tex.SampleGrad(samp, uv + o2, dx, dy) * w.y
+         + tex.SampleGrad(samp, uv + o3, dx, dy) * w.z;
+}
+
+float4 sampleTriplanarHex(uint texIdx, float3 worldPos, float3 dpdx, float3 dpdy, float3 N, float invTile)
+{
+    float3 an = abs(N);
+    if (an.y > 0.92)
+        return sampleHexTiled(texIdx, worldPos.xz * invTile, dpdx.xz * invTile, dpdy.xz * invTile);
+
+    float3 w = pow(an, 4.0);
+    w /= max(w.x + w.y + w.z, 1e-4);
+    float4 c = float4(0.0);
+    if (w.x > 0.01) c += sampleHexTiled(texIdx, worldPos.zy * invTile, dpdx.zy * invTile, dpdy.zy * invTile) * w.x;
+    if (w.y > 0.01) c += sampleHexTiled(texIdx, worldPos.xz * invTile, dpdx.xz * invTile, dpdy.xz * invTile) * w.y;
+    if (w.z > 0.01) c += sampleHexTiled(texIdx, worldPos.xy * invTile, dpdx.xy * invTile, dpdy.xy * invTile) * w.z;
+    return c;
+}
+
+float3 sampleTriplanarNormal(uint texIdx, float3 worldPos, float3 dpdx, float3 dpdy, float3 N, float invTile, float strength)
+{
+    float3 an = abs(N);
+    float3 w = pow(an, 4.0);
+    w /= max(w.x + w.y + w.z, 1e-4);
+    float3 blended = float3(0.0);
+    if (w.y > 0.01)
+    {
+        float2 t = (sampleHexTiled(texIdx, worldPos.xz * invTile, dpdx.xz * invTile, dpdy.xz * invTile).xy * 2.0 - 1.0) * strength;
+        float nz = sqrt(saturate(1.0 - dot(t, t)));
+        blended += float3(t.x, nz * sign(N.y), t.y) * w.y;
+    }
+    if (w.x > 0.01)
+    {
+        float2 t = (sampleHexTiled(texIdx, worldPos.zy * invTile, dpdx.zy * invTile, dpdy.zy * invTile).xy * 2.0 - 1.0) * strength;
+        float nz = sqrt(saturate(1.0 - dot(t, t)));
+        blended += float3(nz * sign(N.x), t.y, t.x) * w.x;
+    }
+    if (w.z > 0.01)
+    {
+        float2 t = (sampleHexTiled(texIdx, worldPos.xy * invTile, dpdx.xy * invTile, dpdy.xy * invTile).xy * 2.0 - 1.0) * strength;
+        float nz = sqrt(saturate(1.0 - dot(t, t)));
+        blended += float3(t.x, t.y, nz * sign(N.z)) * w.z;
+    }
+    return normalize(lerp(N, normalize(blended), saturate(strength)));
 }
 
 float valueNoise2D(float2 p)
@@ -442,17 +532,26 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
     totalPaint = saturate(totalPaint);
 
     float ao = 1.0;
-    float footprint = max(length(ddx(i.WorldPos.xz)), length(ddy(i.WorldPos.xz)));
+    float3 dpdxW = ddx(i.WorldPos);
+    float3 dpdyW = ddy(i.WorldPos);
+    float footprint = max(length(dpdxW.xz), length(dpdyW.xz));
     float paintSnowMul = 1.0;
     float paintRockW = 0.0;
     float paintSoilW = 0.0;
     float paintMeadowW = 0.0;
+    float paintTexturedW = 0.0;
+    float3 paintTexNormal = N;
+    float paintTexAo = 1.0;
+    float paintTexMetallic = 0.0;
     if (totalPaint > 0.0005)
     {
         float wTopSum = max(paintWeights[0] + paintWeights[1] + paintWeights[2], 1e-4);
         float3 paintCol = float3(0.0);
         float paintRough = 0.0;
         float snowAccum = 0.0;
+        float3 texNormAccum = float3(0.0);
+        float texAoAccum = 0.0;
+        float texMetalAccum = 0.0;
         uint strongestNonRockId = 0u;
         float strongestNonRockW = 0.0;
         [unroll]
@@ -462,25 +561,54 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
             if (wk <= 0.0005) continue;
             SurfaceMaterialGpu m = SurfaceMaterials[paintIds[k]];
             float mRough;
-            float3 mCol = shadeMaterialMacro(m, lush, heightFactor, nFine, fineFade, nMed, nMacro,
-                strata, strataFilter, alpineScree, farMeadowT, farCanopyT, farCanopy,
-                season, autumnW, snowW, coniferMix, geology, forestEdges, vista, mRough);
+            float3 mCol;
+            if (m.Variant == VariantTextured)
+            {
+                float invTile = 1.0 / max(m.TileMeters, 0.1);
+                float3 tint = max(m.HighColorGrass.rgb, float3(0.01));
+                mCol = m.AlbedoTexIdx != NoTexture
+                    ? sampleTriplanarHex(m.AlbedoTexIdx, i.WorldPos, dpdxW, dpdyW, N, invTile).rgb * tint
+                    : lerp(m.LowColorRoughness.rgb, m.HighColorGrass.rgb, nMed) * detailMod;
+                mRough = m.LowColorRoughness.w;
+                float mAo = 1.0;
+                float mMetal = 0.0;
+                if (m.OrmTexIdx != NoTexture)
+                {
+                    float4 orm = sampleTriplanarHex(m.OrmTexIdx, i.WorldPos, dpdxW, dpdyW, N, invTile);
+                    mAo = orm.r;
+                    mRough = clamp(mRough * orm.g, 0.05, 1.0);
+                    mMetal = saturate(orm.b);
+                }
+                float3 mNorm = m.NormalTexIdx != NoTexture
+                    ? sampleTriplanarNormal(m.NormalTexIdx, i.WorldPos, dpdxW, dpdyW, N, invTile, clamp(m.NormalIntensity * 12.0, 0.1, 2.0))
+                    : N;
+                paintTexturedW += wk;
+                texNormAccum += mNorm * wk;
+                texAoAccum += mAo * wk;
+                texMetalAccum += mMetal * wk;
+            }
+            else
+            {
+                mCol = shadeMaterialMacro(m, lush, heightFactor, nFine, fineFade, nMed, nMacro,
+                    strata, strataFilter, alpineScree, farMeadowT, farCanopyT, farCanopy,
+                    season, autumnW, snowW, coniferMix, geology, forestEdges, vista, mRough);
+                mCol *= detailMod * lerp(0.90, 1.12, nUltra);
+                if (m.Variant == VariantRock) paintRockW += wk;
+                else
+                {
+                    if (m.Variant == VariantSoil) paintSoilW += wk;
+                    else if (m.Variant == VariantMeadow) paintMeadowW += wk;
+                    if (wk > strongestNonRockW)
+                    {
+                        strongestNonRockW = wk;
+                        strongestNonRockId = paintIds[k];
+                    }
+                }
+            }
             paintCol += mCol * wk;
             paintRough += mRough * wk;
             snowAccum += m.SnowResponse * wk;
-            if (m.Variant == VariantRock) paintRockW += wk;
-            else
-            {
-                if (m.Variant == VariantSoil) paintSoilW += wk;
-                else if (m.Variant == VariantMeadow) paintMeadowW += wk;
-                if (wk > strongestNonRockW)
-                {
-                    strongestNonRockW = wk;
-                    strongestNonRockId = paintIds[k];
-                }
-            }
         }
-        paintCol *= detailMod * lerp(0.90, 1.12, nUltra);
         paintSnowMul = snowAccum;
 
         if (geology)
@@ -498,7 +626,7 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
                                  - float3(grainSlope.x, 0.0, grainSlope.y) * (0.20 * grainFade * effDirt));
             s.Roughness = clamp(lerp(s.Roughness, paintRough, totalPaint)
                                + (strata - 1.0) * strataFilter * effStone * 0.33
-                               + ((grain - 0.5) * grainFade * 0.26 - vista.b * 0.15) * effDirt, 0.65, 0.98);
+                               + ((grain - 0.5) * grainFade * 0.26 - vista.b * 0.15) * effDirt, 0.05, 0.98);
         }
         else
         {
@@ -507,8 +635,19 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
 
         s.BaseColor = lerp(s.BaseColor, paintCol, totalPaint);
 
-        // Near procedural ground detail for painted non-rock materials.
-        float nearPaintW = totalPaint * (1.0 - paintRockW) * (1.0 - smoothstep(16.0, 46.0, dist));
+        if (paintTexturedW > 0.001)
+        {
+            float texBlend = totalPaint * paintTexturedW;
+            paintTexNormal = normalize(texNormAccum / paintTexturedW);
+            paintTexAo = texAoAccum / paintTexturedW;
+            paintTexMetallic = texMetalAccum / paintTexturedW;
+            s.Normal = normalize(lerp(s.Normal, paintTexNormal, texBlend));
+            ao = lerp(ao, paintTexAo, texBlend);
+            s.Metallic = lerp(s.Metallic, paintTexMetallic, texBlend);
+        }
+
+        // Near procedural ground detail for painted non-rock, non-textured materials.
+        float nearPaintW = totalPaint * (1.0 - paintRockW - paintTexturedW) * (1.0 - smoothstep(16.0, 46.0, dist));
         if (nearPaintW > 0.01 && strongestNonRockW > 0.05)
         {
             SurfaceMaterialGpu dom = SurfaceMaterials[strongestNonRockId];
@@ -602,7 +741,8 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
         ao *= lerp(understorySkyVisibility(coverage), 1.0, max(rtGiWeight, 0.55 * smoothstep(450.0, 1700.0, dist)));
     }
     ao *= terrainSkyVisibility(HeightAtlas, i.WorldPos, N, DrawInfo.Seed, DrawInfo.LevelFlags, DrawInfo.LevelBounds);
-    float distantSun = distantGroundSun(HeightAtlas, VistaAtlas, i.WorldPos, DrawInfo.Seed, DrawInfo.Features, DrawInfo.LevelFlags, DrawInfo.LevelBounds);
+    float distantSun = distantGroundSun(HeightAtlas, VistaAtlas, i.WorldPos, DrawInfo.Seed, DrawInfo.Features,
+        DrawInfo.LevelFlags, DrawInfo.LevelBounds, DrawInfo.BrushParams2.z);
     float3 v = normalize(toCamera);
     float3 sunL = -normalize(Frame.SunDirIntensity.xyz);
     float sunVisibility = 1.0 - 0.07 * meadowMatch * (1.0 - snowCover);
@@ -610,13 +750,64 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
     applyDistantMeadow(s, direct, sunVisibility, i.WorldPos.xz, N, v, sunL, footprint,
         meadowWeight * (1.0 - snowCover), geology ? vista.b : lush, vista.a, Wind, WindTex0, WindTex1);
     float3 lit = ShadeWithDirectLighting(s, i.WorldPos, i.Pos, v, sunL, direct, ao, 1.0, sunVisibility, distantSun);
+
+    // Optional topographic contour elevation lines (BrushParams2.y = interval in metres).
+    if (DrawInfo.BrushParams2.y > 0.05)
+    {
+        float interval = DrawInfo.BrushParams2.y;
+        float hScaled = height / interval;
+        float fMinor = abs(frac(hScaled + 0.5) - 0.5) / max(fwidth(hScaled), 1e-4);
+        float minorLine = 1.0 - smoothstep(0.6, 1.6, fMinor);
+        float hMajor = height / (interval * 5.0);
+        float fMajor = abs(frac(hMajor + 0.5) - 0.5) / max(fwidth(hMajor), 1e-4);
+        float majorLine = 1.0 - smoothstep(0.8, 2.0, fMajor);
+        float fadeDist = 1.0 - smoothstep(180.0, 520.0, dist);
+        lit = lerp(lit, float3(0.08, 0.12, 0.18), minorLine * 0.35 * fadeDist);
+        lit = lerp(lit, float3(0.95, 0.85, 0.45), majorLine * 0.60 * fadeDist);
+    }
+
+    // Dual-ring brush cursor (outer radius + inner hardness ring) and ramp A->B corridor preview.
     if (DrawInfo.BrushParams.z > 0.0)
     {
         float brushDist = length(i.WorldPos.xz - DrawInfo.BrushParams.xy);
         float ringWidth = max(0.12, DrawInfo.BrushParams.z * 0.035);
         float ring = 1.0 - smoothstep(ringWidth * 0.35, ringWidth, abs(brushDist - DrawInfo.BrushParams.z));
-        float3 ringCol = DrawInfo.BrushParams.w > 0.5 ? float3(0.35, 0.92, 0.55) : float3(0.95, 0.80, 0.25);
+        float colorMode = DrawInfo.BrushParams2.w;
+        float3 ringCol = colorMode > 2.5 ? float3(0.30, 0.85, 0.98)
+                       : colorMode > 1.5 ? float3(0.96, 0.36, 0.34)
+                       : (colorMode > 0.5 || DrawInfo.BrushParams.w > 0.5) ? float3(0.35, 0.92, 0.55)
+                       : float3(0.95, 0.80, 0.25);
         lit = lerp(lit, ringCol, ring * 0.85);
+
+        float innerR = DrawInfo.BrushParams2.x;
+        if (innerR > 0.05 && innerR < DrawInfo.BrushParams.z - 0.05)
+        {
+            float innerW = max(0.08, ringWidth * 0.65);
+            float innerRing = 1.0 - smoothstep(innerW * 0.35, innerW, abs(brushDist - innerR));
+            lit = lerp(lit, ringCol, innerRing * 0.45);
+        }
+    }
+
+    // Ramp A -> B preview corridor when bit 2 (flag >= 4) of BrushParams.w is set.
+    uint brushFlags = uint(round(DrawInfo.BrushParams.w));
+    if ((brushFlags & 4u) != 0u)
+    {
+        float2 a = DrawInfo.RampLine.xy;
+        float2 b = DrawInfo.RampLine.zw;
+        float2 ab = b - a;
+        float lenSq = dot(ab, ab);
+        if (lenSq > 0.01)
+        {
+            float t = saturate(dot(i.WorldPos.xz - a, ab) / lenSq);
+            float2 closest = a + ab * t;
+            float d = length(i.WorldPos.xz - closest);
+            float halfW = max(0.5, DrawInfo.BrushParams.z);
+            float centerLine = 1.0 - smoothstep(0.08, 0.22, d);
+            float edgeLine = 1.0 - smoothstep(0.10, 0.28, abs(d - halfW));
+            float insideFill = (1.0 - smoothstep(halfW - 0.1, halfW + 0.1, d)) * 0.14;
+            float3 rampCol = float3(0.35, 0.85, 1.0);
+            lit = lerp(lit, rampCol, max(insideFill, max(centerLine * 0.85, edgeLine * 0.70)));
+        }
     }
     float2 curr = i.CurrClip.xy / max(i.CurrClip.w, 1e-4);
     float2 prev = i.PrevClip.xy / max(i.PrevClip.w, 1e-4);

@@ -111,6 +111,18 @@ public class HotReloadTests
     }
 
     [Fact]
+    public async Task SavingASundexSlangShaderAsksOnlyForAShaderReload()
+    {
+        Assert.Equal([ReloadScope.Shaders], await ScopesAfterSaving("lit.snx.slang"));
+    }
+
+    [Fact]
+    public async Task SavingLevelAndMeshFilesReloadsNothing()
+    {
+        Assert.Empty(await ScopesAfterSaving("level.snx.json", "chunks.snx.bin", "house.snx.mesh", "map.snx.lvl"));
+    }
+
+    [Fact]
     public async Task ASaveTouchingBothIsOneFullReload()
     {
         // Save-all writes several files in a burst. It has to come out as a single reload,

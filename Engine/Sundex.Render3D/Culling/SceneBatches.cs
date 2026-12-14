@@ -18,6 +18,7 @@ internal sealed class SceneBatches(int bucketCount) : IDisposable
 
     private GpuScene? _builtScene;
     private long _builtStructureVersion = -1;
+    private int _builtLodVersion = -1;
 
     public int BatchCount { get; private set; }
     public int InstanceCount { get; private set; }
@@ -38,9 +39,12 @@ internal sealed class SceneBatches(int bucketCount) : IDisposable
     /// <summary>Rebuilds the batches when the scene or its instance structure changed. Returns whether it did.</summary>
     public bool Update(ICommandList commands, GpuScene scene, MeshPool pool, MaterialTable materials, MeshLods lods, bool transparent)
     {
-        if (ReferenceEquals(scene, _builtScene) && scene.StructureVersion == _builtStructureVersion) return false;
+        if (ReferenceEquals(scene, _builtScene)
+            && scene.StructureVersion == _builtStructureVersion
+            && lods.Version == _builtLodVersion) return false;
         _builtScene = scene;
         _builtStructureVersion = scene.StructureVersion;
+        _builtLodVersion = lods.Version;
         InstanceCount = scene.InstanceCount;
 
         var meshCount = Math.Max(1, pool.Meshes.Count);

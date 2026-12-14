@@ -29,6 +29,21 @@ public struct MeshAttributes
     public float TangentSign;
 }
 
+/// <summary>Where a <see cref="MeshPool" /> ended when <see cref="MeshPool.Mark" /> was called.</summary>
+public readonly record struct MeshPoolMark(
+    int MeshCount,
+    uint Vertices,
+    uint Indices,
+    uint Meshlets,
+    uint MeshletVertices,
+    uint MeshletTriangleBytes,
+    int PositionBytes,
+    int AttributeBytes,
+    int IndexBytes,
+    int MeshletBytes,
+    int MeshletVertexBytes,
+    int MeshletTriangleStreamBytes);
+
 /// <summary>
 ///     Every mesh's data in a few large buffers, addressed by offset: positions (<c>Float</c> × 3), shading
 ///     attributes (<see cref="MeshAttributes" />, AoS), mesh-local indices, meshlets, and the meshlets' vertex
@@ -64,6 +79,39 @@ public sealed class MeshPool(
 
     public IReadOnlyList<MeshHandle> Meshes => _meshes;
 
+    /// <summary>Changes on every <see cref="Rewind" />, after which a mesh ID can name a different mesh.</summary>
+    public int Generation { get; private set; }
+
+    /// <summary>Where the pool ends now, to <see cref="Rewind" /> to later.</summary>
+    public MeshPoolMark Mark() => new(_meshes.Count, _totalVertices, _totalIndices, _totalMeshlets,
+        _totalMeshletVertices, _totalMeshletTriangleBytes, _positions.Length, _attributes.Length, _indices.Length,
+        _meshlets.Length, _meshletVertices.Length, _meshletTriangles.Length);
+
+    /// <summary>
+    ///     Drops every mesh added after <paramref name="mark" />, so their space is used again. Their handles stop being
+    ///     valid, and their IDs go to the next meshes added.
+    /// </summary>
+    public void Rewind(in MeshPoolMark mark)
+    {
+        if (mark.MeshCount > _meshes.Count)
+            throw new ArgumentOutOfRangeException(nameof(mark), "The mark is past the end of the pool.");
+        if (mark.MeshCount == _meshes.Count) return;
+
+        _meshes.RemoveRange(mark.MeshCount, _meshes.Count - mark.MeshCount);
+        _positions.Rewind(mark.PositionBytes);
+        _attributes.Rewind(mark.AttributeBytes);
+        _indices.Rewind(mark.IndexBytes);
+        _meshlets.Rewind(mark.MeshletBytes);
+        _meshletVertices.Rewind(mark.MeshletVertexBytes);
+        _meshletTriangles.Rewind(mark.MeshletTriangleStreamBytes);
+        _totalVertices = mark.Vertices;
+        _totalIndices = mark.Indices;
+        _totalMeshlets = mark.Meshlets;
+        _totalMeshletVertices = mark.MeshletVertices;
+        _totalMeshletTriangleBytes = mark.MeshletTriangleBytes;
+        Generation++;
+    }
+
     /// <summary>Adds a mesh and returns one handle that draws all of it.</summary>
     public MeshHandle Add(CookedMesh mesh)
     {
@@ -72,14 +120,46 @@ public sealed class MeshPool(
             (uint)mesh.Meshlets.Length, mesh.BoundsCenter, mesh.BoundsRadius);
     }
 
-    /// <summary>Adds a mesh and returns a handle per submesh, with the submesh's material index.</summary>
+    /// <summary>Adds a mesh and returns a handle per LOD0 submesh, with the submesh's material index.</summary>
     public (MeshHandle Mesh, int Material)[] AddSubmeshes(CookedMesh mesh)
     {
         var (firstVertex, firstIndex, firstMeshlet) = Append(mesh);
-        var parts = new (MeshHandle, int)[mesh.Submeshes.Length];
-        for (var i = 0; i < parts.Length; i++)
+        return RegisterLodRange(mesh, firstVertex, firstIndex, firstMeshlet, 0);
+    }
+
+    /// <summary>
+    ///     Adds a mesh once and returns LOD0 submeshes plus handles for any additional LOD levels in
+    ///     <see cref="CookedMesh.Lods" />, all sharing the same uploaded vertex/index/meshlet buffers.
+    /// </summary>
+    public ((MeshHandle Mesh, int Material)[] Lod0, (MeshHandle[] Submeshes, float ScreenError)[] ExtraLods)
+        AddSubmeshesWithLods(CookedMesh mesh)
+    {
+        var (firstVertex, firstIndex, firstMeshlet) = Append(mesh);
+        var lod0 = RegisterLodRange(mesh, firstVertex, firstIndex, firstMeshlet, 0);
+        if (mesh.Lods.Length <= 1)
+            return (lod0, []);
+
+        var extra = new (MeshHandle[] Submeshes, float ScreenError)[mesh.Lods.Length - 1];
+        for (var l = 1; l < mesh.Lods.Length; l++)
         {
-            var sub = mesh.Submeshes[i];
+            var lodSubs = RegisterLodRange(mesh, firstVertex, firstIndex, firstMeshlet, l);
+            var handles = new MeshHandle[lodSubs.Length];
+            for (var i = 0; i < lodSubs.Length; i++) handles[i] = lodSubs[i].Mesh;
+            extra[l - 1] = (handles, mesh.Lods[l].ScreenError);
+        }
+        return (lod0, extra);
+    }
+
+    private (MeshHandle Mesh, int Material)[] RegisterLodRange(
+        CookedMesh mesh, uint firstVertex, uint firstIndex, uint firstMeshlet, int lodIndex)
+    {
+        var (subOffset, subCount) = mesh.Lods.Length > lodIndex
+            ? ((int)mesh.Lods[lodIndex].SubmeshOffset, (int)mesh.Lods[lodIndex].SubmeshCount)
+            : (0, mesh.Submeshes.Length);
+        var parts = new (MeshHandle, int)[subCount];
+        for (var i = 0; i < subCount; i++)
+        {
+            var sub = mesh.Submeshes[subOffset + i];
             var center = (sub.BoundsMin + sub.BoundsMax) * 0.5f;
             parts[i] = (Register(mesh, firstVertex, firstIndex + sub.IndexOffset, sub.IndexCount,
                 firstMeshlet + sub.MeshletOffset, sub.MeshletCount, center, (sub.BoundsMax - center).Length),
@@ -178,8 +258,26 @@ public sealed class MeshPool(
         private readonly List<byte> _pending = [];
         private int _uploadedBytes;
         private GpuBuffer<byte>? _staging;
+        private bool _replace;
 
         public GpuOnlyBuffer Buffer { get; private set; } = new(PoolUsage, Math.Max(16, initialBytes));
+
+        public int Length => _uploadedBytes + _pending.Count;
+
+        public void Rewind(int bytes)
+        {
+            if (bytes >= _uploadedBytes)
+            {
+                var keep = bytes - _uploadedBytes;
+                _pending.RemoveRange(keep, _pending.Count - keep);
+                return;
+            }
+
+            _pending.Clear();
+            _uploadedBytes = bytes;
+            // Frames in flight may still read the dropped bytes, so the next upload goes to a fresh buffer.
+            _replace = true;
+        }
 
         public void Append<T>(ReadOnlySpan<T> data) where T : unmanaged =>
             _pending.AddRange(MemoryMarshal.AsBytes(data));
@@ -188,9 +286,11 @@ public sealed class MeshPool(
         {
             if (_pending.Count == 0) return;
             var needed = _uploadedBytes + _pending.Count;
-            if (needed > Buffer.Capacity)
+            if (needed > Buffer.Capacity || _replace)
             {
-                var next = new GpuOnlyBuffer(PoolUsage, Math.Max(needed, Buffer.Capacity * 2));
+                var next = new GpuOnlyBuffer(PoolUsage,
+                    needed > Buffer.Capacity ? Math.Max(needed, Buffer.Capacity * 2) : Buffer.Capacity);
+                _replace = false;
                 if (_uploadedBytes > 0) commands.CopyBuffer(Buffer, 0, next, 0, _uploadedBytes);
                 Buffer.Dispose();
                 Buffer = next;

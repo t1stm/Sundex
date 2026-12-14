@@ -25,6 +25,18 @@ public enum Tonemapper : uint
     TonyMcMapface
 }
 
+/// <summary>What the lit shaders output: the shaded frame, or one of the surface terms for debugging.</summary>
+public enum ShadingView : uint
+{
+    Lit,
+    Albedo,
+    Normals,
+    Roughness,
+
+    /// <summary>The surface tinted by the shadow cascade it reads: red, green, blue, yellow, and grey past them.</summary>
+    ShadowCascades
+}
+
 /// <summary>
 ///     A GPU-driven clustered forward renderer. Each frame: two-phase occlusion culling around a depth prepass and
 ///     a Hi-Z pyramid, light clustering and particle simulation (on the async compute queue when asked), four
@@ -343,6 +355,12 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     /// <summary>Offsets the projection by a Halton sub-pixel pattern each frame, for a temporal resolve to consume.</summary>
     public bool UseJitter { get; set; }
 
+    /// <summary>
+    ///     What the lit shaders output. Anything but <see cref="ShadingView.Lit" /> skips exposure, bloom and the
+    ///     tonemap curve, so the frame shows the term itself.
+    /// </summary>
+    public ShadingView ShadingView { get; set; }
+
     /// <summary>The curve that maps the HDR frame to the display.</summary>
     public Tonemapper Tonemapper { get; set; } = Tonemapper.Aces;
 
@@ -531,6 +549,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             View = _view,
             ViewProjection = _viewProj,
             PrevViewProjection = _prevUnjitteredVP,
+            ViewProjectionNoJitter = unjitteredVP,
             ScreenProj = _frameData.ScreenProj,
             CascadeViewProjections = _cascades.LightViewProjections,
             Time = _time,
@@ -609,6 +628,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             ScreenProj = new Vector4(width, height, _proj.X, _proj.Y),
             Cluster = new Vector4(far, 1f / MathF.Log(far / near), 0f, 0f),
             LightCount = (uint)lights.Count,
+            ShadingView = (uint)ShadingView,
             AtmosphereFog = atmoEnabled
                 ? new Vector4(Atmosphere.HazeDensity, Atmosphere.HazeHeightFalloff, Atmosphere.HazeBaseHeight, 0.75f)
                 : Vector4.Zero,

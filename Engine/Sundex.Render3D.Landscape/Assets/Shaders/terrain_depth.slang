@@ -22,6 +22,8 @@ public struct TerrainDrawUniforms
     public float4 GrassHandoff;
     public float4 LevelBounds; // minX, minZ, maxX, maxZ
     public float4 BrushParams; // xy = center XZ, z = radius (<= 0 disabled), w = flags
+    public float4 BrushParams2; // x = innerHardnessRadius, y = contourIntervalMeters, z = maxTerrainHeight, w = brushColorMode
+    public float4 RampLine;     // xy = start XZ, zw = end XZ
     public uint LevelFlags;
     public uint Pad0;
     public uint Pad1;

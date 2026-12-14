@@ -85,13 +85,14 @@ float coverageAtTap(Sampler2DArray vistaAtlas, float2 worldXZ, float minLevel, i
     return lerp(coarse, sampleVistaSurface(vistaAtlas, worldXZ, lo).a, weight);
 }
 
-float terrainSunVisibility(Sampler2DArray heightAtlas, float3 worldPos, float3 toSun, int seed, uint levelFlags, float4 levelBounds)
+float terrainSunVisibility(Sampler2DArray heightAtlas, float3 worldPos, float3 toSun, int seed, uint levelFlags, float4 levelBounds, float maxTerrainHeight)
 {
     float horizontal = length(toSun.xz);
     if (toSun.y <= 0.0 || horizontal < 1e-3) return 1.0;
     float raySlope = toSun.y / horizontal;
-    // The procedural world cannot rise above 331 m. Bound the march even at grazing sun elevations.
-    float endDistance = min(8192.0, (332.0 - worldPos.y) / raySlope);
+    // Bound the march by the level's max terrain height (default 332 m) even at grazing sun elevations.
+    float ceiling = max(332.0, maxTerrainHeight);
+    float endDistance = min(8192.0, (ceiling - worldPos.y) / raySlope);
     float receiverLevel = queryLevel(worldPos.xz, 0.0);
     float tapDistance = max(8.0, exp2(receiverLevel) * 2.0);
     if (endDistance <= tapDistance) return 1.0;
@@ -131,23 +132,23 @@ float canopySunVisibility(Sampler2DArray vistaAtlas, float3 worldPos, float3 toS
 }
 
 public float distantTerrainSun(Sampler2DArray heightAtlas, float3 worldPos, int seed,
-    uint levelFlags = 0u, float4 levelBounds = UnboundedLevel)
+    uint levelFlags = 0u, float4 levelBounds = UnboundedLevel, float maxTerrainHeight = 332.0)
 {
     float fallback = 1.0 - MacroSunCoverage(worldPos);
     if (fallback <= 0.0 || DistantSunWeight(worldPos) <= 0.0)
         return 1.0;
-    return lerp(1.0, terrainSunVisibility(heightAtlas, worldPos, -normalize(Frame.SunDirIntensity.xyz), seed, levelFlags, levelBounds), fallback);
+    return lerp(1.0, terrainSunVisibility(heightAtlas, worldPos, -normalize(Frame.SunDirIntensity.xyz), seed, levelFlags, levelBounds, maxTerrainHeight), fallback);
 }
 
 public float distantGroundSun(Sampler2DArray heightAtlas, Sampler2DArray vistaAtlas, float3 worldPos, int seed, uint vistaFeatures,
-    uint levelFlags = 0u, float4 levelBounds = UnboundedLevel)
+    uint levelFlags = 0u, float4 levelBounds = UnboundedLevel, float maxTerrainHeight = 332.0)
 {
     float fallback = 1.0 - MacroSunCoverage(worldPos);
     if (fallback <= 0.0 || DistantSunWeight(worldPos) <= 0.0)
         return 1.0;
 
     float3 toSun = -normalize(Frame.SunDirIntensity.xyz);
-    float visibility = terrainSunVisibility(heightAtlas, worldPos, toSun, seed, levelFlags, levelBounds);
+    float visibility = terrainSunVisibility(heightAtlas, worldPos, toSun, seed, levelFlags, levelBounds, maxTerrainHeight);
     visibility *= canopySunVisibility(vistaAtlas, worldPos, toSun, seed, (vistaFeatures & ForestEdges) != 0u, levelFlags, levelBounds);
     return lerp(1.0, visibility, fallback);
 }

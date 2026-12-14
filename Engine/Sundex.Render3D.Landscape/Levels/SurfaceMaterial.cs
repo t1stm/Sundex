@@ -13,7 +13,8 @@ public enum SurfaceMaterialVariant : uint
     ForestFloor = 3,
     FurrowedBark = 4,
     PaperyBark = 5,
-    PlatedBark = 6
+    PlatedBark = 6,
+    Textured = 7
 }
 
 /// <summary>
@@ -38,7 +39,7 @@ public struct SurfaceMaterialGpu
     /// <summary>Snow accumulation multiplier [0..2].</summary>
     public float SnowResponse;
 
-    /// <summary><see cref="SurfaceMaterialVariant" /> value (0..6).</summary>
+    /// <summary><see cref="SurfaceMaterialVariant" /> value (0..7).</summary>
     public uint Variant;
 
     /// <summary>Bit flags (<see cref="FlagPresent" />, <see cref="FlagPaintable" />).</summary>
@@ -74,8 +75,17 @@ public struct SurfaceMaterialGpu
     /// <summary>xyz = secondary/far colour tint, w = high roughness.</summary>
     public Vector4 SecondaryColorRoughnessHigh;
 
-    /// <summary>Reserved 16 bytes for future extensions (e.g. textured variants).</summary>
-    public Vector4 Reserved;
+    /// <summary>Bindless albedo texture index + 1 for <see cref="SurfaceMaterialVariant.Textured" /> (0 = none).</summary>
+    public uint AlbedoTexIdx;
+
+    /// <summary>Bindless normal texture index + 1 for <see cref="SurfaceMaterialVariant.Textured" /> (0 = none).</summary>
+    public uint NormalTexIdx;
+
+    /// <summary>Bindless ORM (AO/Roughness/Metallic) texture index + 1 (0 = none).</summary>
+    public uint OrmTexIdx;
+
+    /// <summary>World-space tile size in metres for textured projection.</summary>
+    public float TileMeters;
 }
 
 /// <summary>One material definition in a level's 256-entry material table.</summary>
@@ -97,6 +107,35 @@ public sealed record SurfaceMaterial
     public float UnderstoryWeight { get; init; } = 1f;
     public SurfaceMaterialSettings Settings { get; init; } = new(4.6f, 4, 0.43f, 0.045f, 0.043f);
 
+    /// <summary>What a game plays and simulates for feet on this material; empty means <see cref="DefaultFootstepTag" />.</summary>
+    public string FootstepTag { get; init; } = "";
+
+    /// <summary>Relative or imported asset path to albedo KTX2/PNG texture when <see cref="Variant" /> is <see cref="SurfaceMaterialVariant.Textured" />.</summary>
+    public string AlbedoTexture { get; init; } = "";
+
+    /// <summary>Relative or imported asset path to tangent-space normal KTX2/PNG texture.</summary>
+    public string NormalTexture { get; init; } = "";
+
+    /// <summary>Relative or imported asset path to ORM (R=AO, G=Roughness, B=Metallic) KTX2/PNG texture.</summary>
+    public string OrmTexture { get; init; } = "";
+
+    /// <summary>World-space metres per texture tile repeat for <see cref="SurfaceMaterialVariant.Textured" />.</summary>
+    public float TileMeters { get; init; } = 2.5f;
+
+    /// <summary><see cref="FootstepTag" />, or the variant's default when it is empty.</summary>
+    public string EffectiveFootstepTag => FootstepTag.Length > 0 ? FootstepTag : DefaultFootstepTag(Variant);
+
+    /// <summary>The footstep tag a variant's materials have unless they set their own.</summary>
+    public static string DefaultFootstepTag(SurfaceMaterialVariant variant) => variant switch
+    {
+        SurfaceMaterialVariant.Meadow => "grass",
+        SurfaceMaterialVariant.Soil => "dirt",
+        SurfaceMaterialVariant.Rock => "stone",
+        SurfaceMaterialVariant.ForestFloor => "leaves",
+        SurfaceMaterialVariant.Textured => "stone",
+        _ => "wood"
+    };
+
     /// <summary>Bark variants (4..6) are assigned via <c>treeBark</c>, not painted on terrain.</summary>
     public bool IsBark => Variant is SurfaceMaterialVariant.FurrowedBark
         or SurfaceMaterialVariant.PaperyBark
@@ -104,7 +143,7 @@ public sealed record SurfaceMaterial
 
     public bool Paintable => !IsBark;
 
-    public SurfaceMaterialGpu ToGpu() => new()
+    public SurfaceMaterialGpu ToGpu(uint albedoTexIdx = 0u, uint normalTexIdx = 0u, uint ormTexIdx = 0u) => new()
     {
         LowColorRoughness = new Vector4(Low.X, Low.Y, Low.Z, Math.Clamp(Roughness, 0.04f, 1f)),
         HighColorGrass = new Vector4(High.X, High.Y, High.Z, Math.Clamp(Grass, 0f, 1f)),
@@ -119,11 +158,15 @@ public sealed record SurfaceMaterial
         NormalIntensity = Settings.NormalIntensity,
         NoiseOctaves = Settings.NoiseOctaves,
         UnderstoryWeight = UnderstoryWeight,
-        SecondaryColorRoughnessHigh = new Vector4(Secondary.X, Secondary.Y, Secondary.Z, Math.Clamp(RoughnessHigh, 0.04f, 1f))
+        SecondaryColorRoughnessHigh = new Vector4(Secondary.X, Secondary.Y, Secondary.Z, Math.Clamp(RoughnessHigh, 0.04f, 1f)),
+        AlbedoTexIdx = albedoTexIdx,
+        NormalTexIdx = normalTexIdx,
+        OrmTexIdx = ormTexIdx,
+        TileMeters = Math.Clamp(TileMeters, 0.1f, 256f)
     };
 
     public static bool IsValidVariant(SurfaceMaterialVariant variant) =>
-        (uint)variant <= (uint)SurfaceMaterialVariant.PlatedBark;
+        (uint)variant <= (uint)SurfaceMaterialVariant.Textured;
 
     public static string VariantToJson(SurfaceMaterialVariant variant) => variant switch
     {
@@ -134,6 +177,7 @@ public sealed record SurfaceMaterial
         SurfaceMaterialVariant.FurrowedBark => "furrowed bark",
         SurfaceMaterialVariant.PaperyBark => "papery bark",
         SurfaceMaterialVariant.PlatedBark => "plated bark",
+        SurfaceMaterialVariant.Textured => "textured",
         _ => throw new ArgumentOutOfRangeException(nameof(variant), variant, "Unknown surface material variant.")
     };
 
@@ -155,6 +199,8 @@ public sealed record SurfaceMaterial
                 variant = SurfaceMaterialVariant.PaperyBark; return true;
             case "plated bark" or "plated_bark" or "platedbark" or "spruce bark":
                 variant = SurfaceMaterialVariant.PlatedBark; return true;
+            case "textured":
+                variant = SurfaceMaterialVariant.Textured; return true;
             default:
                 variant = default; return false;
         }
@@ -275,15 +321,25 @@ public sealed class SurfaceMaterialTable
         return true;
     }
 
-    public void FillGpuBuffer(Span<SurfaceMaterialGpu> destination)
+    public void FillGpuBuffer(
+        Span<SurfaceMaterialGpu> destination,
+        Func<SurfaceMaterial, (uint AlbedoTexIdx, uint NormalTexIdx, uint OrmTexIdx)>? resolveTextures = null)
     {
         if (destination.Length < Capacity)
             throw new ArgumentException($"Destination must have at least {Capacity} entries.", nameof(destination));
         destination.Clear();
         for (var i = 0; i < Capacity; i++)
         {
-            if (_entries[i] is { } mat)
+            if (_entries[i] is not { } mat) continue;
+            if (mat.Variant == SurfaceMaterialVariant.Textured && resolveTextures is not null)
+            {
+                var (albedo, normal, orm) = resolveTextures(mat);
+                destination[i] = mat.ToGpu(albedo, normal, orm);
+            }
+            else
+            {
                 destination[i] = mat.ToGpu();
+            }
         }
     }
 

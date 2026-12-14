@@ -546,5 +546,23 @@ public sealed partial class ReferenceRenderer3D
                 b.SideEffects();
             },
             static (cmd, in res, in s) => s.Renderer.Tonemap(cmd, res));
+
+        if (HasOverlay(scene))
+        {
+            _graph.AddPass("Overlay", state,
+                static (ref b, in s) =>
+                {
+                    b.Read(s.Renderer._hHiZDepth);
+                    b.SideEffects();
+                },
+                static (cmd, in res, in s) => s.Renderer.DrawOverlays(cmd, res));
+        }
+    }
+
+    private static bool HasOverlay(Scene3DData scene)
+    {
+        foreach (var custom in scene.CustomGeometry)
+            if (custom.DrawsOverlay) return true;
+        return false;
     }
 }

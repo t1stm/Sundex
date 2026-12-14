@@ -27,6 +27,7 @@ struct CullData
 [[vk::binding(11, 0)]] Sampler2D HiZ;
 [[vk::binding(12, 0)]] RWStructuredBuffer<uint> Stats;  // tested, frustum culled, occlusion culled, phase 1 drawn, phase 2 drawn
 [[vk::binding(13, 0)]] StructuredBuffer<float> LodSizes; // per batch, the smallest screen size it draws at; 0 for its last level
+[[vk::binding(14, 0)]] StructuredBuffer<uint> Flags;     // low 23 bits: instanceId, bit 23: noShadow, high 8 bits: rayMask
 
 struct CullPush
 {
@@ -143,7 +144,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
         }
         else if (Push.Mode == 2u)
         {
-            append = InFrustum(sphere);
+            append = (Flags[i] & 0x00800000u) == 0u && InFrustum(sphere);
         }
         else
         {

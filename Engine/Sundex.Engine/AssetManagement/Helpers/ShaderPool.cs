@@ -17,14 +17,14 @@ public class ShaderPool(ILogger logger, AssetProvider assetProvider)
     private readonly List<(string shaderName, Func<AssetProvider, Shader> createFunction)> _shadersToPreload = [];
 
     /// <summary>
-    ///     Gets or loads a compiled <c>.sxshader</c> bundle from <paramref name="shaderLocation" />.
+    ///     Gets or loads a compiled <c>.snx.shader</c> bundle from <paramref name="shaderLocation" />.
     /// </summary>
     public Shader GetOrLoad(string shaderLocation)
     {
         return GetOrLoad(shaderLocation, provider =>
         {
             var asset = provider.Load<AssetStream, AssetInfo>(
-                new AssetInfo { Location = shaderLocation + ".sxshader" });
+                new AssetInfo { Location = shaderLocation + ".snx.shader" });
             using var stream = asset.Stream;
             return new Shader(provider, shaderLocation, ShaderBundle.Read(stream));
         });

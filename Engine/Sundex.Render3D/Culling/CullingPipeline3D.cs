@@ -246,6 +246,7 @@ internal sealed class CullingPipeline3D : IDisposable
         commands.SetTexture(11, HiZ!, Sampler.MinReduction);
         commands.SetStorageBuffer(12, _stats, writable: true);
         commands.SetStorageBuffer(13, batches.LodSizes, writable: false);
+        commands.SetStorageBuffer(14, scene.FlagBuffer, writable: false);
         commands.PushConstants(new CullPush
         {
             Mode = (uint)mode,

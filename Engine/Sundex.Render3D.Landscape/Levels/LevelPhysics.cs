@@ -1,0 +1,388 @@
+using OpenTK.Mathematics;
+using Sundex.Engine.Renderer.Assets;
+using Sundex.Physics;
+
+namespace Sundex.Render3D.Landscape.Levels;
+
+/// <summary>A shape entering or leaving a <see cref="LevelVolumeKind.Trigger" /> sensor during a physics step.</summary>
+public readonly record struct VolumeTriggerEvent(Guid VolumeId, ShapeId Visitor, ulong VisitorUserData, bool Entered);
+
+/// <summary>
+///     A level's collision: a <see cref="PhysicsWorld" /> holding its ground and trees near the points
+///     <see cref="Update" /> is given, and a static collider for every placed object whose
+///     <see cref="LevelObject.Collider" /> isn't <see cref="ColliderMode.None" />. <see cref="LevelRuntime" /> keeps
+///     the objects in step with the level; a game without one calls <see cref="AddObject" /> and its siblings itself.
+///     Call it from one thread.
+/// </summary>
+public sealed class LevelPhysics : IDisposable
+{
+    /// <summary>The fixed step <see cref="Update" /> advances the world by.</summary>
+    public const float TimeStep = 1f / 60f;
+
+    private const int MaxStepsPerUpdate = 4;
+
+    private readonly record struct ObjectEntry(BodyId Body, ColliderMode Mode, string Mesh, Vector3 Scale);
+    private readonly record struct VolumeEntry(BodyId Body, LevelVolumeKind Kind, LevelVolumeShape Shape, Vector3 Extents, int PolygonCount, PhysicsHull? Hull);
+
+    private readonly Func<string, Stream> _openAsset;
+    private readonly Func<string, string> _assetCacheKey;
+    private readonly Dictionary<Guid, ObjectEntry> _bodies = [];
+    private readonly Dictionary<BodyId, Guid> _objects = [];
+    private readonly Dictionary<Guid, VolumeEntry> _volumeBodies = [];
+    private readonly Dictionary<BodyId, Guid> _volumes = [];
+    private readonly Dictionary<string, CollisionAsset> _assets = new(StringComparer.Ordinal);
+    private readonly SensorEvent[] _sensorScratch = new SensorEvent[64];
+    private readonly List<VolumeTriggerEvent> _triggerEvents = [];
+    private float _accumulator;
+
+    /// <param name="world">The world whose ground and trees collide.</param>
+    /// <param name="resolveAsset">Turns a level object's mesh path into the full path of its cooked mesh.</param>
+    /// <param name="workerCount">Threads a physics step runs on.</param>
+    public LevelPhysics(World world, Func<string, string> resolveAsset, int workerCount = 1)
+        : this(world, path => File.OpenRead(resolveAsset(path)), resolveAsset, workerCount)
+    {
+    }
+
+    /// <summary>Creates a physics world that reads cooked meshes from streams (supporting folders, <c>.snx.lib</c> and <c>.snx.lvl</c>).</summary>
+    public LevelPhysics(World world, Func<string, Stream> openAsset, Func<string, string> assetCacheKey, int workerCount = 1)
+    {
+        _openAsset = openAsset;
+        _assetCacheKey = assetCacheKey;
+        Physics = new PhysicsWorld(new Vector3(0f, -9.81f, 0f), workerCount);
+        Landscape = new LandscapeColliders(Physics, world);
+    }
+
+    public PhysicsWorld Physics { get; }
+    public LandscapeColliders Landscape { get; }
+
+    /// <summary>Objects with a collider now.</summary>
+    public int ObjectCount => _bodies.Count;
+
+    /// <summary>Trigger volume enter/exit events collected during the most recent <see cref="Update" /> call.</summary>
+    public IReadOnlyList<VolumeTriggerEvent> TriggerEvents => _triggerEvents;
+
+    /// <summary>
+    ///     Streams the ground and trees around <paramref name="points" /> (the player, and anything else that moves), then
+    ///     steps the world in fixed <see cref="TimeStep" />s for <paramref name="dt" /> seconds and records trigger events.
+    /// </summary>
+    public void Update(float dt, ReadOnlySpan<Vector3> points)
+    {
+        _triggerEvents.Clear();
+        Landscape.Update(points);
+        _accumulator = MathF.Min(_accumulator + dt, TimeStep * MaxStepsPerUpdate);
+        while (_accumulator >= TimeStep)
+        {
+            Physics.Step(TimeStep);
+            CollectVolumeTriggerEvents(_triggerEvents);
+            _accumulator -= TimeStep;
+        }
+    }
+
+    /// <summary>Appends trigger-volume enter/exit events from the last <see cref="PhysicsWorld.Step" /> into <paramref name="destination" />.</summary>
+    public int CollectVolumeTriggerEvents(List<VolumeTriggerEvent> destination)
+    {
+        var count = Physics.GetSensorEvents(_sensorScratch);
+        var added = 0;
+        for (var i = 0; i < count; i++)
+        {
+            var ev = _sensorScratch[i];
+            if (FindVolume(ev.Sensor) is not { } volId) continue;
+            destination.Add(new VolumeTriggerEvent(volId, ev.Visitor, Physics.GetUserData(ev.Visitor), ev.Began));
+            added++;
+        }
+        return added;
+    }
+
+    /// <summary>Returns the physics body currently assigned to level object <paramref name="id" />, or default if none.</summary>
+    public BodyId GetObjectBody(Guid id) => _bodies.TryGetValue(id, out var entry) ? entry.Body : default;
+
+    /// <summary>The level object a shape belongs to, or null for the ground, a tree, or something the app made.</summary>
+    public Guid? FindObject(ShapeId shape)
+    {
+        if (LandscapeColliders.KindOf(Physics.GetUserData(shape)) != ColliderKind.LevelObject) return null;
+        return _objects.TryGetValue(Physics.GetBody(shape), out var id) ? id : null;
+    }
+
+    /// <summary>The level volume a shape belongs to, or null when it is not a volume collider/sensor.</summary>
+    public Guid? FindVolume(ShapeId shape)
+    {
+        if (LandscapeColliders.KindOf(Physics.GetUserData(shape)) != ColliderKind.LevelVolume) return null;
+        return _volumes.TryGetValue(Physics.GetBody(shape), out var id) ? id : null;
+    }
+
+    /// <summary>Adds a static collider (<see cref="LevelVolumeKind.Blocker" />) or sensor (<see cref="LevelVolumeKind.Trigger" />) for <paramref name="volume" />.</summary>
+    public void AddVolume(LevelVolume volume)
+    {
+        if (volume.Kind is not (LevelVolumeKind.Blocker or LevelVolumeKind.Trigger)) return;
+        RemoveVolume(volume.Id);
+
+        var rotation = RotationOf(volume.Rotation);
+        var userData = LandscapeColliders.UserData(ColliderKind.LevelVolume);
+        var body = Physics.CreateBody(BodyType.Static, (Vector3d)volume.Position, rotation, userData);
+        var isTrigger = volume.Kind == LevelVolumeKind.Trigger;
+        var options = new ShapeOptions
+        {
+            Category = isTrigger ? CollisionLayers.Sensor : CollisionLayers.Default,
+            UserData = userData,
+            IsSensor = isTrigger,
+            SensorEvents = isTrigger
+        };
+        PhysicsHull? hull = null;
+        try
+        {
+            if (volume.Shape == LevelVolumeShape.Sphere)
+            {
+                Physics.AddSphere(body, Vector3.Zero, MathF.Max(0.05f, volume.Extents.X), options);
+            }
+            else if (volume.Shape == LevelVolumeShape.Polygon && volume.Polygon.Count >= 3)
+            {
+                var halfY = MathF.Max(0.05f, MathF.Abs(volume.Extents.Y));
+                var pts = new Vector3[volume.Polygon.Count * 2];
+                for (var i = 0; i < volume.Polygon.Count; i++)
+                {
+                    var p = volume.Polygon[i];
+                    pts[i * 2] = new Vector3(p.X, -halfY, p.Y);
+                    pts[i * 2 + 1] = new Vector3(p.X, halfY, p.Y);
+                }
+                hull = PhysicsHull.Create(pts);
+                if (hull is not null)
+                    Physics.AddHull(body, hull, Vector3.One, options);
+                else
+                    Physics.AddBox(body, Abs(volume.Extents), Vector3.Zero, options);
+            }
+            else
+            {
+                Physics.AddBox(body, Abs(volume.Extents), Vector3.Zero, options);
+            }
+        }
+        catch
+        {
+            hull?.Dispose();
+            Physics.DestroyBody(body);
+            throw;
+        }
+
+        _volumeBodies[volume.Id] = new VolumeEntry(body, volume.Kind, volume.Shape, volume.Extents, volume.Polygon.Count, hull);
+        _volumes[body] = volume.Id;
+    }
+
+    public void UpdateVolume(LevelVolume volume)
+    {
+        if (_volumeBodies.TryGetValue(volume.Id, out var existing)
+            && existing.Kind == volume.Kind
+            && existing.Shape == volume.Shape
+            && existing.Extents == volume.Extents
+            && existing.Shape != LevelVolumeShape.Polygon)
+        {
+            Physics.SetTransform(existing.Body, (Vector3d)volume.Position, RotationOf(volume.Rotation));
+            return;
+        }
+        RemoveVolume(volume.Id);
+        AddVolume(volume);
+    }
+
+    public void RemoveVolume(Guid id)
+    {
+        if (!_volumeBodies.Remove(id, out var entry)) return;
+        _volumes.Remove(entry.Body);
+        Physics.DestroyBody(entry.Body);
+        entry.Hull?.Dispose();
+    }
+
+    /// <summary>
+    ///     Gives <paramref name="obj" /> its collider. Throws when its mesh can't be read; the object then has none.
+    /// </summary>
+    public void AddObject(LevelObject obj)
+    {
+        if (_bodies.ContainsKey(obj.Id))
+            throw new InvalidOperationException($"Object {obj.Id} already has a collider.");
+        if (obj.Collider == ColliderMode.None) return;
+
+        var asset = LoadAsset(obj.Mesh);
+        var rotation = RotationOf(obj.Rotation);
+        var userData = LandscapeColliders.UserData(ColliderKind.LevelObject);
+        var body = Physics.CreateBody(BodyType.Static, (Vector3d)obj.Position, rotation, userData);
+        var options = new ShapeOptions { UserData = userData };
+        try
+        {
+            switch (obj.Collider)
+            {
+                case ColliderMode.Box:
+                    var size = (asset.BoundsMax - asset.BoundsMin) * 0.5f * obj.Scale;
+                    var center = (asset.BoundsMax + asset.BoundsMin) * 0.5f * obj.Scale;
+                    Physics.AddBox(body, Abs(size), center, options);
+                    break;
+                case ColliderMode.Convex:
+                    Physics.AddHull(body, asset.Hull ?? throw new InvalidDataException($"{obj.Mesh} has no convex hull."),
+                        obj.Scale, options);
+                    break;
+                case ColliderMode.TriMesh:
+                    Physics.AddMesh(body, asset.Mesh ?? throw new InvalidDataException($"{obj.Mesh} has no triangles."),
+                        obj.Scale, options);
+                    break;
+            }
+        }
+        catch
+        {
+            Physics.DestroyBody(body);
+            throw;
+        }
+
+        _bodies[obj.Id] = new ObjectEntry(body, obj.Collider, obj.Mesh, obj.Scale);
+        _objects[body] = obj.Id;
+    }
+
+    /// <summary>
+    ///     Updates the collider of <paramref name="obj" />, moving it in-place with <see cref="PhysicsWorld.SetTransform" />
+    ///     when only position or rotation changed and rebuilding only when collider mode, mesh or scale changed.
+    /// </summary>
+    public void UpdateObject(LevelObject obj)
+    {
+        if (_bodies.TryGetValue(obj.Id, out var existing)
+            && existing.Mode == obj.Collider
+            && string.Equals(existing.Mesh, obj.Mesh, StringComparison.Ordinal)
+            && existing.Scale == obj.Scale)
+        {
+            Physics.SetTransform(existing.Body, (Vector3d)obj.Position, RotationOf(obj.Rotation));
+            return;
+        }
+        RemoveObject(obj.Id);
+        AddObject(obj);
+    }
+
+    public void RemoveObject(Guid id)
+    {
+        if (!_bodies.Remove(id, out var entry)) return;
+        _objects.Remove(entry.Body);
+        Physics.DestroyBody(entry.Body);
+    }
+
+    /// <summary>Removes every object's collider and frees their meshes, and drops the ground and trees.</summary>
+    public void Clear()
+    {
+        foreach (var entry in _bodies.Values) Physics.DestroyBody(entry.Body);
+        _bodies.Clear();
+        _objects.Clear();
+        foreach (var entry in _volumeBodies.Values)
+        {
+            Physics.DestroyBody(entry.Body);
+            entry.Hull?.Dispose();
+        }
+        _volumeBodies.Clear();
+        _volumes.Clear();
+        _triggerEvents.Clear();
+        foreach (var asset in _assets.Values) asset.Dispose();
+        _assets.Clear();
+        Landscape.Clear();
+    }
+
+    private static Quaternion RotationOf(Vector3 eulerDegrees) =>
+        (Matrix4.CreateRotationX(MathHelper.DegreesToRadians(eulerDegrees.X))
+         * Matrix4.CreateRotationY(MathHelper.DegreesToRadians(eulerDegrees.Y))
+         * Matrix4.CreateRotationZ(MathHelper.DegreesToRadians(eulerDegrees.Z))).ExtractRotation();
+
+    public void Dispose()
+    {
+        Clear();
+        Physics.Dispose();
+    }
+
+    private CollisionAsset LoadAsset(string meshPath)
+    {
+        var key = _assetCacheKey(meshPath);
+        if (_assets.TryGetValue(key, out var cached)) return cached;
+        CookedMesh mesh;
+        using (var stream = _openAsset(meshPath)) mesh = CookedMesh.Read(stream);
+        var asset = new CollisionAsset(mesh);
+        _assets[key] = asset;
+        return asset;
+    }
+
+    private static Vector3 Abs(Vector3 v) => new(MathF.Abs(v.X), MathF.Abs(v.Y), MathF.Abs(v.Z));
+
+    /// <summary>A cooked mesh's collision shapes, before an object's scale. The hull and mesh are made on first use.</summary>
+    private sealed class CollisionAsset(CookedMesh mesh) : IDisposable
+    {
+        private CookedMesh? _source = mesh;
+        private Vector3[]? _vertices;
+        private PhysicsHull? _hull;
+        private PhysicsMesh? _mesh;
+        private bool _hullBuilt, _meshBuilt;
+
+        public Vector3 BoundsMin { get; } = mesh.BoundsMin;
+        public Vector3 BoundsMax { get; } = mesh.BoundsMax;
+
+        public PhysicsHull? Hull
+        {
+            get
+            {
+                if (_hullBuilt) return _hull;
+                _hullBuilt = true;
+                var pts = _source!.ColliderHullVertices.Length > 0 ? _source.ColliderHullVertices : Vertices();
+                _hull = PhysicsHull.Create(pts);
+                Release();
+                return _hull;
+            }
+        }
+
+        public PhysicsMesh? Mesh
+        {
+            get
+            {
+                if (_meshBuilt) return _mesh;
+                _meshBuilt = true;
+                if (_source!.ColliderVertices.Length > 0 && _source.ColliderIndices.Length >= 3)
+                {
+                    var idx = new int[_source.ColliderIndices.Length];
+                    for (var i = 0; i < idx.Length; i++) idx[i] = (int)_source.ColliderIndices[i];
+                    _mesh = PhysicsMesh.Create(_source.ColliderVertices, idx);
+                }
+                else
+                {
+                    _mesh = PhysicsMesh.Create(Vertices(), Triangles());
+                }
+                Release();
+                return _mesh;
+            }
+        }
+
+        public void Dispose()
+        {
+            _hull?.Dispose();
+            _mesh?.Dispose();
+        }
+
+        private Vector3[] Vertices()
+        {
+            if (_vertices is not null) return _vertices;
+            var source = _source!;
+            _vertices = new Vector3[source.VertexCount];
+            for (var i = 0; i < _vertices.Length; i++) _vertices[i] = source.DequantizePosition(i);
+            return _vertices;
+        }
+
+        // The finest level of detail's triangles, every submesh's.
+        private int[] Triangles()
+        {
+            var source = _source!;
+            var (first, count) = source.Lods.Length > 0
+                ? ((int)source.Lods[0].SubmeshOffset, (int)source.Lods[0].SubmeshCount)
+                : (0, source.Submeshes.Length);
+            var indices = new List<int>();
+            for (var s = first; s < first + count; s++)
+            {
+                var submesh = source.Submeshes[s];
+                for (var i = 0; i < submesh.IndexCount; i++) indices.Add((int)source.Indices[submesh.IndexOffset + i]);
+            }
+            return indices.ToArray();
+        }
+
+        // Keep the cooked mesh only until both shapes exist.
+        private void Release()
+        {
+            if (!_hullBuilt || !_meshBuilt) return;
+            _source = null;
+            _vertices = null;
+        }
+    }
+}

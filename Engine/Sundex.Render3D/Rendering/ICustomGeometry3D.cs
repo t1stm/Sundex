@@ -14,6 +14,9 @@ public readonly struct Render3DContext
     public required Matrix4 ViewProjection { get; init; }
     public required Matrix4 PrevViewProjection { get; init; }
 
+    /// <summary>This frame's view-projection without the sub-pixel jitter, for drawing over the resolved frame.</summary>
+    public Matrix4 ViewProjectionNoJitter { get; init; }
+
     /// <summary>(width, height, P00, P11) for pixel-space LOD sizing.</summary>
     public required Vector4 ScreenProj { get; init; }
 
@@ -63,6 +66,12 @@ public readonly struct Render3DContext
     ///     prepass is <see cref="OcclusionDepth" />.
     /// </summary>
     public GPUTexture? OcclusionFinalDepth { get; init; }
+
+    /// <summary>
+    ///     The scene's finished single-sample depth, reversed Z, in <see cref="ICustomGeometry3D.DrawOverlay" /> only.
+    ///     It may be smaller than the overlay's target when the frame is upscaled.
+    /// </summary>
+    public GPUTexture? SceneDepth { get; init; }
 }
 
 /// <summary>How <see cref="ReferenceRenderer3D" /> helps custom geometry cull itself by occlusion.</summary>
@@ -83,7 +92,7 @@ public enum CustomOcclusion
 /// <summary>
 ///     Hooks custom GPU-driven geometry (such as compute-generated mesh shaders) into
 ///     <see cref="ReferenceRenderer3D" />: compute preparation before geometry passes, depth prepass, shadow
-///     cascades, and opaque forward shading.
+///     cascades, opaque forward shading, and an overlay over the finished frame.
 /// </summary>
 public interface ICustomGeometry3D
 {
@@ -114,4 +123,14 @@ public interface ICustomGeometry3D
     ///     View (binding 0), lighting and shadow map (bindings 3..7), and transparent Frame (binding 8) are bound.
     /// </summary>
     void DrawTransparent(ICommandList commands, in Render3DContext context) { }
+
+    /// <summary>Whether <see cref="DrawOverlay" /> has anything to draw this frame. Without it the overlay pass is skipped.</summary>
+    bool DrawsOverlay => false;
+
+    /// <summary>
+    ///     Draws over the finished, tonemapped frame, such as editor gizmos and debug lines that bloom and exposure
+    ///     mustn't touch. The target holds display colour and has no depth attachment;
+    ///     <see cref="Render3DContext.SceneDepth" /> is the scene's depth. Nothing is bound.
+    /// </summary>
+    void DrawOverlay(ICommandList commands, in Render3DContext context) { }
 }

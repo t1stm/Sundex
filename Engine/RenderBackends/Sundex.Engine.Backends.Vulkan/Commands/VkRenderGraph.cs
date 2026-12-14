@@ -61,7 +61,7 @@ internal sealed unsafe class VkRenderGraph : IDisposable
 
             if (pass.Queue == PassQueue.AsyncCompute && _vk.HasAsyncComputeQueue)
             {
-                // Execute async compute pass on the compute queue
+                // Execute async compute pass on the compute queue after flushing prior graphics/upload work
                 ExecuteAsyncComputePass(pass, res);
                 EmitMainBarrier(mainCommands.MainCommandBuffer);
                 i++;
@@ -76,8 +76,7 @@ internal sealed unsafe class VkRenderGraph : IDisposable
                     _parallelBatch.Add(live[i]);
                     i++;
                 }
-                ExecuteParallelGraphicsBatch(_parallelBatch, passes, res);
-                EmitMainBarrier(mainCommands.MainCommandBuffer);
+                ExecuteParallelGraphicsBatch(_parallelBatch, passes, res, mainCommands);
                 continue;
             }
 
@@ -109,6 +108,8 @@ internal sealed unsafe class VkRenderGraph : IDisposable
 
     private void ExecuteAsyncComputePass(RenderGraph.PassRecord pass, PassResources res)
     {
+        var graphicsTimeline = _vk.FlushGraphicsMidFrame();
+
         var frame = _vk.CurrentFrame;
         var cmd = frame.ComputeCommandBuffer;
         var begin = new VkCommandBufferBeginInfo
@@ -124,6 +125,13 @@ internal sealed unsafe class VkRenderGraph : IDisposable
 
         VkGraphicsDevice.Check(Vk.EndCommandBuffer(cmd), "vkEndCommandBuffer(asyncCompute)");
 
+        var waitInfo = new VkSemaphoreSubmitInfo
+        {
+            sType = VkStructureType.StructureTypeSemaphoreSubmitInfo,
+            semaphore = _vk.TimelineSemaphore,
+            value = graphicsTimeline,
+            stageMask = VkPipelineStageFlagBits2.PipelineStage2AllCommandsBit
+        };
         var cmdInfo = new VkCommandBufferSubmitInfo
         {
             sType = VkStructureType.StructureTypeCommandBufferSubmitInfo,
@@ -140,6 +148,8 @@ internal sealed unsafe class VkRenderGraph : IDisposable
         var submit = new VkSubmitInfo2
         {
             sType = VkStructureType.StructureTypeSubmitInfo2,
+            waitSemaphoreInfoCount = 1,
+            pWaitSemaphoreInfos = &waitInfo,
             commandBufferInfoCount = 1,
             pCommandBufferInfos = &cmdInfo,
             signalSemaphoreInfoCount = 1,
@@ -159,16 +169,22 @@ internal sealed unsafe class VkRenderGraph : IDisposable
         VkGraphicsDevice.Check(Vk.WaitSemaphores(_vk.Device, &wInfo, ulong.MaxValue), "vkWaitSemaphores(compute)");
     }
 
-    private void ExecuteParallelGraphicsBatch(List<int> batch, IReadOnlyList<RenderGraph.PassRecord> passes, PassResources res)
+    private void ExecuteParallelGraphicsBatch(
+        List<int> batch,
+        IReadOnlyList<RenderGraph.PassRecord> passes,
+        PassResources res,
+        VkCommandList mainCommands)
     {
+        // Close the current main command buffer segment so prior passes (uploads, culling, prepasses) execute
+        // strictly before the parallel batch in the frame's single ordered graphics submission.
+        mainCommands.SplitMainSegmentForParallel();
+
         var frame = _vk.CurrentFrame;
         var count = batch.Count;
         var cmds = stackalloc VkCommandBuffer[count];
+        frame.RentWorkerCommandBuffers(new Span<VkCommandBuffer>(cmds, count));
         for (var idx = 0; idx < count; idx++)
-        {
-            cmds[idx] = frame.RentWorkerCommandBuffer(idx);
             _ = RentWorkerCommandList(idx, cmds[idx]);
-        }
 
         Parallel.For(0, count, idx =>
         {
@@ -185,23 +201,11 @@ internal sealed unsafe class VkRenderGraph : IDisposable
             VkGraphicsDevice.Check(Vk.EndCommandBuffer(cmd), "vkEndCommandBuffer(worker)");
         });
 
-        var subInfos = stackalloc VkCommandBufferSubmitInfo[count];
         for (var idx = 0; idx < count; idx++)
-        {
-            subInfos[idx] = new VkCommandBufferSubmitInfo
-            {
-                sType = VkStructureType.StructureTypeCommandBufferSubmitInfo,
-                commandBuffer = cmds[idx]
-            };
-        }
+            frame.QueueGraphicsCommand(cmds[idx]);
 
-        var submit = new VkSubmitInfo2
-        {
-            sType = VkStructureType.StructureTypeSubmitInfo2,
-            commandBufferInfoCount = (uint)count,
-            pCommandBufferInfos = subInfos
-        };
-        VkGraphicsDevice.Check(Vk.QueueSubmit2(_vk.GraphicsQueue, 1, &submit, VkFence.Zero), "vkQueueSubmit2(parallel)");
+        // Start a fresh main command buffer segment with a full barrier so subsequent passes see the parallel batch's writes.
+        mainCommands.BeginNextMainSegment(resetUpload: false);
     }
 
     private VkCommandList RentWorkerCommandList(int index, VkCommandBuffer cmd)

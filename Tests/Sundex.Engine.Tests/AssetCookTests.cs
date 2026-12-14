@@ -140,11 +140,23 @@ public class AssetCookTests
 
             Assert.Equal(MeshPositionMode.Float3, floatLoaded.PositionMode);
             Assert.Equal(srcPos.Length, floatLoaded.VertexCount);
-            Assert.Equal(200 * 3, floatLoaded.Indices.Length);
+            Assert.True(floatLoaded.Lods.Length >= 1);
+            Assert.Equal(200u * 3u, floatLoaded.Submeshes[floatLoaded.Lods[0].SubmeshOffset].IndexCount);
+            // OptimizeVertexFetch reorders vertices in first-use order; verify every cooked vertex matches a source vertex.
             for (var i = 0; i < srcPos.Length; i++)
             {
-                Assert.True((floatLoaded.DequantizePosition(i) - srcPos[i]).Length < 1e-5f);
-                Assert.True((CookedMesh.DecodeOctahedral(floatLoaded.Normals[i]) - srcNorm[i]).Length < 1e-3f);
+                var p = floatLoaded.DequantizePosition(i);
+                var n = CookedMesh.DecodeOctahedral(floatLoaded.Normals[i]);
+                var matched = false;
+                for (var j = 0; j < srcPos.Length; j++)
+                {
+                    if ((p - srcPos[j]).Length < 1e-5f && (n - srcNorm[j]).Length < 1e-3f)
+                    {
+                        matched = true;
+                        break;
+                    }
+                }
+                Assert.True(matched, $"Cooked vertex {i} at {p} did not match any source vertex.");
             }
 
             // 2. Snorm16x4 quantized round-trip
@@ -158,22 +170,24 @@ public class AssetCookTests
             var maxErr = maxScale / 32766f;
             for (var i = 0; i < srcPos.Length; i++)
             {
-                var diff = quantLoaded.DequantizePosition(i) - srcPos[i];
+                var diff = quantLoaded.DequantizePosition(i) - floatLoaded.DequantizePosition(i);
                 Assert.True(MathF.Abs(diff.X) <= maxErr);
                 Assert.True(MathF.Abs(diff.Y) <= maxErr);
                 Assert.True(MathF.Abs(diff.Z) <= maxErr);
             }
 
-            // 3. Meshlet bounds & coverage
-            Assert.True(quantLoaded.Meshlets.Length >= 2);
-            uint totalMeshletTris = 0;
-            foreach (var m in quantLoaded.Meshlets)
+            // 3. Meshlet bounds & coverage (LOD0 covers all 200 source triangles)
+            var lod0Sub = quantLoaded.Submeshes[quantLoaded.Lods[0].SubmeshOffset];
+            Assert.True(lod0Sub.MeshletCount >= 2);
+            uint lod0MeshletTris = 0;
+            for (var mi = 0u; mi < lod0Sub.MeshletCount; mi++)
             {
+                var m = quantLoaded.Meshlets[lod0Sub.MeshletOffset + mi];
                 Assert.InRange(m.VertexCount, 1u, (uint)CookedMesh.MaxMeshletVertices);
                 Assert.InRange(m.TriangleCount, 1u, (uint)CookedMesh.MaxMeshletTriangles);
-                totalMeshletTris += m.TriangleCount;
+                lod0MeshletTris += m.TriangleCount;
             }
-            Assert.Equal(200u, totalMeshletTris);
+            Assert.Equal(200u, lod0MeshletTris);
             Assert.Single(quantLoaded.Materials);
             Assert.Equal("TestMat", quantLoaded.Materials[0].Name);
         }
@@ -206,7 +220,7 @@ public class AssetCookTests
             Assert.Equal(16, loaded.Width);
             Assert.Equal(16, loaded.Height);
             Assert.Equal(5, loaded.MipLevels.Length);
-            Assert.Equal(TextureFormat.Rgba8Unorm, loaded.Format);
+            Assert.Equal(TextureFormat.Bc7Unorm, loaded.Format);
 
             if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) &&
                 string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")))

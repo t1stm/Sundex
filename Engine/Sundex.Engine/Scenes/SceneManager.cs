@@ -148,6 +148,16 @@ public class SceneManager(ILogger logger)
         }
     }
 
+    /// <summary>True when every active scene lets the window close. Every scene is asked, so each can prompt.</summary>
+    public bool CloseRequested()
+    {
+        Scene[] scenes;
+        lock (ActiveScenes) scenes = [.. ActiveScenes];
+        var allow = true;
+        foreach (var scene in scenes) allow &= scene.CloseRequested();
+        return allow;
+    }
+
     public void Shutdown()
     {
         lock (Scenes)

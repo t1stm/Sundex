@@ -1,0 +1,12 @@
+<sundex version="2.0" component="editor-status-bar">
+  <style language="sundex" src="Markup/Editor.snx.ss"/>
+
+  <layout>
+    <flex class="status-bar">
+      <label class="status-text" value="{Context.CursorCoordsText.Value}"/>
+      <panel class="spacer"/>
+      <label class="status-text" value="{Context.StatusMessage.Value}"/>
+      <label class="status-text" value="{Context.ChunksText.Value}"/>
+    </flex>
+  </layout>
+</sundex>

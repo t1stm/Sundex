@@ -91,12 +91,12 @@ internal sealed class Render3DShaders : IDisposable
         RtBilateralUpsample = Load("r3d_rt_bilateral_upsample");
         UpscaleInputs = Load("upscale_inputs");
         // The 2D path's dual Kawase pass, from Sundex.Core.
-        Kawase = Load(typeof(Core.Renderable).Assembly, "Sundex.Core.Assets.Shaders.Blur.kawase.sxshader", "kawase");
+        Kawase = Load(typeof(Core.Renderable).Assembly, "Sundex.Core.Assets.Shaders.Blur.kawase.snx.shader", "kawase");
     }
 
     /// <summary>Loads one of this assembly's shader bundles by file name.</summary>
     public static Shader LoadOwned(string name) =>
-        LoadBundle(typeof(Render3DShaders).Assembly, $"Sundex.Render3D.Assets.Shaders.{name}.sxshader", name);
+        LoadBundle(typeof(Render3DShaders).Assembly, $"Sundex.Render3D.Assets.Shaders.{name}.snx.shader", name);
 
     private Shader Load(string name) => Track(LoadOwned(name));
     private Shader Load(Assembly assembly, string resource, string name) => Track(LoadBundle(assembly, resource, name));

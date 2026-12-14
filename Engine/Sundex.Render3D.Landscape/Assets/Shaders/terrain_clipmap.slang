@@ -83,5 +83,10 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     }
 
     float tint = worldFbm(p.x / 26.0, p.y / 26.0, 3, 10, Push.Seed);
+    if (levelIsVegetationExcluded(LevelData, p))
+    {
+        density = 0.0;
+        heightMul = 0.0;
+    }
     OutSplat[uint3(tx, tz, Push.Level)] = float4(saturate(density), saturate(heightMul), saturate(tint), tag);
 }

@@ -109,6 +109,8 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
         public Vector4 GrassHandoff;
         public Vector4 LevelBounds;
         public Vector4 BrushParams;
+        public Vector4 BrushParams2; // x = innerHardnessRadius, y = contourIntervalMeters (<=0 off), z = maxTerrainHeight, w = brushColorMode
+        public Vector4 RampLine;     // xy = start XZ, zw = end XZ (active when BrushParams.w bit 2 set)
         public uint LevelFlags;
         public uint Pad0;
         public uint Pad1;
@@ -282,8 +284,14 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
     /// <summary>GPU storage buffer for level chunk edits (binding 21) and material table (binding 22).</summary>
     public LevelGpu LevelGpu { get; } = new();
 
-    /// <summary>Editor brush cursor ring: xy = world XZ, z = radius (&lt;= 0 hides ring), w = mode flag.</summary>
+    /// <summary>Editor brush cursor ring: xy = world XZ, z = outer radius (&lt;= 0 hides ring), w = mode flags.</summary>
     public Vector4 BrushParams { get; set; }
+
+    /// <summary>Secondary brush &amp; overlay parameters: x = inner hardness radius, y = contour interval (m, &lt;= 0 off), z = unused (filled with max terrain height), w = color mode (0=sculpt, 1=paint, 2=reset, 3=scatter).</summary>
+    public Vector4 BrushParams2 { get; set; }
+
+    /// <summary>Ramp preview corridor endpoints in world XZ: xy = start, zw = end.</summary>
+    public Vector4 RampLine { get; set; }
 
     public SurfaceMaterialSettings GroundMaterial { get; set; } = new(
         scale: 4.6f, noiseOctaves: 4, warpStrength: 0.43f, displacementHeight: 0.045f, normalIntensity: 0.043f);
@@ -718,6 +726,7 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
         uint cascade,
         bool bindSplat)
     {
+        var maxTerrainH = MathF.Max(332f, _world.TerrainHeightRange.Max + 22f);
         var uniforms = new TerrainDrawUniforms
         {
             TileCount = (uint)tileCount,
@@ -727,6 +736,8 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
             GrassHandoff = GpuGrass.HandoffParameters(ctx, _world.GpuGrass is not null),
             LevelBounds = _world.LevelWorldBounds,
             BrushParams = BrushParams,
+            BrushParams2 = new Vector4(BrushParams2.X, BrushParams2.Y, maxTerrainH, BrushParams2.W),
+            RampLine = RampLine,
             LevelFlags = _world.LevelFlags
         };
         var push = new DrawPush { FirstBatch = (uint)firstTile, Cascade = cascade };
@@ -922,12 +933,13 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
         ref TerrainTileGpu[] staging,
         ref int count)
     {
-        // Conservative world elevation bounds (-85 m .. +320 m) keep tile frustum culling O(1)
+        // Conservative world elevation bounds from Level.HeightRange (default -85 m .. +320 m) keep tile frustum culling O(1)
         // with zero per-tile CPU noise evaluations and zero false-negative mountain clipping!
-        const float minY = -85f;
-        const float maxY = 320f;
-        const float midY = (minY + maxY) * 0.5f;
-        const float halfY = (maxY - minY) * 0.5f;
+        var heightRange = _world.TerrainHeightRange;
+        var minY = heightRange.Min - 5f;
+        var maxY = heightRange.Max + 10f;
+        var midY = (minY + maxY) * 0.5f;
+        var halfY = (maxY - minY) * 0.5f;
 
         var voidLevel = _world.Level is { IsVoidOutside: true, Bounds: { } vb };
         var voidMin = voidLevel ? _world.Level!.Bounds!.Value.MinWorld : default;

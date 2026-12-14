@@ -39,7 +39,8 @@ public sealed class Shader(AssetProvider? assetProvider, string location, Shader
     private ShaderBundle? LoadReplacement(AssetProvider assets)
     {
         if (SundexDevelopment.Enabled &&
-            AssetLoader.FindInSourceRoots(Location + ".slang", assets.SourceRoots) is { } sourcePath)
+            (AssetLoader.FindInSourceRoots(Location + ".snx.slang", assets.SourceRoots)
+             ?? AssetLoader.FindInSourceRoots(Location + ".slang", assets.SourceRoots)) is { } sourcePath)
         {
             var started = DateTime.UtcNow;
             try
@@ -62,7 +63,7 @@ public sealed class Shader(AssetProvider? assetProvider, string location, Shader
         }
 
         var asset = assets.Load<AssetStream, AssetInfo>(
-            new AssetInfo { Location = Location + ".sxshader" });
+            new AssetInfo { Location = Location + ".snx.shader" });
         using var stream = asset.Stream;
         return ShaderBundle.Read(stream);
     }

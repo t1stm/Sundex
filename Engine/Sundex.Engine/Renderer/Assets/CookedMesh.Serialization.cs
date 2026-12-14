@@ -65,6 +65,14 @@ public sealed partial class CookedMesh
             WriteOptString(bw, mat.MetallicRoughnessTexture);
             WriteOptString(bw, mat.EmissiveTexture);
         }
+
+        // Format v2 embedded pre-cooked static collider section.
+        bw.Write(ColliderHullVertices.Length);
+        bw.Write(ColliderVertices.Length);
+        bw.Write(ColliderIndices.Length);
+        if (ColliderHullVertices.Length > 0) WriteStructArray(bw, ColliderHullVertices);
+        if (ColliderVertices.Length > 0) WriteStructArray(bw, ColliderVertices);
+        if (ColliderIndices.Length > 0) WriteStructArray(bw, ColliderIndices);
     }
 
     public static CookedMesh Read(Stream stream)
@@ -73,7 +81,8 @@ public sealed partial class CookedMesh
         var magic = br.ReadUInt32();
         if (magic != Magic) throw new InvalidDataException($"Invalid SXMS magic: 0x{magic:X8}");
         var ver = br.ReadUInt32();
-        if (ver != FormatVersion) throw new InvalidDataException($"Unsupported SXMS version: {ver}");
+        if (ver is not (LegacyFormatVersion or FormatVersion))
+            throw new InvalidDataException($"Unsupported SXMS version: {ver}");
 
         var mode = (MeshPositionMode)br.ReadByte();
         br.ReadByte();
@@ -134,6 +143,18 @@ public sealed partial class CookedMesh
                 MetallicRoughnessTexture = ReadOptString(br),
                 EmissiveTexture = ReadOptString(br)
             };
+        }
+
+        if (ver >= FormatVersion)
+        {
+            var hullCount = br.ReadInt32();
+            var colVertCount = br.ReadInt32();
+            var colIdxCount = br.ReadInt32();
+            if (hullCount < 0 || colVertCount < 0 || colIdxCount < 0)
+                throw new InvalidDataException("Invalid cooked collider counts.");
+            if (hullCount > 0) mesh.ColliderHullVertices = ReadStructArray<Vector3>(br, hullCount);
+            if (colVertCount > 0) mesh.ColliderVertices = ReadStructArray<Vector3>(br, colVertCount);
+            if (colIdxCount > 0) mesh.ColliderIndices = ReadStructArray<uint>(br, colIdxCount);
         }
         return mesh;
     }

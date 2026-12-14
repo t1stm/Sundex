@@ -1,6 +1,6 @@
 # Sundex.Render3D.Landscape
 
-An infinite procedural landscape for `Sundex.Render3D`: terrain, forests, grass, wind, weather, seasons and a day-night cycle.
+An infinite procedural landscape for `Sundex.Render3D`: terrain, forests, grass, wind, weather, seasons and a day-night cycle. It also runs the levels [Sundex.Editor](../../Tools/Sundex.Editor/README.md) saves.
 
 ## Build
 
@@ -16,9 +16,15 @@ The device needs mesh shaders, so create it with `DeviceRequirements.Renderer3D`
 
 ```csharp
 var renderer = LandscapeRenderer.Create(runtime.Device);
-var world = new World(seed, VistaFeatures.All);
-var scene = world.CreateSceneData(runtime.Device, runtime.AssetProvider.ShaderPool);
+using var level = LevelRuntime.Open(runtime.Device, runtime.AssetProvider.ShaderPool, renderer, levelFolder);
+// or LevelRuntime.CreateProcedural(runtime.Device, runtime.AssetProvider.ShaderPool, renderer, seed)
+
+level.Update(dt);
+level.PrepareFrame(camera.Position);
+renderer.RenderFrame(commands, level.Scene, camera, width, height, dt, target);
 ```
+
+`level.World`, `QuerySurface` and `QueryTreesInRadius` answer gameplay queries. Placed objects without a mesh act as groups, and `SetHidden` toggles whether an object is drawn. With `LevelRuntimeOptions.EnablePhysics`, `level.Physics` holds the level's collision in a [Sundex.Physics](../Sundex.Physics/README.md) world: the ground and tree trunks near the points its `Update` is given, and the colliders of placed objects whose `Collider` is set. A level folder holds `level.snx.json`, `chunks.snx.bin` and its cooked models in `Assets/`; version 1 folders (`level.json`, `chunks.bin`, `.sxms`) still load. A level can import shared asset folders and refer to their files as `$alias/path`; `LevelRuntimeOptions.AssetSearchPaths` lists where imports are looked up besides the level folder.
 
 Debug builds reload edited shaders automatically.
 
@@ -39,5 +45,12 @@ Debug builds reload edited shaders automatically.
 - `DayNight.cs` holds the clock and calendar, and lights the scene.
 - `Ephemeris.cs` places the sun, moon, stars and planets.
 - `VistaFeatures.cs`, `VegetationFeatures.cs` and `SurfaceMaterialSettings.cs` hold rendering settings.
-- `Levels/` holds the level format, immutable edited chunks, 256-entry material table, file I/O and GPU sync.
+- `Levels/LevelRuntime.cs` runs a level: its world, scene, placed objects, lights, volumes, spawns, prefabs, environment and live hot-reload.
+- `Levels/LevelAssetResolver.cs` resolves a level's asset paths through its folder, `.snx.lvl` archive and imported folders or `.snx.lib` libraries.
+- `Levels/LevelChunkStore.cs` reads and streams `chunks.snx.bin` v2 indexed chunks.
+- `Levels/LevelValidator.cs` and `Levels/LevelExporter.cs` validate levels and export Thin or Standalone `.snx.lvl` bundles.
+- `Levels/LevelWatcher.cs` and `Levels/LiveCameraLink.cs` watch level saves for live hot-reload and sync editor camera poses over loopback UDP.
+- `Levels/LevelPhysics.cs` holds a level's collision, placed objects' colliders and blocker/trigger volumes.
+- `LandscapeColliders.cs` streams the ground and tree trunks into a physics world.
+- `Levels/` also holds the level format (`Level.cs`, `LevelLight.cs`, `LevelVolume.cs`, `LevelSpline.cs`, `LevelPrefab.cs`), immutable edited chunks, 256-entry material table, file I/O and GPU sync.
 - `Assets/Shaders/` holds the Slang shaders.

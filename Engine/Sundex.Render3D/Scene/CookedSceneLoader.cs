@@ -9,13 +9,13 @@ namespace Sundex.Render3D;
 /// <summary>One submesh uploaded to <see cref="MeshPool" /> and its material/blend routing.</summary>
 public readonly record struct LoadedSubmesh(MeshHandle Handle, uint MaterialIndex, bool Transparent);
 
-/// <summary>A single cooked <c>.sxms</c> asset registered into a <see cref="Scene3DData" /> with its local AABB.</summary>
+/// <summary>A single cooked <c>.snx.mesh</c> asset registered into a <see cref="Scene3DData" /> with its local AABB.</summary>
 public sealed record LoadedMeshAsset(
     IReadOnlyList<LoadedSubmesh> Submeshes,
     Vector3 BoundsMin,
     Vector3 BoundsMax);
 
-/// <summary>Loads cooked <c>.sxms</c> meshes and their KTX2 textures into a new or running <see cref="Scene3DData" />.</summary>
+/// <summary>Loads cooked <c>.snx.mesh</c> meshes and their KTX2 textures into a new or running <see cref="Scene3DData" />.</summary>
 public static class CookedSceneLoader
 {
     public static Scene3DData Load(IGraphicsDevice device, string directory)
@@ -31,7 +31,7 @@ public static class CookedSceneLoader
         };
         var loadedTextures = new Dictionary<(string Path, bool Srgb), GPUTexture?>();
 
-        foreach (var file in Directory.EnumerateFiles(directory, "*.sxms", SearchOption.AllDirectories).Order())
+        foreach (var file in EnumerateCookedMeshes(directory))
         {
             var asset = LoadMeshAsset(device, scene, file, loadedTextures);
             // The cook bakes node transforms into the vertices.
@@ -41,18 +41,42 @@ public static class CookedSceneLoader
         return scene;
     }
 
+    /// <summary>Every cooked mesh under <paramref name="directory" />, <c>.snx.mesh</c> and legacy <c>.snx.mesh</c>, in path order.</summary>
+    public static IEnumerable<string> EnumerateCookedMeshes(string directory) =>
+        Directory.EnumerateFiles(directory, "*" + CookedMesh.FileExtension, SearchOption.AllDirectories)
+            .Concat(Directory.EnumerateFiles(directory, "*" + CookedMesh.LegacyFileExtension, SearchOption.AllDirectories))
+            .Order();
+
     /// <summary>
-    ///     Loads one <c>.sxms</c> mesh and its KTX2 textures into an existing <see cref="Scene3DData" /> without placing
+    ///     Loads one <c>.snx.mesh</c> mesh and its KTX2 textures into an existing <see cref="Scene3DData" /> without placing
     ///     any instances. Must be called on the main/render thread because it registers bindless textures.
     /// </summary>
     public static LoadedMeshAsset LoadMeshAsset(
         IGraphicsDevice device,
         Scene3DData scene,
-        string sxmsPath,
+        string meshPath,
         Dictionary<(string Path, bool Srgb), GPUTexture?> textureCache)
     {
-        var mesh = CookedMesh.Load(sxmsPath);
-        var folder = Path.GetDirectoryName(Path.GetFullPath(sxmsPath))!;
+        var mesh = CookedMesh.Load(meshPath);
+        var folder = Path.GetDirectoryName(Path.GetFullPath(meshPath))!;
+        return LoadMeshAsset(device, scene, mesh, uri =>
+        {
+            var path = Path.Combine(folder, Path.ChangeExtension(Uri.UnescapeDataString(uri), ".ktx2"));
+            return File.Exists(path) ? (path, File.OpenRead(path)) : (path, (Stream?)null);
+        }, textureCache);
+    }
+
+    /// <summary>
+    ///     Loads a pre-read <see cref="CookedMesh" /> and resolves its referenced KTX2 textures through
+    ///     <paramref name="openTexture" /> (supporting folders, <c>.snx.lib</c> and <c>.snx.lvl</c> archives).
+    /// </summary>
+    public static LoadedMeshAsset LoadMeshAsset(
+        IGraphicsDevice device,
+        Scene3DData scene,
+        CookedMesh mesh,
+        Func<string, (string CacheKey, Stream? Stream)> openTexture,
+        Dictionary<(string Path, bool Srgb), GPUTexture?> textureCache)
+    {
         var records = new MaterialRecord[mesh.Materials.Length];
         for (var m = 0; m < records.Length; m++)
         {
@@ -76,11 +100,27 @@ public static class CookedSceneLoader
             scene.Materials.Add(record);
 
         var submeshes = new List<LoadedSubmesh>();
-        foreach (var (handle, material) in scene.MeshPool.AddSubmeshes(mesh))
+        var (lod0, extraLods) = scene.MeshPool.AddSubmeshesWithLods(mesh);
+        for (var s = 0; s < lod0.Length; s++)
         {
+            var (handle, material) = lod0[s];
             var index = Math.Clamp(material, 0, Math.Max(0, records.Length - 1));
             var transparent = records.Length > 0 && records[index].AlphaMode == MaterialAlphaMode.Blend;
             submeshes.Add(new LoadedSubmesh(handle, materialBase + (uint)index, transparent));
+
+            if (transparent || extraLods.Length == 0) continue;
+            var prev = handle;
+            var prevThreshold = float.MaxValue;
+            for (var l = 0; l < extraLods.Length; l++)
+            {
+                var (lodHandles, screenError) = extraLods[l];
+                if (s >= lodHandles.Length) break;
+                var next = lodHandles[s];
+                var threshold = ComputeLodScreenSize(screenError, l, prevThreshold);
+                scene.Lods.Link(prev, next, threshold);
+                prev = next;
+                prevThreshold = threshold;
+            }
         }
 
         return new LoadedMeshAsset(submeshes, mesh.BoundsMin, mesh.BoundsMax);
@@ -88,19 +128,28 @@ public static class CookedSceneLoader
         uint LoadTexture(string? uri, bool srgb)
         {
             if (string.IsNullOrEmpty(uri)) return 0;
-            var path = Path.Combine(folder, Path.ChangeExtension(Uri.UnescapeDataString(uri), ".ktx2"));
-            if (textureCache.TryGetValue((path, srgb), out var texture))
+            var (key, stream) = openTexture(uri);
+            if (textureCache.TryGetValue((key, srgb), out var texture))
+            {
+                stream?.Dispose();
                 return MaterialRecord.Texture(texture);
+            }
 
-            texture = File.Exists(path)
-                ? Ktx2Image.Load(path).CreateTexture(format: srgb ? TextureFormat.Rgba8Srgb : TextureFormat.Rgba8Unorm)
-                : null;
+            if (stream is not null)
+            {
+                using (stream)
+                {
+                    var ktx = Ktx2Image.Read(stream);
+                    texture = ktx.CreateTexture(format: ktx.ResolveColorSpace(srgb));
+                }
+            }
+
             if (texture is not null)
             {
                 device.RegisterBindless(texture);
                 scene.Textures.Add(texture);
             }
-            textureCache[(path, srgb)] = texture;
+            textureCache[(key, srgb)] = texture;
             return MaterialRecord.Texture(texture);
         }
     }
@@ -109,16 +158,30 @@ public static class CookedSceneLoader
     public static List<(bool Transparent, int InstanceIndex)> PlaceMeshAsset(
         Scene3DData scene,
         LoadedMeshAsset asset,
-        in Matrix4 transform)
+        in Matrix4 transform,
+        bool castShadows = true)
     {
         var handles = new List<(bool Transparent, int InstanceIndex)>(asset.Submeshes.Count);
         foreach (var sub in asset.Submeshes)
         {
             var target = sub.Transparent ? scene.TransparentScene : scene.OpaqueScene;
             var handle = sub.Handle;
-            var idx = target.AddInstance(in transform, in handle, sub.MaterialIndex);
+            var idx = target.AddInstance(in transform, in handle, sub.MaterialIndex, castShadows: castShadows);
             handles.Add((sub.Transparent, idx));
         }
         return handles;
+    }
+
+    // Converts a cooked LOD's relative geometric ScreenError (fraction of bounding diameter) into the viewport-height
+    // sphere-diameter fraction below which GPU culling switches to that LOD (~2 px error at 1080p), strictly decreasing.
+    private static float ComputeLodScreenSize(float screenError, int extraLodIndex, float previousThreshold)
+    {
+        var raw = screenError > 1e-4f
+            ? 0.0025f / screenError
+            : 0.18f / (1 << Math.Min(extraLodIndex, 6));
+        var clamped = Math.Clamp(raw, 0.005f, 0.5f);
+        if (clamped >= previousThreshold)
+            clamped = MathF.Max(0.002f, previousThreshold * 0.5f);
+        return clamped;
     }
 }

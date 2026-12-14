@@ -16,11 +16,13 @@ The renderer needs a device created with `DeviceRequirements.Renderer3D`. [Lante
 
 The folders group code only. Every type stays in the `Sundex.Render3D` namespace.
 
-- `Rendering/ReferenceRenderer3D.cs` holds the renderer's settings and frame setup.
+- `Rendering/ReferenceRenderer3D.cs` holds the renderer's settings, debug shading views and frame setup.
 - `Rendering/ReferenceRenderer3D.Graph.cs` builds each frame's render graph.
 - `Rendering/ReferenceRenderer3D.Passes.cs` records the culling, depth, shadow, lighting and forward passes.
-- `Rendering/ReferenceRenderer3D.PostProcess.cs` records bloom and tonemapping.
+- `Rendering/ReferenceRenderer3D.PostProcess.cs` records bloom, tonemapping and the overlay pass.
 - `Rendering/ReferenceRenderer3D.GpuData.cs` holds the uniform and push-constant layouts.
+- `Rendering/ICustomGeometry3D.cs` defines the hooks for custom geometry passes and post-tonemap overlays.
+- `Rendering/DebugDraw3D.cs` draws post-tonemap debug lines and shapes over the frame.
 - `Rendering/ShadowCascades.cs` places the four shadow cascades and owns their shadow map.
 - `Rendering/Render3DShaders.cs` loads the embedded shader bundles.
 - `Culling/CullingPipeline3D.cs` holds the culling: visibility history and the Hi-Z pyramid.

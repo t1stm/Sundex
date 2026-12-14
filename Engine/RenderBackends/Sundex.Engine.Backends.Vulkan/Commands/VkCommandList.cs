@@ -56,7 +56,7 @@ internal sealed unsafe partial class VkCommandList(VkGraphicsDevice device, ILog
 
     internal bool IsSubCommandBuffer => _subCmd.HasValue;
     public Vector2i TargetSize { get; private set; }
-    internal VkCommandBuffer MainCommandBuffer => _subCmd ?? device.CurrentFrame.MainCommandBuffer;
+    internal VkCommandBuffer MainCommandBuffer => _subCmd ?? device.CurrentFrame.CurrentMainCommandBuffer;
 
     internal void ResetForSubCommandBuffer(VkCommandBuffer cmd)
     {
@@ -84,6 +84,8 @@ internal sealed unsafe partial class VkCommandList(VkGraphicsDevice device, ILog
         _pendingBufWriteAccess = 0;
         _pendingBufWriteVisibleToCompute = false;
         _hasPendingAsWrite = false;
+        // Prior main-segment commands already emit a full barrier before parallel worker command buffers execute.
+        _uploadBarrierEmitted = true;
     }
 
     public void ExecuteGraph(RenderGraph graph) => device.RenderGraph.Execute(graph, this);
@@ -93,19 +95,20 @@ internal sealed unsafe partial class VkCommandList(VkGraphicsDevice device, ILog
         get
         {
             if (_subCmd.HasValue) return _subCmd.Value;
-            if (_uploadBegun) return device.CurrentFrame.UploadCommandBuffer;
+            var uploadCmd = device.CurrentFrame.CurrentUploadCommandBuffer;
+            if (_uploadBegun) return uploadCmd;
 
             var begin = new VkCommandBufferBeginInfo
             {
                 sType = VkStructureType.StructureTypeCommandBufferBeginInfo,
                 flags = VkCommandBufferUsageFlagBits.CommandBufferUsageOneTimeSubmitBit
             };
-            VkGraphicsDevice.Check(Vk.BeginCommandBuffer(device.CurrentFrame.UploadCommandBuffer, &begin),
+            VkGraphicsDevice.Check(Vk.BeginCommandBuffer(uploadCmd, &begin),
                 "vkBeginCommandBuffer(upload)");
-            EmitUploadStartBarrier(device.CurrentFrame.UploadCommandBuffer);
+            EmitUploadStartBarrier(uploadCmd);
             _uploadBegun = true;
             device.HasRecordedUploadsThisFrame = true;
-            return device.CurrentFrame.UploadCommandBuffer;
+            return uploadCmd;
         }
     }
 
@@ -146,6 +149,71 @@ internal sealed unsafe partial class VkCommandList(VkGraphicsDevice device, ILog
         _pendingBufWriteAccess = 0;
         _pendingBufWriteVisibleToCompute = false;
         _hasPendingAsWrite = false;
+        // Prior main-segment commands already emit a full barrier before parallel worker command buffers execute.
+        _uploadBarrierEmitted = true;
+    }
+
+    internal void FlushPendingForSplit()
+    {
+        FlushPendingBufferBarriersForPass();
+        EmitAsToComputeBarrierIfNeeded();
+    }
+
+    internal void SplitMainSegmentForParallel()
+    {
+        FlushPendingForSplit();
+        var barrier = new VkMemoryBarrier2
+        {
+            sType = VkStructureType.StructureTypeMemoryBarrier2,
+            srcStageMask = VkPipelineStageFlagBits2.PipelineStage2AllCommandsBit,
+            srcAccessMask = VkAccessFlagBits2.Access2MemoryWriteBit,
+            dstStageMask = VkPipelineStageFlagBits2.PipelineStage2AllCommandsBit,
+            dstAccessMask = VkAccessFlagBits2.Access2MemoryReadBit | VkAccessFlagBits2.Access2MemoryWriteBit
+        };
+        var dep = new VkDependencyInfo
+        {
+            sType = VkStructureType.StructureTypeDependencyInfo,
+            memoryBarrierCount = 1,
+            pMemoryBarriers = &barrier
+        };
+        Vk.CmdPipelineBarrier2(MainCommandBuffer, &dep);
+        VkGraphicsDevice.Check(Vk.EndCommandBuffer(MainCommandBuffer), "vkEndCommandBuffer(main-split)");
+        device.CurrentFrame.QueueGraphicsCommand(MainCommandBuffer);
+    }
+
+    internal void BeginNextMainSegment(bool resetUpload)
+    {
+        var frame = device.CurrentFrame;
+        frame.AdvanceMainCommandBuffer();
+        if (resetUpload && _uploadBegun)
+        {
+            frame.AdvanceUploadCommandBuffer();
+            _uploadBegun = false;
+            device.HasRecordedUploadsThisFrame = false;
+        }
+
+        _uploadBarrierEmitted = false;
+        var begin = new VkCommandBufferBeginInfo
+        {
+            sType = VkStructureType.StructureTypeCommandBufferBeginInfo,
+            flags = VkCommandBufferUsageFlagBits.CommandBufferUsageOneTimeSubmitBit
+        };
+        VkGraphicsDevice.Check(Vk.BeginCommandBuffer(MainCommandBuffer, &begin), "vkBeginCommandBuffer(main-next)");
+        EmitUploadBarrier();
+        _hasView = false;
+        _pipeline = null;
+        _computePipeline = null;
+        _shaderRes = null;
+        _computeShaderRes = null;
+        _boundPipeline = VkPipeline.Zero;
+        _boundComputePipeline = VkPipeline.Zero;
+        _indexBuffer = null;
+        _descriptorsDirty = true;
+        _computeDescriptorsDirty = true;
+        _pendingBufWriteStage = 0;
+        _pendingBufWriteAccess = 0;
+        _pendingBufWriteVisibleToCompute = false;
+        _hasPendingAsWrite = false;
     }
 
     internal void ResumeAfterReadPixels()
@@ -159,11 +227,16 @@ internal sealed unsafe partial class VkCommandList(VkGraphicsDevice device, ILog
         };
         VkGraphicsDevice.Check(Vk.BeginCommandBuffer(MainCommandBuffer, &begin), "vkBeginCommandBuffer(main-resume)");
         EmitUploadBarrier();
+        _hasView = false;
         _pipeline = null;
+        _computePipeline = null;
         _shaderRes = null;
+        _computeShaderRes = null;
         _boundPipeline = VkPipeline.Zero;
+        _boundComputePipeline = VkPipeline.Zero;
         _indexBuffer = null;
         _descriptorsDirty = true;
+        _computeDescriptorsDirty = true;
     }
 
     public void EndFrame()
@@ -174,7 +247,7 @@ internal sealed unsafe partial class VkCommandList(VkGraphicsDevice device, ILog
     public void FinishCommandBuffers()
     {
         if (_uploadBegun)
-            VkGraphicsDevice.Check(Vk.EndCommandBuffer(device.CurrentFrame.UploadCommandBuffer),
+            VkGraphicsDevice.Check(Vk.EndCommandBuffer(device.CurrentFrame.CurrentUploadCommandBuffer),
                 "vkEndCommandBuffer(upload)");
         VkGraphicsDevice.Check(Vk.EndCommandBuffer(MainCommandBuffer), "vkEndCommandBuffer(main)");
     }

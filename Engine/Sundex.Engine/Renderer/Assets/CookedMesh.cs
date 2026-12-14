@@ -5,7 +5,14 @@ namespace Sundex.Engine.Renderer.Assets;
 public sealed partial class CookedMesh
 {
     public const uint Magic = 0x534D5853; // "SXMS"
-    public const uint FormatVersion = 1;
+
+    /// <summary>The cooked mesh file extension.</summary>
+    public const string FileExtension = ".snx.mesh";
+
+    /// <summary>The extension v1 levels saved cooked meshes with, still read.</summary>
+    public const string LegacyFileExtension = ".sxms";
+    public const uint FormatVersion = 2;
+    public const uint LegacyFormatVersion = 1;
     public const int MaxMeshletVertices = 64;
     public const int MaxMeshletTriangles = 124;
 
@@ -31,6 +38,17 @@ public sealed partial class CookedMesh
     public SubmeshDescriptor[] Submeshes { get; set; } = [];
     public LodDescriptor[] Lods { get; set; } = [];
     public CookedMaterial[] Materials { get; set; } = [];
+
+    /// <summary>Pre-cooked convex hull vertices embedded in format v2 for zero-cost Box3D hull creation.</summary>
+    public Vector3[] ColliderHullVertices { get; set; } = [];
+
+    /// <summary>Pre-cooked simplified static collision mesh vertices embedded in format v2.</summary>
+    public Vector3[] ColliderVertices { get; set; } = [];
+
+    /// <summary>Pre-cooked simplified static collision triangle indices embedded in format v2.</summary>
+    public uint[] ColliderIndices { get; set; } = [];
+
+    public bool HasCookedCollider => ColliderHullVertices.Length > 0 || ColliderIndices.Length >= 3;
 
     public int VertexCount => PositionMode == MeshPositionMode.Float3
         ? FloatPositions.Length

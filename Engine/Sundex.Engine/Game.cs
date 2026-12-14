@@ -460,6 +460,12 @@ public class Game : GameWindow, IGameHost
 
     protected override void OnClosing(CancelEventArgs e)
     {
+        if (!Runtime.SceneManager.CloseRequested())
+        {
+            e.Cancel = true;
+            return;
+        }
+
         base.OnClosing(e);
         CloseGpuTimings();
         Runtime.SceneManager.Shutdown();

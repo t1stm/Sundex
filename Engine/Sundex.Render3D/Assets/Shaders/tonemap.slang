@@ -3,7 +3,8 @@
 [[vk::binding(3, 0)]] Sampler2D Bloom;
 [[vk::binding(4, 0)]] Sampler3D TonyLut;
 
-// Curve: 0 for the ACES fit, 1 for AgX, 2 for AgX with its Punchy look, 3 for Tony McMapface.
+// Curve: 0 for the ACES fit, 1 for AgX, 2 for AgX with its Punchy look, 3 for Tony McMapface, 4 for none
+// (a debug view, only encoded for the display).
 // NightVision: scene luminances where rods start and where they take over fully; zero is off.
 struct TonemapPush { float Exposure; float BloomIntensity; uint Curve; float Pad; float2 NightVision; float2 Pad2; };
 [[vk::push_constant]] ConstantBuffer<TonemapPush> Push;
@@ -106,6 +107,7 @@ float4 fragmentMain(FullscreenVertex i) : SV_Target0
     case 1u: color = AgX(exposed); break;
     case 2u: color = AgXPunchy(AgX(exposed)); break;
     case 3u: color = SrgbOetf(TonyMcMapface(exposed)); break;
+    case 4u: color = SrgbOetf(saturate(exposed)); break;
     default: color = pow(AcesFilm(exposed), 1.0 / 2.2); break;
     }
     return float4(color, 1.0);

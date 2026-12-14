@@ -29,7 +29,7 @@ public struct FrameData
     public float4 AmbientGround;      // rgb
     public float4 ScreenProj;         // width, height, P00, P11
     public float4 Cluster;            // far, 1 / log(far / near)
-    public uint4 Counts;              // light count
+    public uint4 Counts;              // light count, ShadingView
     public float4 AtmosphereFog;      // x = hazeDensity, y = heightFalloff, z = baseHeight, w = mieStrength
     public float4 CloudShadowInfo;    // xy = windOffsetXZ, z = cloudCoverage, w = cloudShadowStrength
     public float4 HorizonColor;       // rgb = physical horizon in-scatter color, w = cloudAltitude

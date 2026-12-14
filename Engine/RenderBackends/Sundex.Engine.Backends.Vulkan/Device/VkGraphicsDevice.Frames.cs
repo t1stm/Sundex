@@ -74,6 +74,16 @@ public unsafe partial class VkGraphicsDevice
 
     internal void TrackPendingReadback(VkReadbackResource rb) => _pendingReadbacks.Add(rb);
 
+    internal ulong FlushGraphicsMidFrame()
+    {
+        _commands.FlushPendingForSplit();
+        _commands.InFrameEndSubmit = false;
+        var timeline = SubmitCurrentCommandBuffers();
+        _commands.InFrameEndSubmit = true;
+        _commands.BeginNextMainSegment(resetUpload: true);
+        return timeline;
+    }
+
     private ulong SubmitCurrentCommandBuffers()
     {
         _commands.FinishCommandBuffers();
@@ -89,21 +99,32 @@ public unsafe partial class VkGraphicsDevice
         }
         _pendingReadbacks.Clear();
 
-        var cmdInfos = stackalloc VkCommandBufferSubmitInfo[2];
+        var pending = frame.PendingGraphicsCommands;
+        var maxCmds = pending.Count + 2;
+        var cmdInfos = stackalloc VkCommandBufferSubmitInfo[maxCmds];
         uint cmdCount = 0;
         if (HasRecordedUploadsThisFrame)
         {
             cmdInfos[cmdCount++] = new VkCommandBufferSubmitInfo
             {
                 sType = VkStructureType.StructureTypeCommandBufferSubmitInfo,
-                commandBuffer = frame.UploadCommandBuffer
+                commandBuffer = frame.CurrentUploadCommandBuffer
+            };
+        }
+        for (var i = 0; i < pending.Count; i++)
+        {
+            cmdInfos[cmdCount++] = new VkCommandBufferSubmitInfo
+            {
+                sType = VkStructureType.StructureTypeCommandBufferSubmitInfo,
+                commandBuffer = pending[i]
             };
         }
         cmdInfos[cmdCount++] = new VkCommandBufferSubmitInfo
         {
             sType = VkStructureType.StructureTypeCommandBufferSubmitInfo,
-            commandBuffer = frame.MainCommandBuffer
+            commandBuffer = frame.CurrentMainCommandBuffer
         };
+        frame.ClearPendingGraphicsCommands();
 
         var waitAcquire = HasAcquiredSwapchainImage && !SwapchainWaitConsumedThisFrame;
         if (waitAcquire) SwapchainWaitConsumedThisFrame = true;

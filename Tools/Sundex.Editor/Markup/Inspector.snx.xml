@@ -1,0 +1,1200 @@
+<sundex version="2.0" component="editor-inspector">
+  <style language="sundex" src="Markup/Editor.snx.ss"/>
+
+  <layout>
+    <flex class="side-panel">
+      <flex class="mode-row">
+        <button class="mode-btn" class.active="{Context.RightTab.Value == &quot;object&quot;}"
+                on.click="{() => Context.RightTab.Value = &quot;object&quot;}"><label class="btn-small" value="Obj"/></button>
+        <button class="mode-btn" class.active="{Context.RightTab.Value == &quot;light&quot;}"
+                on.click="{() => Context.RightTab.Value = &quot;light&quot;}"><label class="btn-small" value="Light"/></button>
+        <button class="mode-btn" class.active="{Context.RightTab.Value == &quot;volume&quot;}"
+                on.click="{() => Context.RightTab.Value = &quot;volume&quot;}"><label class="btn-small" value="Vol"/></button>
+        <button class="mode-btn" class.active="{Context.RightTab.Value == &quot;spawn&quot;}"
+                on.click="{() => Context.RightTab.Value = &quot;spawn&quot;}"><label class="btn-small" value="Spawn"/></button>
+        <button class="mode-btn" class.active="{Context.RightTab.Value == &quot;environment&quot;}"
+                on.click="{() => Context.RightTab.Value = &quot;environment&quot;}"><label class="btn-small" value="Env"/></button>
+      </flex>
+      <flex class="mode-row">
+        <button class="mode-btn" class.active="{Context.RightTab.Value == &quot;terrain&quot;}"
+                on.click="{() => Context.RightTab.Value = &quot;terrain&quot;}"><label class="btn-small" value="Brush"/></button>
+        <button class="mode-btn" class.active="{Context.RightTab.Value == &quot;material&quot;}"
+                on.click="{() => Context.RightTab.Value = &quot;material&quot;}"><label class="btn-small" value="Mat"/></button>
+        <button class="mode-btn" class.active="{Context.RightTab.Value == &quot;spline&quot;}"
+                on.click="{() => Context.RightTab.Value = &quot;spline&quot;}"><label class="btn-small" value="Spline"/></button>
+        <button class="mode-btn" class.active="{Context.RightTab.Value == &quot;scatter&quot;}"
+                on.click="{() => Context.RightTab.Value = &quot;scatter&quot;}"><label class="btn-small" value="Scat"/></button>
+        <button class="mode-btn" class.active="{Context.RightTab.Value == &quot;validate&quot;}"
+                on.click="{() => { Context.RightTab.Value = &quot;validate&quot;; Context.OnRunValidation?.Invoke(); }}"><label class="btn-small" value="Val"/></button>
+      </flex>
+      <scroll-view class="list-scroll">
+        <flex class="list-col">
+          <!-- OBJECT TAB -->
+          <if condition="{Context.RightTab.Value == &quot;object&quot;}">
+            <if condition="{Context.HasSelectedObject.Value}">
+              <label class="hint" value="{Context.SelectionText.Value}"/>
+              <flex class="prop-row">
+                <label class="prop-label" value="Name"/>
+                <text-input class="prop-text" value="{Context.SelectedObjectName.Value}"
+                            on.commit="{t => Context.SetField(Context.SelectedObjectName, ((Sundex.Components.Inputs.TextInput)t).Value, &quot;name&quot;)}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Mesh"/>
+                <clipped-label class="hint grow" value="{System.IO.Path.GetFileName(Context.ObjMesh.Value)}"/>
+              </flex>
+              <label class="section-title" value="TRANSFORM"/>
+              <flex class="prop-row">
+                <label class="prop-label" value="Pos X"/>
+                <numeric-input class="prop-num" step="0.5" value="{Context.ObjPosX.Value}"
+                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.ObjPosX.Value = ni.Value; Context.NotifyObjectTransformChanged(); } }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Pos Y"/>
+                <numeric-input class="prop-num" step="0.5" value="{Context.ObjPosY.Value}"
+                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.ObjPosY.Value = ni.Value; Context.NotifyObjectTransformChanged(); } }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Pos Z"/>
+                <numeric-input class="prop-num" step="0.5" value="{Context.ObjPosZ.Value}"
+                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.ObjPosZ.Value = ni.Value; Context.NotifyObjectTransformChanged(); } }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Rot X"/>
+                <numeric-input class="prop-num" step="5" value="{Context.ObjRotX.Value}"
+                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.ObjRotX.Value = ni.Value; Context.NotifyObjectTransformChanged(); } }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Rot Y"/>
+                <numeric-input class="prop-num" step="5" value="{Context.ObjRotY.Value}"
+                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.ObjRotY.Value = ni.Value; Context.NotifyObjectTransformChanged(); } }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Rot Z"/>
+                <numeric-input class="prop-num" step="5" value="{Context.ObjRotZ.Value}"
+                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.ObjRotZ.Value = ni.Value; Context.NotifyObjectTransformChanged(); } }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Scale X"/>
+                <numeric-input class="prop-num" step="0.1" min="0.01" value="{Context.ObjScaleX.Value}"
+                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.ObjScaleX.Value = ni.Value; Context.NotifyObjectTransformChanged(); } }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Scale Y"/>
+                <numeric-input class="prop-num" step="0.1" min="0.01" value="{Context.ObjScaleY.Value}"
+                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.ObjScaleY.Value = ni.Value; Context.NotifyObjectTransformChanged(); } }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Scale Z"/>
+                <numeric-input class="prop-num" step="0.1" min="0.01" value="{Context.ObjScaleZ.Value}"
+                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.ObjScaleZ.Value = ni.Value; Context.NotifyObjectTransformChanged(); } }}"/>
+              </flex>
+              <button class="full-btn" class.active="{Context.UniformScale.Value}"
+                      on.click="{() => Context.UniformScale.Value = !Context.UniformScale.Value}">
+                <label class="btn-small" value="Uniform scale"/>
+              </button>
+              <label class="section-title" value="GAME"/>
+              <flex class="prop-row">
+                <label class="prop-label" value="Layer"/>
+                <text-input class="prop-text" value="{Context.ObjLayer.Value}"
+                            on.commit="{t => Context.SetField(Context.ObjLayer, ((Sundex.Components.Inputs.TextInput)t).Value, &quot;layer&quot;)}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Tags"/>
+                <text-input class="prop-text" placeholder="a, b" value="{Context.ObjTags.Value}"
+                            on.commit="{t => Context.SetField(Context.ObjTags, ((Sundex.Components.Inputs.TextInput)t).Value, &quot;tags&quot;)}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Clear veg m"/>
+                <numeric-input class="prop-num" step="0.25" min="0" max="50" value="{Context.ObjClearVegPadding.Value}"
+                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) Context.SetField(Context.ObjClearVegPadding, ni.Value, &quot;vegpad&quot;); }}"/>
+              </flex>
+              <flex class="mode-row">
+                <button class="mode-btn" class.active="{Context.ObjStatic.Value}"
+                        on.click="{() => Context.SetField(Context.ObjStatic, !Context.ObjStatic.Value, &quot;static&quot;)}">
+                  <label class="btn-small" value="Static"/>
+                </button>
+                <button class="mode-btn" class.active="{Context.ObjCastShadows.Value}"
+                        on.click="{() => Context.SetField(Context.ObjCastShadows, !Context.ObjCastShadows.Value, &quot;shadows&quot;)}">
+                  <label class="btn-small" value="Shadows"/>
+                </button>
+              </flex>
+              <label class="hint" value="Collider"/>
+              <flex class="mode-row">
+                <button class="mode-btn" class.active="{Context.ObjCollider.Value == global::Sundex.Render3D.Landscape.Levels.ColliderMode.None}"
+                        on.click="{() => Context.SetField(Context.ObjCollider, global::Sundex.Render3D.Landscape.Levels.ColliderMode.None, &quot;collider&quot;)}"><label class="btn-small" value="None"/></button>
+                <button class="mode-btn" class.active="{Context.ObjCollider.Value == global::Sundex.Render3D.Landscape.Levels.ColliderMode.Box}"
+                        on.click="{() => Context.SetField(Context.ObjCollider, global::Sundex.Render3D.Landscape.Levels.ColliderMode.Box, &quot;collider&quot;)}"><label class="btn-small" value="Box"/></button>
+                <button class="mode-btn" class.active="{Context.ObjCollider.Value == global::Sundex.Render3D.Landscape.Levels.ColliderMode.Convex}"
+                        on.click="{() => Context.SetField(Context.ObjCollider, global::Sundex.Render3D.Landscape.Levels.ColliderMode.Convex, &quot;collider&quot;)}"><label class="btn-small" value="Convex"/></button>
+                <button class="mode-btn" class.active="{Context.ObjCollider.Value == global::Sundex.Render3D.Landscape.Levels.ColliderMode.TriMesh}"
+                        on.click="{() => Context.SetField(Context.ObjCollider, global::Sundex.Render3D.Landscape.Levels.ColliderMode.TriMesh, &quot;collider&quot;)}"><label class="btn-small" value="Mesh"/></button>
+              </flex>
+              <label class="section-title" value="PROPERTIES"/>
+              <each items="{Context.ObjProperties.Value}" as="prop" key="{prop.Key}">
+                <flex class="prop-row">
+                  <text-input class="prop-key" value="{prop.Key}"
+                              on.commit="{t => Context.OnPropertyEdit?.Invoke(prop.Key, ((Sundex.Components.Inputs.TextInput)t).Value, prop.Value)}"/>
+                  <text-input class="prop-text" value="{prop.Value}"
+                              on.commit="{t => Context.OnPropertyEdit?.Invoke(prop.Key, prop.Key, ((Sundex.Components.Inputs.TextInput)t).Value)}"/>
+                  <button class="tree-flag" on.click="{() => Context.OnPropertyEdit?.Invoke(prop.Key, null, &quot;&quot;)}">
+                    <label class="btn-small" value="x"/>
+                  </button>
+                </flex>
+              </each>
+              <button class="full-btn" on.click="{() => Context.AddProperty()}">
+                <label class="btn-small" value="+ Property"/>
+              </button>
+              <if condition="{Context.HasSelectedPrefabInstance.Value}">
+                <label class="section-title" value="PREFAB INSTANCE"/>
+                <label class="hint" value="{Context.SelectedPrefabInfo.Value}"/>
+                <flex class="mode-row">
+                  <button class="mode-btn" on.click="{() => Context.OnApplyPrefabOverrides?.Invoke()}"><label class="btn-small" value="Apply"/></button>
+                  <button class="mode-btn" on.click="{() => Context.OnRevertPrefabOverrides?.Invoke()}"><label class="btn-small" value="Revert"/></button>
+                  <button class="mode-btn" on.click="{() => Context.OnUnpackPrefab?.Invoke()}"><label class="btn-small" value="Unpack"/></button>
+                </flex>
+              </if>
+              <button class="full-btn" on.click="{() => Context.OnCreatePrefab?.Invoke()}">
+                <label class="btn-small" value="Create Prefab from Selection"/>
+              </button>
+              <button class="full-btn danger-btn" on.click="{() => Context.OnDeleteSelectedObject?.Invoke()}">
+                <label class="btn-text" value="Delete"/>
+              </button>
+            </if>
+            <else>
+              <label class="hint" value="Nothing selected. Click an object, drag a box, or pick one in the outliner."/>
+            </else>
+          </if>
+
+          <!-- TERRAIN BRUSH TAB -->
+          <if condition="{Context.RightTab.Value == &quot;terrain&quot;}">
+            <label class="section-title" value="SCULPT MODE"/>
+            <flex class="mode-row">
+              <button class="mode-btn" class.active="{Context.SculptMode.Value == SculptMode.Raise}"
+                      on.click="{() => Context.SelectSculptMode(SculptMode.Raise)}"><label class="btn-small" value="Raise"/></button>
+              <button class="mode-btn" class.active="{Context.SculptMode.Value == SculptMode.Lower}"
+                      on.click="{() => Context.SelectSculptMode(SculptMode.Lower)}"><label class="btn-small" value="Lower"/></button>
+              <button class="mode-btn" class.active="{Context.SculptMode.Value == SculptMode.Smooth}"
+                      on.click="{() => Context.SelectSculptMode(SculptMode.Smooth)}"><label class="btn-small" value="Smooth"/></button>
+              <button class="mode-btn" class.active="{Context.SculptMode.Value == SculptMode.Flatten}"
+                      on.click="{() => Context.SelectSculptMode(SculptMode.Flatten)}"><label class="btn-small" value="Flat"/></button>
+            </flex>
+            <flex class="mode-row">
+              <button class="mode-btn" class.active="{Context.SculptMode.Value == SculptMode.SetHeight}"
+                      on.click="{() => Context.SelectSculptMode(SculptMode.SetHeight)}"><label class="btn-small" value="Height"/></button>
+              <button class="mode-btn" class.active="{Context.SculptMode.Value == SculptMode.Ramp}"
+                      on.click="{() => Context.SelectSculptMode(SculptMode.Ramp)}"><label class="btn-small" value="Ramp"/></button>
+              <button class="mode-btn" class.active="{Context.SculptMode.Value == SculptMode.Terrace}"
+                      on.click="{() => Context.SelectSculptMode(SculptMode.Terrace)}"><label class="btn-small" value="Terrace"/></button>
+              <button class="mode-btn" class.active="{Context.SculptMode.Value == SculptMode.Noise}"
+                      on.click="{() => Context.SelectSculptMode(SculptMode.Noise)}"><label class="btn-small" value="Noise"/></button>
+            </flex>
+            <flex class="mode-row">
+              <button class="mode-btn" class.active="{Context.SculptMode.Value == SculptMode.Erosion}"
+                      on.click="{() => Context.SelectSculptMode(SculptMode.Erosion)}"><label class="btn-small" value="Erode"/></button>
+              <button class="mode-btn" class.active="{Context.SculptMode.Value == SculptMode.Stamp}"
+                      on.click="{() => Context.SelectSculptMode(SculptMode.Stamp)}"><label class="btn-small" value="Stamp"/></button>
+              <button class="mode-btn" class.active="{Context.SculptMode.Value == SculptMode.Reset}"
+                      on.click="{() => Context.SelectSculptMode(SculptMode.Reset)}"><label class="btn-small" value="Reset"/></button>
+            </flex>
+
+            <label class="section-title" value="BRUSH SHAPE"/>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Size &quot; + Context.BrushRadius.Value.ToString(&quot;F0&quot;) + &quot;m&quot;}"/>
+              <slider class="prop-slider" min="1" max="40" value="{Context.BrushRadius.Value}"
+                      on.input="{s => Context.BrushRadius.Value = s.Value}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Str &quot; + Context.BrushStrength.Value.ToString(&quot;F2&quot;)}"/>
+              <slider class="prop-slider" min="0.05" max="1" value="{Context.BrushStrength.Value}"
+                      on.input="{s => Context.BrushStrength.Value = s.Value}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Hard &quot; + Context.BrushHardness.Value.ToString(&quot;F2&quot;)}"/>
+              <slider class="prop-slider" min="0" max="0.95" value="{Context.BrushHardness.Value}"
+                      on.input="{s => Context.BrushHardness.Value = s.Value}"/>
+            </flex>
+            <flex class="mode-row">
+              <button class="mode-btn" class.active="{Context.BrushFalloff.Value == global::Sundex.Editor.Terrain.BrushFalloff.Smooth}"
+                      on.click="{() => Context.BrushFalloff.Value = global::Sundex.Editor.Terrain.BrushFalloff.Smooth}"><label class="btn-small" value="Smooth"/></button>
+              <button class="mode-btn" class.active="{Context.BrushFalloff.Value == global::Sundex.Editor.Terrain.BrushFalloff.Linear}"
+                      on.click="{() => Context.BrushFalloff.Value = global::Sundex.Editor.Terrain.BrushFalloff.Linear}"><label class="btn-small" value="Linear"/></button>
+              <button class="mode-btn" class.active="{Context.BrushFalloff.Value == global::Sundex.Editor.Terrain.BrushFalloff.Sharp}"
+                      on.click="{() => Context.BrushFalloff.Value = global::Sundex.Editor.Terrain.BrushFalloff.Sharp}"><label class="btn-small" value="Sharp"/></button>
+              <button class="mode-btn" class.active="{Context.BrushFalloff.Value == global::Sundex.Editor.Terrain.BrushFalloff.Plateau}"
+                      on.click="{() => Context.BrushFalloff.Value = global::Sundex.Editor.Terrain.BrushFalloff.Plateau}"><label class="btn-small" value="Plat"/></button>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Space &quot; + Context.BrushSpacing.Value.ToString(&quot;F2&quot;)}"/>
+              <slider class="prop-slider" min="0" max="0.8" value="{Context.BrushSpacing.Value}"
+                      on.input="{s => Context.BrushSpacing.Value = s.Value}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Jitter &quot; + Context.BrushJitter.Value.ToString(&quot;F2&quot;)}"/>
+              <slider class="prop-slider" min="0" max="1" value="{Context.BrushJitter.Value}"
+                      on.input="{s => Context.BrushJitter.Value = s.Value}"/>
+            </flex>
+            <label class="hint" value="Alt+Click eyedropper samples height or material"/>
+
+            <if condition="{Context.SculptMode.Value == SculptMode.Flatten || Context.SculptMode.Value == SculptMode.SetHeight}">
+              <flex class="prop-row">
+                <label class="prop-label" value="Target m"/>
+                <numeric-input class="prop-num" step="0.5" value="{Context.BrushTargetHeight.Value}"
+                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) Context.BrushTargetHeight.Value = ni.Value; }}"/>
+              </flex>
+              <button class="full-btn" class.active="{Context.LockFlattenHeight.Value}"
+                      on.click="{() => Context.LockFlattenHeight.Value = !Context.LockFlattenHeight.Value}">
+                <label class="btn-small" value="Lock flatten target"/>
+              </button>
+            </if>
+
+            <if condition="{Context.SculptMode.Value == SculptMode.Ramp}">
+              <label class="hint" value="{Context.RampStatus.Value}"/>
+              <button class="full-btn" on.click="{() => Context.OnClearRampStart?.Invoke()}">
+                <label class="btn-small" value="Clear ramp start A"/>
+              </button>
+            </if>
+
+            <if condition="{Context.SculptMode.Value == SculptMode.Terrace}">
+              <flex class="prop-row">
+                <label class="prop-label" value="{&quot;Step &quot; + Context.TerraceStep.Value.ToString(&quot;F1&quot;) + &quot;m&quot;}"/>
+                <slider class="prop-slider" min="0.5" max="15" value="{Context.TerraceStep.Value}"
+                        on.input="{s => Context.TerraceStep.Value = s.Value}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="{&quot;Soft &quot; + Context.TerraceSoftness.Value.ToString(&quot;F2&quot;)}"/>
+                <slider class="prop-slider" min="0.05" max="1" value="{Context.TerraceSoftness.Value}"
+                        on.input="{s => Context.TerraceSoftness.Value = s.Value}"/>
+              </flex>
+            </if>
+
+            <if condition="{Context.SculptMode.Value == SculptMode.Noise}">
+              <flex class="prop-row">
+                <label class="prop-label" value="{&quot;Scale &quot; + Context.NoiseScale.Value.ToString(&quot;F2&quot;)}"/>
+                <slider class="prop-slider" min="0.02" max="0.5" value="{Context.NoiseScale.Value}"
+                        on.input="{s => Context.NoiseScale.Value = s.Value}"/>
+              </flex>
+              <button class="full-btn" class.active="{Context.NoiseRidged.Value}"
+                      on.click="{() => Context.NoiseRidged.Value = !Context.NoiseRidged.Value}">
+                <label class="btn-small" value="Ridged noise"/>
+              </button>
+            </if>
+
+            <if condition="{Context.SculptMode.Value == SculptMode.Erosion}">
+              <flex class="prop-row">
+                <label class="prop-label" value="{&quot;Hydro &quot; + Context.ErosionHydraulic.Value.ToString(&quot;F2&quot;)}"/>
+                <slider class="prop-slider" min="0" max="1" value="{Context.ErosionHydraulic.Value}"
+                        on.input="{s => Context.ErosionHydraulic.Value = s.Value}"/>
+              </flex>
+            </if>
+
+            <if condition="{Context.SculptMode.Value == SculptMode.Stamp}">
+              <label class="hint" value="{&quot;Stamp: &quot; + Context.ActiveStampName.Value}"/>
+              <flex class="mode-row">
+                <button class="mode-btn" on.click="{() => Context.OnSelectStampPreset?.Invoke(&quot;cone&quot;)}"><label class="btn-small" value="Cone"/></button>
+                <button class="mode-btn" on.click="{() => Context.OnSelectStampPreset?.Invoke(&quot;crater&quot;)}"><label class="btn-small" value="Crater"/></button>
+                <button class="mode-btn" on.click="{() => Context.OnSelectStampPreset?.Invoke(&quot;mesa&quot;)}"><label class="btn-small" value="Mesa"/></button>
+                <button class="mode-btn" on.click="{() => Context.OnSelectStampPreset?.Invoke(&quot;ridge&quot;)}"><label class="btn-small" value="Ridge"/></button>
+              </flex>
+              <button class="full-btn" on.click="{() => Context.OnLoadStampFile?.Invoke()}">
+                <label class="btn-small" value="Load PNG / RAW / EXR stamp"/>
+              </button>
+              <flex class="prop-row">
+                <label class="prop-label" value="{&quot;Rot &quot; + Context.StampRotationDeg.Value.ToString(&quot;F0&quot;) + &quot;°&quot;}"/>
+                <slider class="prop-slider" min="0" max="360" value="{Context.StampRotationDeg.Value}"
+                        on.input="{s => Context.StampRotationDeg.Value = s.Value}"/>
+              </flex>
+              <button class="full-btn" class.active="{Context.StampInvert.Value}"
+                      on.click="{() => Context.StampInvert.Value = !Context.StampInvert.Value}">
+                <label class="btn-small" value="Invert stamp"/>
+              </button>
+            </if>
+
+            <if condition="{Context.SculptMode.Value == SculptMode.Reset}">
+              <flex class="mode-row">
+                <button class="mode-btn" class.active="{Context.ResetTarget.Value == global::Sundex.Editor.Terrain.ResetTarget.Both}"
+                        on.click="{() => Context.ResetTarget.Value = global::Sundex.Editor.Terrain.ResetTarget.Both}"><label class="btn-small" value="Both"/></button>
+                <button class="mode-btn" class.active="{Context.ResetTarget.Value == global::Sundex.Editor.Terrain.ResetTarget.HeightOnly}"
+                        on.click="{() => Context.ResetTarget.Value = global::Sundex.Editor.Terrain.ResetTarget.HeightOnly}"><label class="btn-small" value="Height"/></button>
+                <button class="mode-btn" class.active="{Context.ResetTarget.Value == global::Sundex.Editor.Terrain.ResetTarget.SurfaceOnly}"
+                        on.click="{() => Context.ResetTarget.Value = global::Sundex.Editor.Terrain.ResetTarget.SurfaceOnly}"><label class="btn-small" value="Paint"/></button>
+              </flex>
+            </if>
+
+            <label class="section-title" value="CONTOURS &amp; HEIGHT RANGE"/>
+            <flex class="mode-row">
+              <button class="mode-btn" class.active="{Context.ContourInterval.Value == 0.0}"
+                      on.click="{() => Context.ContourInterval.Value = 0.0}"><label class="btn-small" value="Off"/></button>
+              <button class="mode-btn" class.active="{Context.ContourInterval.Value == 2.0}"
+                      on.click="{() => Context.ContourInterval.Value = 2.0}"><label class="btn-small" value="2m"/></button>
+              <button class="mode-btn" class.active="{Context.ContourInterval.Value == 5.0}"
+                      on.click="{() => Context.ContourInterval.Value = 5.0}"><label class="btn-small" value="5m"/></button>
+              <button class="mode-btn" class.active="{Context.ContourInterval.Value == 10.0}"
+                      on.click="{() => Context.ContourInterval.Value = 10.0}"><label class="btn-small" value="10m"/></button>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="Min / Max"/>
+              <numeric-input class="prop-num" step="10" value="{Context.HeightRangeMin.Value}"
+                             on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.HeightRangeMin.Value = ni.Value; Context.OnHeightRangeChanged?.Invoke(); } }}"/>
+              <numeric-input class="prop-num" step="10" value="{Context.HeightRangeMax.Value}"
+                             on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.HeightRangeMax.Value = ni.Value; Context.OnHeightRangeChanged?.Invoke(); } }}"/>
+            </flex>
+
+            <label class="section-title" value="HEIGHTMAP &amp; SPLATMAP I/O"/>
+            <flex class="mode-row">
+              <button class="mode-btn" on.click="{() => Context.OnImportHeightmap?.Invoke()}"><label class="btn-small" value="Imp HM"/></button>
+              <button class="mode-btn" on.click="{() => Context.OnExportHeightmap?.Invoke()}"><label class="btn-small" value="Exp HM"/></button>
+            </flex>
+            <flex class="mode-row">
+              <button class="mode-btn" on.click="{() => Context.OnImportSplatmap?.Invoke()}"><label class="btn-small" value="Imp Splat"/></button>
+              <button class="mode-btn" on.click="{() => Context.OnExportSplatmap?.Invoke()}"><label class="btn-small" value="Exp Splat"/></button>
+            </flex>
+
+            <label class="section-title" value="AUTO-PAINT MASK"/>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Slope &quot; + Context.AutoMinSlope.Value.ToString(&quot;F0&quot;) + &quot;°&quot;}"/>
+              <slider class="prop-slider" min="0" max="85" value="{Context.AutoMinSlope.Value}"
+                      on.input="{s => Context.AutoMinSlope.Value = s.Value}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Max° &quot; + Context.AutoMaxSlope.Value.ToString(&quot;F0&quot;) + &quot;°&quot;}"/>
+              <slider class="prop-slider" min="5" max="90" value="{Context.AutoMaxSlope.Value}"
+                      on.input="{s => Context.AutoMaxSlope.Value = s.Value}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="MinY m"/>
+              <numeric-input class="prop-num" step="5" value="{Context.AutoMinAlt.Value}"
+                             on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) Context.AutoMinAlt.Value = ni.Value; }}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="MaxY m"/>
+              <numeric-input class="prop-num" step="5" value="{Context.AutoMaxAlt.Value}"
+                             on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) Context.AutoMaxAlt.Value = ni.Value; }}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Curv- &quot; + Context.AutoMinCurvature.Value.ToString(&quot;F2&quot;)}"/>
+              <slider class="prop-slider" min="-2" max="2" value="{Context.AutoMinCurvature.Value}"
+                      on.input="{s => Context.AutoMinCurvature.Value = s.Value}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Curv+ &quot; + Context.AutoMaxCurvature.Value.ToString(&quot;F2&quot;)}"/>
+              <slider class="prop-slider" min="-2" max="2" value="{Context.AutoMaxCurvature.Value}"
+                      on.input="{s => Context.AutoMaxCurvature.Value = s.Value}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Noise &quot; + Context.AutoNoiseThresh.Value.ToString(&quot;F2&quot;)}"/>
+              <slider class="prop-slider" min="0" max="0.9" value="{Context.AutoNoiseThresh.Value}"
+                      on.input="{s => Context.AutoNoiseThresh.Value = s.Value}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;NScale &quot; + Context.AutoNoiseScale.Value.ToString(&quot;F2&quot;)}"/>
+              <slider class="prop-slider" min="0.01" max="0.25" value="{Context.AutoNoiseScale.Value}"
+                      on.input="{s => Context.AutoNoiseScale.Value = s.Value}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Feath &quot; + Context.AutoFeather.Value.ToString(&quot;F2&quot;)}"/>
+              <slider class="prop-slider" min="0.01" max="1" value="{Context.AutoFeather.Value}"
+                      on.input="{s => Context.AutoFeather.Value = s.Value}"/>
+            </flex>
+            <button class="full-btn" on.click="{() => Context.OnAutoPaintLevel?.Invoke()}">
+              <label class="btn-small" value="{&quot;Auto-paint &quot; + Context.SelectedMaterialName.Value}"/>
+            </button>
+          </if>
+
+          <!-- MATERIAL WORKBENCH TAB -->
+          <if condition="{Context.RightTab.Value == &quot;material&quot;}">
+            <label class="section-title" value="MATERIAL WORKBENCH"/>
+            <flex class="prop-row">
+              <label class="prop-label" value="Name"/>
+              <text-input class="prop-text" value="{Context.SelectedMaterialName.Value}"
+                          on.commit="{t => { Context.SelectedMaterialName.Value = ((Sundex.Components.Inputs.TextInput)t).Value; Context.NotifyMaterialSliderChanged(); }}"/>
+            </flex>
+            <if condition="{!Context.SelectedMaterialIsBark.Value}">
+              <flex class="mode-row">
+                <button class="mode-btn" class.active="{Context.SelectedMaterialVariantEnum.Value == global::Sundex.Render3D.Landscape.Levels.SurfaceMaterialVariant.Meadow}"
+                        on.click="{() => { Context.SelectedMaterialVariantEnum.Value = global::Sundex.Render3D.Landscape.Levels.SurfaceMaterialVariant.Meadow; Context.NotifyMaterialSliderChanged(); }}"><label class="btn-small" value="Mead"/></button>
+                <button class="mode-btn" class.active="{Context.SelectedMaterialVariantEnum.Value == global::Sundex.Render3D.Landscape.Levels.SurfaceMaterialVariant.Soil}"
+                        on.click="{() => { Context.SelectedMaterialVariantEnum.Value = global::Sundex.Render3D.Landscape.Levels.SurfaceMaterialVariant.Soil; Context.NotifyMaterialSliderChanged(); }}"><label class="btn-small" value="Soil"/></button>
+                <button class="mode-btn" class.active="{Context.SelectedMaterialVariantEnum.Value == global::Sundex.Render3D.Landscape.Levels.SurfaceMaterialVariant.Rock}"
+                        on.click="{() => { Context.SelectedMaterialVariantEnum.Value = global::Sundex.Render3D.Landscape.Levels.SurfaceMaterialVariant.Rock; Context.NotifyMaterialSliderChanged(); }}"><label class="btn-small" value="Rock"/></button>
+              </flex>
+              <flex class="mode-row">
+                <button class="mode-btn" class.active="{Context.SelectedMaterialVariantEnum.Value == global::Sundex.Render3D.Landscape.Levels.SurfaceMaterialVariant.ForestFloor}"
+                        on.click="{() => { Context.SelectedMaterialVariantEnum.Value = global::Sundex.Render3D.Landscape.Levels.SurfaceMaterialVariant.ForestFloor; Context.NotifyMaterialSliderChanged(); }}"><label class="btn-small" value="Forest"/></button>
+                <button class="mode-btn" class.active="{Context.SelectedMaterialVariantEnum.Value == global::Sundex.Render3D.Landscape.Levels.SurfaceMaterialVariant.Textured}"
+                        on.click="{() => { Context.SelectedMaterialVariantEnum.Value = global::Sundex.Render3D.Landscape.Levels.SurfaceMaterialVariant.Textured; Context.NotifyMaterialSliderChanged(); }}"><label class="btn-small" value="Textured"/></button>
+              </flex>
+            </if>
+            <else>
+              <flex class="mode-row">
+                <button class="mode-btn" class.active="{Context.SelectedMaterialVariantEnum.Value == global::Sundex.Render3D.Landscape.Levels.SurfaceMaterialVariant.FurrowedBark}"
+                        on.click="{() => { Context.SelectedMaterialVariantEnum.Value = global::Sundex.Render3D.Landscape.Levels.SurfaceMaterialVariant.FurrowedBark; Context.NotifyMaterialSliderChanged(); }}"><label class="btn-small" value="Furrow"/></button>
+                <button class="mode-btn" class.active="{Context.SelectedMaterialVariantEnum.Value == global::Sundex.Render3D.Landscape.Levels.SurfaceMaterialVariant.PaperyBark}"
+                        on.click="{() => { Context.SelectedMaterialVariantEnum.Value = global::Sundex.Render3D.Landscape.Levels.SurfaceMaterialVariant.PaperyBark; Context.NotifyMaterialSliderChanged(); }}"><label class="btn-small" value="Papery"/></button>
+                <button class="mode-btn" class.active="{Context.SelectedMaterialVariantEnum.Value == global::Sundex.Render3D.Landscape.Levels.SurfaceMaterialVariant.PlatedBark}"
+                        on.click="{() => { Context.SelectedMaterialVariantEnum.Value = global::Sundex.Render3D.Landscape.Levels.SurfaceMaterialVariant.PlatedBark; Context.NotifyMaterialSliderChanged(); }}"><label class="btn-small" value="Plated"/></button>
+              </flex>
+            </else>
+
+            <label class="section-title" value="COLORS (HSV)"/>
+            <flex class="mode-row">
+              <button class="mode-btn" class.active="{Context.MatColorSlot.Value == &quot;low&quot;}"
+                      on.click="{() => Context.SelectColorSlot(&quot;low&quot;)}"><label class="btn-small" value="Low"/></button>
+              <button class="mode-btn" class.active="{Context.MatColorSlot.Value == &quot;high&quot;}"
+                      on.click="{() => Context.SelectColorSlot(&quot;high&quot;)}"><label class="btn-small" value="High"/></button>
+              <button class="mode-btn" class.active="{Context.MatColorSlot.Value == &quot;accent&quot;}"
+                      on.click="{() => Context.SelectColorSlot(&quot;accent&quot;)}"><label class="btn-small" value="Acc"/></button>
+              <button class="mode-btn" class.active="{Context.MatColorSlot.Value == &quot;secondary&quot;}"
+                      on.click="{() => Context.SelectColorSlot(&quot;secondary&quot;)}"><label class="btn-small" value="Sec"/></button>
+            </flex>
+            <color-picker value="{Context.MatActiveColor.Value}"
+                          on.input="{cp => Context.UpdateActiveColor(cp.Value)}"/>
+
+            <if condition="{Context.SelectedMaterialVariantEnum.Value == global::Sundex.Render3D.Landscape.Levels.SurfaceMaterialVariant.Textured}">
+              <label class="section-title" value="TEXTURES"/>
+              <flex class="prop-row">
+                <label class="prop-label" value="Albedo"/>
+                <button class="mode-btn" on.click="{() => Context.OnPickMaterialTexture?.Invoke(&quot;albedo&quot;)}">
+                  <label class="btn-small" value="{Context.MatAlbedoTex.Value.Length > 0 ? System.IO.Path.GetFileName(Context.MatAlbedoTex.Value) : &quot;Pick...&quot;}"/>
+                </button>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Normal"/>
+                <button class="mode-btn" on.click="{() => Context.OnPickMaterialTexture?.Invoke(&quot;normal&quot;)}">
+                  <label class="btn-small" value="{Context.MatNormalTex.Value.Length > 0 ? System.IO.Path.GetFileName(Context.MatNormalTex.Value) : &quot;Pick...&quot;}"/>
+                </button>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="ORM"/>
+                <button class="mode-btn" on.click="{() => Context.OnPickMaterialTexture?.Invoke(&quot;orm&quot;)}">
+                  <label class="btn-small" value="{Context.MatOrmTex.Value.Length > 0 ? System.IO.Path.GetFileName(Context.MatOrmTex.Value) : &quot;Pick...&quot;}"/>
+                </button>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="{&quot;Tile &quot; + Context.MatTileMeters.Value.ToString(&quot;F1&quot;) + &quot;m&quot;}"/>
+                <slider class="prop-slider" min="0.25" max="20" value="{Context.MatTileMeters.Value}"
+                        on.input="{s => { Context.MatTileMeters.Value = s.Value; Context.NotifyMaterialSliderChanged(); }}"/>
+              </flex>
+            </if>
+
+            <label class="section-title" value="SURFACE &amp; GROWTH"/>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Rough &quot; + Context.MatRoughness.Value.ToString(&quot;F2&quot;)}"/>
+              <slider class="prop-slider" min="0.05" max="1" value="{Context.MatRoughness.Value}"
+                      on.input="{s => { Context.MatRoughness.Value = s.Value; Context.NotifyMaterialSliderChanged(); }}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;RoughHi &quot; + Context.MatRoughnessHigh.Value.ToString(&quot;F2&quot;)}"/>
+              <slider class="prop-slider" min="0.05" max="1" value="{Context.MatRoughnessHigh.Value}"
+                      on.input="{s => { Context.MatRoughnessHigh.Value = s.Value; Context.NotifyMaterialSliderChanged(); }}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Grass &quot; + Context.MatGrass.Value.ToString(&quot;F2&quot;)}"/>
+              <slider class="prop-slider" min="0" max="1" value="{Context.MatGrass.Value}"
+                      on.input="{s => { Context.MatGrass.Value = s.Value; Context.NotifyMaterialSliderChanged(); }}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Trees &quot; + Context.MatTrees.Value.ToString(&quot;F2&quot;)}"/>
+              <slider class="prop-slider" min="0" max="1" value="{Context.MatTrees.Value}"
+                      on.input="{s => { Context.MatTrees.Value = s.Value; Context.NotifyMaterialSliderChanged(); }}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Snow &quot; + Context.MatSnow.Value.ToString(&quot;F2&quot;)}"/>
+              <slider class="prop-slider" min="0" max="2" value="{Context.MatSnow.Value}"
+                      on.input="{s => { Context.MatSnow.Value = s.Value; Context.NotifyMaterialSliderChanged(); }}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Under &quot; + Context.MatUnderstory.Value.ToString(&quot;F2&quot;)}"/>
+              <slider class="prop-slider" min="0" max="1" value="{Context.MatUnderstory.Value}"
+                      on.input="{s => { Context.MatUnderstory.Value = s.Value; Context.NotifyMaterialSliderChanged(); }}"/>
+            </flex>
+
+            <label class="section-title" value="PROCEDURAL NOISE"/>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Scale &quot; + Context.MatScale.Value.ToString(&quot;F1&quot;)}"/>
+              <slider class="prop-slider" min="0.5" max="20" value="{Context.MatScale.Value}"
+                      on.input="{s => { Context.MatScale.Value = s.Value; Context.NotifyMaterialSliderChanged(); }}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Warp &quot; + Context.MatWarp.Value.ToString(&quot;F2&quot;)}"/>
+              <slider class="prop-slider" min="0" max="1.5" value="{Context.MatWarp.Value}"
+                      on.input="{s => { Context.MatWarp.Value = s.Value; Context.NotifyMaterialSliderChanged(); }}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Disp &quot; + Context.MatDisplacement.Value.ToString(&quot;F3&quot;)}"/>
+              <slider class="prop-slider" min="0" max="0.25" value="{Context.MatDisplacement.Value}"
+                      on.input="{s => { Context.MatDisplacement.Value = s.Value; Context.NotifyMaterialSliderChanged(); }}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Norm &quot; + Context.MatNormalIntensity.Value.ToString(&quot;F3&quot;)}"/>
+              <slider class="prop-slider" min="0" max="0.25" value="{Context.MatNormalIntensity.Value}"
+                      on.input="{s => { Context.MatNormalIntensity.Value = s.Value; Context.NotifyMaterialSliderChanged(); }}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Oct &quot; + Context.MatNoiseOctaves.Value.ToString(&quot;F0&quot;)}"/>
+              <slider class="prop-slider" min="1" max="8" step="1" value="{Context.MatNoiseOctaves.Value}"
+                      on.input="{s => { Context.MatNoiseOctaves.Value = s.Value; Context.NotifyMaterialSliderChanged(); }}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="Footstep"/>
+              <text-input class="prop-text" placeholder="default" value="{Context.MatFootstepTag.Value}"
+                          on.commit="{t => { Context.MatFootstepTag.Value = ((Sundex.Components.Inputs.TextInput)t).Value; Context.NotifyMaterialSliderChanged(); }}"/>
+            </flex>
+
+            <if condition="{Context.SelectedMaterialIsCustom.Value}">
+              <button class="full-btn danger-btn" on.click="{() => Context.OnDeleteSelectedMaterial?.Invoke()}">
+                <label class="btn-small" value="Delete custom material"/>
+              </button>
+            </if>
+
+            <label class="section-title" value="TREE BARK ASSIGNMENT"/>
+            <flex class="prop-row">
+              <label class="prop-label" value="Oak"/>
+              <button class="mode-btn" on.click="{() => Context.OnCycleTreeBark?.Invoke(0)}">
+                <label class="btn-small" value="{Context.OakBarkName.Value}"/>
+              </button>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="Birch"/>
+              <button class="mode-btn" on.click="{() => Context.OnCycleTreeBark?.Invoke(1)}">
+                <label class="btn-small" value="{Context.BirchBarkName.Value}"/>
+              </button>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="Spruce"/>
+              <button class="mode-btn" on.click="{() => Context.OnCycleTreeBark?.Invoke(2)}">
+                <label class="btn-small" value="{Context.SpruceBarkName.Value}"/>
+              </button>
+            </flex>
+          </if>
+
+          <!-- SPLINE TAB -->
+          <if condition="{Context.RightTab.Value == &quot;spline&quot;}">
+            <label class="section-title" value="SPLINE AUTHORING"/>
+            <button class="full-btn" on.click="{() => Context.OnNewSpline?.Invoke()}">
+              <label class="btn-small" value="+ New spline"/>
+            </button>
+            <if condition="{Context.HasActiveSpline.Value}">
+              <flex class="prop-row">
+                <label class="prop-label" value="Name"/>
+                <text-input class="prop-text" value="{Context.ActiveSplineName.Value}"
+                            on.commit="{t => { Context.ActiveSplineName.Value = ((Sundex.Components.Inputs.TextInput)t).Value; Context.OnSplinePropertiesChanged?.Invoke(); }}"/>
+              </flex>
+              <flex class="mode-row">
+                <button class="mode-btn" class.active="{Context.ActiveSplineKind.Value == global::Sundex.Render3D.Landscape.Levels.SplineKind.Road}"
+                        on.click="{() => { Context.ActiveSplineKind.Value = global::Sundex.Render3D.Landscape.Levels.SplineKind.Road; Context.OnSplinePropertiesChanged?.Invoke(); }}"><label class="btn-small" value="Road"/></button>
+                <button class="mode-btn" class.active="{Context.ActiveSplineKind.Value == global::Sundex.Render3D.Landscape.Levels.SplineKind.Trail}"
+                        on.click="{() => { Context.ActiveSplineKind.Value = global::Sundex.Render3D.Landscape.Levels.SplineKind.Trail; Context.OnSplinePropertiesChanged?.Invoke(); }}"><label class="btn-small" value="Trail"/></button>
+                <button class="mode-btn" class.active="{Context.ActiveSplineKind.Value == global::Sundex.Render3D.Landscape.Levels.SplineKind.River}"
+                        on.click="{() => { Context.ActiveSplineKind.Value = global::Sundex.Render3D.Landscape.Levels.SplineKind.River; Context.OnSplinePropertiesChanged?.Invoke(); }}"><label class="btn-small" value="River"/></button>
+                <button class="mode-btn" class.active="{Context.ActiveSplineKind.Value == global::Sundex.Render3D.Landscape.Levels.SplineKind.Fence}"
+                        on.click="{() => { Context.ActiveSplineKind.Value = global::Sundex.Render3D.Landscape.Levels.SplineKind.Fence; Context.OnSplinePropertiesChanged?.Invoke(); }}"><label class="btn-small" value="Fence"/></button>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="{&quot;Width &quot; + Context.ActiveSplineWidth.Value.ToString(&quot;F1&quot;) + &quot;m&quot;}"/>
+                <slider class="prop-slider" min="0.5" max="24" value="{Context.ActiveSplineWidth.Value}"
+                        on.input="{s => { Context.ActiveSplineWidth.Value = s.Value; Context.OnSplinePropertiesChanged?.Invoke(); }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="{&quot;Blend &quot; + Context.ActiveSplineBlend.Value.ToString(&quot;F1&quot;) + &quot;m&quot;}"/>
+                <slider class="prop-slider" min="0" max="16" value="{Context.ActiveSplineBlend.Value}"
+                        on.input="{s => { Context.ActiveSplineBlend.Value = s.Value; Context.OnSplinePropertiesChanged?.Invoke(); }}"/>
+              </flex>
+              <flex class="mode-row">
+                <button class="mode-btn" class.active="{Context.ActiveSplineClosed.Value}"
+                        on.click="{() => { Context.ActiveSplineClosed.Value = !Context.ActiveSplineClosed.Value; Context.OnSplinePropertiesChanged?.Invoke(); }}"><label class="btn-small" value="Closed"/></button>
+                <button class="mode-btn" class.active="{Context.ActiveSplineClearVeg.Value}"
+                        on.click="{() => { Context.ActiveSplineClearVeg.Value = !Context.ActiveSplineClearVeg.Value; Context.OnSplinePropertiesChanged?.Invoke(); }}"><label class="btn-small" value="Clear veg"/></button>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Road mat"/>
+                <button class="mode-btn" on.click="{() => Context.OnSplineUseSelectedRoadMat?.Invoke()}">
+                  <label class="btn-small" value="{Context.ActiveSplineMatName.Value}"/>
+                </button>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Bank mat"/>
+                <button class="mode-btn" on.click="{() => Context.OnSplineSetBankMat?.Invoke(true)}">
+                  <label class="btn-small" value="{Context.ActiveSplineBankMatName.Value}"/>
+                </button>
+                <button class="tree-flag" on.click="{() => Context.OnSplineSetBankMat?.Invoke(false)}">
+                  <label class="btn-small" value="x"/>
+                </button>
+              </flex>
+              <button class="full-btn active" on.click="{() => Context.OnStampSpline?.Invoke()}">
+                <label class="btn-small" value="Stamp to terrain"/>
+              </button>
+
+              <label class="section-title" value="SPLINE MESH SCATTER"/>
+              <flex class="prop-row">
+                <label class="prop-label" value="{&quot;Space &quot; + Context.ActiveSplineScatterSpacing.Value.ToString(&quot;F1&quot;) + &quot;m&quot;}"/>
+                <slider class="prop-slider" min="0.5" max="30" value="{Context.ActiveSplineScatterSpacing.Value}"
+                        on.input="{s => { Context.ActiveSplineScatterSpacing.Value = s.Value; Context.OnSplinePropertiesChanged?.Invoke(); }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="{&quot;Offset &quot; + Context.ActiveSplineScatterOffset.Value.ToString(&quot;F1&quot;) + &quot;m&quot;}"/>
+                <slider class="prop-slider" min="-12" max="12" value="{Context.ActiveSplineScatterOffset.Value}"
+                        on.input="{s => { Context.ActiveSplineScatterOffset.Value = s.Value; Context.OnSplinePropertiesChanged?.Invoke(); }}"/>
+              </flex>
+              <button class="full-btn" class.active="{Context.ActiveSplineAlignTangent.Value}"
+                      on.click="{() => { Context.ActiveSplineAlignTangent.Value = !Context.ActiveSplineAlignTangent.Value; Context.OnSplinePropertiesChanged?.Invoke(); }}">
+                <label class="btn-small" value="Align to tangent"/>
+              </button>
+              <button class="full-btn" on.click="{() => Context.OnScatterSpline?.Invoke()}">
+                <label class="btn-small" value="Scatter active model"/>
+              </button>
+              <label class="hint" value="Click ground to extend, Shift+Click to insert, Del to remove point"/>
+              <button class="full-btn danger-btn" on.click="{() => Context.OnDeleteSpline?.Invoke()}">
+                <label class="btn-small" value="Delete spline"/>
+              </button>
+            </if>
+            <else>
+              <label class="hint" value="Click + New spline or click terrain with Spline tool."/>
+            </else>
+          </if>
+
+          <!-- PROP SCATTER TAB -->
+          <if condition="{Context.RightTab.Value == &quot;scatter&quot;}">
+            <label class="section-title" value="PROP SCATTER BRUSH"/>
+            <flex class="mode-row">
+              <button class="mode-btn" class.active="{!Context.ScatterEraseMode.Value}"
+                      on.click="{() => Context.ScatterEraseMode.Value = false}"><label class="btn-small" value="Paint"/></button>
+              <button class="mode-btn" class.active="{Context.ScatterEraseMode.Value}"
+                      on.click="{() => Context.ScatterEraseMode.Value = true}"><label class="btn-small" value="Erase"/></button>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Radius &quot; + Context.BrushRadius.Value.ToString(&quot;F0&quot;) + &quot;m&quot;}"/>
+              <slider class="prop-slider" min="1" max="40" value="{Context.BrushRadius.Value}"
+                      on.input="{s => Context.BrushRadius.Value = s.Value}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Space &quot; + Context.ScatterMinSpacing.Value.ToString(&quot;F1&quot;) + &quot;m&quot;}"/>
+              <slider class="prop-slider" min="0.5" max="20" value="{Context.ScatterMinSpacing.Value}"
+                      on.input="{s => Context.ScatterMinSpacing.Value = s.Value}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Dens &quot; + Context.ScatterDensity.Value.ToString(&quot;F1&quot;)}"/>
+              <slider class="prop-slider" min="0.1" max="4" value="{Context.ScatterDensity.Value}"
+                      on.input="{s => Context.ScatterDensity.Value = s.Value}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Scale- &quot; + Context.ScatterMinScale.Value.ToString(&quot;F2&quot;)}"/>
+              <slider class="prop-slider" min="0.1" max="3" value="{Context.ScatterMinScale.Value}"
+                      on.input="{s => Context.ScatterMinScale.Value = s.Value}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Scale+ &quot; + Context.ScatterMaxScale.Value.ToString(&quot;F2&quot;)}"/>
+              <slider class="prop-slider" min="0.1" max="5" value="{Context.ScatterMaxScale.Value}"
+                      on.input="{s => Context.ScatterMaxScale.Value = s.Value}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Slope- &quot; + Context.ScatterMinSlope.Value.ToString(&quot;F0&quot;) + &quot;°&quot;}"/>
+              <slider class="prop-slider" min="0" max="80" value="{Context.ScatterMinSlope.Value}"
+                      on.input="{s => Context.ScatterMinSlope.Value = s.Value}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Slope+ &quot; + Context.ScatterMaxSlope.Value.ToString(&quot;F0&quot;) + &quot;°&quot;}"/>
+              <slider class="prop-slider" min="5" max="85" value="{Context.ScatterMaxSlope.Value}"
+                      on.input="{s => Context.ScatterMaxSlope.Value = s.Value}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Tilt° &quot; + Context.ScatterMaxTilt.Value.ToString(&quot;F0&quot;)}"/>
+              <slider class="prop-slider" min="0" max="30" value="{Context.ScatterMaxTilt.Value}"
+                      on.input="{s => Context.ScatterMaxTilt.Value = s.Value}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="Clear veg m"/>
+              <numeric-input class="prop-num" step="0.25" min="0" max="20" value="{Context.ScatterClearVegPad.Value}"
+                             on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) Context.ScatterClearVegPad.Value = ni.Value; }}"/>
+            </flex>
+            <flex class="mode-row">
+              <button class="mode-btn" class.active="{Context.ScatterRandomYaw.Value}"
+                      on.click="{() => Context.ScatterRandomYaw.Value = !Context.ScatterRandomYaw.Value}"><label class="btn-small" value="Rand Yaw"/></button>
+              <button class="mode-btn" class.active="{Context.ScatterAlignNormal.Value}"
+                      on.click="{() => Context.ScatterAlignNormal.Value = !Context.ScatterAlignNormal.Value}"><label class="btn-small" value="Align N"/></button>
+            </flex>
+            <flex class="mode-row">
+              <button class="mode-btn" class.active="{Context.ScatterCollider.Value == global::Sundex.Render3D.Landscape.Levels.ColliderMode.None}"
+                      on.click="{() => Context.ScatterCollider.Value = global::Sundex.Render3D.Landscape.Levels.ColliderMode.None}"><label class="btn-small" value="NoCol"/></button>
+              <button class="mode-btn" class.active="{Context.ScatterCollider.Value == global::Sundex.Render3D.Landscape.Levels.ColliderMode.Box}"
+                      on.click="{() => Context.ScatterCollider.Value = global::Sundex.Render3D.Landscape.Levels.ColliderMode.Box}"><label class="btn-small" value="Box"/></button>
+              <button class="mode-btn" class.active="{Context.ScatterCollider.Value == global::Sundex.Render3D.Landscape.Levels.ColliderMode.Convex}"
+                      on.click="{() => Context.ScatterCollider.Value = global::Sundex.Render3D.Landscape.Levels.ColliderMode.Convex}"><label class="btn-small" value="Convex"/></button>
+            </flex>
+            <button class="full-btn" class.active="{Context.ScatterFilterMaterial.Value}"
+                    on.click="{() => Context.ScatterFilterMaterial.Value = !Context.ScatterFilterMaterial.Value}">
+              <label class="btn-small" value="Filter by selected material"/>
+            </button>
+
+            <label class="section-title" value="PALETTE"/>
+            <flex class="mode-row">
+              <button class="mode-btn" on.click="{() => Context.OnScatterAddActiveMesh?.Invoke()}"><label class="btn-small" value="+ Add model"/></button>
+              <button class="mode-btn" on.click="{() => Context.OnScatterClearPalette?.Invoke()}"><label class="btn-small" value="Clear"/></button>
+            </flex>
+            <each items="{Context.ScatterEntries.Value}" as="entry" key="{entry.Mesh}">
+              <flex class="prop-row">
+                <clipped-label class="hint grow" value="{entry.DisplayName}"/>
+                <button class="tree-flag" on.click="{() => Context.OnScatterRemoveMesh?.Invoke(entry.Mesh)}">
+                  <label class="btn-small" value="x"/>
+                </button>
+              </flex>
+            </each>
+          </if>
+
+          <!-- LIGHT TAB -->
+          <if condition="{Context.RightTab.Value == &quot;light&quot;}">
+            <label class="section-title" value="CREATE LIGHT"/>
+            <flex class="mode-row">
+              <button class="mode-btn" on.click="{() => Context.OnAddLight?.Invoke(global::Sundex.Render3D.Landscape.Levels.LevelLightType.Point)}">
+                <label class="btn-small" value="+ Point Light"/>
+              </button>
+              <button class="mode-btn" on.click="{() => Context.OnAddLight?.Invoke(global::Sundex.Render3D.Landscape.Levels.LevelLightType.Spot)}">
+                <label class="btn-small" value="+ Spot Light"/>
+              </button>
+            </flex>
+            <if condition="{Context.HasSelectedLight.Value}">
+              <label class="section-title" value="LIGHT"/>
+              <flex class="prop-row">
+                <label class="prop-label" value="Name"/>
+                <text-input class="prop-text" value="{Context.LightName.Value}"
+                            on.commit="{t => { Context.LightName.Value = ((Sundex.Components.Inputs.TextInput)t).Value; Context.NotifyLightChanged(); }}"/>
+              </flex>
+              <flex class="mode-row">
+                <button class="mode-btn" class.active="{Context.LightType.Value == global::Sundex.Render3D.Landscape.Levels.LevelLightType.Point}"
+                        on.click="{() => { Context.LightType.Value = global::Sundex.Render3D.Landscape.Levels.LevelLightType.Point; Context.NotifyLightChanged(); }}">
+                  <label class="btn-small" value="Point"/>
+                </button>
+                <button class="mode-btn" class.active="{Context.LightType.Value == global::Sundex.Render3D.Landscape.Levels.LevelLightType.Spot}"
+                        on.click="{() => { Context.LightType.Value = global::Sundex.Render3D.Landscape.Levels.LevelLightType.Spot; Context.NotifyLightChanged(); }}">
+                  <label class="btn-small" value="Spot"/>
+                </button>
+                <button class="mode-btn" class.active="{Context.LightEnabled.Value}"
+                        on.click="{() => { Context.LightEnabled.Value = !Context.LightEnabled.Value; Context.NotifyLightChanged(); }}">
+                  <label class="btn-small" value="{Context.LightEnabled.Value ? &quot;On&quot; : &quot;Off&quot;}"/>
+                </button>
+              </flex>
+
+              <label class="section-title" value="COLOR &amp; KELVIN"/>
+              <flex class="mode-row">
+                <button class="mode-btn" on.click="{() => Context.OnLightKelvinPreset?.Invoke(1900f)}"><label class="btn-small" value="Candle"/></button>
+                <button class="mode-btn" on.click="{() => Context.OnLightKelvinPreset?.Invoke(2400f)}"><label class="btn-small" value="Lantern"/></button>
+                <button class="mode-btn" on.click="{() => Context.OnLightKelvinPreset?.Invoke(2200f)}"><label class="btn-small" value="Sodium"/></button>
+                <button class="mode-btn" on.click="{() => Context.OnLightKelvinPreset?.Invoke(6500f)}"><label class="btn-small" value="Day"/></button>
+              </flex>
+              <color-picker value="{Context.LightColor.Value}"
+                            on.input="{cp => { Context.LightColor.Value = cp.Value; Context.NotifyLightChanged(); }}"/>
+
+              <flex class="prop-row">
+                <label class="prop-label" value="{&quot;Int &quot; + Context.LightIntensity.Value.ToString(&quot;F1&quot;)}"/>
+                <slider class="prop-slider" min="0" max="100" value="{Context.LightIntensity.Value}"
+                        on.input="{s => { Context.LightIntensity.Value = s.Value; Context.NotifyLightChanged(); }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="{&quot;Rad &quot; + Context.LightRadius.Value.ToString(&quot;F1&quot;) + &quot;m&quot;}"/>
+                <slider class="prop-slider" min="1" max="80" value="{Context.LightRadius.Value}"
+                        on.input="{s => { Context.LightRadius.Value = s.Value; Context.NotifyLightChanged(); }}"/>
+              </flex>
+              <if condition="{Context.LightType.Value == global::Sundex.Render3D.Landscape.Levels.LevelLightType.Spot}">
+                <flex class="prop-row">
+                  <label class="prop-label" value="{&quot;Inner &quot; + Context.LightInnerCone.Value.ToString(&quot;F0&quot;) + &quot;°&quot;}"/>
+                  <slider class="prop-slider" min="1" max="80" value="{Context.LightInnerCone.Value}"
+                          on.input="{s => { Context.LightInnerCone.Value = s.Value; Context.NotifyLightChanged(); }}"/>
+                </flex>
+                <flex class="prop-row">
+                  <label class="prop-label" value="{&quot;Outer &quot; + Context.LightOuterCone.Value.ToString(&quot;F0&quot;) + &quot;°&quot;}"/>
+                  <slider class="prop-slider" min="2" max="88" value="{Context.LightOuterCone.Value}"
+                          on.input="{s => { Context.LightOuterCone.Value = s.Value; Context.NotifyLightChanged(); }}"/>
+                </flex>
+              </if>
+
+              <label class="section-title" value="SCHEDULE"/>
+              <flex class="mode-row">
+                <button class="mode-btn" class.active="{Context.LightNightOnly.Value}"
+                        on.click="{() => { Context.LightNightOnly.Value = !Context.LightNightOnly.Value; Context.NotifyLightChanged(); }}">
+                  <label class="btn-small" value="Night only"/>
+                </button>
+                <button class="mode-btn" class.active="{Context.LightUseTimeCurve.Value}"
+                        on.click="{() => { Context.LightUseTimeCurve.Value = !Context.LightUseTimeCurve.Value; Context.NotifyLightChanged(); }}">
+                  <label class="btn-small" value="Time curve"/>
+                </button>
+              </flex>
+              <if condition="{Context.LightUseTimeCurve.Value}">
+                <flex class="prop-row">
+                  <label class="prop-label" value="{&quot;Start &quot; + Context.LightStartHour.Value.ToString(&quot;F1&quot;) + &quot;h&quot;}"/>
+                  <slider class="prop-slider" min="0" max="24" value="{Context.LightStartHour.Value}"
+                          on.input="{s => { Context.LightStartHour.Value = s.Value; Context.NotifyLightChanged(); }}"/>
+                </flex>
+                <flex class="prop-row">
+                  <label class="prop-label" value="{&quot;End &quot; + Context.LightEndHour.Value.ToString(&quot;F1&quot;) + &quot;h&quot;}"/>
+                  <slider class="prop-slider" min="0" max="24" value="{Context.LightEndHour.Value}"
+                          on.input="{s => { Context.LightEndHour.Value = s.Value; Context.NotifyLightChanged(); }}"/>
+                </flex>
+                <flex class="prop-row">
+                  <label class="prop-label" value="{&quot;Fade &quot; + Context.LightFadeHours.Value.ToString(&quot;F2&quot;) + &quot;h&quot;}"/>
+                  <slider class="prop-slider" min="0" max="3" value="{Context.LightFadeHours.Value}"
+                          on.input="{s => { Context.LightFadeHours.Value = s.Value; Context.NotifyLightChanged(); }}"/>
+                </flex>
+              </if>
+
+              <label class="section-title" value="TRANSFORM"/>
+              <flex class="prop-row">
+                <label class="prop-label" value="Pos X"/>
+                <numeric-input class="prop-num" step="0.5" value="{Context.LightPosX.Value}"
+                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.LightPosX.Value = ni.Value; Context.NotifyLightChanged(); } }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Pos Y"/>
+                <numeric-input class="prop-num" step="0.5" value="{Context.LightPosY.Value}"
+                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.LightPosY.Value = ni.Value; Context.NotifyLightChanged(); } }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Pos Z"/>
+                <numeric-input class="prop-num" step="0.5" value="{Context.LightPosZ.Value}"
+                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.LightPosZ.Value = ni.Value; Context.NotifyLightChanged(); } }}"/>
+              </flex>
+              <if condition="{Context.LightType.Value == global::Sundex.Render3D.Landscape.Levels.LevelLightType.Spot}">
+                <flex class="prop-row">
+                  <label class="prop-label" value="Rot X"/>
+                  <numeric-input class="prop-num" step="5" value="{Context.LightRotX.Value}"
+                                 on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.LightRotX.Value = ni.Value; Context.NotifyLightChanged(); } }}"/>
+                </flex>
+                <flex class="prop-row">
+                  <label class="prop-label" value="Rot Y"/>
+                  <numeric-input class="prop-num" step="5" value="{Context.LightRotY.Value}"
+                                 on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.LightRotY.Value = ni.Value; Context.NotifyLightChanged(); } }}"/>
+                </flex>
+                <flex class="prop-row">
+                  <label class="prop-label" value="Rot Z"/>
+                  <numeric-input class="prop-num" step="5" value="{Context.LightRotZ.Value}"
+                                 on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.LightRotZ.Value = ni.Value; Context.NotifyLightChanged(); } }}"/>
+                </flex>
+              </if>
+              <flex class="prop-row">
+                <label class="prop-label" value="Tags"/>
+                <text-input class="prop-text" placeholder="lantern, indoor" value="{Context.LightTags.Value}"
+                            on.commit="{t => { Context.LightTags.Value = ((Sundex.Components.Inputs.TextInput)t).Value; Context.NotifyLightChanged(); }}"/>
+              </flex>
+              <if condition="{Context.HasSelectedPrefabInstance.Value}">
+                <label class="section-title" value="PREFAB INSTANCE"/>
+                <label class="hint" value="{Context.SelectedPrefabInfo.Value}"/>
+                <flex class="mode-row">
+                  <button class="mode-btn" on.click="{() => Context.OnApplyPrefabOverrides?.Invoke()}"><label class="btn-small" value="Apply"/></button>
+                  <button class="mode-btn" on.click="{() => Context.OnRevertPrefabOverrides?.Invoke()}"><label class="btn-small" value="Revert"/></button>
+                  <button class="mode-btn" on.click="{() => Context.OnUnpackPrefab?.Invoke()}"><label class="btn-small" value="Unpack"/></button>
+                </flex>
+              </if>
+              <button class="full-btn danger-btn" on.click="{() => Context.OnDeleteSelectedLight?.Invoke()}">
+                <label class="btn-text" value="Delete Light"/>
+              </button>
+            </if>
+            <else>
+              <label class="hint" value="Select a light or use the Light tool to click terrain."/>
+            </else>
+          </if>
+
+          <!-- VOLUME TAB -->
+          <if condition="{Context.RightTab.Value == &quot;volume&quot;}">
+            <label class="section-title" value="CREATE VOLUME"/>
+            <flex class="mode-row">
+              <button class="mode-btn" on.click="{() => Context.OnAddVolume?.Invoke(global::Sundex.Render3D.Landscape.Levels.LevelVolumeKind.Trigger)}"><label class="btn-small" value="+ Trigger"/></button>
+              <button class="mode-btn" on.click="{() => Context.OnAddVolume?.Invoke(global::Sundex.Render3D.Landscape.Levels.LevelVolumeKind.Blocker)}"><label class="btn-small" value="+ Blocker"/></button>
+              <button class="mode-btn" on.click="{() => Context.OnAddVolume?.Invoke(global::Sundex.Render3D.Landscape.Levels.LevelVolumeKind.Audio)}"><label class="btn-small" value="+ Audio"/></button>
+            </flex>
+            <flex class="mode-row">
+              <button class="mode-btn" on.click="{() => Context.OnAddVolume?.Invoke(global::Sundex.Render3D.Landscape.Levels.LevelVolumeKind.Fog)}"><label class="btn-small" value="+ Fog"/></button>
+              <button class="mode-btn" on.click="{() => Context.OnAddVolume?.Invoke(global::Sundex.Render3D.Landscape.Levels.LevelVolumeKind.VegetationExclusion)}"><label class="btn-small" value="+ VegExcl"/></button>
+              <button class="mode-btn" on.click="{() => Context.OnAddVolume?.Invoke(global::Sundex.Render3D.Landscape.Levels.LevelVolumeKind.PostProcess)}"><label class="btn-small" value="+ Post"/></button>
+            </flex>
+            <if condition="{Context.HasSelectedVolume.Value}">
+              <label class="section-title" value="VOLUME"/>
+              <flex class="prop-row">
+                <label class="prop-label" value="Name"/>
+                <text-input class="prop-text" value="{Context.VolumeName.Value}"
+                            on.commit="{t => { Context.VolumeName.Value = ((Sundex.Components.Inputs.TextInput)t).Value; Context.NotifyVolumeChanged(); }}"/>
+              </flex>
+              <flex class="mode-row">
+                <button class="mode-btn" class.active="{Context.VolumeKind.Value == global::Sundex.Render3D.Landscape.Levels.LevelVolumeKind.Trigger}"
+                        on.click="{() => { Context.VolumeKind.Value = global::Sundex.Render3D.Landscape.Levels.LevelVolumeKind.Trigger; Context.NotifyVolumeChanged(); }}"><label class="btn-small" value="Trig"/></button>
+                <button class="mode-btn" class.active="{Context.VolumeKind.Value == global::Sundex.Render3D.Landscape.Levels.LevelVolumeKind.Blocker}"
+                        on.click="{() => { Context.VolumeKind.Value = global::Sundex.Render3D.Landscape.Levels.LevelVolumeKind.Blocker; Context.NotifyVolumeChanged(); }}"><label class="btn-small" value="Block"/></button>
+                <button class="mode-btn" class.active="{Context.VolumeKind.Value == global::Sundex.Render3D.Landscape.Levels.LevelVolumeKind.Audio}"
+                        on.click="{() => { Context.VolumeKind.Value = global::Sundex.Render3D.Landscape.Levels.LevelVolumeKind.Audio; Context.NotifyVolumeChanged(); }}"><label class="btn-small" value="Audio"/></button>
+              </flex>
+              <flex class="mode-row">
+                <button class="mode-btn" class.active="{Context.VolumeKind.Value == global::Sundex.Render3D.Landscape.Levels.LevelVolumeKind.Fog}"
+                        on.click="{() => { Context.VolumeKind.Value = global::Sundex.Render3D.Landscape.Levels.LevelVolumeKind.Fog; Context.NotifyVolumeChanged(); }}"><label class="btn-small" value="Fog"/></button>
+                <button class="mode-btn" class.active="{Context.VolumeKind.Value == global::Sundex.Render3D.Landscape.Levels.LevelVolumeKind.VegetationExclusion}"
+                        on.click="{() => { Context.VolumeKind.Value = global::Sundex.Render3D.Landscape.Levels.LevelVolumeKind.VegetationExclusion; Context.NotifyVolumeChanged(); }}"><label class="btn-small" value="VegExcl"/></button>
+                <button class="mode-btn" class.active="{Context.VolumeKind.Value == global::Sundex.Render3D.Landscape.Levels.LevelVolumeKind.PostProcess}"
+                        on.click="{() => { Context.VolumeKind.Value = global::Sundex.Render3D.Landscape.Levels.LevelVolumeKind.PostProcess; Context.NotifyVolumeChanged(); }}"><label class="btn-small" value="Post"/></button>
+              </flex>
+              <flex class="mode-row">
+                <button class="mode-btn" class.active="{Context.VolumeShape.Value == global::Sundex.Render3D.Landscape.Levels.LevelVolumeShape.Box}"
+                        on.click="{() => { Context.VolumeShape.Value = global::Sundex.Render3D.Landscape.Levels.LevelVolumeShape.Box; Context.NotifyVolumeChanged(); }}"><label class="btn-small" value="Box"/></button>
+                <button class="mode-btn" class.active="{Context.VolumeShape.Value == global::Sundex.Render3D.Landscape.Levels.LevelVolumeShape.Sphere}"
+                        on.click="{() => { Context.VolumeShape.Value = global::Sundex.Render3D.Landscape.Levels.LevelVolumeShape.Sphere; Context.NotifyVolumeChanged(); }}"><label class="btn-small" value="Sphere"/></button>
+                <button class="mode-btn" class.active="{Context.VolumeShape.Value == global::Sundex.Render3D.Landscape.Levels.LevelVolumeShape.Polygon}"
+                        on.click="{() => { Context.VolumeShape.Value = global::Sundex.Render3D.Landscape.Levels.LevelVolumeShape.Polygon; Context.NotifyVolumeChanged(); }}"><label class="btn-small" value="Poly"/></button>
+              </flex>
+
+              <label class="section-title" value="TRANSFORM &amp; EXTENTS"/>
+              <flex class="prop-row">
+                <label class="prop-label" value="Pos X"/>
+                <numeric-input class="prop-num" step="0.5" value="{Context.VolumePosX.Value}"
+                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.VolumePosX.Value = ni.Value; Context.NotifyVolumeChanged(); } }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Pos Y"/>
+                <numeric-input class="prop-num" step="0.5" value="{Context.VolumePosY.Value}"
+                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.VolumePosY.Value = ni.Value; Context.NotifyVolumeChanged(); } }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Pos Z"/>
+                <numeric-input class="prop-num" step="0.5" value="{Context.VolumePosZ.Value}"
+                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.VolumePosZ.Value = ni.Value; Context.NotifyVolumeChanged(); } }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Rot X"/>
+                <numeric-input class="prop-num" step="5" value="{Context.VolumeRotX.Value}"
+                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.VolumeRotX.Value = ni.Value; Context.NotifyVolumeChanged(); } }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Rot Y"/>
+                <numeric-input class="prop-num" step="5" value="{Context.VolumeRotY.Value}"
+                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.VolumeRotY.Value = ni.Value; Context.NotifyVolumeChanged(); } }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Rot Z"/>
+                <numeric-input class="prop-num" step="5" value="{Context.VolumeRotZ.Value}"
+                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.VolumeRotZ.Value = ni.Value; Context.NotifyVolumeChanged(); } }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="{Context.VolumeShape.Value == global::Sundex.Render3D.Landscape.Levels.LevelVolumeShape.Sphere ? &quot;Radius&quot; : &quot;Half X&quot;}"/>
+                <numeric-input class="prop-num" step="0.5" min="0.25" value="{Context.VolumeExtX.Value}"
+                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.VolumeExtX.Value = ni.Value; Context.NotifyVolumeChanged(); } }}"/>
+              </flex>
+              <if condition="{Context.VolumeShape.Value != global::Sundex.Render3D.Landscape.Levels.LevelVolumeShape.Sphere}">
+                <flex class="prop-row">
+                  <label class="prop-label" value="Half Y"/>
+                  <numeric-input class="prop-num" step="0.5" min="0.25" value="{Context.VolumeExtY.Value}"
+                                 on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.VolumeExtY.Value = ni.Value; Context.NotifyVolumeChanged(); } }}"/>
+                </flex>
+                <flex class="prop-row">
+                  <label class="prop-label" value="Half Z"/>
+                  <numeric-input class="prop-num" step="0.5" min="0.25" value="{Context.VolumeExtZ.Value}"
+                                 on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.VolumeExtZ.Value = ni.Value; Context.NotifyVolumeChanged(); } }}"/>
+                </flex>
+              </if>
+              <flex class="prop-row">
+                <label class="prop-label" value="Tags"/>
+                <text-input class="prop-text" placeholder="indoor, swamp" value="{Context.VolumeTags.Value}"
+                            on.commit="{t => { Context.VolumeTags.Value = ((Sundex.Components.Inputs.TextInput)t).Value; Context.NotifyVolumeChanged(); }}"/>
+              </flex>
+              <label class="section-title" value="PROPERTIES"/>
+              <each items="{Context.VolumeProperties.Value}" as="prop" key="{prop.Key}">
+                <flex class="prop-row">
+                  <text-input class="prop-key" value="{prop.Key}"
+                              on.commit="{t => Context.OnVolumePropertyEdit?.Invoke(prop.Key, ((Sundex.Components.Inputs.TextInput)t).Value, prop.Value)}"/>
+                  <text-input class="prop-text" value="{prop.Value}"
+                              on.commit="{t => Context.OnVolumePropertyEdit?.Invoke(prop.Key, prop.Key, ((Sundex.Components.Inputs.TextInput)t).Value)}"/>
+                  <button class="tree-flag" on.click="{() => Context.OnVolumePropertyEdit?.Invoke(prop.Key, null, &quot;&quot;)}">
+                    <label class="btn-small" value="x"/>
+                  </button>
+                </flex>
+              </each>
+              <button class="full-btn" on.click="{() => Context.AddVolumeProperty()}">
+                <label class="btn-small" value="+ Property"/>
+              </button>
+              <if condition="{Context.HasSelectedPrefabInstance.Value}">
+                <label class="section-title" value="PREFAB INSTANCE"/>
+                <label class="hint" value="{Context.SelectedPrefabInfo.Value}"/>
+                <flex class="mode-row">
+                  <button class="mode-btn" on.click="{() => Context.OnApplyPrefabOverrides?.Invoke()}"><label class="btn-small" value="Apply"/></button>
+                  <button class="mode-btn" on.click="{() => Context.OnRevertPrefabOverrides?.Invoke()}"><label class="btn-small" value="Revert"/></button>
+                  <button class="mode-btn" on.click="{() => Context.OnUnpackPrefab?.Invoke()}"><label class="btn-small" value="Unpack"/></button>
+                </flex>
+              </if>
+              <button class="full-btn danger-btn" on.click="{() => Context.OnDeleteSelectedVolume?.Invoke()}">
+                <label class="btn-text" value="Delete Volume"/>
+              </button>
+            </if>
+            <else>
+              <label class="hint" value="Select a volume to drag its 6 face handles, or use the Volume tool."/>
+            </else>
+          </if>
+
+          <!-- SPAWN TAB -->
+          <if condition="{Context.RightTab.Value == &quot;spawn&quot;}">
+            <label class="section-title" value="SPAWN ACTIONS"/>
+            <flex class="mode-row">
+              <button class="mode-btn" on.click="{() => Context.OnDropSpawnAtCamera?.Invoke()}"><label class="btn-small" value="Drop Here"/></button>
+              <button class="mode-btn" on.click="{() => Context.OnAddSpawnAtCamera?.Invoke()}"><label class="btn-small" value="+ New Here"/></button>
+              <button class="mode-btn" on.click="{() => Context.OnJumpToSelectedSpawn?.Invoke()}"><label class="btn-small" value="Jump"/></button>
+            </flex>
+            <if condition="{Context.HasSelectedSpawn.Value}">
+              <label class="section-title" value="STATUS"/>
+              <label class="hint" value="{(Context.SpawnValid.Value ? &quot;OK: &quot; : &quot;WARNING: &quot;) + Context.SpawnValidationText.Value}"/>
+              <flex class="prop-row">
+                <label class="prop-label" value="Name"/>
+                <text-input class="prop-text" value="{Context.SpawnName.Value}"
+                            on.commit="{t => { Context.SpawnName.Value = ((Sundex.Components.Inputs.TextInput)t).Value; Context.NotifySpawnChanged(); }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="ID"/>
+                <text-input class="prop-text" value="{Context.SpawnId.Value}"
+                            on.commit="{t => { Context.SpawnId.Value = ((Sundex.Components.Inputs.TextInput)t).Value; Context.NotifySpawnChanged(); }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Tags"/>
+                <text-input class="prop-text" value="{Context.SpawnTags.Value}"
+                            on.commit="{t => { Context.SpawnTags.Value = ((Sundex.Components.Inputs.TextInput)t).Value; Context.NotifySpawnChanged(); }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Pos X"/>
+                <numeric-input class="prop-num" step="0.5" value="{Context.SpawnPosX.Value}"
+                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.SpawnPosX.Value = ni.Value; Context.NotifySpawnChanged(); } }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Pos Z"/>
+                <numeric-input class="prop-num" step="0.5" value="{Context.SpawnPosZ.Value}"
+                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.SpawnPosZ.Value = ni.Value; Context.NotifySpawnChanged(); } }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Yaw°"/>
+                <numeric-input class="prop-num" step="5" value="{Context.SpawnYaw.Value}"
+                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.SpawnYaw.Value = ni.Value; Context.NotifySpawnChanged(); } }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Pitch°"/>
+                <numeric-input class="prop-num" step="5" min="-89" max="89" value="{Context.SpawnPitch.Value}"
+                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.SpawnPitch.Value = ni.Value; Context.NotifySpawnChanged(); } }}"/>
+              </flex>
+              <button class="full-btn danger-btn" on.click="{() => Context.OnDeleteSelectedSpawn?.Invoke()}">
+                <label class="btn-text" value="Delete Spawn"/>
+              </button>
+            </if>
+            <else>
+              <label class="hint" value="Pick a spawn in the Outliner or viewport, or drop one at the camera."/>
+            </else>
+          </if>
+
+          <!-- ENVIRONMENT TAB (Phase 3 Expanded) -->
+          <if condition="{Context.RightTab.Value == &quot;environment&quot;}">
+            <label class="section-title" value="TIME OF DAY"/>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Time &quot; + Context.TimeOfDay.Value.ToString(&quot;F2&quot;) + &quot;h&quot;}"/>
+              <slider class="prop-slider" min="0" max="23.95" value="{Context.TimeOfDay.Value}"
+                      on.input="{s => { Context.TimeOfDay.Value = s.Value; Context.NotifyEnvironmentChanged(); }}"/>
+            </flex>
+            <flex class="mode-row">
+              <button class="mode-btn" on.click="{() => Context.OnSetTimePreset?.Invoke(6.0)}"><label class="btn-small" value="Dawn"/></button>
+              <button class="mode-btn" on.click="{() => Context.OnSetTimePreset?.Invoke(12.0)}"><label class="btn-small" value="Noon"/></button>
+              <button class="mode-btn" on.click="{() => Context.OnSetTimePreset?.Invoke(17.5)}"><label class="btn-small" value="Golden"/></button>
+              <button class="mode-btn" on.click="{() => Context.OnSetTimePreset?.Invoke(0.0)}"><label class="btn-small" value="Night"/></button>
+            </flex>
+            <flex class="mode-row">
+              <button class="mode-btn" class.active="{Context.DayPlaying.Value}" on.click="{() => Context.OnToggleDayPlay?.Invoke()}">
+                <label class="btn-small" value="{Context.DayPlaying.Value ? &quot;Pause Cycle&quot; : &quot;Play Cycle&quot;}"/>
+              </button>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Day &quot; + Context.DayLengthMinutes.Value.ToString(&quot;F1&quot;) + &quot;m&quot;}"/>
+              <slider class="prop-slider" min="0.5" max="60" value="{Context.DayLengthMinutes.Value}"
+                      on.input="{s => { Context.DayLengthMinutes.Value = s.Value; if (Context.DayPlaying.Value) Context.NotifyEnvironmentChanged(); }}"/>
+            </flex>
+
+            <label class="section-title" value="SEASON &amp; CALENDAR"/>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Season &quot; + Context.Season.Value.ToString(&quot;F2&quot;)}"/>
+              <slider class="prop-slider" min="0" max="3.99" value="{Context.Season.Value}"
+                      on.input="{s => { Context.Season.Value = s.Value; Context.NotifyEnvironmentChanged(); }}"/>
+            </flex>
+            <flex class="mode-row">
+              <button class="mode-btn" on.click="{() => Context.OnSetSeasonPreset?.Invoke(0.0)}"><label class="btn-small" value="Winter"/></button>
+              <button class="mode-btn" on.click="{() => Context.OnSetSeasonPreset?.Invoke(1.0)}"><label class="btn-small" value="Spring"/></button>
+              <button class="mode-btn" on.click="{() => Context.OnSetSeasonPreset?.Invoke(2.0)}"><label class="btn-small" value="Summer"/></button>
+              <button class="mode-btn" on.click="{() => Context.OnSetSeasonPreset?.Invoke(3.0)}"><label class="btn-small" value="Autumn"/></button>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="Year"/>
+              <numeric-input class="prop-num" step="1" min="1900" max="2200" value="{Context.EnvYear.Value}"
+                             on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.EnvYear.Value = ni.Value; Context.NotifyEnvironmentChanged(); } }}"/>
+            </flex>
+            <button class="full-btn" on.click="{() => Context.OnCycleWeather?.Invoke()}">
+              <label class="btn-text" value="{&quot;Weather: &quot; + Context.WeatherLabel.Value}"/>
+            </button>
+
+            <label class="section-title" value="WIND &amp; ATMOSPHERE"/>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Wind &quot; + Context.WindDirectionDeg.Value.ToString(&quot;F0&quot;) + &quot;°&quot;}"/>
+              <slider class="prop-slider" min="0" max="360" value="{Context.WindDirectionDeg.Value}"
+                      on.input="{s => { Context.WindDirectionDeg.Value = s.Value; Context.NotifyEnvironmentChanged(); }}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Str &quot; + Context.WindStrength.Value.ToString(&quot;F2&quot;)}"/>
+              <slider class="prop-slider" min="0" max="3" value="{Context.WindStrength.Value}"
+                      on.input="{s => { Context.WindStrength.Value = s.Value; Context.NotifyEnvironmentChanged(); }}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Clouds &quot; + Context.CloudCoverage.Value.ToString(&quot;F2&quot;)}"/>
+              <slider class="prop-slider" min="0" max="1" value="{Context.CloudCoverage.Value}"
+                      on.input="{s => { Context.CloudCoverage.Value = s.Value; Context.NotifyEnvironmentChanged(); }}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Haze &quot; + (Context.HazeDensity.Value * 1000.0).ToString(&quot;F2&quot;)}"/>
+              <slider class="prop-slider" min="0" max="0.01" value="{Context.HazeDensity.Value}"
+                      on.input="{s => { Context.HazeDensity.Value = s.Value; Context.NotifyEnvironmentChanged(); }}"/>
+            </flex>
+            <flex class="prop-row">
+              <label class="prop-label" value="{&quot;Falloff &quot; + Context.HazeHeightFalloff.Value.ToString(&quot;F3&quot;)}"/>
+              <slider class="prop-slider" min="0.002" max="0.1" value="{Context.HazeHeightFalloff.Value}"
+                      on.input="{s => { Context.HazeHeightFalloff.Value = s.Value; Context.NotifyEnvironmentChanged(); }}"/>
+            </flex>
+            <label class="section-title" value="TONEMAPPER"/>
+            <button class="full-btn" on.click="{() => Context.OnCycleTonemapper?.Invoke()}">
+              <label class="btn-text" value="{&quot;Curve: &quot; + Context.TonemapperLabel.Value}"/>
+            </button>
+          </if>
+
+          <!-- VALIDATE & EXPORT TAB (Phase 4) -->
+          <if condition="{Context.RightTab.Value == &quot;validate&quot;}">
+            <label class="section-title" value="PREFLIGHT VALIDATOR"/>
+            <button class="full-btn" on.click="{() => Context.OnRunValidation?.Invoke()}">
+              <label class="btn-text" value="Run Preflight Check"/>
+            </button>
+            <label class="hint" value="{Context.ValidationSummary.Value}"/>
+            <label class="hint" value="{Context.ValidationVramText.Value}"/>
+            <each items="{Context.ValidationIssues.Value}" as="issue" key="{issue.SeverityTag + issue.Category + issue.Message}">
+              <flex class="prop-row">
+                <label class="hint" value="{&quot;[&quot; + issue.SeverityTag + &quot;] &quot; + issue.Category + &quot;: &quot; + issue.Message}"/>
+              </flex>
+            </each>
+
+            <label class="section-title" value="EXPORT OPTIONS"/>
+            <flex class="mode-row">
+              <button class="mode-btn" class.active="{Context.ExportStandalone.Value}"
+                      on.click="{() => Context.ExportStandalone.Value = true}"><label class="btn-small" value="Standalone"/></button>
+              <button class="mode-btn" class.active="{!Context.ExportStandalone.Value}"
+                      on.click="{() => Context.ExportStandalone.Value = false}"><label class="btn-small" value="Thin"/></button>
+            </flex>
+            <flex class="mode-row">
+              <button class="mode-btn" class.active="{Context.ExportPackArchive.Value}"
+                      on.click="{() => Context.ExportPackArchive.Value = true}"><label class="btn-small" value=".snx.lvl"/></button>
+              <button class="mode-btn" class.active="{!Context.ExportPackArchive.Value}"
+                      on.click="{() => Context.ExportPackArchive.Value = false}"><label class="btn-small" value="Folder"/></button>
+            </flex>
+            <button class="full-btn" class.active="{Context.ExportPruneOrphans.Value}"
+                    on.click="{() => Context.ExportPruneOrphans.Value = !Context.ExportPruneOrphans.Value}">
+              <label class="btn-small" value="Prune orphaned Assets/"/>
+            </button>
+            <button class="full-btn" on.click="{() => Context.OnManageLibraryImports?.Invoke()}">
+              <label class="btn-small" value="Manage Library Imports..."/>
+            </button>
+            <button class="full-btn" on.click="{() => Context.OnExportLevel?.Invoke()}">
+              <label class="btn-text" value="Export Level..."/>
+            </button>
+          </if>
+        </flex>
+      </scroll-view>
+    </flex>
+  </layout>
+</sundex>

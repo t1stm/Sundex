@@ -18,6 +18,7 @@ public static const uint VariantForestFloor = 3u;
 public static const uint VariantFurrowedBark = 4u;
 public static const uint VariantPaperyBark = 5u;
 public static const uint VariantPlatedBark = 6u;
+public static const uint VariantTextured = 7u;
 
 public static const uint MaterialFlagPresent = 1u << 0u;
 public static const uint MaterialFlagPaintable = 1u << 1u;
@@ -44,7 +45,10 @@ public struct SurfaceMaterialGpu
     public float  Extra1;
     public float  Extra2;
     public float4 SecondaryColorRoughnessHigh;
-    public float4 Reserved;
+    public uint   AlbedoTexIdx;
+    public uint   NormalTexIdx;
+    public uint   OrmTexIdx;
+    public float  TileMeters;
 };
 
 public uint levelGenerator(StructuredBuffer<uint> levelData) { return levelData[0]; }
@@ -67,6 +71,30 @@ public bool levelPointOutsideVoid(StructuredBuffer<uint> levelData, float2 p)
     if (!levelIsVoidOutside(levelData)) return false;
     float4 b = levelWorldBounds(levelData);
     return p.x < b.x || p.x > b.z || p.y < b.y || p.y > b.w;
+}
+
+public bool levelIsVegetationExcluded(StructuredBuffer<uint> levelData, float2 p)
+{
+    uint count = levelData[13];
+    if (count == 0u) return false;
+    uint baseWord = levelData[12];
+    for (uint i = 0u; i < count; i++)
+    {
+        uint w = baseWord + i * 8u;
+        float cx = asfloat(levelData[w + 0u]);
+        float cz = asfloat(levelData[w + 1u]);
+        float hx = asfloat(levelData[w + 2u]);
+        float hz = asfloat(levelData[w + 3u]);
+        float c  = asfloat(levelData[w + 4u]);
+        float s  = asfloat(levelData[w + 5u]);
+        float dx = p.x - cx;
+        float dz = p.y - cz;
+        float lx = dx * c + dz * s;
+        float lz = -dx * s + dz * c;
+        if (abs(lx) <= hx && abs(lz) <= hz)
+            return true;
+    }
+    return false;
 }
 
 public float2 levelClampWorldForVoid(StructuredBuffer<uint> levelData, float2 p)

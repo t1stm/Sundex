@@ -51,6 +51,15 @@ public sealed class MaterialTable : IDisposable
         return idx;
     }
 
+    /// <summary>Drops every material from index <paramref name="count" /> on, so the next one added gets that index.</summary>
+    public void Truncate(int count)
+    {
+        ArgumentOutOfRangeException.ThrowIfGreaterThan((uint)count, (uint)_materials.Count, nameof(count));
+        if (count == _materials.Count) return;
+        _materials.RemoveRange(count, _materials.Count - count);
+        _dirty = true;
+    }
+
     public void SyncToGpu(ICommandList commands)
     {
         if (_materials.Count == 0)

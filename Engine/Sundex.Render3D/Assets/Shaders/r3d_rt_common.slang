@@ -23,6 +23,13 @@ public static const uint RT_MASK_TREE_LEAF   = 0x08u;
 public static const uint RT_MASK_VISTA_PROXY = 0x10u;
 public static const uint RT_MASK_ALL         = 0xFFu;
 
+// Per-light shading data matching LightTable.LightShade (32 bytes).
+public struct RtLightShade
+{
+    public float4 ColorIntensity; // rgb color, intensity
+    public float4 SpotDirScale;   // xyz = unitDir * scale, w = offset; (0,0,0,1) for point light
+};
+
 // Packed 24-byte vertex emitted by procedural BLAS producers (Terrain, Trees, Proxies).
 // Uses scalar PosX/PosY/PosZ so std430 StructuredBuffer<RtVertex> keeps an exact 24-byte ArrayStride
 // (float3 would round std430 struct alignment up to 32 bytes), while exposing a float3 Position property.

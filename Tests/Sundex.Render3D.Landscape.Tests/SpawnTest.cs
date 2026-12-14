@@ -162,7 +162,7 @@ public sealed class SpawnTest(ITestOutputHelper output)
         try
         {
             var glbPath = Path.Combine(dir, "packed_quad.glb");
-            WriteMinimalGlbWithEmbeddedPng(glbPath);
+            TestModels.WriteMinimalGlb(glbPath);
 
             var outDir = Path.Combine(dir, "Assets");
             var sxmsPath = SceneCooker.CookModel(glbPath, outDir);
@@ -178,7 +178,7 @@ public sealed class SpawnTest(ITestOutputHelper output)
             var ktx = Ktx2Image.Load(ktxPath);
             Assert.Equal(4, ktx.Width);
             Assert.Equal(4, ktx.Height);
-            Assert.Equal(TextureFormat.Rgba8Srgb, ktx.Format);
+            Assert.Equal(TextureFormat.Bc7Srgb, ktx.Format);
         }
         finally
         {
@@ -221,11 +221,13 @@ public sealed class SpawnTest(ITestOutputHelper output)
                 Environment = new LevelEnvironment(Seasons.Summer, 16.83f, 2027, WeatherMode.Clear)
             };
 
-            var world = new World(level, VistaFeatures.All);
-            using var sceneData = world.CreateSceneData(device, assets.ShaderPool, grass: true);
             using var renderer = LandscapeRenderer.Create(device);
-            var dayNight = new DayNight { TimeOfDay = 16.83f, DayLengthMinutes = 0f, Year = 2027 };
-            dayNight.Update(0f, 0f, world, sceneData.Lights, renderer.Atmosphere);
+            var stagingDir = tempLevelDir + "-staging";
+            using var runtime = new LevelRuntime(device, assets.ShaderPool, renderer, level,
+                new LevelRuntimeOptions { StagingFolder = stagingDir });
+            runtime.DayNight.DayLengthMinutes = 0f;
+            var world = runtime.World;
+            var sceneData = runtime.Scene;
 
             var camera = new PerspectiveCamera(
                 new Vector3(probe.SpawnPosition.X, world.HeightAt(probe.SpawnPosition.X, probe.SpawnPosition.Y) + 1.75f, probe.SpawnPosition.Y),
@@ -237,14 +239,12 @@ public sealed class SpawnTest(ITestOutputHelper output)
             {
                 Width = 320, Height = 180, Usage = TextureUsage.RenderTarget | TextureUsage.Sampled, MipLevels = 1, MipmapMode = MipmapMode.Disabled
             };
-            using var objects = new ObjectManager();
 
             void RenderFrames(int n)
             {
                 for (var f = 0; f < n; f++)
                 {
-                    world.BeginVistaFrame(VistaFeatures.All, camera.Position);
-                    sceneData.SunShadowHeight = world.GpuTerrain?.GetSunShadowHeight(camera.Position.Xz, -sceneData.Lights.SunDirection);
+                    runtime.PrepareFrame(camera.Position);
                     var cmd = device.BeginFrame();
                     renderer.RenderFrame(cmd, sceneData, camera, 320, 180, 0.016f, target);
                     device.EndFrame();
@@ -273,52 +273,55 @@ public sealed class SpawnTest(ITestOutputHelper output)
             Assert.True(treeAfter < treeBefore, "Trees must leave where dirt is painted.");
 
             // 3. Cook KayKit house live and place it in front of spawn.
-            var assetsRoot = objects.GetAssetsRoot(level);
-            var sxmsFull = SceneCooker.CookModel(kaykitGltf, Path.Combine(assetsRoot, LevelFile.AssetsDirName));
-            var relMesh = Path.GetRelativePath(assetsRoot, sxmsFull).Replace('\\', '/');
+            var meshFull = SceneCooker.CookModel(kaykitGltf, Path.Combine(stagingDir, LevelFile.AssetsDirName));
+            Assert.EndsWith(CookedMesh.FileExtension, meshFull);
+            var relMesh = Path.GetRelativePath(stagingDir, meshFull).Replace('\\', '/');
             var houseObj = new LevelObject
             {
                 Name = "House",
                 Mesh = relMesh,
                 Position = new Vector3(-1108f, 20.9f, 978f),
                 Rotation = new Vector3(0f, 20f, 0f),
-                Scale = 7f
+                Scale = new Vector3(7f)
             };
-            var idx = objects.SpawnObject(device, sceneData, renderer, level, houseObj);
+            var house = runtime.AddObject(houseObj);
+            Assert.NotNull(house.Asset);
             Assert.True(sceneData.OpaqueScene.InstanceCount > 0);
             var verAfterAdd = sceneData.OpaqueScene.ChangeVersion;
             RenderFrames(4);
 
             // 4. Move the house -> ChangeVersion increments, StructureVersion stays constant!
             var structVerBeforeMove = sceneData.OpaqueScene.StructureVersion;
-            objects.UpdateTransform(sceneData, renderer, level, idx, houseObj with { Position = new Vector3(-1106f, 20.9f, 976f) });
+            runtime.UpdateObject(houseObj with { Position = new Vector3(-1106f, 20.9f, 976f) });
             Assert.True(sceneData.OpaqueScene.ChangeVersion > verAfterAdd);
             Assert.Equal(structVerBeforeMove, sceneData.OpaqueScene.StructureVersion);
             RenderFrames(3);
 
             // 5. Remove the house -> InstanceCount returns to 0 and renders cleanly with no crashes/validation errors!
-            objects.RemoveObject(sceneData, renderer, level, idx);
+            runtime.RemoveObject(houseObj.Id, out _);
             Assert.Equal(0, sceneData.OpaqueScene.InstanceCount);
+            Assert.Empty(level.Objects);
             RenderFrames(3);
 
             // 6. Re-place the house at the spawn-test coordinates, save level, switch away, and reopen in SAME process!
-            objects.SpawnObject(device, sceneData, renderer, level, houseObj);
-            objects.CopyStagedAssetsTo(tempLevelDir);
+            runtime.AddObject(houseObj);
+            Directory.CreateDirectory(tempLevelDir);
+            ObjectManager.CopyAssets(stagingDir, tempLevelDir);
             LevelFile.Save(level, tempLevelDir);
             RenderFrames(3);
 
             // Switch to empty flat level in same process
             var emptyFlat = new Level { Name = "Temp empty", Generator = LevelGenerator.Flat };
-            world.SetLevel(emptyFlat);
-            objects.ReloadLevelObjects(device, sceneData, renderer, emptyFlat);
+            runtime.SwitchLevel(emptyFlat);
             Assert.Equal(0, sceneData.OpaqueScene.InstanceCount);
+            Assert.Equal(0, runtime.TextureCount);
             RenderFrames(2);
 
             // Reopen the saved house level in SAME process
             var reopened = LevelFile.Load(tempLevelDir);
-            world.SetLevel(reopened);
-            objects.ReloadLevelObjects(device, sceneData, renderer, reopened);
+            runtime.SwitchLevel(reopened);
             Assert.Single(reopened.Objects);
+            Assert.Equal(houseObj.Id, reopened.Objects[0].Id);
             Assert.True(sceneData.OpaqueScene.InstanceCount > 0);
             Assert.InRange(world.EvalHeight(houseXZ.X, houseXZ.Y), 20.7f, 21.1f);
             Assert.True(world.GrassDensityAt(houseXZ.X, houseXZ.Y, VistaFeatures.All) < 0.01f);
@@ -336,6 +339,8 @@ public sealed class SpawnTest(ITestOutputHelper output)
         {
             if (string.IsNullOrWhiteSpace(customOut) && Directory.Exists(tempLevelDir))
                 Directory.Delete(tempLevelDir, recursive: true);
+            if (Directory.Exists(tempLevelDir + "-staging"))
+                Directory.Delete(tempLevelDir + "-staging", recursive: true);
         }
     }
 
@@ -380,89 +385,5 @@ public sealed class SpawnTest(ITestOutputHelper output)
             dir = Directory.GetParent(dir)?.FullName;
         }
         throw new DirectoryNotFoundException("Could not find Sundex.slnx above " + AppContext.BaseDirectory);
-    }
-
-    private static void WriteMinimalGlbWithEmbeddedPng(string path)
-    {
-        // Build a 4x4 red PNG in memory.
-        using var img = new Image<Rgba32>(4, 4, new Rgba32(220, 60, 40, 255));
-        using var pngMs = new MemoryStream();
-        img.SaveAsPng(pngMs);
-        var pngBytes = pngMs.ToArray();
-
-        // Vertex positions (3 verts), UVs (3), indices (3 ushort) + embedded PNG.
-        var posBytes = new byte[3 * 3 * 4];
-        Buffer.BlockCopy(new float[] { 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f }, 0, posBytes, 0, posBytes.Length);
-        var uvBytes = new byte[3 * 2 * 4];
-        Buffer.BlockCopy(new float[] { 0f, 0f, 1f, 0f, 0f, 1f }, 0, uvBytes, 0, uvBytes.Length);
-        var idxBytes = new byte[3 * 2];
-        Buffer.BlockCopy(new ushort[] { 0, 1, 2 }, 0, idxBytes, 0, idxBytes.Length);
-
-        var posOff = 0;
-        var uvOff = Align4(posOff + posBytes.Length);
-        var idxOff = Align4(uvOff + uvBytes.Length);
-        var pngOff = Align4(idxOff + idxBytes.Length);
-        var binLen = Align4(pngOff + pngBytes.Length);
-
-        var bin = new byte[binLen];
-        Buffer.BlockCopy(posBytes, 0, bin, posOff, posBytes.Length);
-        Buffer.BlockCopy(uvBytes, 0, bin, uvOff, uvBytes.Length);
-        Buffer.BlockCopy(idxBytes, 0, bin, idxOff, idxBytes.Length);
-        Buffer.BlockCopy(pngBytes, 0, bin, pngOff, pngBytes.Length);
-
-        var json = $$"""
-        {
-          "asset": { "version": "2.0" },
-          "scene": 0,
-          "scenes": [{ "nodes": [0] }],
-          "nodes": [{ "mesh": 0 }],
-          "buffers": [{ "byteLength": {{binLen}} }],
-          "bufferViews": [
-            { "buffer": 0, "byteOffset": {{posOff}}, "byteLength": {{posBytes.Length}} },
-            { "buffer": 0, "byteOffset": {{uvOff}}, "byteLength": {{uvBytes.Length}} },
-            { "buffer": 0, "byteOffset": {{idxOff}}, "byteLength": {{idxBytes.Length}} },
-            { "buffer": 0, "byteOffset": {{pngOff}}, "byteLength": {{pngBytes.Length}} }
-          ],
-          "accessors": [
-            { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3" },
-            { "bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC2" },
-            { "bufferView": 2, "componentType": 5123, "count": 3, "type": "SCALAR" }
-          ],
-          "images": [{ "bufferView": 3, "mimeType": "image/png", "name": "albedo" }],
-          "textures": [{ "source": 0 }],
-          "materials": [{
-            "name": "Red",
-            "pbrMetallicRoughness": { "baseColorTexture": { "index": 0 } }
-          }],
-          "meshes": [{
-            "primitives": [{
-              "attributes": { "POSITION": 0, "TEXCOORD_0": 1 },
-              "indices": 2,
-              "material": 0
-            }]
-          }]
-        }
-        """;
-
-        var jsonRaw = Encoding.UTF8.GetBytes(json);
-        var jsonPaddedLen = Align4(jsonRaw.Length);
-        var jsonChunk = new byte[jsonPaddedLen];
-        Buffer.BlockCopy(jsonRaw, 0, jsonChunk, 0, jsonRaw.Length);
-        for (var i = jsonRaw.Length; i < jsonPaddedLen; i++) jsonChunk[i] = 0x20;
-
-        var totalLen = 12 + 8 + jsonChunk.Length + 8 + bin.Length;
-        using var fs = new FileStream(path, FileMode.Create, FileAccess.Write);
-        using var bw = new BinaryWriter(fs);
-        bw.Write(0x46546C67u); // "glTF"
-        bw.Write(2u);
-        bw.Write((uint)totalLen);
-        bw.Write((uint)jsonChunk.Length);
-        bw.Write(0x4E4F534Au); // "JSON"
-        bw.Write(jsonChunk);
-        bw.Write((uint)bin.Length);
-        bw.Write(0x004E4942u); // "BIN\0"
-        bw.Write(bin);
-
-        static int Align4(int n) => (n + 3) & ~3;
     }
 }

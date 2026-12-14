@@ -5,9 +5,23 @@ using Sundex.Engine.Renderer.Buffers;
 
 namespace Sundex.Render3D;
 
+/// <summary>Per-light shading data uploaded to <see cref="LightTable.ShadeBuffer" />.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct LightShade
+{
+    /// <summary>Linear RGB color in xyz, intensity in w.</summary>
+    public Vector4 ColorIntensity;
+
+    /// <summary>
+    ///     Spot cone encoding: xyz = unitDirection * spotScale, w = spotOffset, where
+    ///     <c>spot = saturate(dot(-L, xyz) + w)</c>. Point lights store <c>(0, 0, 0, 1)</c>.
+    /// </summary>
+    public Vector4 SpotDirScale;
+}
+
 /// <summary>
-///     The sun, the ambient light and the point lights. Point lights are stored SoA for position and radius,
-///     which clustering reads, and AoS for the rest.
+///     The sun, the ambient light and the local point/spot lights. Local lights are stored SoA for position and radius,
+///     which clustering reads, and AoS for color, intensity and cone attenuation.
 /// </summary>
 public sealed class LightTable : IDisposable
 {
@@ -18,7 +32,7 @@ public sealed class LightTable : IDisposable
     public const int MaxLightsPerCluster = 64;
 
     private readonly List<Vector4> _bounds = [];
-    private readonly List<Vector4> _shades = [];
+    private readonly List<LightShade> _shades = [];
     private bool _dirty = true;
     private bool _clusterCountsZeroed;
 
@@ -35,7 +49,7 @@ public sealed class LightTable : IDisposable
 
     public GpuBuffer<Vector4> BoundsBuffer { get; } =
         new(BufferUsage.Storage) { Placement = MemoryPlacement.DeviceMapped };
-    public GpuBuffer<Vector4> ShadeBuffer { get; } =
+    public GpuBuffer<LightShade> ShadeBuffer { get; } =
         new(BufferUsage.Storage) { Placement = MemoryPlacement.DeviceMapped };
     public GpuOnlyBuffer ClusterCountsBuffer { get; } =
         new(BufferUsage.Storage, TotalClusters * sizeof(uint));
@@ -55,7 +69,41 @@ public sealed class LightTable : IDisposable
     public void AddPointLight(Vector3 position, float radius, Vector3 color, float intensity)
     {
         _bounds.Add(new Vector4(position, radius));
-        _shades.Add(new Vector4(color, intensity));
+        _shades.Add(new LightShade
+        {
+            ColorIntensity = new Vector4(color, intensity),
+            SpotDirScale = new Vector4(0f, 0f, 0f, 1f)
+        });
+        _dirty = true;
+    }
+
+    /// <summary>
+    ///     Adds a spot light pointing along <paramref name="direction" /> with inner/outer cone half-angles in degrees
+    ///     and inverse-square falloff windowed to <paramref name="radius" />.
+    /// </summary>
+    public void AddSpotLight(
+        Vector3 position,
+        Vector3 direction,
+        float radius,
+        Vector3 color,
+        float intensity,
+        float innerConeDegrees,
+        float outerConeDegrees)
+    {
+        var dir = direction.LengthSquared > 1e-12f ? Vector3.Normalize(direction) : -Vector3.UnitY;
+        var outerDeg = Math.Clamp(outerConeDegrees, 1f, 89f);
+        var innerDeg = Math.Clamp(innerConeDegrees, 0.5f, outerDeg);
+        var cosInner = MathF.Cos(MathHelper.DegreesToRadians(innerDeg));
+        var cosOuter = MathF.Cos(MathHelper.DegreesToRadians(outerDeg));
+        var scale = 1f / MathF.Max(cosInner - cosOuter, 1e-4f);
+        var offset = -cosOuter * scale;
+
+        _bounds.Add(new Vector4(position, radius));
+        _shades.Add(new LightShade
+        {
+            ColorIntensity = new Vector4(color, intensity),
+            SpotDirScale = new Vector4(dir * scale, offset)
+        });
         _dirty = true;
     }
 
@@ -67,7 +115,7 @@ public sealed class LightTable : IDisposable
             if (_bounds.Count == 0)
             {
                 BoundsBuffer.SetData([Vector4.Zero]);
-                ShadeBuffer.SetData([Vector4.Zero]);
+                ShadeBuffer.SetData([default(LightShade)]);
             }
             else
             {
