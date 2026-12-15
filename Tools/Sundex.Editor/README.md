@@ -20,6 +20,10 @@ Hold right mouse button to look, `W` `A` `S` `D` `Q` `E` to fly (`Shift` faster,
 
 **Simulate** runs the physics while you keep flying the camera. In Simulate and Walk mode, objects with **Static** off and a collider fall, float, carry you and can be pushed, together with the objects parented to them. They go back to their places when you stop. You can start and stop walking while the simulation runs.
 
+**Add light emitter**, in the Edit menu and an object's right-click menu, puts a light under the selected object. It moves with the object, and prefabs made from the object include it.
+
+The **Spline** tool scatters a model or a prefab along a path, such as lamp posts beside a road, with a spacing and an offset to the side, up and along. They follow the path and the ground as either changes.
+
 **View > Graphics settings** changes how the editor draws: VSync, render scale, upscaling, anti-aliasing, ray-traced lighting and landscape detail. The settings belong to the editor, not to the level.
 
 Unsaved changes are autosaved to the level's `.autosave/` folder, and the editor offers to recover them after a crash. Recent levels, the graphics and control settings, the recovery marker and the assets of levels not saved yet live in `$LOCAL/SundexEditor`.

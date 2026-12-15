@@ -59,7 +59,7 @@ public enum EditorViewMode
 }
 
 /// <summary>One placed object in the outliner, indented by how deep it sits under its parents.</summary>
-public sealed record OutlinerRow(Guid Id, string Name, int Depth, bool Selected, bool Active, bool Hidden, bool Locked, bool IsGroup);
+public sealed record OutlinerRow(Guid Id, string Name, int Depth, bool Selected, bool Active, bool Hidden, bool Locked, bool IsGroup, bool IsLight);
 
 public sealed record SpawnRow(int Index, string Id, string Name, string Tags, bool Active, bool Valid, string Warning);
 
@@ -161,7 +161,9 @@ public sealed class EditorState
     public State<string> ActiveSplineMatName { get; } = Rx.State("Dirt");
     public State<string> ActiveSplineBankMatName { get; } = Rx.State("None");
     public State<double> ActiveSplineScatterSpacing { get; } = Rx.State(4.0);
-    public State<double> ActiveSplineScatterOffset { get; } = Rx.State(0.0);
+    public State<double> ActiveSplineScatterOffsetX { get; } = Rx.State(0.0);
+    public State<double> ActiveSplineScatterOffsetY { get; } = Rx.State(0.0);
+    public State<double> ActiveSplineScatterOffsetZ { get; } = Rx.State(0.0);
     public State<bool> ActiveSplineAlignTangent { get; } = Rx.State(true);
 
     // Prop scatter brush state
@@ -343,6 +345,12 @@ public sealed class EditorState
     // Object placement & selection (Step 5)
     public State<IReadOnlyList<string>> LevelMeshes { get; } = Rx.State<IReadOnlyList<string>>([]);
     public State<string> ActivePlaceMesh { get; } = Rx.State("");
+
+    /// <summary>What the Place tool places and splines scatter: the prefab if one is picked, else the model.</summary>
+    public static string PlacedName(string prefab, string mesh) =>
+        prefab.Length > 0 ? Path.GetFileName(prefab).Split('.')[0] + " (prefab)"
+        : mesh.Length > 0 ? Path.GetFileName(mesh).Split('.')[0]
+        : "Pick a model";
     public State<bool> HasSelectedObject { get; } = Rx.State(false);
     public State<string> SelectedObjectName { get; } = Rx.State("");
     public State<double?> ObjPosX { get; } = Rx.State<double?>(0.0);
@@ -485,6 +493,7 @@ public sealed class EditorState
     public Action? OnDeleteSpline { get; set; }
     public Action<Guid>? OnSelectSpline { get; set; }
     public Action? OnSplinePropertiesChanged { get; set; }
+    public Action<object>? OnPickSplineModel { get; set; }
     public Action? OnSplineUseSelectedRoadMat { get; set; }
     public Action<bool>? OnSplineSetBankMat { get; set; } // true = use selected, false = clear
     public Action<object>? OnSplineRoadMatMenu { get; set; }

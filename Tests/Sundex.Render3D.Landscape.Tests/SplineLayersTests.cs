@@ -316,7 +316,7 @@ public class SplineLayersTests
     public void Props_FollowTheirSpline_AndScatteringAgainReplacesTheirRow()
     {
         var (world, level) = Stamped(EastWest());
-        var road = level.Splines[0] with { ScatterSpacing = 10f, ScatterOffset = 5f };
+        var road = level.Splines[0] with { ScatterSpacing = 10f, ScatterOffset = new Vector3(5f, 0f, 0f) };
         Apply(SplineTool.Scatter(world, road, "Assets/post.snx.mesh", level.Objects));
         Assert.Equal(9, level.Objects.Count);
         level.Objects[2] = level.Objects[2] with { Scale = new Vector3(2f) };
@@ -337,11 +337,11 @@ public class SplineLayersTests
         Assert.Equal(9, level.Objects.Count);
 
         // The same side again is the same row; the other side is another one, and so is another model.
-        Apply(SplineTool.Scatter(world, road with { ScatterSpacing = 20f, ScatterOffset = 6f }, "Assets/post.snx.mesh", level.Objects));
+        Apply(SplineTool.Scatter(world, road with { ScatterSpacing = 20f, ScatterOffset = new Vector3(6f, 0f, 0f) }, "Assets/post.snx.mesh", level.Objects));
         Assert.Equal(5, level.Objects.Count);
-        Apply(SplineTool.Scatter(world, road with { ScatterSpacing = 20f, ScatterOffset = -6f }, "Assets/post.snx.mesh", level.Objects));
+        Apply(SplineTool.Scatter(world, road with { ScatterSpacing = 20f, ScatterOffset = new Vector3(-6f, 0f, 0f) }, "Assets/post.snx.mesh", level.Objects));
         Assert.Equal(10, level.Objects.Count);
-        Apply(SplineTool.Scatter(world, road with { ScatterSpacing = 40f, ScatterOffset = 6f }, "Assets/lamp.snx.mesh", level.Objects));
+        Apply(SplineTool.Scatter(world, road with { ScatterSpacing = 40f, ScatterOffset = new Vector3(6f, 0f, 0f) }, "Assets/lamp.snx.mesh", level.Objects));
         Assert.Equal(13, level.Objects.Count);
         Assert.Equal(3, level.Objects.Select(o => o.SplineLink!.SetId).Distinct().Count());
 
@@ -360,7 +360,7 @@ public class SplineLayersTests
     public void PropLinks_SurviveSaving_AndALinkToAMissingSplineIsDropped()
     {
         var (_, level) = Stamped(EastWest());
-        var link = new SplinePropLink(level.Splines[0].Id, Guid.NewGuid(), 7.5f, -2f, false);
+        var link = new SplinePropLink(level.Splines[0].Id, Guid.NewGuid(), 7.5f, new Vector3(-2f, 0.5f, 1f), false);
         level.Objects.Add(new LevelObject { Name = "Kept", SplineLink = link });
         level.Objects.Add(new LevelObject { Name = "Loose", SplineLink = link with { SplineId = Guid.NewGuid() } });
         var folder = Path.Combine(Path.GetTempPath(), "sundex-links-" + Guid.NewGuid().ToString("N"));

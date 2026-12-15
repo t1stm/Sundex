@@ -461,16 +461,7 @@ public static class LevelFile
                 ParentId = o.ParentId,
                 PrefabInstanceId = o.PrefabInstanceId,
                 PrefabMemberId = o.PrefabMemberId,
-                Spline = o.SplineLink is { } link
-                    ? new SplinePropDto
-                    {
-                        Id = link.SplineId,
-                        Set = link.SetId,
-                        Spacing = link.Spacing,
-                        Offset = link.Offset != 0f ? link.Offset : null,
-                        AlignTangent = link.AlignTangent ? null : false
-                    }
-                    : null,
+                Spline = ToSplineLinkDto(o.SplineLink),
                 Name = o.Name,
                 Mesh = o.Mesh,
                 Position = [o.Position.X, o.Position.Y, o.Position.Z],
@@ -695,6 +686,7 @@ public static class LevelFile
                     Position = [inst.Position.X, inst.Position.Y, inst.Position.Z],
                     Rotation = inst.Rotation != Vector3.Zero ? [inst.Rotation.X, inst.Rotation.Y, inst.Rotation.Z] : null,
                     Scale = inst.Scale != Vector3.One ? [inst.Scale.X, inst.Scale.Y, inst.Scale.Z] : null,
+                    Spline = ToSplineLinkDto(inst.SplineLink),
                     Overrides = overrides is { Count: > 0 } ? overrides : null
                 });
             }
@@ -729,9 +721,9 @@ public static class LevelFile
                     ClearVegetation = sp.ClearVegetation,
                     ChannelDepth = sp.Kind == SplineKind.River ? sp.ChannelDepth : null,
                     ScatterMesh = sp.ScatterMesh.Length > 0 ? sp.ScatterMesh.Replace('\\', '/') : null,
-                    ScatterSpacing = sp.ScatterMesh.Length > 0 ? sp.ScatterSpacing : null,
-                    ScatterOffset = sp.ScatterMesh.Length > 0 && sp.ScatterOffset != 0f ? sp.ScatterOffset : null,
-                    ScatterAlignTangent = sp.ScatterMesh.Length > 0 ? sp.ScatterAlignTangent : null,
+                    ScatterSpacing = sp.ScatterSpacing,
+                    ScatterOffset = OffsetToJson(sp.ScatterOffset),
+                    ScatterAlignTangent = sp.ScatterAlignTangent ? null : false,
                     Points = pts,
                     Stamp = sp.Stamp?.Encode()
                 });
@@ -1186,7 +1178,7 @@ public static class LevelFile
                     ChannelDepth = channelDepth is { } depth && float.IsFinite(depth) ? Math.Clamp(depth, 0f, 64f) : 1.6f,
                     ScatterMesh = scatterMesh,
                     ScatterSpacing = Math.Clamp(sp.ScatterSpacing ?? 4.0f, 0.5f, 100f),
-                    ScatterOffset = sp.ScatterOffset is { } off && float.IsFinite(off) ? off : 0f,
+                    ScatterOffset = ReadOffset(sp.ScatterOffset),
                     ScatterAlignTangent = sp.ScatterAlignTangent ?? true,
                     Points = pts,
                     Stamp = stamp
@@ -1524,6 +1516,7 @@ public static class LevelFile
                     Position = new Vector3(pi.Position[0], pi.Position[1], pi.Position[2]),
                     Rotation = rot,
                     Scale = scale,
+                    SplineLink = ReadSplineLink(pi.Spline, dto.Splines),
                     Overrides = overrides
                 });
             }
@@ -1552,10 +1545,40 @@ public static class LevelFile
     private static SplinePropLink? ReadSplineLink(SplinePropDto? link, List<SplineDto>? splines) =>
         link is { Id: { } id, Set: { } set } && splines is not null && splines.Exists(s => s.Id == id)
             ? new SplinePropLink(id, set,
-                Math.Clamp(link.Spacing ?? 4f, 0.5f, 100f),
-                link.Offset is { } offset && float.IsFinite(offset) ? offset : 0f,
-                link.AlignTangent ?? true)
+                Math.Clamp(link.Spacing ?? 4f, 0.5f, 100f), ReadOffset(link.Offset), link.AlignTangent ?? true)
             : null;
+
+    private static SplinePropDto? ToSplineLinkDto(SplinePropLink? link) =>
+        link is null
+            ? null
+            : new SplinePropDto
+            {
+                Id = link.SplineId,
+                Set = link.SetId,
+                Spacing = link.Spacing,
+                Offset = OffsetToJson(link.Offset),
+                AlignTangent = link.AlignTangent ? null : false
+            };
+
+    // An offset that's only to the side is one number, which is all that levels used to have.
+    private static JsonElement? OffsetToJson(Vector3 offset) =>
+        offset == Vector3.Zero ? null
+        : offset is { Y: 0f, Z: 0f } ? JsonSerializer.SerializeToElement(offset.X)
+        : JsonSerializer.SerializeToElement(new[] { offset.X, offset.Y, offset.Z });
+
+    private static Vector3 ReadOffset(JsonElement? element)
+    {
+        var offset = element switch
+        {
+            { ValueKind: JsonValueKind.Number } n => new Vector3(n.GetSingle(), 0f, 0f),
+            { ValueKind: JsonValueKind.Array } a when a.GetArrayLength() == 3 && a[0].ValueKind == JsonValueKind.Number
+                && a[1].ValueKind == JsonValueKind.Number && a[2].ValueKind == JsonValueKind.Number =>
+                new Vector3(a[0].GetSingle(), a[1].GetSingle(), a[2].GetSingle()),
+            null or { ValueKind: JsonValueKind.Null } => Vector3.Zero,
+            _ => throw new InvalidDataException("A spline's scatter offset must be a number or 3 numbers.")
+        };
+        return IsFinite(offset) ? offset : Vector3.Zero;
+    }
 
     private static Vector3 ReadColor(float[]? arr, string field, Vector3 fallback)
     {
@@ -1988,7 +2011,7 @@ public static class LevelFile
         public Guid? Id { get; set; }
         public Guid? Set { get; set; }
         public float? Spacing { get; set; }
-        public float? Offset { get; set; }
+        public JsonElement? Offset { get; set; }
         public bool? AlignTangent { get; set; }
     }
 
@@ -2012,7 +2035,7 @@ public static class LevelFile
         public float? ChannelDepth { get; set; }
         public string? ScatterMesh { get; set; }
         public float? ScatterSpacing { get; set; }
-        public float? ScatterOffset { get; set; }
+        public JsonElement? ScatterOffset { get; set; }
         public bool? ScatterAlignTangent { get; set; }
         public List<SplinePointDto>? Points { get; set; }
 
@@ -2143,6 +2166,7 @@ public static class LevelFile
         public float[]? Position { get; set; }
         public float[]? Rotation { get; set; }
         public float[]? Scale { get; set; }
+        public SplinePropDto? Spline { get; set; }
         public Dictionary<string, PrefabMemberOverrideDto>? Overrides { get; set; }
     }
 

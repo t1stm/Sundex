@@ -456,6 +456,7 @@ public sealed partial class EditorScene
                     var desc = tool == EditorTool.Sculpt ? $"Sculpt ({_state.SculptMode.Peek})" : "Paint material";
                     _sculptSplineOriginals.Clear();
                     _sculptPropOriginals.Clear();
+                    _sculptPrefabs = new PrefabChanges();
                     _brush.BeginStroke(desc, _cursorHit.Y);
                     _lmbStrokeActive = true;
                 }
@@ -508,7 +509,9 @@ public sealed partial class EditorScene
                 {
                     _selectPressed = true;
                     _pressPosition = pointer;
-                    _pressedObject = PickObject(rayOrigin, rayDir, out var hit) ? hit : null;
+                    _pressedObject = PickObject(rayOrigin, rayDir, out var hit) || PickLightEmitter(rayOrigin, rayDir, out hit)
+                        ? hit
+                        : null;
                     if (_pressedObject is { } id)
                     {
                         var toggle = IsShiftDown(keyboardState) || IsControlDown(keyboardState);

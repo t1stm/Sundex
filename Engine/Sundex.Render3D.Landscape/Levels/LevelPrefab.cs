@@ -127,6 +127,10 @@ public sealed record LevelPrefabInstance
     public Vector3 Position { get; init; }
     public Vector3 Rotation { get; init; }
     public Vector3 Scale { get; init; } = Vector3.One;
+
+    /// <summary>The spline this instance was scattered along and follows, or null for one placed on its own.</summary>
+    public SplinePropLink? SplineLink { get; init; }
+
     public Dictionary<string, PrefabMemberOverride> Overrides { get; init; } = new(StringComparer.Ordinal);
 }
 
@@ -160,38 +164,46 @@ public sealed class LevelPrefab
     public List<PrefabVolumeEntry> Volumes { get; } = [];
     public List<VegetationExclusion> Exclusions { get; } = [];
 
-    /// <summary>Creates a prefab from selected entities, converting transforms into local coordinates around their centroid.</summary>
+    /// <summary>
+    ///     Creates a prefab from selected entities, converting transforms into local coordinates around
+    ///     <paramref name="pivot" />, turned and scaled by <paramref name="rotation" /> and <paramref name="scale" />. The
+    ///     pivot is by default the object the others are under, so placing the prefab puts that object at the cursor, or
+    ///     the centroid when there's no such object.
+    /// </summary>
     public static (LevelPrefab Prefab, Vector3 Pivot) CreateFromSelection(
         string name,
         IReadOnlyList<LevelObject> objects,
         IReadOnlyList<LevelLight> lights,
         IReadOnlyList<LevelVolume> volumes,
-        IReadOnlyList<VegetationExclusion>? exclusions = null)
+        IReadOnlyList<VegetationExclusion>? exclusions = null,
+        Vector3? pivot = null,
+        Vector3 rotation = default,
+        Vector3? scale = null)
     {
-        var count = objects.Count + lights.Count + volumes.Count;
-        var sum = Vector3.Zero;
-        foreach (var o in objects) sum += o.Position;
-        foreach (var l in lights) sum += l.Position;
-        foreach (var v in volumes) sum += v.Position;
-        var pivot = count > 0 ? sum / count : Vector3.Zero;
-
+        var rootScale = scale ?? Vector3.One;
         var prefab = new LevelPrefab { Name = string.IsNullOrWhiteSpace(name) ? "Prefab" : name.Trim() };
+        var memberIds = MemberIds(objects, o => o.PrefabMemberId, "obj");
+        var lightIds = MemberIds(lights, l => l.PrefabMemberId, "light");
+        var volumeIds = MemberIds(volumes, v => v.PrefabMemberId, "vol");
         var objIds = new Dictionary<Guid, string>();
         for (var i = 0; i < objects.Count; i++)
-            objIds[objects[i].Id] = $"obj_{i}";
+            objIds[objects[i].Id] = memberIds[i];
+        var origin = pivot ?? DefaultPivot(objects, lights, volumes, objIds);
 
         for (var i = 0; i < objects.Count; i++)
         {
             var o = objects[i];
+            DecomposeLocalTransform(origin, rotation, rootScale, o.Position, o.Rotation, o.Scale,
+                out var localPos, out var localRot, out var localScale);
             prefab.Objects.Add(new PrefabObjectEntry
             {
                 LocalId = objIds[o.Id],
                 ParentLocalId = o.ParentId is { } pid && objIds.TryGetValue(pid, out var localParent) ? localParent : null,
                 Name = o.Name,
                 Mesh = o.Mesh,
-                Position = o.Position - pivot,
-                Rotation = o.Rotation,
-                Scale = o.Scale,
+                Position = localPos,
+                Rotation = localRot,
+                Scale = localScale,
                 Layer = o.Layer,
                 Tags = [.. o.Tags],
                 Static = o.Static,
@@ -206,14 +218,16 @@ public sealed class LevelPrefab
         for (var i = 0; i < lights.Count; i++)
         {
             var l = lights[i];
+            DecomposeLocalTransform(origin, rotation, rootScale, l.Position, l.Rotation, Vector3.One,
+                out var localPos, out var localRot, out _);
             prefab.Lights.Add(new PrefabLightEntry
             {
-                LocalId = $"light_{i}",
+                LocalId = lightIds[i],
                 ParentLocalId = l.ParentId is { } pid && objIds.TryGetValue(pid, out var localParent) ? localParent : null,
                 Name = l.Name,
                 Type = l.Type,
-                Position = l.Position - pivot,
-                Rotation = l.Rotation,
+                Position = localPos,
+                Rotation = localRot,
                 Color = l.Color,
                 Intensity = l.Intensity,
                 Radius = l.Radius,
@@ -230,16 +244,19 @@ public sealed class LevelPrefab
         for (var i = 0; i < volumes.Count; i++)
         {
             var v = volumes[i];
+            // Extents scale as an object's size does.
+            DecomposeLocalTransform(origin, rotation, rootScale, v.Position, v.Rotation, v.Extents,
+                out var localPos, out var localRot, out var localExtents);
             prefab.Volumes.Add(new PrefabVolumeEntry
             {
-                LocalId = $"vol_{i}",
+                LocalId = volumeIds[i],
                 ParentLocalId = v.ParentId is { } pid && objIds.TryGetValue(pid, out var localParent) ? localParent : null,
                 Name = v.Name,
                 Kind = v.Kind,
                 Shape = v.Shape,
-                Position = v.Position - pivot,
-                Rotation = v.Rotation,
-                Extents = v.Extents,
+                Position = localPos,
+                Rotation = localRot,
+                Extents = new Vector3(MathF.Abs(localExtents.X), MathF.Abs(localExtents.Y), MathF.Abs(localExtents.Z)),
                 Polygon = [.. v.Polygon],
                 Tags = [.. v.Tags],
                 Properties = new Dictionary<string, JsonElement>(v.Properties)
@@ -249,10 +266,109 @@ public sealed class LevelPrefab
         if (exclusions is not null)
         {
             foreach (var ex in exclusions)
-                prefab.Exclusions.Add(ex with { CenterX = ex.CenterX - pivot.X, CenterZ = ex.CenterZ - pivot.Z });
+                prefab.Exclusions.Add(ex with { CenterX = ex.CenterX - origin.X, CenterZ = ex.CenterZ - origin.Z });
         }
 
-        return (prefab, pivot);
+        return (prefab, origin);
+    }
+
+    /// <summary>
+    ///     Rebuilds this prefab from the members of <paramref name="instance" /> as they are in <paramref name="level" />,
+    ///     taking in the objects put under them since. Changes neither. Returns the new prefab, the instance without its
+    ///     overrides, and the objects that are members now, linked to it.
+    /// </summary>
+    public (LevelPrefab Prefab, LevelPrefabInstance Instance, List<LevelObject> Joined) UpdateFromInstance(
+        Level level, LevelPrefabInstance instance)
+    {
+        var members = new HashSet<Guid>();
+        foreach (var o in level.Objects)
+            if (o.PrefabInstanceId == instance.Id)
+                members.Add(o.Id);
+        // Parents can come after their children in the list, so repeat until nothing more joins.
+        for (var grew = true; grew;)
+        {
+            grew = false;
+            foreach (var o in level.Objects)
+                if (o.PrefabInstanceId is null && o.ParentId is { } parent && members.Contains(parent) && members.Add(o.Id))
+                    grew = true;
+        }
+        var objects = level.Objects.FindAll(o => members.Contains(o.Id));
+        var lights = level.Lights.FindAll(l => l.PrefabInstanceId == instance.Id);
+        var volumes = level.Volumes.FindAll(v => v.PrefabInstanceId == instance.Id);
+
+        // A top object keeps its place in the prefab, so the prefab's other instances stay where they are, and so does
+        // this one if it was moved as a whole.
+        var pivot = instance.Position;
+        foreach (var o in objects)
+        {
+            if (Objects.Find(e => e.LocalId == o.PrefabMemberId) is not { ParentLocalId: null } entry) continue;
+            ComposeTransform(Vector3.Zero, instance.Rotation, instance.Scale, entry.Position, Vector3.Zero, Vector3.One,
+                out var offset, out _, out _);
+            pivot = o.Position - offset;
+            break;
+        }
+
+        var (prefab, _) = CreateFromSelection(instance.Name, objects, lights, volumes, pivot: pivot,
+            rotation: instance.Rotation, scale: instance.Scale);
+        prefab.Exclusions.AddRange(Exclusions);
+
+        var joined = new List<LevelObject>();
+        for (var i = 0; i < objects.Count; i++)
+        {
+            var id = prefab.Objects[i].LocalId;
+            if (objects[i].PrefabInstanceId != instance.Id || objects[i].PrefabMemberId != id)
+                joined.Add(objects[i] with { PrefabInstanceId = instance.Id, PrefabMemberId = id });
+        }
+        var applied = instance with
+        {
+            Position = pivot,
+            Overrides = new Dictionary<string, PrefabMemberOverride>(StringComparer.Ordinal)
+        };
+        return (prefab, applied, joined);
+    }
+
+    // Members keep the IDs they have, as the overrides of the prefab's other instances refer to them.
+    private static string[] MemberIds<T>(IReadOnlyList<T> members, Func<T, string?> current, string prefix)
+    {
+        var ids = new string?[members.Count];
+        var used = new HashSet<string>(StringComparer.Ordinal);
+        for (var i = 0; i < ids.Length; i++)
+            if (current(members[i]) is { Length: > 0 } id && used.Add(id))
+                ids[i] = id;
+        var next = 0;
+        for (var i = 0; i < ids.Length; i++)
+        {
+            while (ids[i] is null)
+            {
+                var id = $"{prefix}_{next++}";
+                if (used.Add(id)) ids[i] = id;
+            }
+        }
+        return ids!;
+    }
+
+    private static Vector3 DefaultPivot(
+        IReadOnlyList<LevelObject> objects,
+        IReadOnlyList<LevelLight> lights,
+        IReadOnlyList<LevelVolume> volumes,
+        Dictionary<Guid, string> objIds)
+    {
+        LevelObject? top = null;
+        var tops = 0;
+        foreach (var o in objects)
+        {
+            if (o.ParentId is { } parent && objIds.ContainsKey(parent)) continue;
+            top = o;
+            tops++;
+        }
+        if (tops == 1) return top!.Position;
+
+        var count = objects.Count + lights.Count + volumes.Count;
+        var sum = Vector3.Zero;
+        foreach (var o in objects) sum += o.Position;
+        foreach (var l in lights) sum += l.Position;
+        foreach (var v in volumes) sum += v.Position;
+        return count > 0 ? sum / count : Vector3.Zero;
     }
 
     /// <summary>Instantiates this prefab at the given root transform, applying any existing overrides on <paramref name="existingInstance" />.</summary>
@@ -687,6 +803,24 @@ public sealed class LevelPrefab
         return FromDto(dto);
     }
 
+    /// <summary>
+    ///     Where something at <paramref name="position" />, belonging to an instance placed as <paramref name="from" />,
+    ///     goes when the instance is placed as <paramref name="to" /> instead.
+    /// </summary>
+    public static (Vector3 Position, Vector3 Rotation) Carry(
+        LevelPrefabInstance from, LevelPrefabInstance to, Vector3 position, Vector3 rotation)
+    {
+        DecomposeLocalTransform(from.Position, from.Rotation, from.Scale, position, rotation, Vector3.One,
+            out var localPos, out var localRot, out _);
+        ComposeTransform(to.Position, to.Rotation, to.Scale, localPos, localRot, Vector3.One,
+            out var worldPos, out var worldRot, out _);
+        return (worldPos, worldRot);
+    }
+
+    // A turn about Y only adds to a rotation without one about Z, which comes after Y. Adding keeps the angles exact.
+    private static bool Adds(Vector3 rotation, Vector3 turn) =>
+        turn == Vector3.Zero || turn is { X: 0f, Z: 0f } && rotation.Z == 0f;
+
     private static void ComposeTransform(
         Vector3 rootPos, Vector3 rootRot, Vector3 rootScale,
         Vector3 localPos, Vector3 localRot, Vector3 localScale,
@@ -697,7 +831,9 @@ public sealed class LevelPrefab
                      * Matrix4.CreateRotationZ(MathHelper.DegreesToRadians(rootRot.Z));
         var scaledLocal = new Vector3(localPos.X * rootScale.X, localPos.Y * rootScale.Y, localPos.Z * rootScale.Z);
         worldPos = rootPos + Vector3.TransformPosition(scaledLocal, rotMat);
-        worldRot = rootRot + localRot;
+        worldRot = Adds(localRot, rootRot)
+            ? rootRot + localRot
+            : EulerAngles.FromMatrix(EulerAngles.ToMatrix(localRot) * EulerAngles.ToMatrix(rootRot), rootRot + localRot);
         worldScale = new Vector3(localScale.X * rootScale.X, localScale.Y * rootScale.Y, localScale.Z * rootScale.Z);
     }
 
@@ -715,7 +851,9 @@ public sealed class LevelPrefab
             unrotated.X / (MathF.Abs(rootScale.X) > 1e-6f ? rootScale.X : 1f),
             unrotated.Y / (MathF.Abs(rootScale.Y) > 1e-6f ? rootScale.Y : 1f),
             unrotated.Z / (MathF.Abs(rootScale.Z) > 1e-6f ? rootScale.Z : 1f));
-        localRot = worldRot - rootRot;
+        localRot = Adds(worldRot, rootRot)
+            ? worldRot - rootRot
+            : EulerAngles.FromMatrix(EulerAngles.ToMatrix(worldRot) * Matrix3.Transpose(EulerAngles.ToMatrix(rootRot)), worldRot - rootRot);
         localScale = new Vector3(
             worldScale.X / (MathF.Abs(rootScale.X) > 1e-6f ? rootScale.X : 1f),
             worldScale.Y / (MathF.Abs(rootScale.Y) > 1e-6f ? rootScale.Y : 1f),
@@ -849,6 +987,7 @@ public sealed class LevelPrefab
                     Scale = [o.Scale.X, o.Scale.Y, o.Scale.Z],
                     Layer = o.Layer.Length > 0 ? o.Layer : null,
                     Tags = o.Tags.Count > 0 ? [.. o.Tags] : null,
+                    Static = o.Static ? null : false,
                     CastShadows = o.CastShadows,
                     Collider = LevelFile.ColliderToJson(o.Collider),
                     ClearVegetationPadding = o.ClearVegetationPadding > 0f ? o.ClearVegetationPadding : null,
@@ -932,6 +1071,7 @@ public sealed class LevelPrefab
                     Scale = ReadVec3(o.Scale, Vector3.One),
                     Layer = o.Layer ?? "",
                     Tags = o.Tags is null ? [] : o.Tags.Where(t => !string.IsNullOrWhiteSpace(t)).Select(t => t!).ToArray(),
+                    Static = o.Static ?? true,
                     CastShadows = o.CastShadows ?? true,
                     Collider = LevelFile.ParseCollider(o.Collider),
                     ClearVegetationPadding = o.ClearVegetationPadding ?? 0f,
@@ -1031,6 +1171,7 @@ public sealed class LevelPrefab
         public float[]? Scale { get; set; }
         public string? Layer { get; set; }
         public string?[]? Tags { get; set; }
+        public bool? Static { get; set; }
         public bool? CastShadows { get; set; }
         public string? Collider { get; set; }
         public float? ClearVegetationPadding { get; set; }

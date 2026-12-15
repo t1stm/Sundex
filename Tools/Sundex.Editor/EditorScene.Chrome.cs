@@ -81,6 +81,7 @@ public sealed partial class EditorScene
         MenuItemSpec.Separator,
         Item("Group", GroupSelection, EditorKeys.Group),
         Item("Ungroup", UngroupSelection, EditorKeys.Ungroup),
+        Item("Add light emitter", AddLightEmitter),
         Item("Create prefab", _state.OnCreatePrefab),
         MenuItemSpec.Separator,
         Item("Frame selection", FrameSelection, EditorKeys.Frame),
@@ -249,6 +250,7 @@ public sealed partial class EditorScene
         [
             Item("Import glTF / GLB…", _state.OnImportModel),
             Item("Place a model", () => _state.SelectTool(EditorTool.Place)),
+            Item("Light emitter", AddLightEmitter),
             Item("Create prefab from selection", _state.OnCreatePrefab)
         ],
         "lights" =>

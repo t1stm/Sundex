@@ -84,6 +84,61 @@ public sealed class LevelPersistenceAndPrefabTests
     }
 
     [Fact]
+    public void Prefab_UpdatedFromAnInstance_KeepsMemberIds_AndTakesInNewChildren()
+    {
+        var post = new LevelObject { Name = "Post", Position = new Vector3(10, 0, 10) };
+        var sign = new LevelObject { Name = "Sign", ParentId = post.Id, Position = new Vector3(10, 2, 11) };
+        var (prefab, pivot) = LevelPrefab.CreateFromSelection("Lamp", [post, sign], [], []);
+        Assert.Equal(post.Position, pivot);
+        prefab.Exclusions.Add(VegetationExclusion.FromCenterHalfExtentsYaw(Vector2.Zero, Vector2.One, 0f));
+
+        var level = new Level { Name = "Prefab Test" };
+        var a = prefab.Instantiate("Prefabs/Lamp.snx.prefab", new Vector3(50, 0, 50));
+        var b = prefab.Instantiate("Prefabs/Lamp.snx.prefab", new Vector3(-50, 0, 0));
+        level.PrefabInstances.AddRange([a.Instance, b.Instance]);
+        level.Objects.AddRange([.. a.Objects, .. b.Objects]);
+
+        // On the first one, the post goes 4 m along with everything on it, and a light comes first in the list.
+        for (var i = 0; i < 2; i++)
+        {
+            level.Objects[i] = level.Objects[i] with { Position = level.Objects[i].Position + new Vector3(4, 0, 0) };
+            prefab.RecordObjectOverride(a.Instance, level.Objects[i]);
+        }
+        using var emitterJson = JsonDocument.Parse("""{"type": "Spot", "radius": 9}""");
+        var light = new LevelObject
+        {
+            Name = "Light",
+            ParentId = level.Objects[0].Id,
+            Position = new Vector3(54, 3, 50),
+            Components = [new LevelComponentData("sundex.light_emitter", emitterJson.RootElement.Clone())]
+        };
+        level.Objects.Insert(0, light);
+
+        var (updated, applied, joined) = prefab.UpdateFromInstance(level, a.Instance);
+        Assert.Equal(light.Id, Assert.Single(joined).Id);
+        Assert.Equal(new Vector3(54, 0, 50), applied.Position);
+        Assert.Empty(applied.Overrides);
+        Assert.Single(updated.Exclusions);
+        foreach (var entry in prefab.Objects)
+        {
+            var same = Assert.Single(updated.Objects, e => e.LocalId == entry.LocalId);
+            Assert.Equal(entry.Name, same.Name);
+            Assert.Equal(entry.Position, same.Position);
+        }
+
+        level.PrefabInstances[0] = applied;
+        level.Objects[0] = joined[0];
+        Assert.Equal(2, LevelPrefab.PropagateToLevel(level, "Prefabs/Lamp.snx.prefab", updated));
+        Assert.Equal(6, level.Objects.Count);
+        Assert.Equal(new Vector3(54, 3, 50), level.FindObject(light.Id)!.Position);
+        var copy = Assert.Single(level.Objects, o => o.Name == "Light" && o.Id != light.Id);
+        Assert.Equal(b.Objects[0].Id, copy.ParentId);
+        Assert.Equal(new Vector3(-50, 3, 0), copy.Position);
+        Assert.Equal(9f, Assert.Single(copy.Components).Data.GetProperty("radius").GetSingle());
+        Assert.Equal(b.Objects[1].Position, level.FindObject(b.Objects[1].Id)!.Position);
+    }
+
+    [Fact]
     public void Prefab_StoresAndPropagatesComponentOverridesByTypeKey()
     {
         var dir = Path.Combine(Path.GetTempPath(), "sundex-ecs-prefab-test-" + Guid.NewGuid().ToString("N"));

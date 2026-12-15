@@ -622,7 +622,15 @@ public sealed class LevelRuntime : IDisposable
     ///     Adds lights that aren't in <see cref="Level.Lights" />, such as lights objects carry as components, each time
     ///     the light list is rebuilt. Gets the list and the sun's altitude. Object edits rebuild the list while it's set.
     /// </summary>
-    public Action<LightTable, float>? AppendLights { get; set; }
+    public Action<LightTable, float>? AppendLights
+    {
+        get;
+        set
+        {
+            field = value;
+            _lightsDirty = true;
+        }
+    }
 
     /// <summary>Rebuilds <see cref="Scene3DData.Lights" /> from <see cref="Level.Lights" /> for the current sun/clock state.</summary>
     public void SyncLights()

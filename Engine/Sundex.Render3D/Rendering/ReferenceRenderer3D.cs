@@ -243,7 +243,9 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         _quadIndices.SetData([0, 1, 2, 0, 2, 3]);
     }
 
-    public bool UseAsyncCompute { get; set; } = true;
+    // Off by default for now: the GPU hung with it on (RX 9070 XT, Mesa 26.3.2) and didn't with it off.
+    // The cause isn't known yet, so this may only hide it.
+    public bool UseAsyncCompute { get; set; }
     public bool UseDepthBoundedClustering { get; set; } = true;
 
     /// <summary>

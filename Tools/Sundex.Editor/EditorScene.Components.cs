@@ -10,6 +10,7 @@ using Sundex.Core.Renderer.Planes;
 using Sundex.ECS;
 using Sundex.Editor.Gizmos;
 using Sundex.Render3D;
+using Sundex.Render3D.Landscape;
 using Sundex.Render3D.Landscape.Levels;
 
 namespace Sundex.Editor;
@@ -97,6 +98,68 @@ public sealed partial class EditorScene
                     lights.AddPointLight(position, light.Radius, light.Color, light.Intensity);
             }
         }
+    }
+
+    // Whether the object draws nothing and is there for its light.
+    private static bool IsLightOnly(LevelObject obj) => obj.Mesh.Length == 0 && FindLightEmitter(obj) is not null;
+
+    private static LevelComponentData? FindLightEmitter(LevelObject obj)
+    {
+        for (var i = 0; i < obj.Components.Count; i++)
+            if (string.Equals(obj.Components[i].Type, LightEmitterType, StringComparison.Ordinal))
+                return obj.Components[i];
+        return null;
+    }
+
+    /// <summary>
+    ///     Adds an object that only gives light on top of the active object and under it, so it moves with it and goes
+    ///     into its prefab. Without an active object it stands on its own.
+    /// </summary>
+    private void AddLightEmitter()
+    {
+        var parent = ActiveObject;
+        // Adding another while the last one is still selected puts it beside that one.
+        if (parent is not null && IsLightOnly(parent))
+            parent = parent.ParentId is { } owner ? _runtime.FindObject(owner)?.Data : null;
+        var position = parent?.Position ?? AddTarget(2.5f, 6f);
+        if (parent is not null && _runtime.FindObject(parent.Id)?.Asset is { } asset)
+        {
+            var center = (asset.BoundsMin + asset.BoundsMax) * 0.5f;
+            position = Vector3.TransformPosition(new Vector3(center.X, asset.BoundsMax.Y, center.Z), parent.BuildWorldMatrix());
+        }
+        var obj = ComponentInspectorHelper.AddComponent(
+            new LevelObject { Name = "Light Emitter", Position = position, ParentId = parent?.Id },
+            _componentPlugins.Registry, LightEmitterType);
+        _runtime.AddObject(obj);
+        SetSelection([obj.Id]);
+        PushObjectChanges($"Add {obj.Name}", [new ObjectChange(obj.Id, null, obj, _runtime.IndexOf(obj.Id))]);
+        _state.StatusMessage.Value = parent is null ? $"Placed {obj.Name}" : $"Added {obj.Name} to {parent.Name}";
+    }
+
+    private void DrawLightEmittersOverlay()
+    {
+        var sunAltitude = Ephemeris.Altitude(_runtime.DayNight.Sky.TowardSun);
+        foreach (var live in _runtime.Objects)
+        {
+            if (live.Hidden || live.Data.Mesh.Length > 0 || FindLightEmitter(live.Data) is not { } comp) continue;
+            var light = BuiltInComponentProvider.ReadLightEmitter(comp.Data);
+            var m = live.WorldMatrix;
+            DrawLightMarker(m.Row3.Xyz, Vector3.Normalize(-m.Row2.Xyz), light.Type, light.Radius, light.InnerCone, light.OuterCone,
+                light.Color, lit: light.Intensity > 1e-3f && !(light.NightOnly && sunAltitude > 0.08f), _selection.Contains(live.Id));
+        }
+    }
+
+    private bool PickLightEmitter(Vector3 origin, Vector3 direction, out Guid id)
+    {
+        id = Guid.Empty;
+        var nearest = float.MaxValue;
+        var view = CurrentView();
+        foreach (var live in _runtime.Objects)
+        {
+            if (!IsLightOnly(live.Data) || _hidden.Contains(live.Id) || _locked.Contains(live.Id)) continue;
+            if (HitsLightMarker(live.WorldMatrix.Row3.Xyz, origin, direction, view, ref nearest)) id = live.Id;
+        }
+        return id != Guid.Empty;
     }
 
     private void WireComponentCallbacks()

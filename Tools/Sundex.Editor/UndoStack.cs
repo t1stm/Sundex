@@ -1,4 +1,5 @@
 using OpenTK.Mathematics;
+using Sundex.Editor.Terrain;
 using Sundex.Render3D.Landscape.Levels;
 
 namespace Sundex.Editor;
@@ -537,6 +538,66 @@ public sealed class ImportsEditCommand(
     }
 }
 
+/// <summary>Makes <see cref="PrefabChanges" /> to the level, and takes them back.</summary>
+public sealed class PrefabInstancesCommand(LevelRuntime runtime, string description, PrefabChanges changes) : IUndoCommand
+{
+    public string Description { get; } = description;
+
+    public void Undo()
+    {
+        for (var i = changes.Count - 1; i >= 0; i--)
+        {
+            var (before, after, index) = changes[i];
+            changes[i] = changes[i] with { Index = Set(after, before, index) };
+        }
+    }
+
+    public void Redo()
+    {
+        for (var i = 0; i < changes.Count; i++)
+        {
+            var (before, after, index) = changes[i];
+            changes[i] = changes[i] with { Index = Set(before, after, index) };
+        }
+    }
+
+    // Puts one thing in the level as it should be, or takes it out. Returns the index it had when it's taken out.
+    private int Set(object? from, object? to, int index)
+    {
+        var level = runtime.Level;
+        switch (to ?? from)
+        {
+            case LevelPrefabInstance instance:
+                var at = level.PrefabInstances.FindIndex(p => p.Id == instance.Id);
+                if (to is null)
+                {
+                    if (at >= 0) level.PrefabInstances.RemoveAt(at);
+                    return at;
+                }
+                // Its overrides are kept by the edits to its members, not by moving it.
+                if (at >= 0) level.PrefabInstances[at] = instance with { Overrides = level.PrefabInstances[at].Overrides };
+                else level.PrefabInstances.Insert(index >= 0 && index <= level.PrefabInstances.Count ? index : level.PrefabInstances.Count, instance);
+                break;
+            case LevelObject obj:
+                if (to is null) runtime.RemoveObject(obj.Id, out index);
+                else if (runtime.FindObject(obj.Id) is not null) runtime.UpdateObject(obj);
+                else runtime.AddObject(obj, index);
+                break;
+            case LevelLight light:
+                if (to is null) runtime.RemoveLight(light.Id, out index);
+                else if (level.FindLight(light.Id) is not null) runtime.UpdateLight(light);
+                else runtime.AddLight(light, index);
+                break;
+            case LevelVolume volume:
+                if (to is null) runtime.RemoveVolume(volume.Id, out index);
+                else if (level.FindVolume(volume.Id) is not null) runtime.UpdateVolume(volume);
+                else runtime.AddVolume(volume, index);
+                break;
+        }
+        return index;
+    }
+}
+
 /// <summary>Captures a before/after snapshot of prefab-affected entities, instance metadata, and optional prefab file.</summary>
 public sealed class PrefabStateCommand(
     LevelRuntime runtime,
@@ -547,10 +608,10 @@ public sealed class PrefabStateCommand(
 {
     public string Description { get; } = description;
 
-    public void Undo() => Apply(before);
-    public void Redo() => Apply(after);
+    public void Undo() => Apply(before, after);
+    public void Redo() => Apply(after, before);
 
-    private void Apply(PrefabLevelSnapshot snap)
+    private void Apply(PrefabLevelSnapshot snap, PrefabLevelSnapshot from)
     {
         if (snap.PrefabFilePath is not null)
         {
@@ -568,6 +629,18 @@ public sealed class PrefabStateCommand(
         runtime.Level.PrefabInstances.Clear();
         foreach (var inst in snap.Instances)
             runtime.Level.PrefabInstances.Add(CloneInstance(inst));
+
+        // Only what the edit added goes: anything else that isn't in the snapshot was streamed in since.
+        var kept = new HashSet<Guid>();
+        foreach (var obj in snap.Objects) kept.Add(obj.Id);
+        foreach (var light in snap.Lights) kept.Add(light.Id);
+        foreach (var vol in snap.Volumes) kept.Add(vol.Id);
+        foreach (var obj in from.Objects)
+            if (!kept.Contains(obj.Id)) runtime.RemoveObject(obj.Id, out _);
+        foreach (var light in from.Lights)
+            if (!kept.Contains(light.Id)) runtime.RemoveLight(light.Id, out _);
+        foreach (var vol in from.Volumes)
+            if (!kept.Contains(vol.Id)) runtime.RemoveVolume(vol.Id, out _);
 
         foreach (var obj in snap.Objects)
         {
@@ -604,14 +677,8 @@ public sealed class PrefabStateCommand(
             fileBytes);
     }
 
-    private static LevelPrefabInstance CloneInstance(LevelPrefabInstance src) => new()
+    private static LevelPrefabInstance CloneInstance(LevelPrefabInstance src) => src with
     {
-        Id = src.Id,
-        PrefabPath = src.PrefabPath,
-        Name = src.Name,
-        Position = src.Position,
-        Rotation = src.Rotation,
-        Scale = src.Scale,
         Overrides = src.Overrides.ToDictionary(kv => kv.Key, kv => kv.Value with
         {
             Tags = kv.Value.Tags?.ToArray(),

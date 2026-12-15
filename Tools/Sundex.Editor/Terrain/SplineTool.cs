@@ -37,13 +37,34 @@ public static class SplineTool
         var row = new List<LevelObject>();
         foreach (var obj in objects)
             if (obj.SplineLink is { } existing && existing.SplineId == spline.Id &&
-                MathF.Sign(existing.Offset) == MathF.Sign(spline.ScatterOffset) &&
+                MathF.Sign(existing.Offset.X) == MathF.Sign(spline.ScatterOffset.X) &&
                 string.Equals(obj.Mesh, mesh, StringComparison.OrdinalIgnoreCase))
                 row.Add(obj);
-        var link = new SplinePropLink(spline.Id, row.Count > 0 ? row[0].SplineLink!.SetId : Guid.NewGuid(),
-            spline.ScatterSpacing, spline.ScatterOffset, spline.ScatterAlignTangent);
+        var link = LinkTo(spline, row.Count > 0 ? row[0].SplineLink!.SetId : Guid.NewGuid());
         PlaceAlong(world, spline, link, row, new LevelObject { Mesh = mesh, Layer = spline.Name, Tags = ["spline"] }, plan);
         return plan;
+    }
+
+    internal static SplinePropLink LinkTo(LevelSpline spline, Guid setId) =>
+        new(spline.Id, setId, spline.ScatterSpacing, spline.ScatterOffset, spline.ScatterAlignTangent);
+
+    /// <summary>
+    ///     Where what's scattered by <paramref name="link" /> stands: evenly along the spline, off it by the link's offset
+    ///     and that far above the ground there, with the yaw that faces along the spline, in degrees.
+    /// </summary>
+    internal static List<(Vector3 Position, float Yaw)> Places(World world, LevelSpline spline, SplinePropLink link)
+    {
+        var samples = LevelSplineMath.SampleBySpacing(spline, MathF.Max(0.5f, link.Spacing));
+        var places = new List<(Vector3 Position, float Yaw)>(samples.Count);
+        foreach (var sample in samples)
+        {
+            var along = sample.Tangent.Xz;
+            along = along.LengthSquared < 1e-6f ? Vector2.UnitY : Vector2.Normalize(along);
+            var at = sample.Position.Xz + new Vector2(-along.Y, along.X) * link.Offset.X + along * link.Offset.Z;
+            places.Add((new Vector3(at.X, world.HeightAt(at.X, at.Y) + link.Offset.Y, at.Y),
+                MathHelper.RadiansToDegrees(MathF.Atan2(along.X, along.Y))));
+        }
+        return places;
     }
 
     /// <summary>What has to change for the props scattered along a spline to stand along it and on the ground again.</summary>
@@ -69,7 +90,7 @@ public static class SplineTool
     {
         // Too few points to be a line: the props wait where they are for the next one.
         if (spline.Points.Count < 2) return;
-        var places = LevelSplineMath.SampleBySpacing(spline, MathF.Max(0.5f, link.Spacing));
+        var places = Places(world, spline, link);
         var name = Path.GetFileNameWithoutExtension(template.Mesh).Split('.')[0];
         for (var i = 0; i < Math.Max(row.Count, places.Count); i++)
         {
@@ -79,18 +100,13 @@ public static class SplineTool
                 continue;
             }
 
-            var along = places[i].Tangent.Xz;
-            along = along.LengthSquared < 1e-6f ? Vector2.UnitY : Vector2.Normalize(along);
-            var at = places[i].Position.Xz + new Vector2(-along.Y, along.X) * link.Offset;
             var before = i < row.Count ? row[i] : null;
             var prop = before ?? template with { Id = Guid.NewGuid(), Name = $"{name}_{i + 1}", ParentId = null };
             var after = prop with
             {
                 SplineLink = link,
-                Position = new Vector3(at.X, world.HeightAt(at.X, at.Y), at.Y),
-                Rotation = link.AlignTangent
-                    ? new Vector3(0f, MathHelper.RadiansToDegrees(MathF.Atan2(along.X, along.Y)), 0f)
-                    : prop.Rotation
+                Position = places[i].Position,
+                Rotation = link.AlignTangent ? new Vector3(0f, places[i].Yaw, 0f) : prop.Rotation
             };
             if (after != before) plan.Add((before, after));
         }

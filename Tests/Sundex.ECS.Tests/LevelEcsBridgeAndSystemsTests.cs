@@ -118,6 +118,68 @@ public sealed class LevelEcsBridgeAndSystemsTests
     }
 
     [Fact]
+    public void LevelChildren_StayWherePlaced_FollowTheirParent_AndOutliveIt()
+    {
+        var registry = new ComponentRegistry();
+        registry.RegisterBuiltIns();
+        using var gpuScene = new GpuScene(16);
+        using var world = World.Create();
+        using var bridge = new LevelEcsBridge(world, registry, gpuScene);
+
+        var truck = new LevelObject { Name = "Truck", Position = new Vector3(10, 0, 5), Rotation = new Vector3(0, 90, 0), Scale = new Vector3(2f) };
+        var mount = new LevelObject { Name = "Mount", ParentId = truck.Id, Position = new Vector3(10, 2, 5), Scale = new Vector3(-1, 1, 3) };
+        var lamp = new LevelObject
+        {
+            Name = "Lamp",
+            ParentId = mount.Id,
+            Position = new Vector3(10, 3, 8),
+            Rotation = new Vector3(0, 90, 0),
+            Components = [new LevelComponentData("sundex.light_emitter", registry.CreateDefaultJson("sundex.light_emitter"))]
+        };
+        var level = new Level { Name = "Hierarchy" };
+        level.Objects.AddRange([lamp, mount, truck]); // Children can come before their parents.
+        bridge.SyncFromLevel(level);
+        bridge.Update(1f / 60f);
+
+        foreach (var obj in level.Objects)
+            AssertMatrix(obj.BuildWorldMatrix(), WorldOf(obj.Id));
+        Assert.True(bridge.TryGetEntity(lamp.Id, out var lampEntity));
+        Assert.True(world.Has<LightEmitter>(lampEntity));
+
+        // The truck drives off and turns: everything on it keeps its place against it.
+        Assert.True(bridge.TryGetEntity(truck.Id, out var truckEntity));
+        var moved = truck with { Position = new Vector3(-40, 1, 20), Rotation = new Vector3(0, 200, 0) };
+        world.Set(truckEntity, LocalTransform.FromLevelObject(moved));
+        bridge.MarkTransformDirty(truckEntity);
+        bridge.Update(1f / 60f);
+        var motion = truck.BuildWorldMatrix().Inverted() * moved.BuildWorldMatrix();
+        AssertMatrix(mount.BuildWorldMatrix() * motion, WorldOf(mount.Id));
+        AssertMatrix(lamp.BuildWorldMatrix() * motion, WorldOf(lamp.Id));
+
+        // Without the truck, the rest stays where it was.
+        Assert.True(bridge.DestroyObject(truck.Id));
+        Assert.True(bridge.TryGetEntity(mount.Id, out var mountEntity));
+        Assert.False(world.Has<ParentEntity>(mountEntity));
+        bridge.MarkTransformDirty(mountEntity);
+        bridge.Update(1f / 60f);
+        AssertMatrix(mount.BuildWorldMatrix() * motion, WorldOf(mount.Id));
+        AssertMatrix(lamp.BuildWorldMatrix() * motion, WorldOf(lamp.Id));
+
+        Matrix4 WorldOf(Guid id)
+        {
+            Assert.True(bridge.TryGetEntity(id, out var entity));
+            return world.Get<WorldTransform>(entity).Value;
+        }
+
+        static void AssertMatrix(Matrix4 expected, Matrix4 actual)
+        {
+            for (var row = 0; row < 4; row++)
+                for (var column = 0; column < 4; column++)
+                    Assert.Equal(expected[row, column], actual[row, column], 1e-3f);
+        }
+    }
+
+    [Fact]
     public void SwapRemove_UpdatesHandleTableSoRemainingEntitiesWriteCorrectGpuSlots()
     {
         using var gpuScene = new GpuScene(16);

@@ -34,7 +34,7 @@
                                 on.right-click="{b => Context.OnObjectMenu?.Invoke(row.Id, b)}">
                     <panel class="tree-indent" width="{row.Depth * 14f}"/>
                     <button class="tree-name" on.click="{() => Context.OnOutlinerClick?.Invoke(row.Id)}">
-                      <label class="icon" value="{row.IsGroup ? EditorIcons.Group : EditorIcons.Object}"/>
+                      <label class="icon" value="{row.IsLight ? EditorIcons.Light : row.IsGroup ? EditorIcons.Group : EditorIcons.Object}"/>
                       <clipped-label class="mat-name grow" value="{row.Name}"/>
                     </button>
                     <tooltip text="{row.Hidden ? &quot;Show&quot; : &quot;Hide&quot;}">

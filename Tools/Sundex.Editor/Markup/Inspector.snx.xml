@@ -657,7 +657,13 @@
                   </button>
                 </if>
 
-                <label class="section-title" value="Spline mesh scatter"/>
+                <label class="section-title" value="Along the spline"/>
+                <flex class="prop-row">
+                  <label class="prop-label" value="Model"/>
+                  <button id="spline-model-btn" class="prop-choice from-start" on.click="{b => Context.OnPickSplineModel?.Invoke(b)}">
+                    <clipped-label class="btn-small" value="{EditorState.PlacedName(Context.ActivePlacePrefab.Value, Context.ActivePlaceMesh.Value)}"/>
+                  </button>
+                </flex>
                 <flex class="prop-row">
                   <label class="prop-label" value="Spacing (m)"/>
                   <scrub-field class="prop-num" min="0.5" max="30" step="0.1" value="{Context.ActiveSplineScatterSpacing.Value}"
@@ -665,17 +671,21 @@
                 </flex>
                 <flex class="prop-row">
                   <label class="prop-label" value="Offset (m)"/>
-                  <scrub-field class="prop-num" min="-12" max="12" step="0.1" value="{Context.ActiveSplineScatterOffset.Value}"
-                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) { Context.ActiveSplineScatterOffset.Value = v; Context.OnSplinePropertiesChanged?.Invoke(); } }}"/>
+                  <flex class="vec3">
+                    <scrub-field class="axis-x" step="0.1" value="{Context.ActiveSplineScatterOffsetX.Value}" on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) { Context.ActiveSplineScatterOffsetX.Value = v; Context.OnSplinePropertiesChanged?.Invoke(); } }}"/>
+                    <scrub-field class="axis-y" step="0.1" value="{Context.ActiveSplineScatterOffsetY.Value}" on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) { Context.ActiveSplineScatterOffsetY.Value = v; Context.OnSplinePropertiesChanged?.Invoke(); } }}"/>
+                    <scrub-field class="axis-z" step="0.1" value="{Context.ActiveSplineScatterOffsetZ.Value}" on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) { Context.ActiveSplineScatterOffsetZ.Value = v; Context.OnSplinePropertiesChanged?.Invoke(); } }}"/>
+                  </flex>
                 </flex>
+                <label class="hint" value="Offset: right of the spline (negative for left), up from the ground, forward along the spline."/>
                 <button class="full-btn" class.active="{Context.ActiveSplineAlignTangent.Value}"
                         on.click="{() => { Context.ActiveSplineAlignTangent.Value = !Context.ActiveSplineAlignTangent.Value; Context.OnSplinePropertiesChanged?.Invoke(); }}">
                   <label class="btn-small" value="Align to tangent"/>
                 </button>
                 <button class="full-btn" on.click="{() => Context.OnScatterSpline?.Invoke()}">
-                  <label class="btn-small" value="Scatter active model"/>
+                  <label class="btn-small" value="Scatter along spline"/>
                 </button>
-                <label class="hint" value="Props follow the spline. Scattering a model again on the same side replaces its row."/>
+                <label class="hint" value="They follow the spline. Scatter the same one again on the same side to give its row a new spacing or offset."/>
                 <label class="hint" value="Click ground to extend, Shift+Click to insert, Del to remove point"/>
                 <button class="full-btn danger-btn" on.click="{() => Context.OnDeleteSpline?.Invoke()}">
                   <label class="btn-small" value="Delete spline"/>

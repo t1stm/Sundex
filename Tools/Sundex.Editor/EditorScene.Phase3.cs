@@ -241,6 +241,8 @@ public sealed partial class EditorScene
             _state.SelectedPrefabInfo.Value = ovCount > 0
                 ? $"Prefab: {inst.Name} ({ovCount} override{(ovCount == 1 ? "" : "s")})"
                 : $"Prefab: {inst.Name} (linked)";
+            if (inst.SplineLink is { } link && ActiveLevel.FindSpline(link.SplineId) is { } spline)
+                _state.SelectedPrefabInfo.Value += $", follows {spline.Name}";
         }
         else
         {
@@ -331,18 +333,21 @@ public sealed partial class EditorScene
         var bestDist = float.MaxValue;
         var view = CurrentView();
         foreach (var l in ActiveLevel.Lights)
-        {
-            var t = Vector3.Dot(l.Position - origin, direction);
-            if (t <= 0f || t >= bestDist) continue;
-            var closest = origin + direction * t;
-            var pickRadius = MathF.Max(0.45f, view.WorldPerPixel(l.Position) * 16f);
-            if ((closest - l.Position).LengthSquared <= pickRadius * pickRadius)
-            {
-                bestDist = t;
+            if (HitsLightMarker(l.Position, origin, direction, view, ref bestDist))
                 id = l.Id;
-            }
-        }
         return id != Guid.Empty;
+    }
+
+    // Whether the ray meets the marker of a light at position, closer than nearest, which becomes its distance.
+    private static bool HitsLightMarker(Vector3 position, Vector3 origin, Vector3 direction, in GizmoView view, ref float nearest)
+    {
+        var t = Vector3.Dot(position - origin, direction);
+        if (t <= 0f || t >= nearest) return false;
+        var closest = origin + direction * t;
+        var pickRadius = MathF.Max(0.45f, view.WorldPerPixel(position) * 16f);
+        if ((closest - position).LengthSquared > pickRadius * pickRadius) return false;
+        nearest = t;
+        return true;
     }
 
     // --- Volumes ---
@@ -710,7 +715,8 @@ public sealed partial class EditorScene
                 SyncSelectionUi();
                 SyncUndoAndChunksUi();
             }));
-            if (inst.Objects.Count > 0) SetSelection([inst.Objects[0].Id]);
+            // The top ones take everything under them along when they're moved.
+            if (inst.Objects.Count > 0) SetSelection(inst.Objects.Where(o => o.ParentId is null).Select(o => o.Id));
             else if (inst.Lights.Count > 0) SelectLight(inst.Lights[0].Id);
             else if (inst.Volumes.Count > 0) SelectVolume(inst.Volumes[0].Id);
             SyncPhase3Ui();
@@ -768,12 +774,10 @@ public sealed partial class EditorScene
         {
             var fullPath = _runtime.ResolveAsset(inst.PrefabPath);
             var before = PrefabStateCommand.Capture(ActiveLevel, fullPath);
-            var objs = ActiveLevel.Objects.Where(o => o.PrefabInstanceId == id).ToList();
-            var lights = ActiveLevel.Lights.Where(l => l.PrefabInstanceId == id).ToList();
-            var vols = ActiveLevel.Volumes.Where(v => v.PrefabInstanceId == id).ToList();
-            var (updatedPrefab, _) = LevelPrefab.CreateFromSelection(inst.Name, objs, lights, vols);
+            var (updatedPrefab, applied, joined) = _runtime.LoadPrefab(inst.PrefabPath).UpdateFromInstance(ActiveLevel, inst);
             LevelPrefab.Save(updatedPrefab, fullPath);
-            inst.Overrides.Clear();
+            ActiveLevel.PrefabInstances[ActiveLevel.PrefabInstances.FindIndex(p => p.Id == id)] = applied;
+            foreach (var obj in joined) _runtime.UpdateObject(obj);
             var count = LevelPrefab.PropagateToLevel(ActiveLevel, inst.PrefabPath, updatedPrefab, _runtime);
             var after = PrefabStateCommand.Capture(ActiveLevel, fullPath);
             _undo.Push(new PrefabStateCommand(_runtime, $"Apply prefab {inst.Name}", before, after, OnPrefabStateApplied));
@@ -867,6 +871,7 @@ public sealed partial class EditorScene
     private void DrawPhase3Overlays()
     {
         DrawLightsOverlay();
+        DrawLightEmittersOverlay();
         DrawVolumesOverlay();
         DrawAudioEmittersOverlay();
         DrawWaterBodiesOverlay();
@@ -879,35 +884,37 @@ public sealed partial class EditorScene
         foreach (var light in ActiveLevel.Lights)
         {
             var selected = light.Id == _selectedLightId;
-            var activeIntensity = light.EvaluateIntensity(timeOfDay, sunAlt);
-            var display = LinearToDisplay(light.Color);
-            var alpha = activeIntensity > 1e-3f ? 1f : 0.35f;
-            var col = new Vector4(display.X, display.Y, display.Z, alpha);
-
-            // Bright bulb marker
-            var core = selected ? 0.35f : 0.24f;
-            _debug.WireSphere(light.Position, core, selected ? ActiveColor : col, DebugDepth.OnTop, selected ? 2.5f : 1.5f);
-            DrawCross(light.Position, core * 1.4f, col);
-
-            if (light.Type == LevelLightType.Spot)
-            {
-                var dir = light.Direction;
-                var previewDist = selected ? light.Radius : MathF.Min(light.Radius, 4f);
-                var tip = light.Position + dir * previewDist;
-                var outerR = previewDist * MathF.Tan(MathHelper.DegreesToRadians(Math.Clamp(light.OuterConeDegrees, 1f, 85f)));
-                _debug.Cone(tip, light.Position, outerR, col with { W = selected ? 0.85f : 0.45f }, solid: false);
-                if (selected)
-                {
-                    var innerR = previewDist * MathF.Tan(MathHelper.DegreesToRadians(Math.Clamp(light.InnerConeDegrees, 0.5f, 85f)));
-                    _debug.Cone(tip, light.Position, innerR, ActiveColor with { W = 0.7f }, solid: false);
-                    _debug.Arrow(light.Position, light.Position + dir * MathF.Min(3f, previewDist), ActiveColor, 0.35f, 0.12f);
-                }
-            }
-            else if (selected)
-            {
+            var col = DrawLightMarker(light.Position, light.Direction, light.Type, light.Radius, light.InnerConeDegrees,
+                light.OuterConeDegrees, light.Color, lit: light.EvaluateIntensity(timeOfDay, sunAlt) > 1e-3f, selected);
+            if (selected && light.Type != LevelLightType.Spot)
                 _debug.WireSphere(light.Position, light.Radius, col with { W = 0.55f }, DebugDepth.Tested, 1.5f);
-            }
         }
+    }
+
+    // A light's bulb and, for a spot, its cone. Returns the colour it's drawn in.
+    private Vector4 DrawLightMarker(Vector3 position, Vector3 direction, LevelLightType type, float radius,
+        float innerCone, float outerCone, Vector3 color, bool lit, bool selected)
+    {
+        var display = LinearToDisplay(color);
+        var col = new Vector4(display.X, display.Y, display.Z, lit ? 1f : 0.35f);
+
+        // Bright bulb marker
+        var core = selected ? 0.35f : 0.24f;
+        _debug.WireSphere(position, core, selected ? ActiveColor : col, DebugDepth.OnTop, selected ? 2.5f : 1.5f);
+        DrawCross(position, core * 1.4f, col);
+        if (type != LevelLightType.Spot) return col;
+
+        var previewDist = selected ? radius : MathF.Min(radius, 4f);
+        var tip = position + direction * previewDist;
+        var outerR = previewDist * MathF.Tan(MathHelper.DegreesToRadians(Math.Clamp(outerCone, 1f, 85f)));
+        _debug.Cone(tip, position, outerR, col with { W = selected ? 0.85f : 0.45f }, solid: false);
+        if (selected)
+        {
+            var innerR = previewDist * MathF.Tan(MathHelper.DegreesToRadians(Math.Clamp(innerCone, 0.5f, 85f)));
+            _debug.Cone(tip, position, innerR, ActiveColor with { W = 0.7f }, solid: false);
+            _debug.Arrow(position, position + direction * MathF.Min(3f, previewDist), ActiveColor, 0.35f, 0.12f);
+        }
+        return col;
     }
 
     private void DrawVolumesOverlay()

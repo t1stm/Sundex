@@ -3,6 +3,7 @@ using System.Text.Json;
 using OpenTK.Mathematics;
 using OpenTK.Windowing.GraphicsLibraryFramework;
 using Sundex.Editor.Gizmos;
+using Sundex.Editor.Terrain;
 using Sundex.Render3D.Landscape.Levels;
 
 namespace Sundex.Editor;
@@ -313,19 +314,50 @@ public sealed partial class EditorScene
         if (source.Count == 0) return 0;
         var ids = new Dictionary<Guid, Guid>();
         foreach (var obj in source) ids[obj.Id] = Guid.NewGuid();
+        // A copied prefab is an instance of its own, which follows no spline. A copy that stays under the same instance is
+        // an object put there, which the instance takes in when it's applied.
+        var within = new HashSet<Guid>();
+        foreach (var obj in source)
+            if (obj.PrefabInstanceId is { } own && obj.ParentId is { } above && !ids.ContainsKey(above)
+                && _runtime.FindObject(above)?.Data.PrefabInstanceId == own)
+                within.Add(own);
+        var instances = new Dictionary<Guid, Guid>();
+        var prefabs = new PrefabChanges();
+        foreach (var obj in source)
+        {
+            if (obj.PrefabInstanceId is not { } from || within.Contains(from) || instances.ContainsKey(from)
+                || ActiveLevel.FindPrefabInstance(from) is not { } instance) continue;
+            instances[from] = Guid.NewGuid();
+            prefabs.Add(null, instance with
+            {
+                Id = instances[from],
+                Position = instance.Position + offset,
+                SplineLink = null,
+                Overrides = new Dictionary<string, PrefabMemberOverride>(instance.Overrides, StringComparer.Ordinal)
+            });
+        }
+
         var changes = new List<ObjectChange>(source.Count);
         var top = new List<Guid>();
         foreach (var obj in source)
         {
             var parent = obj.ParentId is { } p && ids.TryGetValue(p, out var mapped) ? mapped : obj.ParentId;
             if (parent is { } pid && _runtime.FindObject(pid) is null && !ids.ContainsValue(pid)) parent = null;
-            var copy = obj with { Id = ids[obj.Id], ParentId = parent, SplineLink = null, Position = obj.Position + offset };
+            Guid? copied = obj.PrefabInstanceId is { } original && instances.TryGetValue(original, out var made) ? made : null;
+            var copy = obj with
+            {
+                Id = ids[obj.Id], ParentId = parent, SplineLink = null, Position = obj.Position + offset,
+                PrefabInstanceId = copied, PrefabMemberId = copied is null ? null : obj.PrefabMemberId
+            };
             _runtime.AddObject(copy);
             changes.Add(new ObjectChange(copy.Id, null, copy, _runtime.IndexOf(copy.Id)));
             if (obj.ParentId is not { } op || !ids.ContainsKey(op)) top.Add(copy.Id);
         }
+        var steps = new List<IUndoCommand> { new ObjectsEditCommand(_runtime, description, changes) };
+        ApplyPrefabs(prefabs, steps);
         SetSelection(top);
-        PushObjectChanges(description, changes);
+        _undo.Push(new CompositeUndoCommand(description, steps));
+        SyncUndoAndChunksUi();
         return changes.Count;
     }
 
@@ -362,7 +394,7 @@ public sealed partial class EditorScene
         var freed = new List<Guid>();
         foreach (var id in _selection.ToArray())
         {
-            if (_runtime.FindObject(id)?.Data is not { Mesh.Length: 0 } group) continue;
+            if (_runtime.FindObject(id)?.Data is not { Mesh.Length: 0 } group || IsLightOnly(group)) continue;
             foreach (var child in ActiveLevel.Objects.ToArray())
             {
                 if (child.ParentId != group.Id) continue;
@@ -515,7 +547,7 @@ public sealed partial class EditorScene
         {
             if (filter.Length == 0 || obj.Name.Contains(filter, StringComparison.OrdinalIgnoreCase))
                 rows.Add(new OutlinerRow(obj.Id, obj.Name, filter.Length == 0 ? depth : 0, _selection.Contains(obj.Id),
-                    obj.Id == active, _hidden.Contains(obj.Id), _locked.Contains(obj.Id), obj.Mesh.Length == 0));
+                    obj.Id == active, _hidden.Contains(obj.Id), _locked.Contains(obj.Id), obj.Mesh.Length == 0, IsLightOnly(obj)));
             if (depth > objects.Count || !children.TryGetValue(obj.Id, out var list)) return;
             foreach (var child in list) Add(child, depth + 1);
         }

@@ -38,7 +38,10 @@ public sealed record LevelSpline
 
     public string ScatterMesh { get; init; } = "";
     public float ScatterSpacing { get; init; } = 4.0f;
-    public float ScatterOffset { get; init; }
+
+    /// <summary>Where scattered props stand from the spline: right of it, above the ground and forward along it, in metres.</summary>
+    public Vector3 ScatterOffset { get; init; }
+
     public bool ScatterAlignTangent { get; init; } = true;
     public IReadOnlyList<LevelSplinePoint> Points { get; init; } = [];
 
@@ -47,10 +50,10 @@ public sealed record LevelSpline
 }
 
 /// <summary>
-///     Links a prop to the spline it was scattered along, so it follows the spline. Props scattered together share a
-///     <see cref="SetId" />.
+///     Links a prop or a prefab instance to the spline it was scattered along, so it follows the spline. What was
+///     scattered together shares a <see cref="SetId" />. <see cref="Offset" /> is as <see cref="LevelSpline.ScatterOffset" />.
 /// </summary>
-public sealed record SplinePropLink(Guid SplineId, Guid SetId, float Spacing, float Offset, bool AlignTangent);
+public sealed record SplinePropLink(Guid SplineId, Guid SetId, float Spacing, Vector3 Offset, bool AlignTangent);
 
 /// <summary>One terrain sample under a spline's stamp: its stored height delta and surface before and after it.</summary>
 [StructLayout(LayoutKind.Sequential)]

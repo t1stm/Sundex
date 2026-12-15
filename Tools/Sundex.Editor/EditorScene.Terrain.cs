@@ -191,6 +191,7 @@ public sealed partial class EditorScene
         _state.OnStampSpline = StampActiveSpline;
         _state.OnUnstampSpline = UnstampActiveSpline;
         _state.OnScatterSpline = ScatterAlongActiveSpline;
+        _state.OnPickSplineModel = ShowSplineModelMenu;
 
         _state.OnScatterAddActiveMesh = AddActiveMeshToScatterPalette;
         _state.OnScatterRemoveMesh = RemoveMeshFromScatterPalette;
@@ -547,6 +548,8 @@ public sealed partial class EditorScene
             if (_runtime.RemoveWaterBody(water.Id, out var waterIdx) is not null)
                 steps.Add(new WaterBodyEditCommand(_runtime, water, null, waterIdx, () => { SyncPhase3Ui(); SyncUndoAndChunksUi(); }));
         var props = ActiveLevel.Objects.FindAll(o => o.SplineLink?.SplineId == sp.Id);
+        var propCount = props.Count + ActiveLevel.PrefabInstances.Count(p => p.SplineLink?.SplineId == sp.Id);
+        ApplyPrefabs(SplinePrefabs.Remove(ActiveLevel, sp.Id), steps);
         ApplyProps(props.ConvertAll(o => ((LevelObject?)o, (LevelObject?)null)), steps);
 
         var idx = ActiveLevel.Splines.FindIndex(s => s.Id == sp.Id);
@@ -561,8 +564,8 @@ public sealed partial class EditorScene
         SyncSelectionUi();
         SyncUndoAndChunksUi();
         var restored = sp.Stamp is not null ? " and restored the terrain under it" : "";
-        _state.StatusMessage.Value = props.Count > 0
-            ? $"Deleted spline '{sp.Name}' with its {props.Count} props{restored}"
+        _state.StatusMessage.Value = propCount > 0
+            ? $"Deleted spline '{sp.Name}' with its {propCount} props{restored}"
             : $"Deleted spline '{sp.Name}'{restored}";
     }
 
@@ -618,6 +621,7 @@ public sealed partial class EditorScene
 
     private readonly Dictionary<Guid, LevelSpline> _sculptSplineOriginals = [];
     private readonly Dictionary<Guid, LevelObject> _sculptPropOriginals = [];
+    private PrefabChanges _sculptPrefabs = new();
 
     private void SyncSculptedSplinesLive(List<Guid> splineIds)
     {
@@ -632,6 +636,9 @@ public sealed partial class EditorScene
                 _sculptPropOriginals.TryAdd(before.Id, before);
                 _runtime.UpdateObject(after);
             }
+            var prefabs = SplinePrefabs.Follow(_runtime.World, spline, ActiveLevel, TryLoadPrefab);
+            new PrefabInstancesCommand(_runtime, "", prefabs).Redo();
+            _sculptPrefabs.Add(prefabs);
         }
     }
 
@@ -666,9 +673,12 @@ public sealed partial class EditorScene
             if (propChanges.Count > 0)
                 steps.Add(new ObjectsEditCommand(_runtime, "Move spline props", propChanges));
         }
+        if (_sculptPrefabs.Count > 0)
+            steps.Add(new PrefabInstancesCommand(_runtime, "Move spline prefabs", _sculptPrefabs));
 
         _sculptSplineOriginals.Clear();
         _sculptPropOriginals.Clear();
+        _sculptPrefabs = new PrefabChanges();
 
         if (steps.Count > 0)
         {
@@ -729,8 +739,33 @@ public sealed partial class EditorScene
     private void FollowSplines(List<Guid> splineIds, List<IUndoCommand> steps)
     {
         foreach (var id in splineIds)
-            if (ActiveLevel.FindSpline(id) is { } spline)
-                ApplyProps(SplineTool.FollowSpline(_runtime.World, spline, ActiveLevel.Objects), steps);
+        {
+            if (ActiveLevel.FindSpline(id) is not { } spline) continue;
+            ApplyProps(SplineTool.FollowSpline(_runtime.World, spline, ActiveLevel.Objects), steps);
+            ApplyPrefabs(SplinePrefabs.Follow(_runtime.World, spline, ActiveLevel, TryLoadPrefab), steps);
+        }
+    }
+
+    private void ApplyPrefabs(PrefabChanges changes, List<IUndoCommand> steps)
+    {
+        if (changes.Count == 0) return;
+        var command = new PrefabInstancesCommand(_runtime, "Move spline prefabs", changes);
+        command.Redo();
+        steps.Add(command);
+    }
+
+    private LevelPrefab? TryLoadPrefab(string path)
+    {
+        try
+        {
+            return _runtime.LoadPrefab(path);
+        }
+        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException)
+        {
+            Logger.Warning(ex, "Failed to load prefab '{Path}'", path);
+            _state.StatusMessage.Value = $"Prefab error: {ex.Message}";
+            return null;
+        }
     }
 
     private void ApplyProps(List<(LevelObject? Before, LevelObject? After)> plan, List<IUndoCommand> steps)
@@ -781,7 +816,8 @@ public sealed partial class EditorScene
             ClearVegetation = _state.ActiveSplineClearVeg.Peek,
             ChannelDepth = MathF.Max(0f, (float)_state.ActiveSplineChannelDepth.Peek),
             ScatterSpacing = (float)_state.ActiveSplineScatterSpacing.Peek,
-            ScatterOffset = (float)_state.ActiveSplineScatterOffset.Peek,
+            ScatterOffset = new Vector3((float)_state.ActiveSplineScatterOffsetX.Peek,
+                (float)_state.ActiveSplineScatterOffsetY.Peek, (float)_state.ActiveSplineScatterOffsetZ.Peek),
             ScatterAlignTangent = _state.ActiveSplineAlignTangent.Peek
         };
         CommitSplineEdit(sp, updated);
@@ -826,19 +862,48 @@ public sealed partial class EditorScene
             _state.StatusMessage.Value = "Spline needs at least 2 points";
             return;
         }
-        var mesh = string.IsNullOrWhiteSpace(sp.ScatterMesh) ? _state.ActivePlaceMesh.Peek : sp.ScatterMesh;
-        if (string.IsNullOrWhiteSpace(mesh))
-        {
-            _state.StatusMessage.Value = "Select a model in the Models tab first";
-            return;
-        }
         var steps = new List<IUndoCommand>();
-        ApplyProps(SplineTool.Scatter(_runtime.World, sp, mesh, ActiveLevel.Objects), steps);
+        if (_state.ActivePlacePrefab.Peek is { Length: > 0 } prefabPath)
+        {
+            if (TryLoadPrefab(prefabPath) is not { } prefab) return;
+            ApplyPrefabs(SplinePrefabs.Scatter(_runtime.World, sp, prefabPath, prefab, ActiveLevel), steps);
+        }
+        else
+        {
+            var mesh = string.IsNullOrWhiteSpace(sp.ScatterMesh) ? _state.ActivePlaceMesh.Peek : sp.ScatterMesh;
+            if (string.IsNullOrWhiteSpace(mesh))
+            {
+                _state.StatusMessage.Value = "Pick a model or a prefab to scatter first";
+                return;
+            }
+            ApplyProps(SplineTool.Scatter(_runtime.World, sp, mesh, ActiveLevel.Objects), steps);
+        }
         if (steps.Count > 0) _undo.Push(new CompositeUndoCommand($"Scatter along '{sp.Name}'", steps));
+        SyncPhase3Ui();
         SyncSelectionUi();
         SyncUndoAndChunksUi();
-        var count = ActiveLevel.Objects.Count(o => o.SplineLink?.SplineId == sp.Id);
+        var count = ActiveLevel.Objects.Count(o => o.SplineLink?.SplineId == sp.Id)
+                    + ActiveLevel.PrefabInstances.Count(p => p.SplineLink?.SplineId == sp.Id);
         _state.StatusMessage.Value = $"'{sp.Name}' has {count} props, which follow it";
+    }
+
+    /// <summary>Picks what to scatter from the level's prefabs, then its models, without leaving the spline.</summary>
+    private void ShowSplineModelMenu(object anchor)
+    {
+        var items = new List<MenuItemSpec>();
+        foreach (var prefab in _runtime.DiscoverPrefabs()) Add(prefab, "");
+        if (items.Count > 0) items.Add(MenuItemSpec.Separator);
+        foreach (var mesh in _objects.DiscoverLevelMeshes(ActiveLevel)) Add("", mesh);
+        if (items.Count == 0) items.Add(new MenuItemSpec("The level has no models or prefabs", Enabled: false));
+        // ponytail: the menu doesn't scroll; the Assets tab has the rest.
+        if (items.Count > 24) items.RemoveRange(24, items.Count - 24);
+        ShowMenuBelow(anchor, items);
+
+        void Add(string prefab, string mesh) => items.Add(new MenuItemSpec(EditorState.PlacedName(prefab, mesh), () =>
+        {
+            _state.ActivePlacePrefab.Value = prefab;
+            _state.ActivePlaceMesh.Value = mesh;
+        }));
     }
 
     private void SyncSplineUi()
@@ -869,7 +934,9 @@ public sealed partial class EditorScene
             ? (ActiveLevel.Materials[bm]?.Name ?? $"ID {bm}")
             : "None";
         _state.ActiveSplineScatterSpacing.Value = active.ScatterSpacing;
-        _state.ActiveSplineScatterOffset.Value = active.ScatterOffset;
+        _state.ActiveSplineScatterOffsetX.Value = Math.Round(active.ScatterOffset.X, 3);
+        _state.ActiveSplineScatterOffsetY.Value = Math.Round(active.ScatterOffset.Y, 3);
+        _state.ActiveSplineScatterOffsetZ.Value = Math.Round(active.ScatterOffset.Z, 3);
         _state.ActiveSplineAlignTangent.Value = active.ScatterAlignTangent;
     }
 

@@ -14,6 +14,9 @@ namespace Sundex.ECS;
 /// </summary>
 public sealed class LevelEcsBridge : IDisposable
 {
+    private static readonly QueryDescription ChildrenQuery = new QueryDescription()
+        .WithAll<LocalTransform, WorldTransform, ParentEntity>();
+
     private readonly World _world;
     private readonly bool _ownsWorld;
     private readonly LevelRuntime? _runtime;
@@ -167,11 +170,10 @@ public sealed class LevelEcsBridge : IDisposable
             throw new InvalidOperationException("SpawnObject requires a LevelRuntime-backed bridge.");
         var live = _runtime.AddObject(obj);
         var entity = CreateEntityForRuntimeObject(live);
-        if (obj.ParentId is { } pid && _entitiesById.TryGetValue(pid, out var parent))
+        if (obj.ParentId is { } pid && _runtime.FindObject(pid) is { } parent)
         {
-            var pe = new ParentEntity(parent);
-            if (_world.Has<ParentEntity>(entity)) _world.Set(entity, in pe);
-            else _world.Add(entity, in pe);
+            LinkParent(entity, obj, parent.Data);
+            MarkTransformDirty(entity);
         }
         return entity;
     }
@@ -354,21 +356,62 @@ public sealed class LevelEcsBridge : IDisposable
 
     private void LinkParents(IReadOnlyList<LevelObject> objects)
     {
+        var byId = new Dictionary<Guid, LevelObject>(objects.Count);
+        foreach (var obj in objects) byId[obj.Id] = obj;
+
         foreach (var obj in objects)
         {
-            if (!_entitiesById.TryGetValue(obj.Id, out var entity) || !_world.IsAlive(entity))
-                continue;
+            if (_entitiesById.TryGetValue(obj.Id, out var entity) && _world.IsAlive(entity))
+                LinkParent(entity, obj, obj.ParentId is { } parentId ? byId.GetValueOrDefault(parentId) : null);
+        }
+    }
 
-            if (obj.ParentId is { } parentId && _entitiesById.TryGetValue(parentId, out var parentEntity) && _world.IsAlive(parentEntity))
+    // Level objects keep world transforms whatever their parent, so a child's becomes relative to where its parent was
+    // placed. The entity must still have the transform of obj.
+    private void LinkParent(Entity entity, LevelObject obj, LevelObject? parent)
+    {
+        // Physics gives a body it moves a world pose, and LevelRuntime doesn't move such an object with its parent either.
+        var movesByItself = !obj.Static && _runtime?.Physics is { MoveObjects: true } && _world.Has<PhysicsBody>(entity);
+
+        if (parent is not null && !movesByItself
+            && _entitiesById.TryGetValue(parent.Id, out var parentEntity) && _world.IsAlive(parentEntity))
+        {
+            var local = LocalTransform.FromMatrix(obj.BuildWorldMatrix() * parent.BuildWorldMatrix().Inverted());
+            _world.Set(entity, in local);
+            var pe = new ParentEntity(parentEntity);
+            if (_world.Has<ParentEntity>(entity)) _world.Set(entity, in pe);
+            else _world.Add(entity, in pe);
+        }
+        else if (_world.Has<ParentEntity>(entity))
+        {
+            _world.Remove<ParentEntity>(entity);
+        }
+    }
+
+    // Leaves the children of an entity that's about to go where they are. Without their parent, their local transforms
+    // would put them near the origin.
+    private void DetachChildren(Entity parent)
+    {
+        List<Entity>? children = null;
+        var query = _world.Query(in ChildrenQuery);
+        foreach (ref var chunk in query.GetChunkIterator())
+        {
+            var count = chunk.Count;
+            var links = chunk.GetUsedSpan<ParentEntity>();
+            for (var i = 0; i < count; i++)
             {
-                var pe = new ParentEntity(parentEntity);
-                if (_world.Has<ParentEntity>(entity)) _world.Set(entity, in pe);
-                else _world.Add(entity, in pe);
+                if (links[i].Parent != parent) continue;
+                children ??= [];
+                children.Add(chunk.Entity(i));
             }
-            else if (_world.Has<ParentEntity>(entity))
-            {
-                _world.Remove<ParentEntity>(entity);
-            }
+        }
+        if (children is null) return;
+
+        foreach (var child in children)
+        {
+            var local = LocalTransform.FromMatrix(_world.Get<WorldTransform>(child).Value);
+            _world.Set(child, in local);
+            _world.Remove<ParentEntity>(child);
         }
     }
 
@@ -393,7 +436,10 @@ public sealed class LevelEcsBridge : IDisposable
         if (!_entitiesById.Remove(id, out var entity))
             return false;
         if (_world.IsAlive(entity))
+        {
+            DetachChildren(entity);
             _world.Destroy(entity);
+        }
         return true;
     }
 

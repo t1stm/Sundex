@@ -1147,6 +1147,12 @@ class prop-choice {
     min-height = 24px;
 }
 
+// A name that may be too long is cut at its end only.
+class from-start {
+    justify = "start";
+    padding-left = 8px;
+}
+
 // ---------------------------------------------------------------- file dialogs
 
 // FileSelection keeps its own layout; these rules recolour it (FileSelection.ThemeFromHost). They use its

@@ -32,6 +32,20 @@ public struct LocalTransform
     public static LocalTransform FromLevelObject(LevelObject obj) =>
         new(obj.Position, RotationFromEulerDegrees(obj.Rotation), obj.Scale);
 
+    /// <summary>Splits <paramref name="matrix" /> into the transform whose <see cref="BuildMatrix" /> gives it back.</summary>
+    // ponytail: position, rotation and scale can't hold shear, so a child turned against an unevenly scaled parent comes
+    // back approximate (its position stays exact). Give ParentEntity an offset matrix if that shows.
+    public static LocalTransform FromMatrix(Matrix4 matrix)
+    {
+        var scale = matrix.ExtractScale();
+        if (matrix.Determinant < 0f)
+        {
+            scale.X = -scale.X;
+            matrix.Row0 = -matrix.Row0;
+        }
+        return new LocalTransform(matrix.Row3.Xyz, matrix.ExtractRotation(), scale);
+    }
+
     /// <summary>Builds a local-to-parent matrix matching <see cref="LevelObject.BuildWorldMatrix" />.</summary>
     public readonly Matrix4 BuildMatrix()
     {
