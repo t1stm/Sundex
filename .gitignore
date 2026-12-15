@@ -12,3 +12,4 @@ node_modules/
 /Engine/Sundex.Physics/Native/runtimes/
 Assets3D/
 *plan.md
+/Tools/Sundex.Editor/Debug Project/
