@@ -115,15 +115,25 @@ public sealed partial class ReferenceRenderer3D
 
     private void CreateUpscaleTextures(int width, int height)
     {
+        const TextureUsage storage = TextureUsage.Storage | TextureUsage.Sampled;
+        if (_needsSceneColor || Upscaling)
+        {
+            var opaqueUsage = _needsSceneColor && Multisampled
+                ? TextureUsage.Sampled | TextureUsage.RenderTarget | TextureUsage.Storage
+                : TextureUsage.Sampled | TextureUsage.RenderTarget;
+            _hOpaqueColor = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Rgba16Float, opaqueUsage));
+        }
+        else
+        {
+            _hOpaqueColor = default;
+        }
+
         if (!Upscaling)
         {
-            _hPostColor = _hHdrResolved;
+            _hPostColor = _hHdrShaded;
             return;
         }
 
-        const TextureUsage storage = TextureUsage.Storage | TextureUsage.Sampled;
-        _hOpaqueColor = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Rgba16Float,
-            TextureUsage.Sampled | TextureUsage.RenderTarget));
         _hReactive = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.R8Unorm, storage));
         _hUpscaled = _graph.CreateTexture(new TransientTexture(_outputSize.X, _outputSize.Y, TextureFormat.Rgba16Float, storage));
         _hPostColor = _hUpscaled;
@@ -139,7 +149,7 @@ public sealed partial class ReferenceRenderer3D
                 var r = s.Renderer;
                 b.Read(r._hHiZDepth);
                 b.Read(r._hOpaqueColor);
-                b.Read(r._hHdrResolved);
+                b.Read(r._hHdrShaded);
                 b.Write(r._hVelocityResolved);
                 b.Write(r._hReactive);
             },
@@ -149,7 +159,7 @@ public sealed partial class ReferenceRenderer3D
             static (ref b, in s) =>
             {
                 var r = s.Renderer;
-                b.Read(r._hHdrResolved);
+                b.Read(r._hHdrShaded);
                 b.Read(r._hHiZDepth);
                 b.Read(r._hVelocityResolved);
                 b.Read(r._hReactive);
@@ -165,7 +175,7 @@ public sealed partial class ReferenceRenderer3D
         cmd.SetComputePipeline(_upscaleInputs ??= new ComputePipeline(_shaders.UpscaleInputs));
         cmd.SetTexture(2, res.GetTexture(_hHiZDepth), Sampler.NearestClamp);
         cmd.SetTexture(3, res.GetTexture(_hOpaqueColor), Sampler.NearestClamp);
-        cmd.SetTexture(4, res.GetTexture(_hHdrResolved), Sampler.NearestClamp);
+        cmd.SetTexture(4, res.GetTexture(_hHdrShaded), Sampler.NearestClamp);
         cmd.SetStorageTexture(5, res.GetTexture(_hVelocityResolved));
         cmd.SetStorageTexture(6, res.GetTexture(_hReactive));
         cmd.PushConstants(new UpscaleInputsPush
@@ -184,7 +194,7 @@ public sealed partial class ReferenceRenderer3D
         var camera = _customContext.Camera;
         _upscaler!.Dispatch(cmd, new UpscaleInputs
         {
-            Color = res.GetTexture(_hHdrResolved),
+            Color = res.GetTexture(_hHdrShaded),
             Depth = res.GetTexture(_hHiZDepth),
             Velocity = res.GetTexture(_hVelocityResolved),
             Reactive = res.GetTexture(_hReactive),

@@ -9,13 +9,16 @@ namespace Sundex.Editor;
 
 /// <summary>
 ///     Walks the camera through the level as a player would: a <see cref="KinematicCharacterController" /> on the
-///     level's colliders, with Shift to run, Space to jump and Ctrl to crouch.
+///     level's colliders, with Shift to run, Space to jump and Ctrl to crouch. It pushes objects that move.
 /// </summary>
 public sealed class WalkPreview : IDisposable
 {
     private const float WalkSpeed = 4.5f;
     private const float RunSpeed = 8.5f;
     private const float MouseSensitivity = 0.0024f;
+
+    // Enough to get the heaviest moving object going.
+    private const float PushForce = 2500f;
 
     private readonly LevelPhysics _physics;
     private readonly KinematicCharacterController _body;
@@ -30,8 +33,17 @@ public sealed class WalkPreview : IDisposable
         _focus[0] = feet;
         // Stream the ground in before the first step, so the feet don't fall through it.
         physics.Update(0f, _focus);
-        _body = new KinematicCharacterController(physics.Physics, (Vector3d)feet);
+        _body = new KinematicCharacterController(physics.Physics, (Vector3d)feet)
+        {
+            PushForce = PushForce,
+            WaterQuery = (x, z) =>
+            {
+                var w = physics.Landscape.World.QueryWater((float)x, (float)z);
+                return (w.InWater, w.SurfaceY, w.FlowVelocity);
+            }
+        };
         _body.EnableSensorVisitor();
+        _body.EnableBody();
     }
 
     public void Dispose() => _body.Dispose();
@@ -39,8 +51,16 @@ public sealed class WalkPreview : IDisposable
     public float Yaw { get; private set; }
     public float Pitch { get; private set; }
     public Vector3 Feet => (Vector3)_body.Position;
+    public Vector3 Velocity => _body.Velocity;
     public bool Grounded => _body.Grounded;
-    public float Speed => _body.Velocity.Xz.Length;
+    public bool IsWading => _body.IsWading;
+    public bool IsSwimming => _body.IsSwimming;
+    public float WaterDepth => _body.WaterDepth;
+    public bool Sprinting { get; private set; }
+    public float LandingSpeed => _body.LandingSpeed;
+
+    /// <summary>The walking speed, without what a moving object under it or a shove adds.</summary>
+    public float Speed => (_body.Velocity - _body.GroundVelocity - _body.ShoveVelocity).Xz.Length;
 
     /// <summary>Where the eyes are, lower while crouching.</summary>
     public Vector3 Eyes => Feet + Vector3.UnitY * (EditorCamera.EyeHeight - (_body.StandingHeight - _body.Height));
@@ -63,12 +83,34 @@ public sealed class WalkPreview : IDisposable
         if (keys.IsKeyDown(Keys.A)) move -= right;
         if (move.LengthSquared > 1e-6f) move.Normalize();
         var run = keys.IsKeyDown(Keys.LeftShift) || keys.IsKeyDown(Keys.RightShift);
+        Sprinting = run;
 
-        _body.SetCrouch(keys.IsKeyDown(Keys.LeftControl));
-        if (keys.IsKeyDown(Keys.Space)) _body.Jump();
+        var swimVert = 0f;
+        if (_body.IsSwimming)
+        {
+            _body.SetCrouch(false);
+            if (keys.IsKeyDown(Keys.Space)) swimVert += 1f;
+            if (keys.IsKeyDown(Keys.LeftControl)) swimVert -= 1f;
+        }
+        else
+        {
+            _body.SetCrouch(keys.IsKeyDown(Keys.LeftControl));
+            if (keys.IsKeyDown(Keys.Space)) _body.Jump();
+        }
         _focus[0] = Feet;
         _physics.Update(dt, _focus);
-        _body.Move(move * (run ? RunSpeed : WalkSpeed), dt);
+        _body.Move(move * (run ? RunSpeed : WalkSpeed), dt, swimVert);
+
+        // Emit interactive wakes when wading or swimming through water.
+        if ((_body.IsWading || _body.IsSwimming) && _physics.Landscape.World.WindField is { } wind)
+        {
+            var speed = _body.Velocity.Length;
+            if (speed > 0.15f)
+            {
+                wind.ClearInteractors();
+                wind.AddInteractor(Feet + Vector3.UnitY * 0.4f, 0.75f, _body.Velocity, 1.2f);
+            }
+        }
     }
 
     public void ApplyTo(PerspectiveCamera camera)

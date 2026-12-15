@@ -37,7 +37,7 @@ public sealed class EditorViewportGpuTests(ITestOutputHelper output)
     [Fact]
     public void GizmoSelectionAndBounds_DrawOverTheFrame_AndDebugViewsRender_SyncValidationClean()
     {
-        if (!HasDisplay()) return;
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
         var level = new Level
         {
             Name = "Overlay",
@@ -95,7 +95,7 @@ public sealed class EditorViewportGpuTests(ITestOutputHelper output)
     [Fact]
     public void MultiSelectRotate_UndoRedo_AndHiding_KeepTheSceneInStep()
     {
-        if (!HasDisplay()) return;
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
         var root = Path.Combine(Path.GetTempPath(), "sundex-editor-gizmo-" + Guid.NewGuid().ToString("N"));
         try
         {

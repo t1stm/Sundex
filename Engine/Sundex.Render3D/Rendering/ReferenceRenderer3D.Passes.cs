@@ -8,6 +8,62 @@ namespace Sundex.Render3D;
 
 public sealed partial class ReferenceRenderer3D
 {
+    private void PrepareSkinning(ICommandList cmd, Scene3DData scene)
+    {
+        _skinningDispatches.Clear();
+        _jointPaletteScratch.Clear();
+        if (scene.SkinnedInstances.Count == 0) return;
+
+        foreach (var entry in scene.SkinnedInstances)
+        {
+            if (entry.VertexCount == 0) continue;
+            if (!entry.NeedsSkinning && !entry.PrevPositionStale && entry.HasSkinnedOnce) continue;
+
+            var offset = (uint)_jointPaletteScratch.Count;
+            var palette = entry.JointPalette;
+            for (var i = 0; i < palette.Length; i++)
+                _jointPaletteScratch.Add(palette[i]);
+
+            entry.Asset.EnsureUploaded(cmd);
+            _skinningDispatches.Add((entry, offset));
+        }
+
+        if (_skinningDispatches.Count == 0) return;
+        _jointPaletteBuffer.SetData(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_jointPaletteScratch));
+        cmd.SetStorageBuffer(5, _jointPaletteBuffer, writable: false);
+    }
+
+    private void DispatchSkinning(ICommandList cmd)
+    {
+        if (_skinningDispatches.Count == 0) return;
+        var pool = _scene.MeshPool;
+        cmd.SetComputePipeline(_skinning);
+        cmd.SetStorageBuffer(2, pool.PositionBuffer, writable: true);
+        cmd.SetStorageBuffer(3, pool.AttributeBuffer, writable: true);
+        cmd.SetStorageBuffer(4, pool.PrevPositionBuffer, writable: true);
+        cmd.SetStorageBuffer(5, _jointPaletteBuffer, writable: false);
+
+        foreach (var (entry, jointOffset) in _skinningDispatches)
+        {
+            var asset = entry.Asset;
+            cmd.SetStorageBuffer(6, asset.BindPositions, writable: false);
+            cmd.SetStorageBuffer(7, asset.BindAttributes, writable: false);
+            cmd.SetStorageBuffer(8, asset.Joints, writable: false);
+            cmd.SetStorageBuffer(9, asset.Weights, writable: false);
+            cmd.PushConstants(new SkinPush
+            {
+                VertexCount = entry.VertexCount,
+                DstFirstVertex = entry.DstFirstVertex,
+                JointOffset = jointOffset,
+                FirstFrame = entry.HasSkinnedOnce ? 0u : 1u
+            });
+            cmd.Dispatch(((int)entry.VertexCount + 63) / 64);
+            entry.HasSkinnedOnce = true;
+            entry.PrevPositionStale = entry.NeedsSkinning;
+            entry.NeedsSkinning = false;
+        }
+    }
+
     private void CullPhase1(ICommandList cmd)
     {
         _culling.ResetLists(cmd);
@@ -24,6 +80,9 @@ public sealed partial class ReferenceRenderer3D
         _culling.Cull(cmd, CullingPipeline3D.CullFrustumAndHiZ, _scene.TransparentScene, _culling.TransparentBatches, _culling.Transparent, _cullCamera);
         _culling.ReadStats(cmd);
     }
+
+    private void SortTransparents(ICommandList cmd) =>
+        _culling.SortTransparents(cmd, _scene.TransparentScene.InstanceCount);
 
     private void PrepareCustomGeometry(ICommandList cmd)
     {
@@ -268,18 +327,46 @@ public sealed partial class ReferenceRenderer3D
         cmd.EndPass();
     }
 
+    private void BuildClusterDepthBounds(ICommandList cmd, GPUTexture depth)
+    {
+        cmd.SetComputePipeline(_clusterDepthBounds);
+        cmd.SetTexture(2, depth, Sampler.NearestClamp);
+        cmd.SetStorageBuffer(3, _scene.Lights.ClusterDepthBoundsBuffer, writable: true);
+        cmd.PushConstants(new ClusterDepthBoundsPush
+        {
+            Size = new Vector2i(depth.Width, depth.Height),
+            NearPlane = _proj.Z
+        });
+        cmd.Dispatch(LightTable.ClusterX, LightTable.ClusterY, 1);
+    }
+
     private void ClusterLights(ICommandList cmd)
     {
         var lights = _scene.Lights;
+        var decals = _scene.Decals;
+        var probes = _scene.Probes;
         cmd.SetComputePipeline(_cluster);
         cmd.SetStorageBuffer(2, lights.BoundsBuffer, writable: false);
         cmd.SetStorageBuffer(4, lights.ClusterCountsBuffer, writable: true);
         cmd.SetStorageBuffer(5, lights.ClusterIndicesBuffer, writable: true);
+        cmd.SetStorageBuffer(6, lights.ClusterDepthBoundsBuffer, writable: false);
+        cmd.PushUniforms(8, new ClusterExtras
+        {
+            DecalBoundsAddr = decals.Count > 0 ? decals.BoundsBuffer.DeviceAddress : 0UL,
+            DecalCountsAddr = decals.Count > 0 ? decals.ClusterCountsBuffer.DeviceAddress : 0UL,
+            DecalIndicesAddr = decals.Count > 0 ? decals.ClusterIndicesBuffer.DeviceAddress : 0UL,
+            ProbeBoundsAddr = probes.Count > 0 ? probes.BoundsBuffer.DeviceAddress : 0UL,
+            ProbeCountsAddr = probes.Count > 0 ? probes.ClusterCountsBuffer.DeviceAddress : 0UL,
+            ProbeIndicesAddr = probes.Count > 0 ? probes.ClusterIndicesBuffer.DeviceAddress : 0UL
+        });
         cmd.PushConstants(new ClusterPush
         {
             View = _view,
             Proj = new Vector4(_proj.X, _proj.Y, _proj.Z, _frameData.Cluster.X),
-            LightCount = (uint)lights.Count
+            LightCount = (uint)lights.Count,
+            UseDepthBounds = UseDepthBoundedClustering ? 1u : 0u,
+            DecalCount = (uint)decals.Count,
+            ProbeCount = (uint)probes.Count
         });
         cmd.Dispatch((LightTable.TotalClusters + 63) / 64);
     }
@@ -329,6 +416,72 @@ public sealed partial class ReferenceRenderer3D
         cmd.EndPass();
     }
 
+    private void DrawSkyPass(ICommandList cmd, in PassResources res)
+    {
+        var colors = new ColorAttachments();
+        colors[0] = new ColorAttachment(res.GetTexture(_hHdr), Clear: null);
+        cmd.BeginPass(new PassDescription
+        {
+            Colors = colors,
+            ColorCount = 1,
+            Depth = new DepthAttachment(res.GetTexture(_hDepth), Store: true)
+        });
+        cmd.SetView(_viewProj);
+        DrawSkyAndStars(cmd);
+        cmd.EndPass();
+    }
+
+    private void OpaqueColorSnapshot(ICommandList cmd, in PassResources res)
+    {
+        if (_needsSceneColor)
+        {
+            var hdr = res.GetTexture(_hHdr);
+            var opaque = res.GetTexture(_hOpaqueColor);
+            if (Multisampled)
+            {
+                ResolveMsaaHdr(cmd, hdr, opaque);
+            }
+            else
+            {
+                cmd.BeginPass(new PassDescription(Target: hdr));
+                cmd.CopyFromTarget(new Box2i(0, 0, RenderSize.X, RenderSize.Y), opaque);
+                cmd.EndPass();
+            }
+        }
+        if (_needsSceneDepth)
+        {
+            CopySceneDepth(cmd, res.GetTexture(_hHiZDepth), res.GetTexture(_hSceneDepthCopy));
+        }
+    }
+
+    private void TransparentParticlesPass(ICommandList cmd, in PassResources res)
+    {
+        var colors = new ColorAttachments();
+        colors[0] = new ColorAttachment(res.GetTexture(_hHdr), Clear: null);
+        cmd.BeginPass(new PassDescription
+        {
+            Colors = colors,
+            ColorCount = 1,
+            Depth = new DepthAttachment(res.GetTexture(_hDepth), Store: true)
+        });
+        cmd.SetView(_viewProj);
+
+        if (!_needsSceneColor && Upscaling)
+        {
+            cmd.BeginPass(new PassDescription(Target: res.GetTexture(_hHdr)));
+            cmd.CopyFromTarget(new Box2i(0, 0, RenderSize.X, RenderSize.Y), res.GetTexture(_hOpaqueColor));
+            cmd.EndPass();
+        }
+
+        var transparentContext = _customContext with
+        {
+            SceneColor = _needsSceneColor ? res.GetTexture(_hOpaqueColor) : null,
+            SceneDepth = _needsSceneDepth ? res.GetTexture(_hSceneDepthCopy) : null
+        };
+        DrawTransparentsAndParticles(cmd, res, in transparentContext);
+        cmd.EndPass();
+    }
+
     private void SkyTransparentParticles(ICommandList cmd, in PassResources res)
     {
         var colors = new ColorAttachments();
@@ -340,6 +493,23 @@ public sealed partial class ReferenceRenderer3D
             Depth = new DepthAttachment(res.GetTexture(_hDepth), Store: true)
         });
         cmd.SetView(_viewProj);
+        DrawSkyAndStars(cmd);
+
+        // The upscaler's reactive mask compares the frame before and after transparents. CopyFromTarget reads a
+        // pass's Target, not its colour attachments, so a nested pass names the frame as one; ending it resumes this pass.
+        if (Upscaling)
+        {
+            cmd.BeginPass(new PassDescription(Target: res.GetTexture(_hHdr)));
+            cmd.CopyFromTarget(new Box2i(0, 0, RenderSize.X, RenderSize.Y), res.GetTexture(_hOpaqueColor));
+            cmd.EndPass();
+        }
+
+        DrawTransparentsAndParticles(cmd, res, in _customContext);
+        cmd.EndPass();
+    }
+
+    private void DrawSkyAndStars(ICommandList cmd)
+    {
         var sky = SkyUniformsForFrame();
         var night = Atmosphere is { Enabled: true, Celestial: not null } ? _nightSky : null;
         cmd.SetPipeline(_sky);
@@ -360,16 +530,10 @@ public sealed partial class ReferenceRenderer3D
             cmd.SetStorageBuffer(6, night.Stars, writable: false);
             cmd.Draw(night.PointCount * 6);
         }
+    }
 
-        // The upscaler's reactive mask compares the frame before and after transparents. CopyFromTarget reads a
-        // pass's Target, not its colour attachments, so a nested pass names the frame as one; ending it resumes this pass.
-        if (Upscaling)
-        {
-            cmd.BeginPass(new PassDescription(Target: res.GetTexture(_hHdr)));
-            cmd.CopyFromTarget(new Box2i(0, 0, RenderSize.X, RenderSize.Y), res.GetTexture(_hOpaqueColor));
-            cmd.EndPass();
-        }
-
+    private void DrawTransparentsAndParticles(ICommandList cmd, in PassResources res, in Render3DContext customContext)
+    {
         var batches = _culling.TransparentBatches;
         var hasCustom = _scene.CustomGeometry.Count > 0;
         if (batches.BatchCount > 0 || hasCustom)
@@ -384,22 +548,22 @@ public sealed partial class ReferenceRenderer3D
             transparentFrame.AmbientOcclusionTexture = 0u;
             cmd.PushUniforms(8, transparentFrame);
 
-            if (batches.BatchCount > 0)
+            if (batches.BatchCount > 0 && _scene.TransparentScene.InstanceCount > 0)
             {
-                var (first, count) = batches.Buckets[0];
                 cmd.PushUniforms(9, Geometry(_scene.TransparentScene, batches, _culling.Transparent));
                 cmd.SetStorageBuffer(2, _scene.Materials.Buffer, writable: false);
-                cmd.PushConstants(new DrawPush { FirstBatch = (uint)first, Cascade = NoCascade });
+                cmd.PushConstants(new DrawPush { FirstBatch = 0u, Cascade = NoCascade });
                 cmd.SetIndexBuffer(_scene.MeshPool.IndexBuffer);
-                // ponytail: unsorted, so overlapping panes blend in instance order; sort or use OIT if scenes need it.
-                cmd.DrawIndexedIndirectCount(_culling.Transparent.Commands!, first * SceneBatches.VertexCommandWords * sizeof(uint),
-                    batches.BucketCounts, 0, count);
+                cmd.DrawIndexedIndirectCount(
+                    _culling.Transparent.Commands!, 0,
+                    _culling.Transparent.Counters!, 0,
+                    _scene.TransparentScene.InstanceCount);
             }
 
             if (hasCustom)
             {
                 foreach (var custom in _scene.CustomGeometry)
-                    custom.DrawTransparent(cmd, in _customContext);
+                    custom.DrawTransparent(cmd, in customContext);
             }
         }
 
@@ -416,7 +580,6 @@ public sealed partial class ReferenceRenderer3D
             });
             cmd.Draw(particles.Count * 6);
         }
-        cmd.EndPass();
     }
 
     /// <summary>The moon disc's mean radiance over the moonlight it casts: far below the real ratio, so maria show.</summary>
@@ -503,7 +666,8 @@ public sealed partial class ReferenceRenderer3D
             MeshletVertices = pool.MeshletVertexBuffer.DeviceAddress,
             MeshletTriangles = pool.MeshletTriangleBuffer.DeviceAddress,
             Batches = batches.Batches.DeviceAddress,
-            Counters = list.Counters!.DeviceAddress
+            Counters = list.Counters!.DeviceAddress,
+            PrevPositions = pool.PrevPositionBuffer.DeviceAddress
         };
     }
 }

@@ -42,6 +42,15 @@ public sealed class GameRuntime(ILogger logger, Assembly[] assemblies, IGraphics
     /// <summary>The pointer as the last update saw it.</summary>
     public PointerInput Pointer { get; private set; }
 
+    /// <summary>The keyboard as the last update saw it.</summary>
+    public KeyboardInput Keyboard { get; private set; }
+
+    /// <summary>Connected gamepads as the last update saw them.</summary>
+    public GamepadInput Gamepad { get; private set; }
+
+    /// <summary>Named action map and prioritized input context stack.</summary>
+    public InputSystem Input { get; } = new();
+
     /// <summary>Raised at the start of every update, before queued work and the scenes.</summary>
     public event Action<FrameEventArgs>? UpdateFrame;
 
@@ -113,9 +122,12 @@ public sealed class GameRuntime(ILogger logger, Assembly[] assemblies, IGraphics
         }
     }
 
-    public void Update(double delta, PointerInput pointer, KeyboardInput keyboard)
+    public void Update(double delta, PointerInput pointer, KeyboardInput keyboard, GamepadInput gamepad = default)
     {
         Pointer = pointer;
+        Keyboard = keyboard;
+        Gamepad = gamepad;
+        Input.Update(keyboard, pointer, gamepad);
         UpdateFrame?.Invoke(new FrameEventArgs(delta));
         AssetProvider.Update();
         ThreadRunner.Update();
@@ -143,7 +155,7 @@ public sealed class GameRuntime(ILogger logger, Assembly[] assemblies, IGraphics
         }
 
         SceneManager.Initialize(initArguments);
-        SceneManager.Input(pointer, keyboard);
+        SceneManager.Input(pointer, keyboard, gamepad);
         SceneManager.Update(new UpdateArguments { Delta = delta });
     }
 

@@ -11,6 +11,8 @@ using Sundex.Render3D.Landscape.Levels;
 
 namespace Sundex.Render3D.Landscape.Tests;
 
+// Shares the UI's frame loop with the tests that run an editor.
+[Collection("VulkanGpu")]
 public sealed class EditorFinalPassTests
 {
     [Fact]
@@ -101,13 +103,13 @@ public sealed class EditorFinalPassTests
             Points = [new(new Vector3(0, 2, 0)), new(new Vector3(20, 2, 0))]
         };
 
-        var cmd1 = SplineTool.StampToTerrain(world, level, spline);
+        var cmd1 = SplineLayers.Stamp(world, level, spline);
         Assert.NotNull(cmd1);
         var exclCount = level.VegetationExclusions.Count;
         Assert.True(exclCount > 0);
 
         // Re-stamping the same spline should not append duplicate exclusion boxes.
-        SplineTool.StampToTerrain(world, level, spline);
+        SplineLayers.Stamp(world, level, spline);
         Assert.Equal(exclCount, level.VegetationExclusions.Count);
 
         // Undoing the stamp removes the added vegetation exclusions too.
@@ -278,5 +280,155 @@ public sealed class EditorFinalPassTests
         var controller = new KinematicCharacterController(phys, new Vector3d(2.15, 0.02, 0.0));
         controller.Move(Vector3.Zero, 1f / 60f);
         Assert.True(controller.Grounded, "Character whose footprint still overlaps a ledge should remain grounded.");
+    }
+
+    [Fact]
+    public void ExportPreviewCamera_DefaultSpawnMode_TemporarilyFramesSpawnAndRestoresEditorCamera()
+    {
+        var state = new EditorState();
+        Assert.False(state.ExportPreviewFromSpawn.Peek);
+        state.ExportPreviewFromSpawn.Value = true;
+        Assert.True(state.ExportPreviewFromSpawn.Peek);
+
+        var level = new Level { Name = "PreviewCamTest", Generator = LevelGenerator.Flat };
+        var h = new float[LevelChunk.SampleCount];
+        Array.Fill(h, 12.5f);
+        level.TrySetChunk(new Vector2i(0, -1), new LevelChunk(new Vector2i(0, -1), h, new uint[LevelChunk.SampleCount], 1));
+        var spawn = new LevelSpawn(new Vector2(10f, -8f), Yaw: 35f, Pitch: -10f);
+        level.Spawns[0] = spawn;
+        var world = new World(level, VistaFeatures.None);
+
+        var editorCam = new EditorCamera
+        {
+            Position = new Vector3(100f, 45f, -50f),
+            Yaw = MathHelper.DegreesToRadians(120f),
+            Pitch = MathHelper.DegreesToRadians(-25f)
+        };
+        editorCam.ToggleTopDown(world);
+        Assert.True(editorCam.TopDown);
+
+        var camera = new Sundex.Engine.Renderer.Cameras.PerspectiveCamera(Vector3.Zero, new Vector2i(320, 180));
+        editorCam.ApplyTo(camera);
+        var origBookmark = editorCam.Bookmark();
+        var origPos = camera.Position;
+        var origFront = camera.Front;
+        var origUp = camera.Up;
+
+        // Current View mode must not touch camera pose.
+        Vector3 capturedCurrentPos = default;
+        editorCam.WithExportPreviewCamera(fromSpawn: false, spawn, world, camera, () =>
+        {
+            capturedCurrentPos = camera.Position;
+        });
+        Assert.Equal(origPos, capturedCurrentPos);
+        Assert.Equal(origBookmark, editorCam.Bookmark());
+        Assert.Equal(origPos, camera.Position);
+
+        // Default Spawn mode frames spawn during capture, then restores both EditorCamera (incl. TopDown) and PerspectiveCamera.
+        Vector3 capturedSpawnPos = default;
+        Vector3 capturedSpawnFront = default;
+        bool capturedTopDown = true;
+        editorCam.WithExportPreviewCamera(fromSpawn: true, spawn, world, camera, () =>
+        {
+            capturedSpawnPos = camera.Position;
+            capturedSpawnFront = camera.Front;
+            capturedTopDown = editorCam.TopDown;
+        });
+
+        var expectedGroundY = world.HeightAt(spawn.Position.X, spawn.Position.Y);
+        Assert.False(capturedTopDown);
+        Assert.Equal(spawn.Position.X, capturedSpawnPos.X, 3);
+        Assert.Equal(expectedGroundY + EditorCamera.EyeHeight, capturedSpawnPos.Y, 3);
+        Assert.Equal(spawn.Position.Y, capturedSpawnPos.Z, 3);
+        Assert.True(Vector3.Dot(Vector3.Normalize(capturedSpawnFront), Vector3.Normalize(origFront)) < 0.99f);
+
+        Assert.Equal(origBookmark, editorCam.Bookmark());
+        Assert.True(editorCam.TopDown);
+        Assert.Equal(origPos, camera.Position);
+        Assert.Equal(origFront, camera.Front);
+        Assert.Equal(origUp, camera.Up);
+
+        // Restoration must still happen even if capture throws.
+        Assert.Throws<InvalidOperationException>(() =>
+            editorCam.WithExportPreviewCamera(fromSpawn: true, spawn, world, camera,
+                () => throw new InvalidOperationException("simulated capture failure")));
+        Assert.Equal(origBookmark, editorCam.Bookmark());
+        Assert.Equal(origPos, camera.Position);
+    }
+
+    [Fact]
+    public void SceneCooker_CookScene_GivesHashedGltfTexturesExactBc5AndLinearFormats()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "sundex-scene-cook-fmt-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var rawDir = Path.Combine(root, "raw");
+            var outDir = Path.Combine(root, "cooked");
+            Directory.CreateDirectory(rawDir);
+
+            // Use opaque numeric filenames (like Sponza) that have NO "normal"/"rough"/"metal" keywords.
+            using (var img = new Image<Rgba32>(16, 16, new Rgba32(180, 120, 90, 255)))
+                img.SaveAsPng(Path.Combine(rawDir, "1001.png"));
+            using (var img = new Image<Rgba32>(16, 16, new Rgba32(128, 128, 255, 255)))
+                img.SaveAsPng(Path.Combine(rawDir, "1002.png"));
+            using (var img = new Image<Rgba32>(16, 16, new Rgba32(0, 200, 30, 255)))
+                img.SaveAsPng(Path.Combine(rawDir, "1003.png"));
+
+            // Minimal valid glTF referencing the 3 opaque-named textures in baseColor, normal, and metallicRoughness slots.
+            var binBytes = new byte[3 * 12 + 3 * 2];
+            var positions = new float[] { 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f };
+            Buffer.BlockCopy(positions, 0, binBytes, 0, 36);
+            var indices = new ushort[] { 0, 1, 2 };
+            Buffer.BlockCopy(indices, 0, binBytes, 36, 6);
+            File.WriteAllBytes(Path.Combine(rawDir, "tri.bin"), binBytes);
+
+            var gltf = """
+            {
+              "asset": { "version": "2.0" },
+              "buffers": [{ "uri": "tri.bin", "byteLength": 42 }],
+              "bufferViews": [
+                { "buffer": 0, "byteOffset": 0, "byteLength": 36 },
+                { "buffer": 0, "byteOffset": 36, "byteLength": 6 }
+              ],
+              "accessors": [
+                { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0,0,0], "max": [1,1,0] },
+                { "bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR" }
+              ],
+              "images": [
+                { "uri": "1001.png" },
+                { "uri": "1002.png" },
+                { "uri": "1003.png" }
+              ],
+              "textures": [
+                { "source": 0 },
+                { "source": 1 },
+                { "source": 2 }
+              ],
+              "materials": [{
+                "name": "HashedMat",
+                "pbrMetallicRoughness": {
+                  "baseColorTexture": { "index": 0 },
+                  "metallicRoughnessTexture": { "index": 2 }
+                },
+                "normalTexture": { "index": 1 }
+              }],
+              "meshes": [{ "primitives": [{ "attributes": { "POSITION": 0 }, "indices": 1, "material": 0 }] }],
+              "nodes": [{ "mesh": 0 }],
+              "scenes": [{ "nodes": [0] }],
+              "scene": 0
+            }
+            """;
+            File.WriteAllText(Path.Combine(rawDir, "tri.gltf"), gltf);
+
+            SceneCooker.CookScene(rawDir, outDir);
+
+            Assert.Equal(Sundex.Engine.Renderer.Textures.TextureFormat.Bc7Srgb, Ktx2Image.Load(Path.Combine(outDir, "1001.ktx2")).Format);
+            Assert.Equal(Sundex.Engine.Renderer.Textures.TextureFormat.Bc5Unorm, Ktx2Image.Load(Path.Combine(outDir, "1002.ktx2")).Format);
+            Assert.Equal(Sundex.Engine.Renderer.Textures.TextureFormat.Bc7Unorm, Ktx2Image.Load(Path.Combine(outDir, "1003.ktx2")).Format);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
     }
 }

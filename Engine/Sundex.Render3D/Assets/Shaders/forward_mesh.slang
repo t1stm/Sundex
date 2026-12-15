@@ -5,6 +5,7 @@ import r3d_forward;
 
 [SpecializationConstant] const bool AlphaMask = false;
 
+#ifndef NO_TASK
 groupshared TaskPayload sPayload;
 groupshared uint sCount;
 
@@ -25,17 +26,34 @@ void taskMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, uint drawIn
     GroupMemoryBarrierWithGroupSync();
     DispatchMesh(sCount, 1, 1, sPayload);
 }
+#endif
 
 [shader("mesh")]
 [outputtopology("triangle")]
 [numthreads(64, 1, 1)]
-void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, in payload TaskPayload payload,
+void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex,
+#ifdef NO_TASK
+    uint drawIndex : SV_DrawIndex,
+#else
+    in payload TaskPayload payload,
+#endif
     OutputVertices<ForwardVertex, 64> verts, OutputIndices<uint3, 124> tris)
 {
-    Meshlet m = LoadMeshlet(payload.Meshlets[groupId.x]);
+    uint meshlet, instance;
+#ifdef NO_TASK
+    if (!CullMeshletGroup(groupId, drawIndex, meshlet, instance))
+    {
+        SetMeshOutputCounts(0u, 0u);
+        return;
+    }
+#else
+    meshlet = payload.Meshlets[groupId.x];
+    instance = payload.Instances[groupId.x];
+#endif
+    Meshlet m = LoadMeshlet(meshlet);
     SetMeshOutputCounts(m.VertexCount, m.TriangleCount);
     if (lane < m.VertexCount)
-        verts[lane] = BuildForwardVertex(LoadMeshletVertex(m.VertexOffset + lane), payload.Instances[groupId.x]);
+        verts[lane] = BuildForwardVertex(LoadMeshletVertex(m.VertexOffset + lane), instance);
     for (uint t = lane; t < m.TriangleCount; t += 64u)
         tris[t] = LoadMeshletTriangle(m, t);
 }

@@ -83,7 +83,9 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     }
 
     float tint = worldFbm(p.x / 26.0, p.y / 26.0, 3, 10, Push.Seed);
-    if (levelIsVegetationExcluded(LevelData, p))
+    float waterY;
+    bool underwater = levelSampleWaterSurface(LevelData, p, waterY) && (waterY - h) > 0.05;
+    if (levelIsVegetationExcluded(LevelData, p) || underwater)
     {
         density = 0.0;
         heightMul = 0.0;

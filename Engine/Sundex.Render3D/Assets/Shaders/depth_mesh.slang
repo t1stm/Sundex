@@ -11,6 +11,7 @@ struct DepthVertex
     nointerpolation uint Material : TEXCOORD1;
 };
 
+#ifndef NO_TASK
 groupshared TaskPayload sPayload;
 groupshared uint sCount;
 
@@ -31,22 +32,39 @@ void taskMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, uint drawIn
     GroupMemoryBarrierWithGroupSync();
     DispatchMesh(sCount, 1, 1, sPayload);
 }
+#endif
 
 [shader("mesh")]
 [outputtopology("triangle")]
 [numthreads(64, 1, 1)]
-void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, in payload TaskPayload payload,
+void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex,
+#ifdef NO_TASK
+    uint drawIndex : SV_DrawIndex,
+#else
+    in payload TaskPayload payload,
+#endif
     OutputVertices<DepthVertex, 64> verts, OutputIndices<uint3, 124> tris)
 {
-    Meshlet m = LoadMeshlet(payload.Meshlets[groupId.x]);
+    uint meshlet, instance;
+#ifdef NO_TASK
+    if (!CullMeshletGroup(groupId, drawIndex, meshlet, instance))
+    {
+        SetMeshOutputCounts(0u, 0u);
+        return;
+    }
+#else
+    meshlet = payload.Meshlets[groupId.x];
+    instance = payload.Instances[groupId.x];
+#endif
+    Meshlet m = LoadMeshlet(meshlet);
     SetMeshOutputCounts(m.VertexCount, m.TriangleCount);
     if (lane < m.VertexCount)
     {
         uint vertex = LoadMeshletVertex(m.VertexOffset + lane);
         DepthVertex o;
-        o.Pos = mul(mul(float4(LoadPosition(vertex), 1.0), LoadTransform(payload.Instances[groupId.x])), CurrentViewProj());
+        o.Pos = mul(mul(float4(LoadPosition(vertex), 1.0), LoadTransform(instance)), CurrentViewProj());
         o.Uv = AlphaMask ? LoadAttributes(vertex).Uv : float2(0.0);
-        o.Material = LoadMaterialIndex(payload.Instances[groupId.x]);
+        o.Material = LoadMaterialIndex(instance);
         verts[lane] = o;
     }
     for (uint t = lane; t < m.TriangleCount; t += 64u)
@@ -58,5 +76,5 @@ void fragmentMain(DepthVertex i)
 {
     if (!AlphaMask) return;
     MaterialRecord mat = Materials[i.Material];
-    if (MaterialAlpha(mat, i.Uv) < mat.AlphaCutoff) discard;
+    if (MaterialAlpha(mat, i.Uv) < mat.AlphaCutoff || ShouldDitherDiscard(mat.DitherFade, i.Pos.xy)) discard;
 }

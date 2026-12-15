@@ -41,7 +41,7 @@ dotnet add package Sundex.Engine --prerelease
 | `SUNDEX_RENDER_BACKEND` | backend name | Forces a graphics backend. |
 | `SUNDEX_VULKAN_DEVICE` | part of a name | Picks the Vulkan device. |
 | `SUNDEX_VULKAN_VALIDATION` | `sync`, `gpu` | Adds validation-layer checks in development builds. |
-| `SUNDEX_DISABLE_FEATURES` | `mesh-shader`, `ray-query`, `acceleration-structure`, `opacity-micromap`, `async-compute`, `transfer-queue`, `divisor`, `rebar` | Treats device features as missing. |
+| `SUNDEX_DISABLE_FEATURES` | `mesh-shader`, `task-shader`, `ray-query`, `acceleration-structure`, `opacity-micromap`, `async-compute`, `transfer-queue`, `divisor`, `rebar` | Treats device features as missing. |
 | `SUNDEX_PIPELINE_CACHE` | folder or `off` | Moves or turns off the Vulkan pipeline cache. |
 | `SUNDEX_SLANGC`, `SUNDEX_SPIRV_CROSS`, `SUNDEX_SPIRV_VAL` | path | Shader tools to use instead of the ones on `PATH`. |
 | `SUNDEX_RESOLUTION` | `1280x720` | Window client size. |

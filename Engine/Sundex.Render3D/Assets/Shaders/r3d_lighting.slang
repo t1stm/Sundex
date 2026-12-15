@@ -14,11 +14,11 @@ public struct LightShade
     public float4 SpotDirScale;   // xyz = unitDir * scale, w = offset; (0,0,0,1) for point light
 };
 
-[[vk::binding(3, 0)]] StructuredBuffer<float4> LightBounds;      // xyz position, radius
-[[vk::binding(4, 0)]] StructuredBuffer<LightShade> LightShades;  // color/intensity + spot cone
-[[vk::binding(5, 0)]] StructuredBuffer<uint> ClusterCounts;
-[[vk::binding(6, 0)]] StructuredBuffer<uint> ClusterIndices;
-[[vk::binding(7, 0)]] Sampler2DArrayShadow ShadowMap;
+[[vk::binding(3, 0)]] public StructuredBuffer<float4> LightBounds;      // xyz position, radius
+[[vk::binding(4, 0)]] public StructuredBuffer<LightShade> LightShades;  // color/intensity + spot cone
+[[vk::binding(5, 0)]] public StructuredBuffer<uint> ClusterCounts;
+[[vk::binding(6, 0)]] public StructuredBuffer<uint> ClusterIndices;
+[[vk::binding(7, 0)]] public Sampler2DArrayShadow ShadowMap;
 
 static const float Pi = 3.14159265;
 
@@ -284,7 +284,7 @@ float PackedScreenTerm(uint textureIndex, float4 fragCoord, float depthWidth, fl
     return same ? float(packed & 0xFFu) * (1.0 / 255.0) : 1.0;
 }
 
-float SunShadow(float3 worldPos, float3 receiverNormal, float2 fragPos, float distantVisibility, float contact)
+public float SunShadow(float3 worldPos, float3 receiverNormal, float2 fragPos, float distantVisibility, float contact)
 {
     float macroVis = MacroSunVisibility(worldPos);
     if (macroVis <= 0.0) return 0.0;
@@ -298,6 +298,244 @@ public uint ClusterIndex(float2 fragCoord, float viewDepth)
     float slice = log(max(viewDepth, Frame.CameraPosNear.w) / Frame.CameraPosNear.w) * Frame.Cluster.y * float(ClusterZ);
     uint z = min(uint(max(slice, 0.0)), ClusterZ - 1u);
     return x + y * ClusterX + z * ClusterX * ClusterY;
+}
+
+public struct DecalRecord
+{
+    public float4x4 InvModel;
+    public uint AlbedoTex;
+    public uint NormalTex;
+    public uint OrmTex;
+    public uint FlagsAndLayer;
+    public float4 TintAndOpacity;
+};
+
+public struct ProbeRecord
+{
+    public float4x4 InvTransform;
+    public float4 PositionAndBlend;
+    public float4 HalfExtentsAndIntensity;
+    public uint SpecularCubeIdx;
+    public uint MaxMip;
+    public uint Flags;
+    public uint Priority;
+    public float4 Sh0;
+    public float4 Sh1;
+    public float4 Sh2;
+    public float4 Sh3;
+    public float4 Sh4;
+    public float4 Sh5;
+    public float4 Sh6;
+};
+
+static const uint DecalAffectAlbedo    = 1u << 16u;
+static const uint DecalAffectNormal    = 1u << 17u;
+static const uint DecalAffectRoughness = 1u << 18u;
+static const uint DecalAffectEmissive  = 1u << 19u;
+static const uint DecalAffectMetallic  = 1u << 20u;
+
+static const uint ProbeFlagHasSh       = 1u << 0u;
+static const uint ProbeFlagHasSpecular = 1u << 1u;
+static const uint ProbeFlagIsSphere    = 1u << 2u;
+
+// Evaluates clustered projected OBB decals on a surface using analytic world-space derivatives for crisp mips.
+public void ApplyClusteredDecals(inout Surface s, float3 worldPos, float4 fragCoord, float3 dpdxW, float3 dpdyW)
+{
+    if (Frame.DecalTableAddr == 0ull || Frame.DecalProbeCounts.x == 0u ||
+        Frame.DecalClusterCountsAddr == 0ull || Frame.DecalClusterIndicesAddr == 0ull)
+        return;
+
+    float viewDepth = Frame.CameraPosNear.w / max(fragCoord.z, 1e-7);
+    uint cluster = ClusterIndex(fragCoord.xy, viewDepth);
+    uint* counts = (uint*)Frame.DecalClusterCountsAddr;
+    uint count = min(counts[cluster], MaxDecalsPerCluster);
+    if (count == 0u) return;
+
+    uint* indices = (uint*)Frame.DecalClusterIndicesAddr;
+    DecalRecord* decals = (DecalRecord*)Frame.DecalTableAddr;
+    float3 baseGeoNormal = s.Normal;
+
+    for (uint i = 0u; i < count; i++)
+    {
+        uint decalIdx = indices[cluster * MaxDecalsPerCluster + i];
+        DecalRecord d = decals[decalIdx];
+        float3 localP = mul(float4(worldPos, 1.0), d.InvModel).xyz;
+        if (any(abs(localP) > 0.5)) continue;
+
+        float2 uv = localP.xz + 0.5;
+        float3 dLocalDx = mul(float4(dpdxW, 0.0), d.InvModel).xyz;
+        float3 dLocalDy = mul(float4(dpdyW, 0.0), d.InvModel).xyz;
+        float2 dUvDx = dLocalDx.xz;
+        float2 dUvDy = dLocalDy.xz;
+
+        float yFade = 1.0 - smoothstep(0.35, 0.5, abs(localP.y));
+        float3 projUp = normalize(float3(d.InvModel[0][1], d.InvModel[1][1], d.InvModel[2][1]));
+        float cosThresh = float((d.FlagsAndLayer >> 8u) & 0xFFu) * (1.0 / 255.0);
+        float angleFade = smoothstep(cosThresh, min(cosThresh + 0.25, 1.0), dot(baseGeoNormal, projUp));
+
+        float4 albedoSample = float4(1.0, 1.0, 1.0, 1.0);
+        if (d.AlbedoTex != NoTexture)
+        {
+            albedoSample = sxTextures[NonUniformResourceIndex(d.AlbedoTex - 1u)]
+                .SampleGrad(sxSamplers[1u], uv, dUvDx, dUvDy);
+        }
+
+        float alpha = saturate(d.TintAndOpacity.a * albedoSample.a * yFade * angleFade);
+        if (alpha <= 0.001) continue;
+
+        if ((d.FlagsAndLayer & DecalAffectAlbedo) != 0u)
+            s.BaseColor = lerp(s.BaseColor, albedoSample.rgb * d.TintAndOpacity.rgb, alpha);
+
+        if ((d.FlagsAndLayer & DecalAffectEmissive) != 0u)
+            s.Emissive += albedoSample.rgb * d.TintAndOpacity.rgb * alpha;
+
+        if ((d.FlagsAndLayer & DecalAffectNormal) != 0u && d.NormalTex != NoTexture)
+        {
+            float2 nxy = sxTextures[NonUniformResourceIndex(d.NormalTex - 1u)]
+                .SampleGrad(sxSamplers[1u], uv, dUvDx, dUvDy).xy * 2.0 - 1.0;
+            float nz = sqrt(saturate(1.0 - dot(nxy, nxy)));
+            float3 dT = normalize(float3(d.InvModel[0][0], d.InvModel[1][0], d.InvModel[2][0]));
+            float3 dB = normalize(float3(d.InvModel[0][2], d.InvModel[1][2], d.InvModel[2][2]));
+            // Reorient decal tangent frame to the receiving surface normal.
+            float3 nSurf = s.Normal;
+            float3 tOrtho = normalize(dT - nSurf * dot(dT, nSurf));
+            float3 bOrtho = cross(nSurf, tOrtho);
+            if (dot(bOrtho, dB) < 0.0) bOrtho = -bOrtho;
+            float3 decalN = normalize(tOrtho * nxy.x + bOrtho * nxy.y + nSurf * nz);
+            s.Normal = normalize(lerp(s.Normal, decalN, alpha));
+        }
+
+        if (((d.FlagsAndLayer & (DecalAffectRoughness | DecalAffectMetallic)) != 0u) && d.OrmTex != NoTexture)
+        {
+            float4 orm = sxTextures[NonUniformResourceIndex(d.OrmTex - 1u)]
+                .SampleGrad(sxSamplers[1u], uv, dUvDx, dUvDy);
+            if ((d.FlagsAndLayer & DecalAffectRoughness) != 0u)
+                s.Roughness = lerp(s.Roughness, clamp(orm.g, 0.04, 1.0), alpha);
+            if ((d.FlagsAndLayer & DecalAffectMetallic) != 0u)
+                s.Metallic = lerp(s.Metallic, saturate(orm.b), alpha);
+        }
+    }
+}
+
+float3 EvaluateProbeSh(ProbeRecord p, float3 n)
+{
+    float3 c0 = p.Sh0.xyz;
+    float3 c1 = float3(p.Sh0.w, p.Sh1.xy);
+    float3 c2 = float3(p.Sh1.zw, p.Sh2.x);
+    float3 c3 = p.Sh2.yzw;
+    float3 c4 = p.Sh3.xyz;
+    float3 c5 = float3(p.Sh3.w, p.Sh4.xy);
+    float3 c6 = float3(p.Sh4.zw, p.Sh5.x);
+    float3 c7 = p.Sh5.yzw;
+    float3 c8 = p.Sh6.xyz;
+
+    float3 res =
+        c0 * 0.282095 +
+        c1 * (0.488603 * n.y) +
+        c2 * (0.488603 * n.z) +
+        c3 * (0.488603 * n.x) +
+        c4 * (1.092548 * n.x * n.y) +
+        c5 * (1.092548 * n.y * n.z) +
+        c6 * (0.315392 * (3.0 * n.z * n.z - 1.0)) +
+        c7 * (1.092548 * n.x * n.z) +
+        c8 * (0.546274 * (n.x * n.x - n.y * n.y));
+    return max(res, float3(0.0));
+}
+
+void SampleClusteredProbes(
+    float3 worldPos,
+    float3 N,
+    float3 V,
+    float roughness,
+    uint cluster,
+    out float diffuseWeight,
+    out float3 diffuseIrradianceOverPi,
+    out float specWeight,
+    out float3 specRadiance)
+{
+    diffuseWeight = 0.0;
+    diffuseIrradianceOverPi = float3(0.0);
+    specWeight = 0.0;
+    specRadiance = float3(0.0);
+
+    if (Frame.ProbeTableAddr == 0ull || Frame.DecalProbeCounts.y == 0u ||
+        Frame.ProbeClusterCountsAddr == 0ull || Frame.ProbeClusterIndicesAddr == 0ull)
+        return;
+
+    uint* counts = (uint*)Frame.ProbeClusterCountsAddr;
+    uint count = min(counts[cluster], MaxProbesPerCluster);
+    if (count == 0u) return;
+
+    uint* indices = (uint*)Frame.ProbeClusterIndicesAddr;
+    ProbeRecord* probes = (ProbeRecord*)Frame.ProbeTableAddr;
+
+    float3 R = reflect(-V, N);
+    float remainDiff = 1.0;
+    float remainSpec = 1.0;
+    uint evaluated = 0u;
+
+    // Probes are pre-sorted by priority descending on CPU; blend up to top 2 overlapping probes.
+    for (uint i = 0u; i < count && evaluated < 2u; i++)
+    {
+        ProbeRecord p = probes[indices[cluster * MaxProbesPerCluster + i]];
+        float3 localP = mul(float4(worldPos, 1.0), p.InvTransform).xyz;
+        float blendDist = max(p.PositionAndBlend.w, 0.01);
+        float w = 0.0;
+        if ((p.Flags & ProbeFlagIsSphere) != 0u)
+        {
+            float rLocal = length(localP);
+            if (rLocal >= 0.5) continue;
+            float maxHalf = max(p.HalfExtentsAndIntensity.x, max(p.HalfExtentsAndIntensity.y, p.HalfExtentsAndIntensity.z));
+            float distToEdge = (0.5 - rLocal) * (2.0 * maxHalf);
+            w = smoothstep(0.0, blendDist, distToEdge);
+        }
+        else
+        {
+            float3 a = abs(localP);
+            if (any(a >= 0.5)) continue;
+            float3 distVec = (0.5 - a) * (2.0 * p.HalfExtentsAndIntensity.xyz);
+            float distToEdge = min(distVec.x, min(distVec.y, distVec.z));
+            w = smoothstep(0.0, blendDist, distToEdge);
+        }
+        if (w <= 0.001) continue;
+
+        float intensity = p.HalfExtentsAndIntensity.w;
+        evaluated++;
+
+        if ((p.Flags & ProbeFlagHasSh) != 0u && remainDiff > 0.001)
+        {
+            float contrib = w * remainDiff;
+            diffuseIrradianceOverPi += EvaluateProbeSh(p, N) * intensity * contrib;
+            diffuseWeight += contrib;
+            remainDiff = max(0.0, remainDiff - contrib);
+        }
+
+        if ((p.Flags & ProbeFlagHasSpecular) != 0u && p.SpecularCubeIdx != NoTexture && remainSpec > 0.001)
+        {
+            // Parallax-correct reflection ray against the probe OBB in probe-local space.
+            // Because InvTransform is affine, scalar t in local space equals world-space ray t.
+            float3 localR = mul(float4(R, 0.0), p.InvTransform).xyz;
+            float3 safeR = select(abs(localR) > 1e-6, localR, float3(1e-6));
+            float3 invR = 1.0 / safeR;
+            float3 t0 = (-0.5 - localP) * invR;
+            float3 t1 = (0.5 - localP) * invR;
+            float3 tmax = max(t0, t1);
+            float tHit = max(min(tmax.x, min(tmax.y, tmax.z)), 0.0);
+            float3 worldHit = worldPos + R * tHit;
+            float3 correctedR = normalize(worldHit - p.PositionAndBlend.xyz);
+
+            float mip = roughness * float(p.MaxMip);
+            float3 cubeSample = sxCubes[NonUniformResourceIndex(p.SpecularCubeIdx - 1u)]
+                .SampleLevel(sxSamplers[1u], correctedR, mip).rgb * intensity;
+            float contrib = w * remainSpec;
+            specRadiance += cubeSample * contrib;
+            specWeight += contrib;
+            remainSpec = max(0.0, remainSpec - contrib);
+        }
+    }
+
+    if (diffuseWeight > 0.001) diffuseIrradianceOverPi /= diffuseWeight;
+    if (specWeight > 0.001) specRadiance /= specWeight;
 }
 
 // Samples the Phase 5 world-space spatial-hash radiance cache via BDA (cosine-weighted incoming radiance E/Pi).
@@ -441,6 +679,15 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
                          Frame.AmbientSky.rgb * float3(1.18, 1.08, 0.94), sunWrap);
     float3 groundDir = Frame.AmbientGround.rgb * lerp(0.74, 1.20, sunWrap);
     float3 fallbackAmbient = lerp(groundDir, lerp(Frame.AmbientSky.rgb, skyDir, sunUp), skyFactor) * Frame.AmbientSky.w;
+
+    // Clustered interior lighting probes: replace outdoor sky fallback ambient inside probe volumes
+    // and provide parallax-corrected pre-filtered specular reflections.
+    float probeDiffW, probeSpecW;
+    float3 probeDiff, probeSpec;
+    SampleClusteredProbes(worldPos, s.Normal, v, s.Roughness, cluster, probeDiffW, probeDiff, probeSpecW, probeSpec);
+    if (probeDiffW > 0.001)
+        fallbackAmbient = lerp(fallbackAmbient, probeDiff, probeDiffW);
+
     float3 indirectIrradianceOverPi;
     float fgWeight = 0.0;
     float3 fgGi = float3(0.0);
@@ -490,8 +737,11 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
     float3 fAmbient = f0 + (max(float3(1.0 - s.Roughness), f0) - f0) * pow(1.0 - max(dot(s.Normal, v), 0.0), 5.0);
     float specAtten = lerp((1.0 - s.Roughness) * (1.0 - s.Roughness), 1.0 - s.Roughness * 0.5, s.Metallic);
     float specAo = saturate(ambientOcclusion * ambientOcclusion + 0.15 * (1.0 - s.Roughness));
-    color += indirectIrradianceOverPi * (ambientOcclusion * (1.0 - fAmbient) * (1.0 - s.Metallic) * s.BaseColor
-        + specAo * fAmbient * specAtten);
+    float3 indirectSpecular = probeSpecW > 0.001
+        ? lerp(indirectIrradianceOverPi * specAtten, probeSpec, probeSpecW)
+        : indirectIrradianceOverPi * specAtten;
+    color += indirectIrradianceOverPi * (ambientOcclusion * (1.0 - fAmbient) * (1.0 - s.Metallic) * s.BaseColor)
+        + indirectSpecular * (specAo * fAmbient);
     color += s.Emissive;
 
     // Physically-inspired exponential aerial perspective matching the physical sky LUT horizon.

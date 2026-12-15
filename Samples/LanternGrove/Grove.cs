@@ -156,7 +156,7 @@ internal sealed class Grove : IDisposable
                 2f + orbit * 0.6f + MathF.Sin(time * 1.3f + phase * 2f) * 0.5f,
                 MathF.Sin(angle) * radius);
             Data.OpaqueScene.UpdateTransform(_lanterns[i], Matrix4.CreateScale(0.5f) * Matrix4.CreateTranslation(position));
-            lights.AddPointLight(position, 10f, _lanternColors[i], 18f);
+            lights.AddPointLight(position, 10f, _lanternColors[i], 180f);
         }
 
         const float elevation = 0.45f;

@@ -24,7 +24,8 @@ public struct MaterialRecord
     public float MetallicFactor;
     public float AlphaCutoff;
     public MaterialAlphaMode AlphaMode;
-    public uint Pad;
+    /// <summary>Screen-space IGN dither cross-fade in [0, 1] for Mask-mode HLOD transitions (0 = opaque, 1 = invisible).</summary>
+    public float DitherFade;
 
     /// <summary>The field value for a texture registered with <see cref="IGraphicsDevice.RegisterBindless" />.</summary>
     public static uint Texture(GPUTexture? texture) =>
@@ -49,6 +50,24 @@ public sealed class MaterialTable : IDisposable
         _materials.Add(record);
         _dirty = true;
         return idx;
+    }
+
+    public void Set(uint index, in MaterialRecord record)
+    {
+        if (index >= (uint)_materials.Count) return;
+        _materials[(int)index] = record;
+        _dirty = true;
+    }
+
+    public void SetDitherFade(uint index, float ditherFade)
+    {
+        if (index >= (uint)_materials.Count) return;
+        var clamped = Math.Clamp(ditherFade, 0f, 1f);
+        var cur = _materials[(int)index];
+        if (MathF.Abs(cur.DitherFade - clamped) <= 1e-4f) return;
+        cur.DitherFade = clamped;
+        _materials[(int)index] = cur;
+        _dirty = true;
     }
 
     /// <summary>Drops every material from index <paramref name="count" /> on, so the next one added gets that index.</summary>

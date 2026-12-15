@@ -97,11 +97,37 @@ async function start() {
         }
     });
 
+    function pollGamepads() {
+        const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+        for (let i = 0; i < 4; i++) {
+            const pad = pads[i];
+            if (!pad || !pad.connected) {
+                game.Gamepad(i, false, 0, 0, 0, 0, 0, 0, 0);
+                continue;
+            }
+            // W3C standard mapping -> Sundex GamepadButton bitmask
+            const map = [0, 1, 2, 3, 4, 5, 8, 9, 16, 10, 11, 12, 15, 13, 14];
+            let mask = 0;
+            for (let b = 0; b < map.length; b++) {
+                const src = pad.buttons[map[b]];
+                if (src && src.pressed) mask |= (1 << b);
+            }
+            const lx = pad.axes[0] ?? 0;
+            const ly = pad.axes[1] ?? 0;
+            const rx = pad.axes[2] ?? 0;
+            const ry = pad.axes[3] ?? 0;
+            const lt = pad.buttons[6]?.value ?? 0;
+            const rt = pad.buttons[7]?.value ?? 0;
+            game.Gamepad(i, true, mask, lx, ly, rx, ry, lt, rt);
+        }
+    }
+
     let lastFrame;
     let frameCount = 0;
     function animate(now) {
         if (stopped) return;
         try {
+            pollGamepads();
             const next = canvasSize();
             if (next.some((value, index) => value !== size[index])) {
                 size = next;

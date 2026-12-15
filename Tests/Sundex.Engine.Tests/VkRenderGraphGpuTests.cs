@@ -40,16 +40,13 @@ public class VkRenderGraphGpuTests
     [Fact]
     public void RenderGraph_AsyncCompute_ParallelPasses_Timings_And_ZeroAlloc_Succeed()
     {
-        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) &&
-            string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")))
-        {
-            return;
-        }
+        var hasDisplay = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) ||
+                         !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
+        Assert.SkipUnless(hasDisplay, "No display server available for Vulkan GPU test.");
 
         GLFWProvider.CheckForMainThread = false;
         var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
-        if (!backend.Probe(out _))
-            return;
+        Assert.SkipUnless(backend.Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
 
         var tempDir = Directory.CreateTempSubdirectory("sundex-d3-");
         var prevVal = SundexEnvironment.VulkanValidation;

@@ -306,9 +306,10 @@ public class RtSceneManagerTests(ITestOutputHelper output)
     [Fact]
     public void RtSceneManager_MultiMeshAndCustomProvider_ShadesExactWorldNormalsAndKinds()
     {
-        if (!HasDisplay() || IsOpenGlForced()) return;
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
+        Assert.SkipUnless(!IsOpenGlForced(), "OpenGL backend forced; skipping Vulkan RayQuery test.");
         GLFWProvider.CheckForMainThread = false;
-        if (!new VulkanBackend(DeviceRequirements.Renderer3D).Probe(out _)) return;
+        Assert.SkipUnless(new VulkanBackend(DeviceRequirements.Renderer3D).Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
 
         var tempDir = Directory.CreateTempSubdirectory("sundex-rt-phase2-scene-");
         try
@@ -577,9 +578,10 @@ public class RtSceneManagerTests(ITestOutputHelper output)
     [Fact]
     public void ReferenceRenderer3D_RtDebugModes_RenderCleanlyAndRespectCapabilities()
     {
-        if (!HasDisplay() || IsOpenGlForced()) return;
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
+        Assert.SkipUnless(!IsOpenGlForced(), "OpenGL backend forced; skipping Vulkan RayQuery test.");
         GLFWProvider.CheckForMainThread = false;
-        if (!new VulkanBackend(DeviceRequirements.Renderer3D).Probe(out _)) return;
+        Assert.SkipUnless(new VulkanBackend(DeviceRequirements.Renderer3D).Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
 
         var (win, dev, sink) = CreateVulkanDevice("ReferenceRenderer3DRtDebug");
         using (win)
@@ -640,9 +642,10 @@ public class RtSceneManagerTests(ITestOutputHelper output)
     [Fact]
     public void ReferenceRenderer3D_Phase5RadianceCache_RendersCleanlyWithMsaaAndRespectsCapabilities()
     {
-        if (!HasDisplay() || IsOpenGlForced()) return;
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
+        Assert.SkipUnless(!IsOpenGlForced(), "OpenGL backend forced; skipping Vulkan RayQuery test.");
         GLFWProvider.CheckForMainThread = false;
-        if (!new VulkanBackend(DeviceRequirements.Renderer3D).Probe(out _)) return;
+        Assert.SkipUnless(new VulkanBackend(DeviceRequirements.Renderer3D).Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
 
         var (win, dev, sink) = CreateVulkanDevice("ReferenceRenderer3DPhase5Cache");
         using (win)
@@ -725,9 +728,10 @@ public class RtSceneManagerTests(ITestOutputHelper output)
     [Fact]
     public void ReferenceRenderer3D_Phase6FinalGather_RendersAndSwitchesQualityCleanlyWithMsaa()
     {
-        if (!HasDisplay() || IsOpenGlForced()) return;
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
+        Assert.SkipUnless(!IsOpenGlForced(), "OpenGL backend forced; skipping Vulkan RayQuery test.");
         GLFWProvider.CheckForMainThread = false;
-        if (!new VulkanBackend(DeviceRequirements.Renderer3D).Probe(out _)) return;
+        Assert.SkipUnless(new VulkanBackend(DeviceRequirements.Renderer3D).Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
 
         var (win, dev, sink) = CreateVulkanDevice("ReferenceRenderer3DPhase6FinalGather");
         using (win)

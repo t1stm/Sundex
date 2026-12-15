@@ -146,6 +146,15 @@ public sealed class GpuScene : IDisposable
         ChangeVersion++;
     }
 
+    /// <summary>Updates the local bounding sphere for <paramref name="instanceIndex" /> (e.g. skinned pose refit).</summary>
+    public void UpdateBounds(int instanceIndex, Vector3 localCenter, float localRadius)
+    {
+        _localBounds[instanceIndex] = new Vector4(localCenter, MathF.Max(localRadius, 0.01f));
+        _bounds[instanceIndex] = WorldBounds(_localBounds[instanceIndex], _transforms[instanceIndex]);
+        _dirty = true;
+        ChangeVersion++;
+    }
+
     /// <summary>Updates whether the instance at <paramref name="instanceIndex" /> casts shadows.</summary>
     public void UpdateCastShadows(int instanceIndex, bool castShadows)
     {

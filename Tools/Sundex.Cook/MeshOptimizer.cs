@@ -349,6 +349,8 @@ public static class MeshOptimizer
         if (mesh.Tangents.Length == vertCount) mesh.Tangents = RemapArray(mesh.Tangents, remap);
         if (mesh.TangentSigns.Length == vertCount) mesh.TangentSigns = RemapArray(mesh.TangentSigns, remap);
         if (mesh.UVs.Length == vertCount) mesh.UVs = RemapArray(mesh.UVs, remap);
+        if (mesh.Joints.Length == vertCount) mesh.Joints = RemapArray(mesh.Joints, remap);
+        if (mesh.Weights.Length == vertCount) mesh.Weights = RemapArray(mesh.Weights, remap);
     }
 
     private static T[] RemapArray<T>(T[] src, int[] remap)
@@ -363,7 +365,7 @@ public static class MeshOptimizer
     ///     edge-collapse decimation (selecting the lower-error existing endpoint vertex to preserve UV/normal streams),
     ///     with a spatial grid-cluster fallback for huge submeshes.
     /// </summary>
-    private static uint[] SimplifySubmesh(
+    public static uint[] SimplifySubmesh(
         ReadOnlySpan<Vector3> positions,
         ReadOnlySpan<uint> indices,
         Vector3 boundsMin,

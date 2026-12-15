@@ -167,9 +167,10 @@ public class RayQuerySmokeTests(ITestOutputHelper output)
     [Fact]
     public void RayQuery_SingleTriangleBlas_CompactsAndHitsWithExactBarycentrics()
     {
-        if (!HasDisplay() || IsOpenGlForced()) return;
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
+        Assert.SkipUnless(!IsOpenGlForced(), "OpenGL backend forced; skipping Vulkan RayQuery test.");
         GLFWProvider.CheckForMainThread = false;
-        if (!new VulkanBackend(DeviceRequirements.Renderer3D).Probe(out _)) return;
+        Assert.SkipUnless(new VulkanBackend(DeviceRequirements.Renderer3D).Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
 
         var tempDir = Directory.CreateTempSubdirectory("sundex-rq-phase1-hit-");
         try
@@ -282,9 +283,10 @@ public class RayQuerySmokeTests(ITestOutputHelper output)
     [Fact]
     public void RayQuery_EmptyTlas_ZeroInstancesProducesCleanMiss()
     {
-        if (!HasDisplay() || IsOpenGlForced()) return;
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
+        Assert.SkipUnless(!IsOpenGlForced(), "OpenGL backend forced; skipping Vulkan RayQuery test.");
         GLFWProvider.CheckForMainThread = false;
-        if (!new VulkanBackend(DeviceRequirements.Renderer3D).Probe(out _)) return;
+        Assert.SkipUnless(new VulkanBackend(DeviceRequirements.Renderer3D).Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
 
         var tempDir = Directory.CreateTempSubdirectory("sundex-rq-phase1-empty-");
         try
@@ -337,12 +339,93 @@ public class RayQuerySmokeTests(ITestOutputHelper output)
         }
     }
 
+    /// <summary>
+    ///     A BLAS rebuilt while its compaction is pending, as sculpting does to the terrain, is compacted at its new
+    ///     size. Taking the old size made the GPU copy past the end of the compacted buffer. The old shape is the
+    ///     larger one here, so a failure doesn't do that.
+    /// </summary>
+    [Fact]
+    public void BlasRebuiltWhileItsCompactionIsPending_IsCompactedAtItsNewSize()
+    {
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
+        Assert.SkipUnless(!IsOpenGlForced(), "OpenGL backend forced; skipping Vulkan RayQuery test.");
+        GLFWProvider.CheckForMainThread = false;
+        Assert.SkipUnless(new VulkanBackend(DeviceRequirements.Renderer3D).Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
+
+        var (win, dev, sink) = CreateVulkanDevice("RayQueryStaleCompaction");
+        using (win)
+        using (dev)
+        {
+            Assert.SkipUnless(dev.Capabilities.SupportsAccelerationStructure, "Device lacks acceleration structures.");
+            const int side = 33;
+            const AccelerationStructureFlags flags = AccelerationStructureFlags.PreferFastTrace | AccelerationStructureFlags.AllowCompaction;
+            var random = new Random(7);
+            var flat = new Vector3[side * side];
+            var rough = new Vector3[side * side];
+            for (var i = 0; i < flat.Length; i++)
+            {
+                flat[i] = new Vector3(i % side, 0f, i / side);
+                rough[i] = flat[i] + new Vector3(random.NextSingle(), random.NextSingle() * 40f, random.NextSingle());
+            }
+            var indices = new List<uint>();
+            for (var z = 0u; z < side - 1; z++)
+            for (var x = 0u; x < side - 1; x++)
+            {
+                var v = z * side + x;
+                indices.AddRange([v, v + side, v + 1, v + 1, v + side, v + side + 1]);
+            }
+
+            const BufferUsage usage = BufferUsage.Storage | BufferUsage.AccelerationStructureBuildInput;
+            using var flatVertices = new GpuBuffer<Vector3>(usage);
+            using var roughVertices = new GpuBuffer<Vector3>(usage);
+            using var indexBuffer = new GpuBuffer<uint>(usage);
+            flatVertices.SetData(flat);
+            roughVertices.SetData(rough);
+            indexBuffer.SetData([.. indices]);
+            BlasTriangleGeometry Geometry(GpuBuffer vertices) => new(
+                VertexBuffer: vertices, VertexByteOffset: 0, VertexStride: Marshal.SizeOf<Vector3>(),
+                MaxVertexIndex: flat.Length - 1, IndexBuffer: indexBuffer, IndexByteOffset: 0,
+                PrimitiveCount: indices.Count / 3, Index16: false, Opaque: true);
+
+            using var onlyFlat = new GpuAccelerationStructure(topLevel: false);
+            using var onlyRough = new GpuAccelerationStructure(topLevel: false);
+            using var rebuilt = new GpuAccelerationStructure(topLevel: false);
+            var cmd = dev.BeginFrame();
+            foreach (var (blas, vertices) in new[] { (onlyFlat, flatVertices), (onlyRough, roughVertices), (rebuilt, flatVertices) })
+            {
+                cmd.BuildBlas(blas, [Geometry(vertices)], flags);
+                cmd.RequestBlasCompaction(blas);
+            }
+            dev.EndFrame();
+
+            cmd = dev.BeginFrame();
+            cmd.CompactPendingBlases();
+            cmd.BuildBlas(rebuilt, [Geometry(roughVertices)], flags);
+            cmd.RequestBlasCompaction(rebuilt);
+            dev.EndFrame();
+
+            for (var frame = 0; frame < 5; frame++)
+            {
+                cmd = dev.BeginFrame();
+                cmd.CompactPendingBlases();
+                dev.EndFrame();
+            }
+
+            output.WriteLine($"compacted bytes: flat {onlyFlat.CompactedSizeBytes}, rough {onlyRough.CompactedSizeBytes}, rebuilt {rebuilt.CompactedSizeBytes}");
+            Assert.True(onlyFlat.IsCompacted && onlyRough.IsCompacted && rebuilt.IsCompacted);
+            Assert.SkipUnless(onlyFlat.CompactedSizeBytes > onlyRough.CompactedSizeBytes, "This driver doesn't compact the flat shape to a larger size.");
+            Assert.Equal(onlyRough.CompactedSizeBytes, rebuilt.CompactedSizeBytes);
+        }
+        AssertNoValidationWarningsOrErrors(sink);
+    }
+
     [Fact]
     public void RayQuery_RenderGraphPassesAndDisposedPendingCompaction_HaveZeroValidationErrors()
     {
-        if (!HasDisplay() || IsOpenGlForced()) return;
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
+        Assert.SkipUnless(!IsOpenGlForced(), "OpenGL backend forced; skipping Vulkan RayQuery test.");
         GLFWProvider.CheckForMainThread = false;
-        if (!new VulkanBackend(DeviceRequirements.Renderer3D).Probe(out _)) return;
+        Assert.SkipUnless(new VulkanBackend(DeviceRequirements.Renderer3D).Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
 
         var tempDir = Directory.CreateTempSubdirectory("sundex-rq-phase1-graph-");
         try

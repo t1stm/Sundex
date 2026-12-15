@@ -1,4 +1,7 @@
 using OpenTK.Mathematics;
+using OpenTK.Windowing.GraphicsLibraryFramework;
+using Sundex.Editor;
+using Sundex.Engine.Input;
 using Sundex.Editor.Gizmos;
 using Sundex.Editor.Picking;
 using Sundex.Render3D.Landscape.Levels;
@@ -7,6 +10,34 @@ namespace Sundex.Render3D.Landscape.Tests;
 
 public sealed class EditorViewportTests
 {
+    [Fact]
+    public void Camera_KeysPressedWithCtrl_DoNotFly_UntilReleased()
+    {
+        var camera = new EditorCamera();
+        var start = camera.Position;
+        var ctrlS = Held(Keys.LeftControl, Keys.S);
+        var sOnly = Held(Keys.S);
+
+        camera.Update(new KeyboardInput(ctrlS, ctrlS), 0.1f);
+        Assert.Equal(start, camera.Position);
+
+        // Ctrl let go first: S still belongs to the shortcut.
+        camera.Update(new KeyboardInput(sOnly, default), 0.1f);
+        Assert.Equal(start, camera.Position);
+
+        // Released and pressed again on its own, S flies.
+        camera.Update(new KeyboardInput(default, default), 0.1f);
+        camera.Update(new KeyboardInput(sOnly, sOnly), 0.1f);
+        Assert.NotEqual(start, camera.Position);
+
+        static KeySet Held(params Keys[] keys)
+        {
+            var set = new KeySet();
+            foreach (var key in keys) set.Add(key);
+            return set;
+        }
+    }
+
     [Fact]
     public void BvhPicking_SeesThroughTheArchwayItsBoundsCover_AndMatchesBruteForce()
     {

@@ -35,6 +35,40 @@ public struct KeySet
 
     public void Clear() => _words = default;
 
+    /// <summary>Returns the lowest-numbered key present in this set, if any.</summary>
+    public readonly bool TryGetFirst(out Keys key)
+    {
+        for (var wordIndex = 0; wordIndex < WordCount; wordIndex++)
+        {
+            var word = _words[wordIndex];
+            if (word == 0) continue;
+            var bit = System.Numerics.BitOperations.TrailingZeroCount(word);
+            key = (Keys)((wordIndex << 6) + bit);
+            return true;
+        }
+
+        key = Keys.Unknown;
+        return false;
+    }
+
+    /// <summary>Returns keys present in <paramref name="a" /> that are not in <paramref name="b" />.</summary>
+    public static KeySet Except(KeySet a, KeySet b)
+    {
+        KeySet result = default;
+        for (var i = 0; i < WordCount; i++)
+            result._words[i] = a._words[i] & ~b._words[i];
+        return result;
+    }
+
+    /// <summary>Returns the union of two key sets.</summary>
+    public static KeySet Union(KeySet a, KeySet b)
+    {
+        KeySet result = default;
+        for (var i = 0; i < WordCount; i++)
+            result._words[i] = a._words[i] | b._words[i];
+        return result;
+    }
+
     private static bool InRange(Keys key) => (uint)key < WordCount * 64;
     private static ulong Bit(Keys key) => 1ul << ((int)key & 63);
 

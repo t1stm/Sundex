@@ -51,7 +51,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private const float BloomOffset = 1.5f;
 
     private readonly IGraphicsDevice _device;
-    private readonly Render3DShaders _shaders = new();
+    private readonly Render3DShaders _shaders;
     private readonly CullingPipeline3D _culling;
     private readonly ShadowCascades _cascades = new();
     private readonly AtmosphereSystem _atmosphere;
@@ -87,8 +87,15 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private readonly Pipeline _tonemap;
     private GPUTexture? _tonyMcMapfaceLut;
     private readonly ComputePipeline _cluster;
+    private readonly ComputePipeline _clusterDepthBounds;
+    private readonly ComputePipeline _skinning;
     private readonly ComputePipeline _particleSim;
+    private readonly GpuBuffer<Sundex.Engine.Renderer.Scene.SkinMatrix3x4> _jointPaletteBuffer =
+        new(BufferUsage.Storage) { Placement = MemoryPlacement.DeviceMapped };
+    private readonly List<Sundex.Engine.Renderer.Scene.SkinMatrix3x4> _jointPaletteScratch = [];
+    private readonly List<(SkinnedInstanceEntry Entry, uint JointOffset)> _skinningDispatches = [];
     private ComputePipeline? _msaaResolve;
+    private ComputePipeline? _depthCopy;
     private readonly GpuBuffer<float> _quadPositions = new(BufferUsage.Vertex);
     private readonly GpuBuffer<int> _quadIndices = new(BufferUsage.Index);
 
@@ -109,13 +116,19 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private float _dt;
     private bool _hasOpaqueGeometry;
     private bool _hasTransparentGeometry;
+    private bool _needsSceneColor;
+    private bool _needsSceneDepth;
+    private int _customPostProcessCount;
     private TextureHandle _hMacroShadow;
     private TextureHandle _hDepth, _hHdr, _hVelocity, _hShadow;
     // What the multisampled targets resolve into. Without MSAA they are the targets themselves.
     private TextureHandle _hHiZDepth, _hHdrResolved, _hVelocityResolved;
+    private TextureHandle _hSceneDepthCopy, _hHdrPostPing, _hHdrPostPong, _hHdrShaded;
     private TextureHandle _hNormalRoughness, _hNormalRoughnessResolved, _hIndirectGi;
     private readonly TextureHandle[] _hBloom = new TextureHandle[BloomLevels];
-    private BufferHandle _hClusterCounts, _hClusterIndices, _hParticles, _hPhase1, _hPhase2, _hTransparent;
+    private BufferHandle _hClusterCounts, _hClusterIndices, _hClusterDepthBounds, _hParticles, _hPhase1, _hPhase2, _hTransparent, _hTransparentVisible;
+    private BufferHandle _hDecalClusterCounts, _hDecalClusterIndices, _hProbeClusterCounts, _hProbeClusterIndices;
+    private BufferHandle _hMeshPositions, _hMeshPrevPositions, _hMeshAttributes;
     private readonly BufferHandle[] _hCascades = new BufferHandle[ShadowCascades.CascadeCount];
     private AccelerationStructureHandle _hRtTlas;
     private BufferHandle _hRtInstances, _hRtRecords;
@@ -143,6 +156,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
 
     public ReferenceRenderer3D(IGraphicsDevice device)
     {
+        _shaders = new Render3DShaders(device.Capabilities.SupportsTaskShaders);
         _device = device;
         _rtSupported = device.Capabilities.SupportsRayQuery && device.Capabilities.SupportsAccelerationStructure;
         if (_rtSupported)
@@ -169,7 +183,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
                 _ => RtDebugMode.Off
             };
         }
-        _culling = new CullingPipeline3D(_shaders, device.Capabilities.SupportsMeshShaders);
+        _culling = new CullingPipeline3D(_shaders, device.Capabilities.SupportsMeshShaders, device.Capabilities.SupportsTaskShaders);
         _atmosphere = new AtmosphereSystem(_shaders);
         var mask = default(ShaderConstants).With("AlphaMask", true);
         var geometryShader = _culling.MeshShaders ? _shaders.DepthMesh : _shaders.Depth;
@@ -222,12 +236,15 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         _kawase = new Pipeline(new PipelineDescription(_shaders.Kawase, [new VertexBufferLayout().Push(VertexFormat.Float, 3)], BlendMode.Opaque));
         _tonemap = new Pipeline(new PipelineDescription(_shaders.Tonemap, [], BlendMode.Opaque));
         _cluster = new ComputePipeline(_shaders.Cluster);
+        _clusterDepthBounds = new ComputePipeline(_shaders.ClusterDepthBounds);
+        _skinning = new ComputePipeline(_shaders.Skinning);
         _particleSim = new ComputePipeline(_shaders.ParticleSim);
         _quadPositions.SetData([0f, 0f, 0f, 1f, 0f, 0f, 1f, 1f, 0f, 0f, 1f, 0f]);
         _quadIndices.SetData([0, 1, 2, 0, 2, 3]);
     }
 
     public bool UseAsyncCompute { get; set; } = true;
+    public bool UseDepthBoundedClustering { get; set; } = true;
 
     /// <summary>
     ///     Gives custom geometry the depth pyramids it needs to cull itself by occlusion
@@ -364,6 +381,9 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     /// <summary>The curve that maps the HDR frame to the display.</summary>
     public Tonemapper Tonemapper { get; set; } = Tonemapper.Aces;
 
+    /// <summary>When true, skips exposure/bloom/tonemap/sRGB encode and writes linear HDR radiance directly to the target (for cubemap probe baking).</summary>
+    public bool LinearHdrOutput { get; set; }
+
     public float Exposure { get; set; } = 1f;
     public float BloomIntensity { get; set; } = 0.5f;
     public float BloomThreshold { get; set; } = 1.5f;
@@ -469,10 +489,13 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         }
 
         scene.MeshPool.SyncToGpu(commands);
+        PrepareSkinning(commands, scene);
         scene.OpaqueScene.SyncToGpu(commands);
         scene.TransparentScene.SyncToGpu(commands);
         scene.Materials.SyncToGpu(commands);
         scene.Lights.SyncToGpu(commands);
+        scene.Decals.SyncToGpu(commands);
+        scene.Probes.SyncToGpu(commands);
         if (scene.Particles is { Cleared: false } particles)
         {
             commands.FillBuffer(particles.ParticleBuffer, 0, particles.ParticleBuffer.Capacity, 0);
@@ -504,6 +527,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
                                || !_hasCachedLastCascade
                                || !ReferenceEquals(scene, _lastCascadeScene)
                                || scene.OpaqueScene.ChangeVersion != _lastCascadeOpaqueVersion
+                               || _skinningDispatches.Count > 0
                                || scene.CustomGeometry.Count != _lastCascadeCustomCount
                                || width != _lastCascadeWidth
                                || height != _lastCascadeHeight
@@ -564,7 +588,9 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             ShadowReceivers = _frameData.Receivers,
             OcclusionDepth = _customOcclusion ? _culling.HiZ : null,
             // Without a late prepass, the early prepass's depth is as finished as custom geometry gets.
-            OcclusionFinalDepth = _customTwoPhase ? _culling.FinalHiZ : _customOcclusion ? _culling.HiZ : null
+            OcclusionFinalDepth = _customTwoPhase ? _culling.FinalHiZ : _customOcclusion ? _culling.HiZ : null,
+            SkyLut = _atmosphere.SkyLut,
+            Clouds = _atmosphere.CurrentClouds
         };
         if (_customTwoPhase) _culling.MarkFinalHiZ(unjitteredVP);
 
@@ -655,7 +681,15 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             ContactShadowTexture = _contactShadowsActive ? (uint)_contactShadows!.BindlessIndex + 1u : 0u,
             AmbientOcclusionTexture = _gtaoActive ? (uint)_gtaoFinal!.BindlessIndex + 1u : 0u,
             // XeGTAO looks for occluders this far out, so its occlusion holds about as far.
-            AmbientOcclusionReach = AmbientOcclusionRadius
+            AmbientOcclusionReach = AmbientOcclusionRadius,
+            DecalTableAddr = scene.Decals.Count > 0 ? scene.Decals.RecordsBuffer.DeviceAddress : 0UL,
+            DecalClusterCountsAddr = scene.Decals.Count > 0 ? scene.Decals.ClusterCountsBuffer.DeviceAddress : 0UL,
+            DecalClusterIndicesAddr = scene.Decals.Count > 0 ? scene.Decals.ClusterIndicesBuffer.DeviceAddress : 0UL,
+            ProbeTableAddr = scene.Probes.Count > 0 ? scene.Probes.RecordsBuffer.DeviceAddress : 0UL,
+            ProbeClusterCountsAddr = scene.Probes.Count > 0 ? scene.Probes.ClusterCountsBuffer.DeviceAddress : 0UL,
+            ProbeClusterIndicesAddr = scene.Probes.Count > 0 ? scene.Probes.ClusterIndicesBuffer.DeviceAddress : 0UL,
+            DecalCount = (uint)scene.Decals.Count,
+            ProbeCount = (uint)scene.Probes.Count
         };
 
         if (scene.SunShadowHeight is { } macro)
@@ -721,6 +755,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         _tonyMcMapfaceLut?.Dispose();
         _quadPositions.Dispose();
         _quadIndices.Dispose();
+        _jointPaletteBuffer.Dispose();
         _shaders.Dispose();
     }
 }

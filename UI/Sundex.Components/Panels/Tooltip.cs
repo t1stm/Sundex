@@ -5,15 +5,26 @@ using Sundex.Components.Labels;
 
 namespace Sundex.Components.Panels;
 
+/// <summary>Which side of its content a <see cref="Tooltip" />'s bubble opens on.</summary>
+public enum TooltipSide
+{
+    Above,
+    Below,
+    Right
+}
+
 /// <summary>
 ///     A hover hint around its content: after <see cref="DelayMs" /> on the content, <see cref="Text" />
-///     shows in a bubble above it (below when there is no room), in <see cref="UIContext.OverlayHost" />
-///     so nothing clips it. The bubble is a <c>tooltip-bubble</c> panel holding a <c>tooltip-text</c>
-///     label, styled by the tooltip's own sheet.
+///     shows in a bubble beside it, in <see cref="UIContext.OverlayHost" /> so nothing clips it, over
+///     everything else, dialogs included. A press hides it until the pointer comes back. The bubble is a
+///     <c>tooltip-bubble</c> panel holding a <c>tooltip-text</c> label, styled by the tooltip's own sheet.
 /// </summary>
 [MarkupTag("tooltip")]
 public class Tooltip : FlexPanel
 {
+    private const float BubbleGap = 6;
+    private const float WindowMargin = 4;
+
     private readonly Stopwatch _hovered = new();
     private FlexPanel? _bubble;
 
@@ -41,6 +52,10 @@ public class Tooltip : FlexPanel
     /// <summary>The widest the bubble gets before its text wraps.</summary>
     public float BubbleMaxWidth { get; set; } = 280;
 
+    /// <summary>The side the bubble opens on. Above and below swap when the window's edge is in the way.</summary>
+    [NamedSetting("side")]
+    public TooltipSide Side { get; set; } = TooltipSide.Above;
+
     protected override void HoverChanged(bool hovered)
     {
         base.HoverChanged(hovered);
@@ -58,6 +73,14 @@ public class Tooltip : FlexPanel
     public override void Update(UIContext uiContext)
     {
         base.Update(uiContext);
+        if (IsPressed)
+        {
+            // Stopped at zero, so the delay never runs out; hovering again restarts it.
+            _hovered.Reset();
+            Hide();
+            return;
+        }
+
         if (_bubble != null || _hovered.Elapsed.TotalMilliseconds < DelayMs || Text.Length == 0) return;
         Show();
     }
@@ -71,6 +94,7 @@ public class Tooltip : FlexPanel
         {
             Position = Placement.Absolute,
             PointerEvents = PointerEvents.None,
+            ZIndex = ModalLayer.TopLayerIndex + 100,
             MaxWidth = BubbleMaxWidth,
             Padding = 6,
             BorderRadius = 4,
@@ -81,13 +105,25 @@ public class Tooltip : FlexPanel
         if (StoredStyleSheet is { } sheet) _bubble.ApplyStyleSheet(sheet);
         host.AddChild(_bubble);
 
-        // Above the content, or below it when the top of the window is in the way; kept on screen.
         var (width, height) = _bubble.Measure(BubbleMaxWidth, Context.ViewportHeight);
-        var x = Math.Clamp(Computed.AbsoluteX + Computed.Width / 2 - width / 2, 4, Math.Max(4, Context.ViewportWidth - width - 4));
-        var y = Computed.AbsoluteY - height - 6;
-        if (y < 4) y = Computed.AbsoluteY + Computed.Height + 6;
-        _bubble.Left = x - host.Computed.AbsoluteX;
-        _bubble.Top = y - host.Computed.AbsoluteY;
+        var above = Computed.AbsoluteY - height - BubbleGap;
+        var below = Computed.AbsoluteY + Computed.Height + BubbleGap;
+        var x = Side == TooltipSide.Right
+            ? Computed.AbsoluteX + Computed.Width + BubbleGap
+            : Computed.AbsoluteX + (Computed.Width - width) / 2;
+        var y = Side switch
+        {
+            TooltipSide.Right => Computed.AbsoluteY + (Computed.Height - height) / 2,
+            TooltipSide.Below => below + height > Context.ViewportHeight - WindowMargin ? above : below,
+            _ => above < WindowMargin ? below : above
+        };
+        _bubble.Left = OnScreen(x, width, Context.ViewportWidth) - host.Computed.AbsoluteX;
+        _bubble.Top = OnScreen(y, height, Context.ViewportHeight) - host.Computed.AbsoluteY;
+        // The bubble is drawn this very frame, before the next layout pass would place it.
+        host.Layout();
+
+        static float OnScreen(float start, float size, float window) =>
+            Math.Clamp(start, WindowMargin, Math.Max(WindowMargin, window - size - WindowMargin));
     }
 
     private void Hide()

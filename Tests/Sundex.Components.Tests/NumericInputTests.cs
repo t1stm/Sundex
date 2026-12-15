@@ -236,4 +236,53 @@ public class NumericInputTests
 
         Assert.Equal(1.5, input.Value);
     }
+
+    [Fact]
+    public void EditingDecimals_DelaysOnValueChangedUntilBlur_KeepingTrailingDotIntact()
+    {
+        var (ctx, _, input) = NewInput(0.5);
+        double? bound = 0.5;
+        var callbacks = 0;
+        // Simulate a two-way reactive binding that writes back whenever OnValueChanged fires.
+        input.OnValueChanged = f =>
+        {
+            callbacks++;
+            if (((NumericInput)f).Value is { } v)
+            {
+                bound = v;
+                input.Value = bound;
+            }
+        };
+
+        ctx.Focus(input);
+        Key(ctx, Keys.End);
+        Key(ctx, Keys.Backspace); // "0.5" -> "0."
+        Assert.Equal("0.", input.Text);
+        Assert.Equal(0, callbacks);
+        Assert.Equal(0.5, bound);
+
+        Type(ctx, "25"); // "0." -> "0.25"
+        Assert.Equal("0.25", input.Text);
+        Assert.Equal(0, callbacks);
+        Assert.Equal(0.5, bound);
+
+        ctx.Blur();
+        Assert.Equal(1, callbacks);
+        Assert.Equal(0.25, bound);
+        Assert.Equal("0.25", input.Text);
+
+        // Also test Delete key removing the fractional digit leaving a trailing dot until blur.
+        ctx.Focus(input);
+        Key(ctx, Keys.End);
+        Key(ctx, Keys.Left);
+        Key(ctx, Keys.Left);
+        Key(ctx, Keys.Delete); // "0.25" -> "0.5"
+        Key(ctx, Keys.Delete); // "0.5" -> "0."
+        Assert.Equal("0.", input.Text);
+        Assert.Equal(1, callbacks);
+        ctx.Blur();
+        Assert.Equal(2, callbacks);
+        Assert.Equal(0, bound);
+        Assert.Equal("0", input.Text);
+    }
 }

@@ -97,6 +97,41 @@ public bool levelIsVegetationExcluded(StructuredBuffer<uint> levelData, float2 p
     return false;
 }
 
+public bool levelSampleWaterSurface(StructuredBuffer<uint> levelData, float2 p, out float waterY)
+{
+    waterY = -1e9;
+    uint count = levelData[15];
+    if (count == 0u) return false;
+    uint baseWord = levelData[14];
+    bool found = false;
+    for (uint i = 0u; i < count; i++)
+    {
+        uint w = baseWord + i * 8u;
+        uint flags = levelData[w + 7u];
+        float elev = asfloat(levelData[w + 6u]);
+        if ((flags & 1u) != 0u)
+        {
+            if (!found || elev > waterY) { waterY = elev; found = true; }
+            continue;
+        }
+        float cx = asfloat(levelData[w + 0u]);
+        float cz = asfloat(levelData[w + 1u]);
+        float hx = asfloat(levelData[w + 2u]);
+        float hz = asfloat(levelData[w + 3u]);
+        float c  = asfloat(levelData[w + 4u]);
+        float s  = asfloat(levelData[w + 5u]);
+        float dx = p.x - cx;
+        float dz = p.y - cz;
+        float lx = dx * c + dz * s;
+        float lz = -dx * s + dz * c;
+        if (abs(lx) <= hx && abs(lz) <= hz)
+        {
+            if (!found || elev > waterY) { waterY = elev; found = true; }
+        }
+    }
+    return found;
+}
+
 public float2 levelClampWorldForVoid(StructuredBuffer<uint> levelData, float2 p)
 {
     if (!levelIsVoidOutside(levelData)) return p;

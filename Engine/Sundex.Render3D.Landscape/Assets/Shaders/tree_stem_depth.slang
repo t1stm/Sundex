@@ -38,6 +38,10 @@ struct DepthNormalCoverageOutput
 
 groupshared StemPayload sPayload;
 groupshared uint sCount;
+#ifdef NO_TASK
+groupshared uint sStem;
+groupshared bool sStemDrawn;
+#endif
 #ifndef SHADOW_PASS
 groupshared uint sTested;
 groupshared uint sKept;
@@ -52,6 +56,43 @@ uint RingSides(float3 pos, float radius, uint maxSides, bool shadow)
     return clamp(uint(ceil(f)), 3u, min(maxSides, 10u));
 }
 
+// Whether this pass draws the record at a place in the dispatch; idx is the record, and tested says whether its
+// occlusion was checked.
+bool KeepStem(uint linear, uint perGroup, out uint idx, out bool tested)
+{
+    tested = false;
+    uint total = min(Counters[CntSegments], TreeDraw.MaxSegments);
+    idx = linear;
+#ifdef SHADOW_PASS
+    if (linear >= total) return false;
+#else
+    if (!TreeOcclusionRecord(TreeKindStem, TreeDraw, linear, total, idx)) return false;
+#endif
+    StemSegmentRecord seg = Segments[idx];
+    uint visMask = UnpackVisMask(seg.Meta);
+    uint viewBit = Push.Cascade == NoCascade ? 1u : (1u << (Push.Cascade + 1u));
+    bool keep = (visMask & viewBit) != 0u;
+#ifndef SHADOW_PASS
+    if (keep && TreeDraw.OcclusionPhase != TreeOcclusionOff)
+    {
+        float3 boxMin, boxMax;
+        TreeStemBox(seg, TreeDraw.WindAxisAmp, boxMin, boxMax);
+        keep = TreeOcclusionKeep(TreeKindStem, TreeDraw, idx, boxMin, boxMax, perGroup);
+        tested = true;
+    }
+#endif
+#ifdef SHADOW_PASS
+    // Cull sub-texel twigs in far shadow cascades (C2: 5.37 cm/texel, C3: 12.7 cm/texel).
+    if (keep && Push.Cascade >= 2u)
+    {
+        float minRadius = Push.Cascade == 2u ? 0.022 : 0.055;
+        keep = max(seg.R0, seg.R1) >= minRadius;
+    }
+#endif
+    return keep;
+}
+
+#ifndef NO_TASK
 [shader("amplification")]
 [numthreads(32, 1, 1)]
 void taskMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex)
@@ -66,43 +107,21 @@ void taskMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex)
     }
     GroupMemoryBarrierWithGroupSync();
 
-    uint total = min(Counters[CntSegments], TreeDraw.MaxSegments);
-    uint idx = (groupId.x + groupId.y * MaxGroupsPerDimension) * StemTaskGroupSize + lane;
-#ifdef SHADOW_PASS
-    bool valid = idx < total;
-#else
-    bool valid = TreeOcclusionRecord(TreeKindStem, TreeDraw, idx, total, idx);
-#endif
-    if (valid)
-    {
-        StemSegmentRecord seg = Segments[idx];
-        uint visMask = UnpackVisMask(seg.Meta);
-        uint viewBit = Push.Cascade == NoCascade ? 1u : (1u << (Push.Cascade + 1u));
-        bool keep = (visMask & viewBit) != 0u;
+    uint idx;
+    bool tested;
+    bool keep = KeepStem((groupId.x + groupId.y * MaxGroupsPerDimension) * StemTaskGroupSize + lane, StemTaskGroupSize, idx, tested);
 #ifndef SHADOW_PASS
-        if (keep && TreeDraw.OcclusionPhase != TreeOcclusionOff)
-        {
-            float3 boxMin, boxMax;
-            TreeStemBox(seg, TreeDraw.WindAxisAmp, boxMin, boxMax);
-            keep = TreeOcclusionKeep(TreeKindStem, TreeDraw, idx, boxMin, boxMax);
-            InterlockedAdd(sTested, 1u);
-            if (keep) InterlockedAdd(sKept, 1u);
-        }
+    if (tested)
+    {
+        InterlockedAdd(sTested, 1u);
+        if (keep) InterlockedAdd(sKept, 1u);
+    }
 #endif
-#ifdef SHADOW_PASS
-        // Cull sub-texel twigs in far shadow cascades (C2: 5.37 cm/texel, C3: 12.7 cm/texel).
-        if (keep && Push.Cascade >= 2u)
-        {
-            float minRadius = Push.Cascade == 2u ? 0.022 : 0.055;
-            keep = max(seg.R0, seg.R1) >= minRadius;
-        }
-#endif
-        if (keep)
-        {
-            uint slot;
-            InterlockedAdd(sCount, 1u, slot);
-            sPayload.Indices[slot] = idx;
-        }
+    if (keep)
+    {
+        uint slot;
+        InterlockedAdd(sCount, 1u, slot);
+        sPayload.Indices[slot] = idx;
     }
 
     GroupMemoryBarrierWithGroupSync();
@@ -111,19 +130,44 @@ void taskMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex)
 #endif
     DispatchMesh(sCount, 1, 1, sPayload);
 }
+#endif
 
 [shader("mesh")]
 [outputtopology("triangle")]
 [numthreads(64, 1, 1)]
-void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, in payload StemPayload payload,
+void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex,
+#ifndef NO_TASK
+    in payload StemPayload payload,
+#endif
     OutputVertices<StemDepthVertex, 64> verts, OutputIndices<uint3, 124> tris)
 {
+#ifdef NO_TASK
+    // One segment per group; one lane tests it, so a hidden one goes on the late list once.
+    if (lane == 0u)
+    {
+        uint idx;
+        bool tested;
+        sStemDrawn = KeepStem(groupId.x + groupId.y * MaxGroupsPerDimension, 1u, idx, tested);
+        sStem = idx;
+#ifndef SHADOW_PASS
+        if (tested) TreeOcclusionCount(TreeKindStem, TreeDraw.OcclusionPhase, 1u, sStemDrawn ? 1u : 0u);
+#endif
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (!sStemDrawn)
+    {
+        SetMeshOutputCounts(0u, 0u);
+        return;
+    }
+    uint segIdx = sStem;
+#else
     if (groupId.x >= 32u)
     {
         SetMeshOutputCounts(0u, 0u);
         return;
     }
     uint segIdx = min(payload.Indices[groupId.x], max(TreeDraw.MaxSegments, 1u) - 1u);
+#endif
     StemSegmentRecord seg = Segments[segIdx];
     bool isShadow = Push.Cascade != NoCascade;
     uint maxSides = SegmentMaxSides(seg.Meta);

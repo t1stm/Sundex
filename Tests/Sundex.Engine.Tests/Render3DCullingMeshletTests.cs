@@ -44,7 +44,7 @@ public class Render3DCullingMeshletTests
     [InlineData(true)]
     public void TwoPhaseCulling_1MInstances_And_FastCameraTurn_NoPopping(bool disableMeshShaders)
     {
-        if (!HasDisplay()) return;
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
         GLFWProvider.CheckForMainThread = false;
 
         var prevValidation = SundexEnvironment.VulkanValidation;
@@ -54,7 +54,7 @@ public class Render3DCullingMeshletTests
         try
         {
             var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
-            if (!backend.Probe(out _)) return;
+            Assert.SkipUnless(backend.Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
 
             const int size = 128;
             const int instanceCount = 1_000_000;
@@ -117,7 +117,7 @@ public class Render3DCullingMeshletTests
     [Fact]
     public void MeshShaderAndVertexPaths_DrawTheSameFrame()
     {
-        if (!HasDisplay()) return;
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
         GLFWProvider.CheckForMainThread = false;
 
         var meshFrame = RenderCourtyard(disableMeshShaders: false, out var usedMesh);
@@ -171,10 +171,10 @@ public class Render3DCullingMeshletTests
     [Fact]
     public void ArrangementBenchmark_1MInstances_WritesReport()
     {
-        if (!HasDisplay()) return;
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
         GLFWProvider.CheckForMainThread = false;
         var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
-        if (!backend.Probe(out _)) return;
+        Assert.SkipUnless(backend.Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
 
         var nws = new NativeWindowSettings { ClientSize = new Vector2i(32, 32), Title = "D7Bench", StartVisible = false };
         backend.ConfigureWindow(nws);

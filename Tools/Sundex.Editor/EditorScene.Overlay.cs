@@ -13,14 +13,22 @@ public sealed partial class EditorScene
     private const int MaxWireTriangles = 8000;
     private const float WireRange = 150f;
 
-    private static readonly Vector4 SelectedColor = new(0.45f, 0.75f, 1f, 1f);
+    // Canopy's flagging-tape pink, as the selection is drawn in the panels.
+    private static readonly Vector4 SelectedColor = new(1f, 0.36f, 0.54f, 1f);
     private static readonly Vector4 ActiveColor = new(1f, 0.85f, 0.25f, 1f);
     private static readonly Vector4 SpawnColor = new(0.3f, 0.95f, 0.8f, 1f);
     private static readonly Vector4 BoundsColor = new(1f, 0.6f, 0.2f, 0.9f);
     private static readonly Vector4 ChunkColor = new(1f, 1f, 1f, 0.35f);
     private static readonly Vector4 ColliderColor = new(0.35f, 1f, 0.45f, 0.9f);
     private static readonly Vector4 TrunkColor = new(1f, 0.75f, 0.35f, 0.9f);
+    private static readonly Vector4 DecalColor = new(0.95f, 0.48f, 0.88f, 0.85f);
+    private static readonly Vector4 ProbeColor = new(0.35f, 0.88f, 1f, 0.85f);
     private static readonly Vector4 WireColor = new(1f, 1f, 1f, 0.45f);
+
+    // The spawn marker's capsule: the heights of its two centers over the ground, and its radius.
+    private const float SpawnLow = 0.3f;
+    private const float SpawnHigh = 1.5f;
+    private const float SpawnRadius = 0.3f;
 
     private readonly List<TreeTrunkInfo> _trunks = [];
     private int _wireTriangles;
@@ -32,6 +40,7 @@ public sealed partial class EditorScene
         {
             DrawBounds();
             DrawSpawns();
+            DrawDecalsAndProbes();
             DrawPhase3Overlays();
             DrawSelection();
             if (ActiveLevel.Splines.Count > 0)
@@ -60,10 +69,28 @@ public sealed partial class EditorScene
             case EditorViewMode.Collision:
                 DrawColliders();
                 break;
+            case EditorViewMode.NavMesh:
+                DrawNavMeshOverlay();
+                break;
         }
     }
 
     private bool InRange(Vector3 point) => (point - _camera.Position).LengthSquared < WireRange * WireRange;
+
+    private void DrawDecalsAndProbes()
+    {
+        foreach (var decal in ActiveLevel.Decals)
+        {
+            if (!decal.Enabled || !InRange(decal.Position)) continue;
+            var model = decal.BuildModelMatrix();
+            _debug.DecalGizmo(in model, DecalColor, width: 1.5f);
+        }
+        foreach (var probe in ActiveLevel.Probes)
+        {
+            if (!probe.Enabled || !InRange(probe.Position)) continue;
+            _debug.ProbeGizmo(probe.Position, probe.HalfExtents, probe.BuildRotation(), probe.IsSphere, ProbeColor, width: 1.5f);
+        }
+    }
 
     private void DrawSelection()
     {
@@ -72,7 +99,8 @@ public sealed partial class EditorScene
             if (_runtime.FindObject(id) is not { } live) continue;
             var color = id == ActiveId ? ActiveColor : SelectedColor;
             if (live.Asset is { } asset) DrawCornerBrackets(live.WorldMatrix, asset.BoundsMin, asset.BoundsMax, color);
-            else DrawCross(live.Data.Position, 0.6f, color);
+            else DrawCross(live.WorldMatrix.Row3.Xyz, 0.6f, color);
+            DrawSelectedComponentGizmos(live);
         }
     }
 
@@ -108,13 +136,14 @@ public sealed partial class EditorScene
             var spawn = spawns[i];
             var ground = _runtime.World.HeightAt(spawn.Position.X, spawn.Position.Y);
             var feet = new Vector3(spawn.Position.X, ground, spawn.Position.Y);
-            // Standing on it, the marker would fill the view.
-            var distance = (feet - _camera.Position).Xz.Length;
-            if (distance < 3f || distance > 500f) continue;
+            // Inside it, the marker would fill the view.
+            var onAxis = feet + Vector3.UnitY * Math.Clamp(_camera.Position.Y - ground, SpawnLow, SpawnHigh);
+            var distance = (onAxis - _camera.Position).Length - SpawnRadius;
+            if (distance < 0.05f || distance > 500f) continue;
             var valid = _runtime.ValidateSpawn(spawn).IsValid;
             var color = !valid ? invalidColor : i == _selectedSpawnIndex ? ActiveColor : SpawnColor;
             var width = i == _selectedSpawnIndex ? 2.5f : 1.5f;
-            _debug.WireCapsule(feet + Vector3.UnitY * 0.3f, feet + Vector3.UnitY * 1.5f, 0.3f, color, width: width);
+            _debug.WireCapsule(feet + Vector3.UnitY * SpawnLow, feet + Vector3.UnitY * SpawnHigh, SpawnRadius, color, width: width);
             var yaw = MathHelper.DegreesToRadians(spawn.Yaw);
             var chest = feet + Vector3.UnitY * 1.1f;
             _debug.Arrow(chest, chest + new Vector3(MathF.Cos(yaw), 0f, MathF.Sin(yaw)) * 1.4f, color, 0.35f, 0.12f, width: width);

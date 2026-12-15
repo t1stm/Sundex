@@ -5,17 +5,17 @@
     miniaudio.h is miniaudio v0.11.26 (tag 0.11.26, commit 877ea4a7c2601c7b0f2a44e83dfac42e6470fea6),
     public domain or MIT-0, unmodified. Build with build/audio-native.sh.
 
-    Threading: nothing here locks except the stream's spinlock. The managed side serialises
-    creating and freeing buffers, voices and streams against each other; every setter and getter
-    may run on any thread, as miniaudio's ma_sound calls may.
+    Threading: nothing here locks except the stream's spinlock and the reverb parameter latch.
+    The managed side serialises creating and freeing buffers, buses, voices and streams against
+    each other; every setter and getter may run on any thread, as miniaudio's ma_sound calls may.
 */
-#define MA_NO_DECODING
 #define MA_NO_ENCODING
 #define MA_NO_GENERATION
 #define MA_NO_RESOURCE_MANAGER
 #define MINIAUDIO_IMPLEMENTATION
 #include "miniaudio.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -25,13 +25,53 @@
 #define SUNDEX_API __attribute__((visibility("default")))
 #endif
 
+#define SUNDEX_REVERB_LINES 4
+
+/*
+    Lightweight, zero-allocation 4-channel Householder FDN stereo reverb with pre-delay and
+    1-pole low-pass damping per delay line. Parameters are smoothly interpolated per block.
+*/
+typedef struct sundex_reverb
+{
+    ma_node_base base; /* first: compatible with ma_node API */
+    ma_uint32 sample_rate;
+    float* predelay_buf;
+    ma_uint32 predelay_cap;
+    ma_uint32 predelay_pos;
+    float* delay_buf[SUNDEX_REVERB_LINES];
+    ma_uint32 delay_len[SUNDEX_REVERB_LINES];
+    ma_uint32 delay_pos[SUNDEX_REVERB_LINES];
+    float lp_state[SUNDEX_REVERB_LINES];
+    volatile ma_spinlock param_lock;
+    float target_room;
+    float target_damp;
+    float target_wet;
+    float target_predelay_ms;
+    float cur_room;
+    float cur_damp;
+    float cur_wet;
+    float cur_predelay_ms;
+    int initialized;
+} sundex_reverb;
+
 typedef struct sundex_device
 {
     ma_engine engine; /* first, so the engine pointer miniaudio hands to notifications is this device */
     ma_context context;
+    sundex_reverb reverb;
     volatile ma_uint32 suspended;
     char name[MA_MAX_DEVICE_NAME_LENGTH + 1];
 } sundex_device;
+
+typedef struct sundex_bus
+{
+    sundex_device* device;
+    ma_sound_group group;
+    ma_lpf_node lpf;
+    ma_splitter_node splitter;
+    double lpf_cutoff;
+    float reverb_send;
+} sundex_bus;
 
 typedef struct sundex_buffer sundex_buffer;
 
@@ -39,7 +79,11 @@ typedef struct sundex_voice
 {
     ma_audio_buffer_ref ref;
     ma_sound sound;
+    ma_lpf_node lpf;
+    int has_lpf;
+    double lpf_cutoff;
     sundex_buffer* owner;
+    sundex_bus* bus;
     struct sundex_voice* prev;
     struct sundex_voice* next;
     int once;
@@ -76,6 +120,22 @@ typedef struct sundex_stream
     volatile ma_spinlock lock;
 } sundex_stream;
 
+static float sundex_clampf(float v, float lo, float hi)
+{
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static double sundex_clamp_cutoff(double cutoff_hz, ma_uint32 sample_rate)
+{
+    double max_hz = (double)sample_rate * 0.45;
+    if (max_hz < 200.0) max_hz = 200.0;
+    if (cutoff_hz < 20.0) return 20.0;
+    if (cutoff_hz > max_hz) return max_hz;
+    return cutoff_hz;
+}
+
 static int sundex_contains(const char* haystack, const char* needle)
 {
     size_t length = strlen(needle);
@@ -95,6 +155,212 @@ static void sundex_on_notification(const ma_device_notification* notification)
     sundex_device* device = (sundex_device*)notification->pDevice->pUserData;
     if (notification->type == ma_device_notification_type_unlocked)
         ma_atomic_exchange_32(&device->suspended, 0);
+}
+
+static void sundex_reverb_on_process(ma_node* node, const float** frames_in, ma_uint32* frame_count_in,
+                                     float** frames_out, ma_uint32* frame_count_out)
+{
+    sundex_reverb* rev = (sundex_reverb*)node;
+    ma_uint32 frames = *frame_count_out;
+    const float* in = (frames_in != NULL) ? frames_in[0] : NULL;
+    float* out = frames_out[0];
+    float target_room, target_damp, target_wet, target_predelay;
+    float cur_room, cur_damp, cur_wet, cur_predelay;
+    float inv_frames;
+    ma_uint32 i;
+
+    (void)frame_count_in;
+    if (frames == 0 || out == NULL) return;
+
+    ma_spinlock_lock(&rev->param_lock);
+    target_room = rev->target_room;
+    target_damp = rev->target_damp;
+    target_wet = rev->target_wet;
+    target_predelay = rev->target_predelay_ms;
+    ma_spinlock_unlock(&rev->param_lock);
+
+    cur_room = rev->cur_room;
+    cur_damp = rev->cur_damp;
+    cur_wet = rev->cur_wet;
+    cur_predelay = rev->cur_predelay_ms;
+
+    if (target_wet <= 1e-5f && cur_wet <= 1e-5f)
+    {
+        memset(out, 0, (size_t)frames * 2 * sizeof(float));
+        rev->cur_room = target_room;
+        rev->cur_damp = target_damp;
+        rev->cur_wet = 0.0f;
+        rev->cur_predelay_ms = target_predelay;
+        return;
+    }
+
+    inv_frames = 1.0f / (float)frames;
+
+    for (i = 0; i < frames; i++)
+    {
+        float t = (float)(i + 1) * inv_frames;
+        float room = cur_room + (target_room - cur_room) * t;
+        float damp = cur_damp + (target_damp - cur_damp) * t;
+        float wet = cur_wet + (target_wet - cur_wet) * t;
+        float predelay_ms = cur_predelay + (target_predelay - cur_predelay) * t;
+
+        float in_l = in != NULL ? in[i * 2] : 0.0f;
+        float in_r = in != NULL ? in[i * 2 + 1] : 0.0f;
+        float mono = 0.5f * (in_l + in_r);
+
+        /* Pre-delay ring buffer */
+        float pre_out = mono;
+        if (rev->predelay_cap > 1)
+        {
+            ma_uint32 pd_samples = (ma_uint32)(predelay_ms * 0.001f * (float)rev->sample_rate);
+            ma_uint32 read_pos;
+            if (pd_samples >= rev->predelay_cap) pd_samples = rev->predelay_cap - 1;
+            rev->predelay_buf[rev->predelay_pos] = mono;
+            read_pos = (rev->predelay_pos + rev->predelay_cap - pd_samples) % rev->predelay_cap;
+            pre_out = rev->predelay_buf[read_pos];
+            rev->predelay_pos = (rev->predelay_pos + 1) % rev->predelay_cap;
+        }
+
+        /* 4-channel Householder FDN with per-line 1-pole low-pass damping */
+        float fb = room > 1e-4f ? (0.28f + room * 0.67f) : 0.0f;
+        float lp_coeff = 1.0f - sundex_clampf(damp, 0.0f, 0.95f);
+        float d[SUNDEX_REVERB_LINES];
+        float sum = 0.0f;
+        int k;
+
+        for (k = 0; k < SUNDEX_REVERB_LINES; k++)
+        {
+            float s = rev->delay_buf[k][rev->delay_pos[k]];
+            float lp = rev->lp_state[k] + lp_coeff * (s - rev->lp_state[k]);
+            if (fabsf(lp) < 1e-20f) lp = 0.0f;
+            rev->lp_state[k] = lp;
+            d[k] = lp;
+            sum += lp;
+        }
+
+        /* Householder orthogonal mixing matrix: H = I - 0.5 * 1*1^T */
+        {
+            float half_sum = 0.5f * sum;
+            float inject = pre_out * 0.5f;
+            for (k = 0; k < SUNDEX_REVERB_LINES; k++)
+            {
+                float mixed = (d[k] - half_sum) * fb + ((k & 1) == 0 ? inject : -inject);
+                if (fabsf(mixed) < 1e-20f) mixed = 0.0f;
+                rev->delay_buf[k][rev->delay_pos[k]] = mixed;
+                rev->delay_pos[k]++;
+                if (rev->delay_pos[k] >= rev->delay_len[k]) rev->delay_pos[k] = 0;
+            }
+        }
+
+        out[i * 2] = (d[0] + d[2]) * 0.5f * wet;
+        out[i * 2 + 1] = (d[1] + d[3]) * 0.5f * wet;
+    }
+
+    rev->cur_room = target_room;
+    rev->cur_damp = target_damp;
+    rev->cur_wet = target_wet;
+    rev->cur_predelay_ms = target_predelay;
+}
+
+static ma_node_vtable sundex_reverb_vtable =
+{
+    sundex_reverb_on_process,
+    NULL,
+    1,
+    1,
+    MA_NODE_FLAG_CONTINUOUS_PROCESSING | MA_NODE_FLAG_ALLOW_NULL_INPUT
+};
+
+static ma_result sundex_reverb_init(sundex_device* device)
+{
+    static const ma_uint32 base_primes[SUNDEX_REVERB_LINES] = { 1117, 1361, 1621, 1907 };
+    sundex_reverb* rev = &device->reverb;
+    ma_uint32 sr = ma_engine_get_sample_rate(&device->engine);
+    ma_uint32 channels = ma_engine_get_channels(&device->engine);
+    ma_node_config node_config;
+    ma_result result;
+    int k;
+
+    if (sr == 0) sr = 48000;
+    rev->sample_rate = sr;
+    rev->predelay_cap = (ma_uint32)((double)sr * 0.16) + 1;
+    rev->predelay_buf = (float*)calloc(rev->predelay_cap, sizeof(float));
+    if (rev->predelay_buf == NULL) return MA_OUT_OF_MEMORY;
+
+    for (k = 0; k < SUNDEX_REVERB_LINES; k++)
+    {
+        ma_uint32 len = (ma_uint32)((double)base_primes[k] * (double)sr / 44100.0);
+        if (len < 64) len = 64;
+        rev->delay_len[k] = len;
+        rev->delay_buf[k] = (float*)calloc(len, sizeof(float));
+        if (rev->delay_buf[k] == NULL)
+        {
+            while (k-- > 0)
+            {
+                free(rev->delay_buf[k]);
+                rev->delay_buf[k] = NULL;
+            }
+            free(rev->predelay_buf);
+            rev->predelay_buf = NULL;
+            return MA_OUT_OF_MEMORY;
+        }
+    }
+
+    node_config = ma_node_config_init();
+    node_config.vtable = &sundex_reverb_vtable;
+    node_config.pInputChannels = &channels;
+    node_config.pOutputChannels = &channels;
+
+    result = ma_node_init(ma_engine_get_node_graph(&device->engine), &node_config, NULL, &rev->base);
+    if (result != MA_SUCCESS)
+    {
+        for (k = 0; k < SUNDEX_REVERB_LINES; k++)
+        {
+            free(rev->delay_buf[k]);
+            rev->delay_buf[k] = NULL;
+        }
+        free(rev->predelay_buf);
+        rev->predelay_buf = NULL;
+        return result;
+    }
+
+    result = ma_node_attach_output_bus(&rev->base, 0, ma_engine_get_endpoint(&device->engine), 0);
+    if (result != MA_SUCCESS)
+    {
+        ma_node_uninit(&rev->base, NULL);
+        for (k = 0; k < SUNDEX_REVERB_LINES; k++)
+        {
+            free(rev->delay_buf[k]);
+            rev->delay_buf[k] = NULL;
+        }
+        free(rev->predelay_buf);
+        rev->predelay_buf = NULL;
+        return result;
+    }
+
+    rev->initialized = 1;
+    return MA_SUCCESS;
+}
+
+static void sundex_reverb_uninit_node(sundex_reverb* rev)
+{
+    if (rev->initialized)
+    {
+        ma_node_uninit(&rev->base, NULL);
+        rev->initialized = 0;
+    }
+}
+
+static void sundex_reverb_free_buffers(sundex_reverb* rev)
+{
+    int k;
+    for (k = 0; k < SUNDEX_REVERB_LINES; k++)
+    {
+        free(rev->delay_buf[k]);
+        rev->delay_buf[k] = NULL;
+    }
+    free(rev->predelay_buf);
+    rev->predelay_buf = NULL;
 }
 
 /* backend: 0 for the platform's default list, 1 for miniaudio's null backend (real time, no hardware). */
@@ -164,6 +430,15 @@ SUNDEX_API int sundex_device_open(int backend, const char* name, int sample_rate
         return result;
     }
 
+    result = sundex_reverb_init(device);
+    if (result != MA_SUCCESS)
+    {
+        ma_engine_uninit(&device->engine);
+        ma_context_uninit(&device->context);
+        free(device);
+        return result;
+    }
+
     if (ma_device_get_info(ma_engine_get_device(&device->engine), ma_device_type_playback, &info) == MA_SUCCESS)
         memcpy(device->name, info.name, sizeof(device->name) - 1);
 
@@ -173,7 +448,10 @@ SUNDEX_API int sundex_device_open(int backend, const char* name, int sample_rate
 
 SUNDEX_API void sundex_device_close(sundex_device* device)
 {
+    ma_engine_stop(&device->engine);
+    sundex_reverb_uninit_node(&device->reverb);
     ma_engine_uninit(&device->engine);
+    sundex_reverb_free_buffers(&device->reverb);
     ma_context_uninit(&device->context);
     free(device);
 }
@@ -222,6 +500,128 @@ SUNDEX_API void sundex_device_set_volume(sundex_device* device, float volume)
     ma_engine_set_volume(&device->engine, volume);
 }
 
+SUNDEX_API void sundex_device_set_listener(sundex_device* device, ma_uint32 index,
+                                           float px, float py, float pz,
+                                           float fx, float fy, float fz,
+                                           float ux, float uy, float uz,
+                                           float vx, float vy, float vz)
+{
+    ma_engine_listener_set_position(&device->engine, index, px, py, pz);
+    ma_engine_listener_set_direction(&device->engine, index, fx, fy, fz);
+    ma_engine_listener_set_world_up(&device->engine, index, ux, uy, uz);
+    ma_engine_listener_set_velocity(&device->engine, index, vx, vy, vz);
+}
+
+SUNDEX_API void sundex_device_set_listener_cone(sundex_device* device, ma_uint32 index,
+                                                float inner_rad, float outer_rad, float outer_gain)
+{
+    ma_engine_listener_set_cone(&device->engine, index, inner_rad, outer_rad, outer_gain);
+}
+
+SUNDEX_API void sundex_device_set_reverb(sundex_device* device, float room_size, float damping,
+                                         float wet_level, float predelay_ms)
+{
+    sundex_reverb* rev = &device->reverb;
+    ma_spinlock_lock(&rev->param_lock);
+    rev->target_room = sundex_clampf(room_size, 0.0f, 1.0f);
+    rev->target_damp = sundex_clampf(damping, 0.0f, 1.0f);
+    rev->target_wet = sundex_clampf(wet_level, 0.0f, 1.0f);
+    rev->target_predelay_ms = sundex_clampf(predelay_ms, 0.0f, 150.0f);
+    ma_spinlock_unlock(&rev->param_lock);
+}
+
+/* Sound buses: ma_sound_group -> ma_lpf_node -> ma_splitter_node (0 -> parent/endpoint, 1 -> shared reverb). */
+SUNDEX_API int sundex_bus_create(sundex_device* device, sundex_bus* parent, sundex_bus** out)
+{
+    sundex_bus* bus;
+    ma_node_graph* graph = ma_engine_get_node_graph(&device->engine);
+    ma_uint32 channels = ma_engine_get_channels(&device->engine);
+    ma_uint32 sample_rate = ma_engine_get_sample_rate(&device->engine);
+    ma_lpf_node_config lpf_cfg;
+    ma_splitter_node_config split_cfg;
+    ma_node* dest;
+    ma_result result;
+
+    *out = NULL;
+    bus = (sundex_bus*)calloc(1, sizeof(sundex_bus));
+    if (bus == NULL) return MA_OUT_OF_MEMORY;
+
+    bus->device = device;
+    bus->lpf_cutoff = sundex_clamp_cutoff(20000.0, sample_rate);
+    bus->reverb_send = 0.0f;
+
+    result = ma_sound_group_init(&device->engine, MA_SOUND_FLAG_NO_SPATIALIZATION,
+                                 parent != NULL ? &parent->group : NULL, &bus->group);
+    if (result != MA_SUCCESS)
+    {
+        free(bus);
+        return result;
+    }
+
+    lpf_cfg = ma_lpf_node_config_init(channels, sample_rate, bus->lpf_cutoff, 2);
+    result = ma_lpf_node_init(graph, &lpf_cfg, NULL, &bus->lpf);
+    if (result != MA_SUCCESS)
+    {
+        ma_sound_group_uninit(&bus->group);
+        free(bus);
+        return result;
+    }
+
+    split_cfg = ma_splitter_node_config_init(channels);
+    split_cfg.outputBusCount = 2;
+    result = ma_splitter_node_init(graph, &split_cfg, NULL, &bus->splitter);
+    if (result != MA_SUCCESS)
+    {
+        ma_lpf_node_uninit(&bus->lpf, NULL);
+        ma_sound_group_uninit(&bus->group);
+        free(bus);
+        return result;
+    }
+
+    dest = parent != NULL ? (ma_node*)&parent->group : ma_engine_get_endpoint(&device->engine);
+    ma_node_attach_output_bus(&bus->group, 0, &bus->lpf, 0);
+    ma_node_attach_output_bus(&bus->lpf, 0, &bus->splitter, 0);
+    ma_node_attach_output_bus(&bus->splitter, 0, dest, 0);
+    ma_node_attach_output_bus(&bus->splitter, 1, &device->reverb.base, 0);
+    ma_node_set_output_bus_volume(&bus->splitter, 0, 1.0f);
+    ma_node_set_output_bus_volume(&bus->splitter, 1, 0.0f);
+
+    *out = bus;
+    return MA_SUCCESS;
+}
+
+SUNDEX_API void sundex_bus_free(sundex_bus* bus)
+{
+    ma_sound_group_uninit(&bus->group);
+    ma_lpf_node_uninit(&bus->lpf, NULL);
+    ma_splitter_node_uninit(&bus->splitter, NULL);
+    free(bus);
+}
+
+SUNDEX_API void sundex_bus_set_volume(sundex_bus* bus, float volume)
+{
+    ma_sound_group_set_volume(&bus->group, volume);
+}
+
+SUNDEX_API void sundex_bus_set_lowpass(sundex_bus* bus, float cutoff_hz)
+{
+    ma_uint32 sr = ma_engine_get_sample_rate(&bus->device->engine);
+    ma_uint32 ch = ma_engine_get_channels(&bus->device->engine);
+    double clamped = sundex_clamp_cutoff((double)cutoff_hz, sr);
+    ma_lpf_config cfg;
+    if (fabs(clamped - bus->lpf_cutoff) < 0.5) return;
+    bus->lpf_cutoff = clamped;
+    cfg = ma_lpf_config_init(ma_format_f32, ch, sr, clamped, 2);
+    ma_lpf_node_reinit(&cfg, &bus->lpf);
+}
+
+SUNDEX_API void sundex_bus_set_reverb_send(sundex_bus* bus, float wet_gain)
+{
+    float clamped = sundex_clampf(wet_gain, 0.0f, 2.0f);
+    bus->reverb_send = clamped;
+    ma_node_set_output_bus_volume(&bus->splitter, 1, clamped);
+}
+
 static ma_uint32 sundex_bytes_per_frame(ma_format format, ma_uint32 channels)
 {
     return ma_get_bytes_per_sample(format) * channels;
@@ -259,6 +659,7 @@ static void sundex_voice_unlink_free(sundex_voice* voice)
 {
     sundex_buffer* buffer = voice->owner;
     ma_sound_uninit(&voice->sound);
+    if (voice->has_lpf) ma_lpf_node_uninit(&voice->lpf, NULL);
     ma_audio_buffer_ref_uninit(&voice->ref);
     if (voice->prev != NULL) voice->prev->next = voice->next;
     else buffer->voices = voice->next;
@@ -266,9 +667,15 @@ static void sundex_voice_unlink_free(sundex_voice* voice)
     free(voice);
 }
 
-static int sundex_voice_new(sundex_buffer* buffer, int once, sundex_voice** out)
+static int sundex_voice_new_ex(sundex_buffer* buffer, sundex_bus* bus, int spatial, int once, sundex_voice** out)
 {
     sundex_voice* voice;
+    ma_engine* engine = &buffer->device->engine;
+    ma_uint32 channels = ma_engine_get_channels(engine);
+    ma_uint32 sr = ma_engine_get_sample_rate(engine);
+    ma_lpf_node_config lpf_cfg;
+    ma_sound_config sound_cfg;
+    ma_node* dest;
     ma_result result;
 
     *out = NULL;
@@ -282,24 +689,57 @@ static int sundex_voice_new(sundex_buffer* buffer, int once, sundex_voice** out)
         return result;
     }
 
-    /* read by ma_sound_init_from_data_source, which resamples from it to the engine's rate */
+    /* read by ma_sound_init_ex, which resamples from it to the engine's rate */
     voice->ref.sampleRate = buffer->sample_rate;
-    result = ma_sound_init_from_data_source(&buffer->device->engine, &voice->ref, MA_SOUND_FLAG_NO_SPATIALIZATION,
-                                            NULL, &voice->sound);
+    voice->lpf_cutoff = sundex_clamp_cutoff(20000.0, sr);
+
+    lpf_cfg = ma_lpf_node_config_init(channels, sr, voice->lpf_cutoff, 2);
+    result = ma_lpf_node_init(ma_engine_get_node_graph(engine), &lpf_cfg, NULL, &voice->lpf);
     if (result != MA_SUCCESS)
     {
         ma_audio_buffer_ref_uninit(&voice->ref);
         free(voice);
         return result;
     }
+    voice->has_lpf = 1;
+
+    dest = bus != NULL ? (ma_node*)&bus->group : ma_engine_get_endpoint(engine);
+    ma_node_attach_output_bus(&voice->lpf, 0, dest, 0);
+
+    sound_cfg = ma_sound_config_init_2(engine);
+    sound_cfg.pDataSource = &voice->ref;
+    sound_cfg.flags = spatial ? 0 : MA_SOUND_FLAG_NO_SPATIALIZATION;
+    sound_cfg.pInitialAttachment = (ma_node*)&voice->lpf;
+    sound_cfg.initialAttachmentInputBusIndex = 0;
+
+    result = ma_sound_init_ex(engine, &sound_cfg, &voice->sound);
+    if (result != MA_SUCCESS)
+    {
+        ma_lpf_node_uninit(&voice->lpf, NULL);
+        ma_audio_buffer_ref_uninit(&voice->ref);
+        free(voice);
+        return result;
+    }
 
     voice->owner = buffer;
+    voice->bus = bus;
     voice->once = once;
     voice->next = buffer->voices;
     if (buffer->voices != NULL) buffer->voices->prev = voice;
     buffer->voices = voice;
     *out = voice;
     return MA_SUCCESS;
+}
+
+static void sundex_reclaim_one_shots(sundex_buffer* buffer)
+{
+    sundex_voice* voice = buffer->voices;
+    while (voice != NULL)
+    {
+        sundex_voice* next = voice->next;
+        if (voice->once && ma_sound_at_end(&voice->sound)) sundex_voice_unlink_free(voice);
+        voice = next;
+    }
 }
 
 /* Frees every voice on the buffer, then the buffer. */
@@ -313,17 +753,12 @@ SUNDEX_API void sundex_buffer_free(sundex_buffer* buffer)
 /* Fire and forget. Finished one-shots are freed here, on the next call, never on the audio thread. */
 SUNDEX_API int sundex_buffer_play_once(sundex_buffer* buffer, float volume, float pan)
 {
-    sundex_voice* voice = buffer->voices;
+    sundex_voice* voice;
     ma_result result;
 
-    while (voice != NULL)
-    {
-        sundex_voice* next = voice->next;
-        if (voice->once && ma_sound_at_end(&voice->sound)) sundex_voice_unlink_free(voice);
-        voice = next;
-    }
+    sundex_reclaim_one_shots(buffer);
 
-    result = sundex_voice_new(buffer, 1, &voice);
+    result = sundex_voice_new_ex(buffer, NULL, 0, 1, &voice);
     if (result != MA_SUCCESS) return result;
 
     ma_sound_set_volume(&voice->sound, volume);
@@ -331,10 +766,48 @@ SUNDEX_API int sundex_buffer_play_once(sundex_buffer* buffer, float volume, floa
     return ma_sound_start(&voice->sound);
 }
 
+SUNDEX_API int sundex_buffer_play_once_3d(sundex_buffer* buffer, sundex_bus* bus, float volume, float pitch,
+                                          float px, float py, float pz, float min_dist, float max_dist,
+                                          float rolloff, float lpf_cutoff_hz)
+{
+    sundex_voice* voice;
+    ma_result result;
+
+    sundex_reclaim_one_shots(buffer);
+
+    result = sundex_voice_new_ex(buffer, bus, 1, 1, &voice);
+    if (result != MA_SUCCESS) return result;
+
+    ma_sound_set_volume(&voice->sound, volume);
+    ma_sound_set_pitch(&voice->sound, pitch > 0.0f ? pitch : 1.0f);
+    ma_sound_set_position(&voice->sound, px, py, pz);
+    ma_sound_set_attenuation_model(&voice->sound, ma_attenuation_model_inverse);
+    ma_sound_set_min_distance(&voice->sound, min_dist);
+    ma_sound_set_max_distance(&voice->sound, max_dist);
+    ma_sound_set_rolloff(&voice->sound, rolloff);
+
+    if (lpf_cutoff_hz > 0.0f && lpf_cutoff_hz < 19999.0f)
+    {
+        ma_uint32 sr = ma_engine_get_sample_rate(&buffer->device->engine);
+        ma_uint32 ch = ma_engine_get_channels(&buffer->device->engine);
+        double clamped = sundex_clamp_cutoff((double)lpf_cutoff_hz, sr);
+        ma_lpf_config cfg = ma_lpf_config_init(ma_format_f32, ch, sr, clamped, 2);
+        voice->lpf_cutoff = clamped;
+        ma_lpf_node_reinit(&cfg, &voice->lpf);
+    }
+
+    return ma_sound_start(&voice->sound);
+}
+
 /* Starts stopped at frame 0. */
 SUNDEX_API int sundex_voice_create(sundex_buffer* buffer, sundex_voice** out)
 {
-    return sundex_voice_new(buffer, 0, out);
+    return sundex_voice_new_ex(buffer, NULL, 0, 0, out);
+}
+
+SUNDEX_API int sundex_voice_create_ex(sundex_buffer* buffer, sundex_bus* bus, int spatial, sundex_voice** out)
+{
+    return sundex_voice_new_ex(buffer, bus, spatial, 0, out);
 }
 
 SUNDEX_API void sundex_voice_free(sundex_voice* voice)
@@ -368,6 +841,126 @@ SUNDEX_API void sundex_voice_set_volume(sundex_voice* voice, float volume)
 SUNDEX_API void sundex_voice_set_pan(sundex_voice* voice, float pan)
 {
     ma_sound_set_pan(&voice->sound, pan);
+}
+
+SUNDEX_API void sundex_voice_set_looping(sundex_voice* voice, int looping)
+{
+    ma_sound_set_looping(&voice->sound, looping ? MA_TRUE : MA_FALSE);
+}
+
+SUNDEX_API void sundex_voice_set_pitch(sundex_voice* voice, float pitch)
+{
+    ma_sound_set_pitch(&voice->sound, pitch);
+}
+
+SUNDEX_API int sundex_voice_is_playing(sundex_voice* voice)
+{
+    return ma_sound_is_playing(&voice->sound) ? 1 : 0;
+}
+
+SUNDEX_API int sundex_voice_at_end(sundex_voice* voice)
+{
+    return ma_sound_at_end(&voice->sound) ? 1 : 0;
+}
+
+SUNDEX_API void sundex_voice_set_spatial(sundex_voice* voice, int enabled)
+{
+    ma_sound_set_spatialization_enabled(&voice->sound, enabled ? MA_TRUE : MA_FALSE);
+}
+
+SUNDEX_API void sundex_voice_set_position(sundex_voice* voice, float x, float y, float z)
+{
+    ma_sound_set_position(&voice->sound, x, y, z);
+}
+
+SUNDEX_API void sundex_voice_set_velocity(sundex_voice* voice, float x, float y, float z)
+{
+    ma_sound_set_velocity(&voice->sound, x, y, z);
+}
+
+SUNDEX_API void sundex_voice_set_direction(sundex_voice* voice, float x, float y, float z)
+{
+    ma_sound_set_direction(&voice->sound, x, y, z);
+}
+
+SUNDEX_API void sundex_voice_set_attenuation(sundex_voice* voice, int model, float min_dist, float max_dist,
+                                             float rolloff, float doppler_factor)
+{
+    ma_attenuation_model ma_model = ma_attenuation_model_inverse;
+    switch (model)
+    {
+        case 0: ma_model = ma_attenuation_model_none; break;
+        case 1: ma_model = ma_attenuation_model_inverse; break;
+        case 2: ma_model = ma_attenuation_model_linear; break;
+        case 3: ma_model = ma_attenuation_model_exponential; break;
+        default: ma_model = ma_attenuation_model_inverse; break;
+    }
+    ma_sound_set_attenuation_model(&voice->sound, ma_model);
+    ma_sound_set_min_distance(&voice->sound, min_dist);
+    ma_sound_set_max_distance(&voice->sound, max_dist);
+    ma_sound_set_rolloff(&voice->sound, rolloff);
+    ma_sound_set_doppler_factor(&voice->sound, doppler_factor);
+}
+
+SUNDEX_API void sundex_voice_set_cone(sundex_voice* voice, float inner_rad, float outer_rad, float outer_gain)
+{
+    ma_sound_set_cone(&voice->sound, inner_rad, outer_rad, outer_gain);
+}
+
+SUNDEX_API void sundex_voice_set_lowpass(sundex_voice* voice, float cutoff_hz)
+{
+    ma_uint32 sr;
+    ma_uint32 ch;
+    double clamped;
+    ma_lpf_config cfg;
+    if (!voice->has_lpf) return;
+    sr = ma_engine_get_sample_rate(&voice->owner->device->engine);
+    ch = ma_engine_get_channels(&voice->owner->device->engine);
+    clamped = sundex_clamp_cutoff((double)cutoff_hz, sr);
+    if (fabs(clamped - voice->lpf_cutoff) < 0.5) return;
+    voice->lpf_cutoff = clamped;
+    cfg = ma_lpf_config_init(ma_format_f32, ch, sr, clamped, 2);
+    ma_lpf_node_reinit(&cfg, &voice->lpf);
+}
+
+/*
+    Decodes an encoded audio file in memory (WAV, FLAC, MP3, or Vorbis if compiled with stb_vorbis)
+    into interleaved float32 PCM. Pass 0 for target_channels or target_sample_rate to keep the
+    source's values. Free out_samples with sundex_decode_free.
+*/
+SUNDEX_API int sundex_decode_memory(const void* data, long long size, int target_channels, int target_sample_rate,
+                                    int* out_channels, int* out_sample_rate, long long* out_frames,
+                                    float** out_samples)
+{
+    ma_decoder_config config;
+    ma_uint64 frames = 0;
+    void* pcm = NULL;
+    ma_result result;
+
+    if (out_channels != NULL) *out_channels = 0;
+    if (out_sample_rate != NULL) *out_sample_rate = 0;
+    if (out_frames != NULL) *out_frames = 0;
+    if (out_samples != NULL) *out_samples = NULL;
+
+    if (data == NULL || size <= 0 || out_samples == NULL) return MA_INVALID_ARGS;
+
+    config = ma_decoder_config_init(ma_format_f32,
+                                    target_channels > 0 ? (ma_uint32)target_channels : 0,
+                                    target_sample_rate > 0 ? (ma_uint32)target_sample_rate : 0);
+
+    result = ma_decode_memory(data, (size_t)size, &config, &frames, &pcm);
+    if (result != MA_SUCCESS) return result;
+
+    if (out_channels != NULL) *out_channels = (int)config.channels;
+    if (out_sample_rate != NULL) *out_sample_rate = (int)config.sampleRate;
+    if (out_frames != NULL) *out_frames = (long long)frames;
+    *out_samples = (float*)pcm;
+    return MA_SUCCESS;
+}
+
+SUNDEX_API void sundex_decode_free(float* samples)
+{
+    if (samples != NULL) ma_free(samples, NULL);
 }
 
 /*

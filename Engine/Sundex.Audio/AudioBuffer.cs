@@ -1,3 +1,5 @@
+using System.Numerics;
+
 namespace Sundex.Audio;
 
 /// <summary>How a buffer's samples are stored. The values are miniaudio's own.</summary>
@@ -32,6 +34,7 @@ public abstract class AudioBuffer(AudioDevice device, int channels, int sampleRa
 {
     private bool _disposed;
 
+    public AudioDevice Device { get; } = device;
     public int Channels { get; } = channels;
     public int SampleRate { get; } = sampleRate;
     public long Frames { get; } = frames;
@@ -50,7 +53,7 @@ public abstract class AudioBuffer(AudioDevice device, int channels, int sampleRa
         }
     }
 
-    /// <summary>Plays the whole buffer once on a voice of its own, freed after it ends.</summary>
+    /// <summary>Plays the whole buffer once on a 2D voice of its own, freed after it ends.</summary>
     /// <param name="volume">The volume of the voice.</param>
     /// <param name="pan">-1 left, 0 centre, 1 right.</param>
     public void PlayOnce(float volume = 1, float pan = 0)
@@ -62,13 +65,48 @@ public abstract class AudioBuffer(AudioDevice device, int channels, int sampleRa
         }
     }
 
-    /// <summary>A playhead of its own on this buffer's samples. Starts paused at frame 0.</summary>
-    public AudioVoice CreateVoice()
+    /// <summary>Plays the whole buffer once at a 3D world position on a fire-and-forget voice.</summary>
+    public void PlayOnce3D(
+        Vector3 position,
+        float volume = 1f,
+        float pitch = 1f,
+        float minDistance = 1f,
+        float maxDistance = 50f,
+        float rolloff = 1f,
+        float lowPassCutoffHz = 20000f,
+        AudioBus? bus = null)
     {
+        if (bus != null && bus.Device != Device)
+            throw new ArgumentException("AudioBus belongs to a different AudioDevice.", nameof(bus));
+
+        lock (Gate)
+        {
+            if (_disposed) return;
+            if (bus != null && bus.Disposed) return;
+            PlayOnce3DCore(
+                bus,
+                Math.Max(0f, volume),
+                Math.Clamp(pitch, 0.05f, 8f),
+                position,
+                Math.Max(0.01f, minDistance),
+                Math.Max(minDistance, maxDistance),
+                Math.Max(0f, rolloff),
+                Math.Clamp(lowPassCutoffHz, 20f, 20000f));
+        }
+    }
+
+    /// <summary>A playhead of its own on this buffer's samples. Starts paused at frame 0.</summary>
+    public AudioVoice CreateVoice(AudioBus? bus = null, bool spatial = false)
+    {
+        if (bus != null && bus.Device != Device)
+            throw new ArgumentException("AudioBus belongs to a different AudioDevice.", nameof(bus));
+
         lock (Gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            return CreateVoiceCore();
+            if (bus != null && bus.Disposed)
+                throw new ObjectDisposedException(nameof(AudioBus));
+            return CreateVoiceCore(bus, spatial);
         }
     }
 
@@ -81,12 +119,23 @@ public abstract class AudioBuffer(AudioDevice device, int channels, int sampleRa
             Free();
         }
 
-        device.Forget(this);
+        Device.Forget(this);
         GC.SuppressFinalize(this);
     }
 
     protected abstract void PlayOnceCore(float volume, float pan);
-    protected abstract AudioVoice CreateVoiceCore();
+
+    protected abstract void PlayOnce3DCore(
+        AudioBus? bus,
+        float volume,
+        float pitch,
+        Vector3 position,
+        float minDistance,
+        float maxDistance,
+        float rolloff,
+        float lowPassCutoffHz);
+
+    protected abstract AudioVoice CreateVoiceCore(AudioBus? bus, bool spatial);
 
     /// <summary>Frees the samples and every voice on them, under <see cref="Gate" />.</summary>
     protected abstract void Free();

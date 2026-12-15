@@ -9,6 +9,8 @@ internal readonly record struct PhysicalDeviceCandidate(
     uint GraphicsFamily,
     uint? ComputeFamily,
     uint? TransferFamily,
+    bool GraphicsSupportsTimestamps,
+    bool ComputeSupportsTimestamps,
     HashSet<string> Extensions,
     bool Is14,
     bool SupportsInt64,

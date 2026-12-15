@@ -34,6 +34,13 @@ internal sealed class CullingPipeline3D : IDisposable
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct CullFinalizePush
+    {
+        public uint BatchCount;
+        public uint PairsPerGroup;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct CullPush
     {
         public uint Mode;
@@ -49,11 +56,23 @@ internal sealed class CullingPipeline3D : IDisposable
         public Vector2i SourceSize;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TransparentSortPush
+    {
+        public uint Mode;
+        public uint MaxInstances;
+        public uint ParamK;
+        public uint ParamJ;
+    }
+
     // Transparent instances draw at full detail.
     private static readonly MeshLods NoLods = new();
 
+    // The (instance, meshlet) pairs a task group takes, or a mesh group without a task stage.
+    private readonly uint _pairsPerGroup;
     private readonly ComputePipeline _cull;
     private readonly ComputePipeline _cullFinalize;
+    private readonly ComputePipeline _transparentSort;
     private readonly ComputePipeline _hizDepth;
     private readonly ComputePipeline _hizReduce;
     private readonly GpuOnlyBuffer?[] _visibility = new GpuOnlyBuffer?[2];
@@ -71,11 +90,13 @@ internal sealed class CullingPipeline3D : IDisposable
     private bool _hasActiveWork;
     private bool _statsZeroed;
 
-    public CullingPipeline3D(Render3DShaders shaders, bool meshShaders)
+    public CullingPipeline3D(Render3DShaders shaders, bool meshShaders, bool taskShaders)
     {
         MeshShaders = meshShaders;
+        _pairsPerGroup = taskShaders ? 32u : 1u;
         _cull = new ComputePipeline(shaders.Cull);
         _cullFinalize = new ComputePipeline(shaders.CullFinalize);
+        _transparentSort = new ComputePipeline(shaders.TransparentSort);
         _hizDepth = new ComputePipeline(shaders.HiZDepth);
         _hizReduce = new ComputePipeline(shaders.HiZReduce);
         Opaque = new SceneBatches(2);
@@ -126,9 +147,9 @@ internal sealed class CullingPipeline3D : IDisposable
             Phase2.Resize(commands, Opaque, MeshShaders);
             foreach (var list in Cascades) list.Resize(commands, Opaque, MeshShaders);
         }
-        // Transparent geometry always draws through the vertex path.
+        // Transparent geometry always draws through the vertex path, sorted per-instance back-to-front.
         if (TransparentBatches.Update(commands, scene.TransparentScene, scene.MeshPool, scene.Materials, NoLods, transparent: true))
-            Transparent.Resize(commands, TransparentBatches, meshPath: false);
+            Transparent.ResizeSorted(commands, scene.TransparentScene.InstanceCount);
 
         _hasActiveWork = (scene.OpaqueScene.InstanceCount > 0 && Opaque.BatchCount > 0)
                       || (scene.TransparentScene.InstanceCount > 0 && TransparentBatches.BatchCount > 0);
@@ -241,7 +262,7 @@ internal sealed class CullingPipeline3D : IDisposable
         commands.SetStorageBuffer(5, PreviousVisibility, writable: false);
         commands.SetStorageBuffer(6, CurrentVisibility, writable: true);
         commands.SetStorageBuffer(7, list.Commands!, writable: true);
-        commands.SetStorageBuffer(9, list.InstanceIds!, writable: true);
+        commands.SetStorageBuffer(9, list.SortedPerInstance ? list.VisibleEntries! : list.InstanceIds!, writable: true);
         commands.SetStorageBuffer(10, list.Counters!, writable: true);
         commands.SetTexture(11, HiZ!, Sampler.MinReduction);
         commands.SetStorageBuffer(12, _stats, writable: true);
@@ -260,8 +281,64 @@ internal sealed class CullingPipeline3D : IDisposable
         commands.SetStorageBuffer(4, batches.Batches, writable: false);
         commands.SetStorageBuffer(7, list.Commands!, writable: true);
         commands.SetStorageBuffer(10, list.Counters!, writable: false);
-        commands.PushConstants((uint)batches.BatchCount);
+        commands.PushConstants(new CullFinalizePush { BatchCount = (uint)batches.BatchCount, PairsPerGroup = _pairsPerGroup });
         commands.Dispatch((batches.BatchCount + 63) / 64);
+    }
+
+    public void SortTransparents(ICommandList commands, int maxInstances)
+    {
+        if (maxInstances <= 0 || Transparent.VisibleEntries is null) return;
+
+        commands.SetComputePipeline(_transparentSort);
+        commands.SetStorageBuffer(2, Transparent.VisibleEntries, writable: true);
+        commands.SetStorageBuffer(3, Transparent.Counters!, writable: false);
+        commands.SetStorageBuffer(4, TransparentBatches.InstanceBatch, writable: false);
+        commands.SetStorageBuffer(5, TransparentBatches.VertexTemplate, writable: false);
+        commands.SetStorageBuffer(6, Transparent.InstanceIds!, writable: true);
+        commands.SetStorageBuffer(7, Transparent.Commands!, writable: true);
+
+        if (maxInstances <= 1024)
+        {
+            commands.PushConstants(new TransparentSortPush
+            {
+                Mode = 0u,
+                MaxInstances = (uint)maxInstances
+            });
+            commands.Dispatch(1);
+            return;
+        }
+
+        var pow2 = (uint)Transparent.SortedPow2Capacity;
+        commands.PushConstants(new TransparentSortPush
+        {
+            Mode = 1u,
+            MaxInstances = (uint)maxInstances,
+            ParamK = pow2
+        });
+        commands.Dispatch(((int)pow2 + 511) / 512);
+
+        var pairGroups = ((int)(pow2 >> 1) + 511) / 512;
+        for (var k = 2u; k <= pow2; k <<= 1)
+        {
+            for (var j = k >> 1; j > 0u; j >>= 1)
+            {
+                commands.PushConstants(new TransparentSortPush
+                {
+                    Mode = 2u,
+                    MaxInstances = pow2,
+                    ParamK = k,
+                    ParamJ = j
+                });
+                commands.Dispatch(pairGroups);
+            }
+        }
+
+        commands.PushConstants(new TransparentSortPush
+        {
+            Mode = 3u,
+            MaxInstances = (uint)maxInstances
+        });
+        commands.Dispatch((maxInstances + 511) / 512);
     }
 
     public void BuildHiZ(ICommandList commands, GPUTexture depth) => BuildHiZ(commands, depth, HiZ!);

@@ -32,6 +32,8 @@ internal sealed class ResourceBacking
         return native;
     }
 
+    public bool IsDisposed => _owner == this;
+
     public void ThrowIfDisposed() => ObjectDisposedException.ThrowIf(_owner == this, this);
 
     /// <summary>Remembers the first read in the frame being recorded. Call under the resource lock.</summary>

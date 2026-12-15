@@ -32,7 +32,7 @@ public sealed class EditorPhase3GpuTests(ITestOutputHelper output)
     [Fact]
     public void LevelWith32PointLights_AndSpotLights_AndVolumes_RendersCleanly_InLevelRuntimeAndEditorOverlay()
     {
-        if (!HasDisplay()) return;
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
 
         var previous = SundexEnvironment.VulkanValidation;
         SundexEnvironment.VulkanValidation = new HashSet<string> { "sync" };
@@ -81,7 +81,7 @@ public sealed class EditorPhase3GpuTests(ITestOutputHelper output)
                     Type = LevelLightType.Point,
                     Position = new Vector3((col - 3.5f) * 4.5f, 2.2f, -6f - row * 5.0f),
                     Color = LevelLight.KelvinToLinearRgb(kelvin),
-                    Intensity = 22f,
+                    Intensity = 220f,
                     Radius = 14f,
                     NightOnly = (idx & 1) == 0
                 });
@@ -95,7 +95,7 @@ public sealed class EditorPhase3GpuTests(ITestOutputHelper output)
                 Position = new Vector3(-5f, 6f, -10f),
                 Rotation = new Vector3(15f, 0f, 0f),
                 Color = LevelLight.KelvinToLinearRgb(LevelLight.DaylightKelvin),
-                Intensity = 40f,
+                Intensity = 400f,
                 Radius = 22f,
                 InnerConeDegrees = 20f,
                 OuterConeDegrees = 35f
@@ -107,7 +107,7 @@ public sealed class EditorPhase3GpuTests(ITestOutputHelper output)
                 Position = new Vector3(5f, 6f, -10f),
                 Rotation = new Vector3(-10f, 0f, 0f),
                 Color = LevelLight.KelvinToLinearRgb(LevelLight.SodiumKelvin),
-                Intensity = 40f,
+                Intensity = 400f,
                 Radius = 22f,
                 InnerConeDegrees = 18f,
                 OuterConeDegrees = 32f

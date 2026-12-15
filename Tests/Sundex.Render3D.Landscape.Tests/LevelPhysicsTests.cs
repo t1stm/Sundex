@@ -245,6 +245,115 @@ public sealed class LevelPhysicsTests(ITestOutputHelper output)
         Assert.Equal(world.HeightAt(p.X, p.Z), p.Y, 0.02f);
     }
 
+    [Theory]
+    [InlineData(ColliderMode.Box, 1f)]
+    [InlineData(ColliderMode.Convex, 1f)]
+    [InlineData(ColliderMode.TriMesh, 1f)]
+    [InlineData(ColliderMode.Convex, 8f)] // As big as a truck: its weight is capped, so it can still be shoved.
+    public void MovingObject_FallsToTheGround_FarFromThePlayer_AndCanBePushed(ColliderMode collider, float scale)
+    {
+        var dir = Directory.CreateTempSubdirectory("sundex-moving-").FullName;
+        try
+        {
+            var glb = Path.Combine(dir, "box.glb");
+            TestModels.WriteBoxGlb(glb);
+            var mesh = Path.GetRelativePath(dir, SceneCooker.CookModel(glb, Path.Combine(dir, LevelFile.AssetsDirName)));
+            var world = new World(new Level { Generator = LevelGenerator.Flat });
+            using var physics = new LevelPhysics(world, path => Path.Combine(dir, path)) { MoveObjects = true };
+            physics.Landscape.Trees = false;
+            var at = new Vector3(300f, world.HeightAt(300f, 0f) + 4f, 0f);
+            LevelObject Box(Vector3 position, bool isStatic) => new()
+            {
+                Mesh = mesh, Position = position, Scale = new Vector3(scale), Collider = collider, Static = isStatic
+            };
+            var moving = Box(at, false);
+            var still = Box(at + new Vector3(0f, 0f, 50f), true);
+            physics.AddObject(moving);
+            physics.AddObject(still);
+            Assert.Single(physics.Moving);
+
+            // The player is 300 m away, so only the object keeps the ground under it.
+            for (var i = 0; i < 300; i++) physics.Update(Dt, [Vector3.Zero]);
+            var landed = physics.PoseOf(physics.Moving[0]).Position;
+            Assert.Equal(world.HeightAt(at.X, at.Z), landed.Y, 0.05f);
+            Assert.Equal(at.Y, physics.Physics.GetPosition(physics.GetObjectBody(still.Id)).Y, 0.001);
+
+            var start = at.X - scale * 0.5f - 2f;
+            var player = new KinematicCharacterController(physics.Physics, new Vector3d(start, world.HeightAt(start, 0f), 0))
+                { PushForce = 2500f };
+            for (var i = 0; i < 180; i++)
+            {
+                physics.Update(Dt, [(Vector3)player.Position]);
+                player.Move(new Vector3(4f, 0f, 0f), Dt);
+            }
+            var pushed = physics.PoseOf(physics.Moving[0]).Position.X - landed.X;
+            output.WriteLine($"{collider} x{scale}: landed at {landed}, pushed {pushed:F1} m");
+            Assert.True(pushed > 2f, $"Only pushed {pushed} m.");
+
+            physics.RemoveObject(moving.Id);
+            Assert.Empty(physics.Moving);
+            Assert.Equal(0, physics.Buoyancy.BodyCount);
+            physics.Update(Dt, [Vector3.Zero]);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    /// <summary>A model's origin is usually at its base, so the water has to lift it by its middle.</summary>
+    [Fact]
+    public void MovingObject_FloatsUpright_WithAFifthUnderWater()
+    {
+        var dir = Directory.CreateTempSubdirectory("sundex-floating-").FullName;
+        try
+        {
+            var glb = Path.Combine(dir, "box.glb");
+            TestModels.WriteBoxGlb(glb);
+            var mesh = Path.GetRelativePath(dir, SceneCooker.CookModel(glb, Path.Combine(dir, LevelFile.AssetsDirName)));
+            var level = new Level { Generator = LevelGenerator.Flat };
+            level.WaterBodies.Add(new LevelWaterBody
+            {
+                Name = "Pool", Kind = WaterBodyKind.Lake, Elevation = 10f, Center = Vector2.Zero, HalfExtents = new Vector2(40f)
+            });
+            level.NotifyWaterBodiesChanged();
+            using var physics = new LevelPhysics(new World(level), path => Path.Combine(dir, path)) { MoveObjects = true };
+            physics.AddObject(new LevelObject
+            {
+                Mesh = mesh, Position = new Vector3(0f, 12f, 0f), Scale = new Vector3(2f), Collider = ColliderMode.Convex, Static = false
+            });
+            for (var i = 0; i < 900; i++) physics.Update(Dt, [Vector3.Zero]);
+
+            var (position, rotation) = physics.PoseOf(physics.Moving[0]);
+            var up = Vector3.Transform(Vector3.UnitY, rotation);
+            output.WriteLine($"Floats with its base at {position.Y:F2} m, up {up}");
+            Assert.InRange(position.Y, 9.4f, 9.8f); // 2 m tall, water at 10 m
+            Assert.True(up.Y > 0.98f, $"Tipped over: {up}.");
+
+            // Someone standing on it pushes it deeper, and it comes back up without them.
+            using (var rider = new KinematicCharacterController(physics.Physics, new Vector3d(0, position.Y + 2f, 0)))
+            {
+                rider.EnableBody();
+                for (var i = 0; i < 600; i++)
+                {
+                    physics.Update(Dt, [Vector3.Zero]);
+                    rider.Move(Vector3.Zero, Dt);
+                }
+                var loaded = physics.PoseOf(physics.Moving[0]).Position.Y;
+                output.WriteLine($"With a rider {loaded:F2} m");
+                Assert.True(rider.Grounded);
+                Assert.Equal(loaded + 2f, rider.Position.Y, 0.05);
+                Assert.Equal(position.Y - 0.16f, loaded, 0.05f);
+            }
+            for (var i = 0; i < 600; i++) physics.Update(Dt, [Vector3.Zero]);
+            Assert.Equal(position.Y, physics.PoseOf(physics.Moving[0]).Position.Y, 0.03f);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
     private static string RepoRoot()
     {
         var dir = AppContext.BaseDirectory;

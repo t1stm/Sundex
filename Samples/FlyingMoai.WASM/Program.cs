@@ -5,6 +5,7 @@ using Serilog;
 using Sundex.Audio;
 using Sundex.Components.Abstractions;
 using Sundex.Engine.AssetManagement;
+using Sundex.Engine.Input;
 using Sundex.Engine.Renderer;
 using Sundex.Engine.Backends.OpenGL;
 using Sundex.Reactive;
@@ -19,6 +20,9 @@ internal static partial class Program
     private static MoaiGame _game = null!;
     private static GameState _state = null!;
     private static AudioDevice _audio = null!;
+    private static readonly uint[] _prevGamepadButtons = new uint[GamepadInput.MaxGamepads];
+    private static readonly GamepadSlot[] _gamepadSlots = new GamepadSlot[GamepadInput.MaxGamepads];
+    private static GamepadInput _gamepad;
 
     private static void Main() { }
 
@@ -72,6 +76,28 @@ internal static partial class Program
 
     [JSExport]
     internal static void Clap() => _game.Clap();
+
+    [JSExport]
+    internal static void Gamepad(int index, bool connected, int buttons, float lx, float ly, float rx, float ry, float lt, float rt)
+    {
+        if ((uint)index >= GamepadInput.MaxGamepads) return;
+        var state = new BrowserGamepadState
+        {
+            Connected = connected ? 1 : 0,
+            Buttons = (uint)buttons,
+            LeftX = lx,
+            LeftY = ly,
+            RightX = rx,
+            RightY = ry,
+            LeftTrigger = lt,
+            RightTrigger = rt
+        };
+        var slot = GamepadSlot.FromBrowser(in state, _prevGamepadButtons[index]);
+        _prevGamepadButtons[index] = slot.Buttons;
+        _gamepadSlots[index] = slot;
+        _gamepad = new GamepadInput(_gamepadSlots[0], _gamepadSlots[1], _gamepadSlots[2], _gamepadSlots[3]);
+        if (slot.IsButtonPressed(GamepadButton.A)) _game.Clap();
+    }
 
     [JSExport]
     internal static string Screen() => _state.ShowResults.Peek ? "Results" : _state.Phase.Peek.ToString();

@@ -64,7 +64,7 @@ public class RayQueryPlumbingTests
     [Fact]
     public void DeviceCapabilities_ReflectsRayQueryAndRespectsDisableFeatures()
     {
-        if (!HasDisplay()) return;
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
         GLFWProvider.CheckForMainThread = false;
 
         if (IsOpenGlForced())
@@ -82,7 +82,7 @@ public class RayQueryPlumbingTests
         }
 
         var renderer3DBackend = new VulkanBackend(DeviceRequirements.Renderer3D);
-        if (!renderer3DBackend.Probe(out _)) return;
+        Assert.SkipUnless(renderer3DBackend.Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
 
         // 1. Verify current environment's capabilities match physical hardware / active disable flags.
         {
@@ -238,11 +238,12 @@ public class RayQueryPlumbingTests
             Assert.True(rtBinding.Stages.HasFlag(ShaderStageFlags.Compute));
 
             // Verify Vulkan ComputePipeline creation with zero validation errors when RayQuery is enabled.
-            if (!HasDisplay() || IsOpenGlForced()) return;
+            Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
+            Assert.SkipUnless(!IsOpenGlForced(), "OpenGL backend forced; skipping Vulkan RayQuery test.");
             GLFWProvider.CheckForMainThread = false;
 
             var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
-            if (!backend.Probe(out _)) return;
+            Assert.SkipUnless(backend.Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
 
             var (win, dev, sink) = CreateDevice(backend, "RayQueryComputePipeline");
             using (win)

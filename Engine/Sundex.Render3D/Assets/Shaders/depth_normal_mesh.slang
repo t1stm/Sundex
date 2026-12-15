@@ -13,6 +13,7 @@ struct DepthNormalVertex
     nointerpolation uint Material : TEXCOORD2;
 };
 
+#ifndef NO_TASK
 groupshared TaskPayload sPayload;
 groupshared uint sCount;
 
@@ -33,18 +34,34 @@ void taskMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, uint drawIn
     GroupMemoryBarrierWithGroupSync();
     DispatchMesh(sCount, 1, 1, sPayload);
 }
+#endif
 
 [shader("mesh")]
 [outputtopology("triangle")]
 [numthreads(64, 1, 1)]
-void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, in payload TaskPayload payload,
+void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex,
+#ifdef NO_TASK
+    uint drawIndex : SV_DrawIndex,
+#else
+    in payload TaskPayload payload,
+#endif
     OutputVertices<DepthNormalVertex, 64> verts, OutputIndices<uint3, 124> tris)
 {
-    Meshlet m = LoadMeshlet(payload.Meshlets[groupId.x]);
+    uint meshlet, instance;
+#ifdef NO_TASK
+    if (!CullMeshletGroup(groupId, drawIndex, meshlet, instance))
+    {
+        SetMeshOutputCounts(0u, 0u);
+        return;
+    }
+#else
+    meshlet = payload.Meshlets[groupId.x];
+    instance = payload.Instances[groupId.x];
+#endif
+    Meshlet m = LoadMeshlet(meshlet);
     SetMeshOutputCounts(m.VertexCount, m.TriangleCount);
     if (lane < m.VertexCount)
     {
-        uint instance = payload.Instances[groupId.x];
         uint vertex = LoadMeshletVertex(m.VertexOffset + lane);
         float4x4 world = LoadTransform(instance);
         VertexAttributes attr = LoadAttributes(vertex);
@@ -63,7 +80,7 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, in payload 
 float4 fragmentMain(DepthNormalVertex i, bool isFrontFace : SV_IsFrontFace) : SV_Target0
 {
     MaterialRecord mat = Materials[i.Material];
-    if (AlphaMask && MaterialAlpha(mat, i.Uv) < mat.AlphaCutoff) discard;
+    if (AlphaMask && (MaterialAlpha(mat, i.Uv) < mat.AlphaCutoff || ShouldDitherDiscard(mat.DitherFade, i.Pos.xy))) discard;
     float3 n = normalize(i.Normal);
     if (AlphaMask && !isFrontFace) n = -n;
     return float4(n, clamp(mat.EmissiveAndRoughness.w, 0.045, 1.0));

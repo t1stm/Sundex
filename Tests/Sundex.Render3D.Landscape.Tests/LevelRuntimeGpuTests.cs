@@ -32,7 +32,7 @@ public sealed class LevelRuntimeGpuTests(ITestOutputHelper output)
     [Fact]
     public void SwitchingLevelsTenTimes_FreesMeshesMaterialsAndTextures()
     {
-        if (!HasDisplay()) return;
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
         var root = Path.Combine(Path.GetTempPath(), "sundex-level-switch-" + Guid.NewGuid().ToString("N"));
         try
         {
@@ -85,7 +85,7 @@ public sealed class LevelRuntimeGpuTests(ITestOutputHelper output)
     [Fact]
     public void InterleavedPlaceMoveDeleteUndoRedo_KeepsEveryObjectOnItsOwnInstances()
     {
-        if (!HasDisplay()) return;
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
         var root = Path.Combine(Path.GetTempPath(), "sundex-level-undo-" + Guid.NewGuid().ToString("N"));
         try
         {
@@ -192,7 +192,187 @@ public sealed class LevelRuntimeGpuTests(ITestOutputHelper output)
         return dir;
     }
 
-    private void WithRuntime(Level level, Action<LevelRuntime, Action<int>> body)
+    [Fact]
+    public void ChunkProxies_StopBakingOnceTheCameraIsStill()
+    {
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
+        WithRuntime(LevelRuntime.CreateProceduralLevel(1337, "Forest spawn"), (runtime, render) =>
+        {
+            var proxies = runtime.World.ChunkProxies;
+            Assert.SkipWhen(proxies is null, "Chunk proxies need mesh shaders.");
+
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            do
+            {
+                render(1);
+                Thread.Sleep(10);
+            } while (proxies!.LastStats.PendingJobs > 0 && DateTime.UtcNow < deadline);
+
+            var settled = proxies.LastStats;
+            output.WriteLine($"Settled: {settled}");
+            Assert.Equal(0, settled.PendingJobs);
+            Assert.True(settled.TotalBaked > 0, "No chunk proxies were baked.");
+
+            render(30);
+            Assert.Equal(settled.TotalBaked, proxies.LastStats.TotalBaked);
+        });
+    }
+
+    /// <summary>Moving objects are drawn where they fall, the level keeps where they were placed, and they go back there.</summary>
+    [Fact]
+    public void MoveObjects_DrawsWhereTheyFall_AndPutsThemBack()
+    {
+        var dir = Directory.CreateTempSubdirectory("sundex-move-objects-").FullName;
+        try
+        {
+            var glb = Path.Combine(dir, "box.glb");
+            TestModels.WriteBoxGlb(glb);
+            var mesh = Path.GetRelativePath(dir, SceneCooker.CookModel(glb, Path.Combine(dir, LevelFile.AssetsDirName)));
+            var level = new Level { Generator = LevelGenerator.Flat };
+            LevelObject Box(float x, bool isStatic, ColliderMode collider) => new()
+            {
+                Mesh = mesh, Position = new Vector3(x, 5f, -8f), Rotation = new Vector3(20f, 30f, 0f),
+                Scale = new Vector3(1f, 1.5f, 1f), Static = isStatic, Collider = collider
+            };
+            WithRuntime(level, (runtime, render) =>
+            {
+                runtime.StagingFolder = dir;
+                var moving = runtime.AddObject(Box(0f, false, ColliderMode.Convex));
+                var still = runtime.AddObject(Box(4f, true, ColliderMode.Convex));
+                var ghost = runtime.AddObject(Box(8f, false, ColliderMode.None));
+                var placed = new[] { moving.WorldMatrix, still.WorldMatrix, ghost.WorldMatrix };
+
+                runtime.MoveObjects = true;
+                for (var i = 0; i < 180; i++) runtime.Physics!.Update(LevelPhysics.TimeStep, [Vector3.Zero]);
+                render(2);
+                Assert.True(moving.WorldMatrix.M42 < 2f, $"Still at {moving.WorldMatrix.M42} m.");
+                Assert.Equal(moving.WorldMatrix, runtime.Scene.OpaqueScene.Transforms[moving.InstanceHandles[0].InstanceIndex]);
+                Assert.Equal(placed[1], still.WorldMatrix);
+                Assert.Equal(placed[2], ghost.WorldMatrix);
+                Assert.Equal(5f, level.Objects[0].Position.Y);
+
+                runtime.MoveObjects = false;
+                render(2);
+                Assert.Equal(placed[0], moving.WorldMatrix);
+                Assert.Equal(placed[0], runtime.Scene.OpaqueScene.Transforms[moving.InstanceHandles[0].InstanceIndex]);
+                Assert.Empty(runtime.Physics!.Moving);
+                Assert.Equal(5.0, runtime.Physics.Physics.GetPosition(runtime.Physics.GetObjectBody(moving.Id)).Y, 0.001);
+            }, new LevelRuntimeOptions { EnablePhysics = true });
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    /// <summary>The objects under a moving one are drawn and collide as part of it, however it lands, and go back with it.</summary>
+    [Fact]
+    public void MoveObjects_TakesChildrenAlong_ExceptThoseThatMoveByThemselves()
+    {
+        var dir = Directory.CreateTempSubdirectory("sundex-move-children-").FullName;
+        try
+        {
+            var glb = Path.Combine(dir, "box.glb");
+            TestModels.WriteBoxGlb(glb);
+            var mesh = Path.GetRelativePath(dir, SceneCooker.CookModel(glb, Path.Combine(dir, LevelFile.AssetsDirName)));
+            LevelObject Box(string name, Vector3 position, Vector3 scale, Guid? parent, bool isStatic = true,
+                ColliderMode collider = ColliderMode.Convex) => new()
+            {
+                Name = name, Mesh = mesh, Position = position, Rotation = new Vector3(0f, 35f, 0f), Scale = scale,
+                ParentId = parent, Static = isStatic, Collider = collider
+            };
+            var level = new Level { Generator = LevelGenerator.Flat };
+            WithRuntime(level, (runtime, render) =>
+            {
+                runtime.StagingFolder = dir;
+                void Fall()
+                {
+                    for (var i = 0; i < 240; i++) runtime.Physics!.Update(LevelPhysics.TimeStep, [Vector3.Zero]);
+                    render(1);
+                }
+
+                // Tilted, so it tumbles. The group between it and the post has no mesh.
+                var crate = runtime.AddObject(Box("crate", new Vector3(0f, 6f, -8f), new Vector3(2f), null, false)
+                    with { Rotation = new Vector3(25f, 10f, 30f) });
+                var group = runtime.AddObject(new LevelObject { Name = "group", Position = new Vector3(0f, 8f, -8f), ParentId = crate.Id });
+                var post = runtime.AddObject(Box("post", new Vector3(0.4f, 8.4f, -8.3f), new Vector3(0.5f, 3f, 0.7f), group.Id));
+                var boxed = runtime.AddObject(Box("boxed", new Vector3(1.6f, 7f, -8f), new Vector3(1f), crate.Id, true, ColliderMode.Box));
+                var paint = runtime.AddObject(Box("paint", new Vector3(-1.6f, 7f, -8f), new Vector3(0.3f), crate.Id, true, ColliderMode.None));
+                var loose = runtime.AddObject(Box("loose", new Vector3(12f, 4f, -8f), new Vector3(1f), crate.Id, false));
+                LevelObjectRuntime[] followers = [group, post, boxed, paint];
+                Matrix4 Against(LevelObjectRuntime live) =>
+                    live.WorldMatrix * (Matrix4.CreateScale(crate.Data.Scale).Inverted() * crate.WorldMatrix).Inverted();
+                var held = followers.Select(Against).ToArray();
+                var placed = runtime.Objects.Select(o => o.WorldMatrix).ToArray();
+
+                static Vector4 Row(Matrix4 m, int r) => r switch { 0 => m.Row0, 1 => m.Row1, 2 => m.Row2, _ => m.Row3 };
+
+                void AssertFollowing()
+                {
+                    Assert.True(crate.WorldMatrix.M42 < 5f, $"The crate is still at {crate.WorldMatrix.M42} m.");
+                    for (var i = 0; i < followers.Length; i++)
+                    {
+                        var now = Against(followers[i]);
+                        for (var r = 0; r < 4; r++) Assert.True((Row(now, r) - Row(held[i], r)).Length < 0.01f, $"{followers[i].Data.Name} slipped.");
+                    }
+                    // What physics has is where it's drawn: a ray down at each one's middle hits the crate's body there.
+                    foreach (var live in new[] { post, boxed })
+                    {
+                        var middle = Vector3.TransformPosition(new Vector3(0f, 0.5f, 0f), live.WorldMatrix);
+                        foreach (var axis in new[] { Vector3.UnitX, Vector3.UnitY, Vector3.UnitZ })
+                        {
+                            var along = Vector3.TransformVector(axis, live.WorldMatrix);
+                            var surface = middle + along * 0.5f;
+                            var outward = along.Normalized();
+                            if (!runtime.Physics!.Physics.CastRay((Vector3d)(surface + outward * 0.2f), -outward * 0.4f, out var hit)) continue;
+                            Assert.Equal(crate.Id, runtime.Physics.FindObject(hit.Shape));
+                        }
+                        Assert.Contains(new[] { Vector3.UnitX, -Vector3.UnitX, Vector3.UnitY, -Vector3.UnitY, Vector3.UnitZ, -Vector3.UnitZ }, axis =>
+                        {
+                            var along = Vector3.TransformVector(axis, live.WorldMatrix);
+                            var surface = middle + along * 0.5f;
+                            return runtime.Physics!.Physics.CastRay((Vector3d)(surface + along.Normalized() * 0.2f), -along.Normalized() * 0.4f, out var hit)
+                                   && (hit.Point - (Vector3d)surface).Length < 0.02;
+                        });
+                    }
+                    Assert.Equal(200f, runtime.Physics!.Physics.GetMass(runtime.Physics.GetObjectBody(crate.Id)), 0.1f);
+                }
+
+                runtime.MoveObjects = true;
+                Assert.Equal(2, runtime.Physics!.Moving.Count);
+                Fall();
+                AssertFollowing();
+                Assert.True(loose.WorldMatrix.M42 < 0.2f && MathF.Abs(loose.WorldMatrix.M41 - 12f) < 0.5f, "The loose box didn't fall by itself.");
+
+                // One that appears while things move joins in, and one whose parent goes away goes back.
+                var late = runtime.AddObject(Box("late", new Vector3(0f, 6.5f, -9.5f), new Vector3(0.4f), crate.Id));
+                render(1);
+                Assert.True(late.WorldMatrix.M42 < 5f, $"The late box stayed at {late.WorldMatrix.M42} m.");
+                runtime.RemoveObject(late.Id, out _);
+                render(1);
+                AssertFollowing();
+
+                runtime.MoveObjects = false;
+                render(1);
+                Assert.Equal(placed, runtime.Objects.Select(o => o.WorldMatrix));
+                foreach (var live in new[] { crate, post, boxed, loose })
+                    Assert.Equal(live.Data.Position.Y, runtime.Physics.Physics.GetPosition(runtime.Physics.GetObjectBody(live.Id)).Y, 0.001);
+
+                runtime.MoveObjects = true;
+                Fall();
+                runtime.RemoveObject(crate.Id, out _);
+                render(1);
+                Assert.Equal(placed[2], post.WorldMatrix);
+                Assert.False(runtime.Physics.GetObjectBody(post.Id).IsNull);
+            }, new LevelRuntimeOptions { EnablePhysics = true });
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    private void WithRuntime(Level level, Action<LevelRuntime, Action<int>> body, LevelRuntimeOptions? options = null)
     {
         GLFWProvider.CheckForMainThread = false;
         var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
@@ -206,7 +386,7 @@ public sealed class LevelRuntimeGpuTests(ITestOutputHelper output)
 
         using var renderer = LandscapeRenderer.Create(device);
         renderer.Logger = logger;
-        using (var runtime = new LevelRuntime(device, assets.ShaderPool, renderer, level))
+        using (var runtime = new LevelRuntime(device, assets.ShaderPool, renderer, level, options))
         {
             var camera = new PerspectiveCamera(new Vector3(4f, 3f, 0f), new Vector2i(320, 180)) { Front = new Vector3(0f, -0.2f, -1f) };
             camera.UpdateMatrix();

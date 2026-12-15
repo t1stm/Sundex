@@ -31,6 +31,8 @@ public unsafe partial class VkGraphicsDevice
         GraphicsFamily = candidate.GraphicsFamily;
         HasAsyncComputeQueue = candidate.ComputeFamily.HasValue && !DisabledFeatures.Contains("async-compute");
         ComputeFamily = HasAsyncComputeQueue ? candidate.ComputeFamily!.Value : GraphicsFamily;
+        GraphicsSupportsTimestamps = candidate.GraphicsSupportsTimestamps;
+        ComputeSupportsTimestamps = HasAsyncComputeQueue && candidate.ComputeSupportsTimestamps;
         HasTransferQueue = candidate.TransferFamily.HasValue && !DisabledFeatures.Contains("transfer-queue");
         TransferFamily = HasTransferQueue ? candidate.TransferFamily!.Value : GraphicsFamily;
         IsVulkan14 = candidate.Is14;
@@ -217,14 +219,15 @@ public unsafe partial class VkGraphicsDevice
             SupportsDebug = SupportsDebugUtils,
             Supports3D = _requirements.HasFlag(DeviceRequirements.Renderer3D),
             SupportsMeshShaders = MeshShadersEnabled,
+            SupportsTaskShaders = MeshShadersEnabled && !DisabledFeatures.Contains("task-shader"),
             SupportsRayQuery = RayQueryEnabled,
             SupportsAsyncCompute = HasAsyncComputeQueue,
             SupportsAccelerationStructure = SupportsAccelerationStructure,
             SupportsOpacityMicromap = OpacityMicromapEnabled
         };
 
-        _logger.Information("Vulkan device: {Renderer} ({Version}), 1.4={Is14}, divisor={Divisor}, budget={Budget}, rayQuery={RayQuery}, omm={Omm}",
-            Capabilities.Renderer, Capabilities.Version, candidate.Is14, SupportsDivisor, SupportsMemoryBudget, RayQueryEnabled, OpacityMicromapEnabled);
+        _logger.Information("Vulkan device: {Renderer} ({Version}), 1.4={Is14}, divisor={Divisor}, budget={Budget}, taskShaders={TaskShaders}, rayQuery={RayQuery}, omm={Omm}",
+            Capabilities.Renderer, Capabilities.Version, candidate.Is14, SupportsDivisor, SupportsMemoryBudget, Capabilities.SupportsTaskShaders, RayQueryEnabled, OpacityMicromapEnabled);
     }
 
     private void CreateTimelineSemaphores()

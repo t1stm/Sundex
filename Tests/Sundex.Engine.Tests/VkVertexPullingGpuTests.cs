@@ -75,16 +75,13 @@ public class VkVertexPullingGpuTests
     [Fact]
     public void LayoutEquivalence_4096Quads_Matches_Across_Vulkan_Pulling_And_OpenGL()
     {
-        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) &&
-            string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")))
-        {
-            return;
-        }
+        var hasDisplay = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) ||
+                         !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
+        Assert.SkipUnless(hasDisplay, "No display server available for Vulkan GPU test.");
 
         GLFWProvider.CheckForMainThread = false;
         var vkProbe = new VulkanBackend();
-        if (!vkProbe.Probe(out _))
-            return;
+        Assert.SkipUnless(vkProbe.Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
 
         var instances = new QuadInstance[QuadCount];
         for (var i = 0; i < QuadCount; i++)
@@ -260,16 +257,13 @@ public class VkVertexPullingGpuTests
     [Fact]
     public void PulledDraw_OutOfRangeInstanceCapacity_ThrowsInDev()
     {
-        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) &&
-            string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")))
-        {
-            return;
-        }
+        var hasDisplay = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) ||
+                         !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
+        Assert.SkipUnless(hasDisplay, "No display server available for Vulkan GPU test.");
 
         GLFWProvider.CheckForMainThread = false;
         var backend = new VulkanBackend();
-        if (!backend.Probe(out _))
-            return;
+        Assert.SkipUnless(backend.Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
 
         var logger = new LoggerConfiguration().CreateLogger();
         var nws = new NativeWindowSettings { ClientSize = new Vector2i(128, 128), Title = "V6RangeCheck", StartVisible = false };

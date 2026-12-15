@@ -40,7 +40,8 @@ public unsafe partial class VkGraphicsDevice
         _commands.BeginFrame();
         while (_pendingBindlessUploads.TryDequeue(out var pending))
             lock (pending.Backing)
-                pending.Backing.Get<VkTextureResource>(this)?.Prepare(pending, _commands);
+                if (!pending.Backing.IsDisposed)
+                    pending.Backing.Get<VkTextureResource>(this)?.Prepare(pending, _commands);
         FlushCompletedStreams();
         return _commands;
     }

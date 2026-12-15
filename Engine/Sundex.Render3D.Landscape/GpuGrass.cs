@@ -120,9 +120,11 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
     private readonly WindField _wind;
     private readonly GpuTerrain _terrain;
 
+    private static readonly int MaxPendingBuilds = Math.Max(4, Environment.ProcessorCount / 2);
+
     private readonly Dictionary<(Vector2i Coord, VistaFeatures Features), ChunkGrassData> _chunkCache = new(MaxCachedGrassChunks);
-    private readonly HashSet<(Vector2i Coord, long Generation, long Revision)> _buildQueued = [];
-    private readonly ConcurrentQueue<(Vector2i Coord, PlacementRequest Request, long Revision, long LevelGeneration, ChunkGrassData? Data)> _completedBuilds = new();
+    private readonly HashSet<(Vector2i Coord, long Generation, long LevelGeneration)> _buildQueued = [];
+    private readonly ConcurrentQueue<(Vector2i Coord, PlacementRequest Request, long LevelGeneration, ChunkGrassData? Data)> _completedBuilds = new();
     private PlacementRequest? _stagedRequest;
     private Vector2i _stagedCenter;
     private int _pendingBuilds;
@@ -254,10 +256,10 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
         var levelGen = _world.LevelGeneration;
         while (_completedBuilds.TryDequeue(out var ready))
         {
-            _buildQueued.Remove((ready.Coord, ready.Request.Generation, ready.Revision));
+            _buildQueued.Remove((ready.Coord, ready.Request.Generation, ready.LevelGeneration));
             Interlocked.Decrement(ref _pendingBuilds);
             if (!_world.Accepts(ready.Request) || ready.Data is not { } data) continue;
-            if (ready.LevelGeneration != levelGen || ready.Revision != _world.GetNeighborhoodRevision(ready.Coord)) continue;
+            if (ready.LevelGeneration != levelGen || data.Revision != _world.GetNeighborhoodRevision(ready.Coord)) continue;
             data.LastUsedFrame = _frame;
             _chunkCache[(ready.Coord, ready.Request.Features)] = data;
         }
@@ -354,7 +356,8 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
             cached = chunk;
         }
 
-        if (_buildQueued.Add((coord, request.Generation, wantedRev)))
+        if (Volatile.Read(ref _pendingBuilds) < MaxPendingBuilds
+            && _buildQueued.Add((coord, request.Generation, levelGen)))
         {
             Interlocked.Increment(ref _pendingBuilds);
             _ = Task.Run(() =>
@@ -369,7 +372,7 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
                 }
                 finally
                 {
-                    _completedBuilds.Enqueue((coord, request, wantedRev, levelGen, built));
+                    _completedBuilds.Enqueue((coord, request, levelGen, built));
                 }
             });
         }

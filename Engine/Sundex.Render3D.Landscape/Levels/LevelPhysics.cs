@@ -1,6 +1,7 @@
 using OpenTK.Mathematics;
 using Sundex.Engine.Renderer.Assets;
 using Sundex.Physics;
+using Sundex.Render3D.Landscape.Water;
 
 namespace Sundex.Render3D.Landscape.Levels;
 
@@ -21,7 +22,30 @@ public sealed class LevelPhysics : IDisposable
 
     private const int MaxStepsPerUpdate = 4;
 
-    private readonly record struct ObjectEntry(BodyId Body, ColliderMode Mode, string Mesh, Vector3 Scale);
+    // Objects have no mass setting, so a moving one weighs what a crate its size does, up to what a person can shove.
+    private const float MovingDensity = 200f;
+    private const float MaxMovingMass = 200f;
+
+    // How far under the lowest ground a moving object falls before it's dropped, as past the edge of a fixed-size level.
+    private const float FallLimit = 100f;
+
+    private readonly record struct ObjectEntry(BodyId Body, ColliderMode Mode, string Mesh, Vector3 Scale, bool Moves);
+
+    /// <summary>An object physics moves: where its body was before the last step and where it is after it.</summary>
+    internal sealed class MovingObject(Guid id, BodyId body)
+    {
+        public readonly Guid Id = id;
+        public readonly BodyId Body = body;
+        public Vector3d From, To;
+        public Quaternion FromRotation, ToRotation;
+
+        // The box around its own shape, then around the objects attached to it too, from the body's origin.
+        public Vector3 OwnMin, OwnMax, Min, Max;
+
+        /// <summary>Where it was drawn last, without its scale.</summary>
+        public Matrix4 Pose;
+    }
+
     private readonly record struct VolumeEntry(BodyId Body, LevelVolumeKind Kind, LevelVolumeShape Shape, Vector3 Extents, int PolygonCount, PhysicsHull? Hull);
 
     private readonly Func<string, Stream> _openAsset;
@@ -33,6 +57,10 @@ public sealed class LevelPhysics : IDisposable
     private readonly Dictionary<string, CollisionAsset> _assets = new(StringComparer.Ordinal);
     private readonly SensorEvent[] _sensorScratch = new SensorEvent[64];
     private readonly List<VolumeTriggerEvent> _triggerEvents = [];
+    private readonly List<MovingObject> _moving = [];
+    // Objects that are part of a moving one's body, and their shapes on it.
+    private readonly Dictionary<Guid, ShapeId> _attached = [];
+    private Vector3[] _points = [];
     private float _accumulator;
 
     /// <param name="world">The world whose ground and trees collide.</param>
@@ -50,32 +78,76 @@ public sealed class LevelPhysics : IDisposable
         _assetCacheKey = assetCacheKey;
         Physics = new PhysicsWorld(new Vector3(0f, -9.81f, 0f), workerCount);
         Landscape = new LandscapeColliders(Physics, world);
+        Buoyancy = new BuoyancySystem(Physics, world);
     }
 
     public PhysicsWorld Physics { get; }
     public LandscapeColliders Landscape { get; }
+    public BuoyancySystem Buoyancy { get; }
 
     /// <summary>Objects with a collider now.</summary>
     public int ObjectCount => _bodies.Count;
+
+    /// <summary>
+    ///     Whether objects that aren't <see cref="LevelObject.Static" /> get a body that falls and can be pushed, instead
+    ///     of one that stays put. It applies to colliders made from then on; <see cref="LevelRuntime.MoveObjects" /> also
+    ///     changes the ones a level already has.
+    /// </summary>
+    public bool MoveObjects { get; set; }
+
+    internal IReadOnlyList<MovingObject> Moving => _moving;
 
     /// <summary>Trigger volume enter/exit events collected during the most recent <see cref="Update" /> call.</summary>
     public IReadOnlyList<VolumeTriggerEvent> TriggerEvents => _triggerEvents;
 
     /// <summary>
-    ///     Streams the ground and trees around <paramref name="points" /> (the player, and anything else that moves), then
+    ///     Streams the ground and trees around <paramref name="points" /> (the player, and anything else that moves) and
+    ///     around the objects that move, then
     ///     steps the world in fixed <see cref="TimeStep" />s for <paramref name="dt" /> seconds and records trigger events.
     /// </summary>
     public void Update(float dt, ReadOnlySpan<Vector3> points)
     {
         _triggerEvents.Clear();
-        Landscape.Update(points);
+        Landscape.Update(WithMovingObjects(points));
         _accumulator = MathF.Min(_accumulator + dt, TimeStep * MaxStepsPerUpdate);
         while (_accumulator >= TimeStep)
         {
+            Buoyancy.Step(TimeStep);
             Physics.Step(TimeStep);
             CollectVolumeTriggerEvents(_triggerEvents);
             _accumulator -= TimeStep;
+            foreach (var moving in _moving)
+            {
+                (moving.From, moving.FromRotation) = (moving.To, moving.ToRotation);
+                Physics.GetTransform(moving.Body, out moving.To, out moving.ToRotation);
+            }
         }
+
+        var lowest = Landscape.World.TerrainHeightRange.Min - FallLimit;
+        for (var i = _moving.Count - 1; i >= 0; i--)
+            if (_moving[i].To.Y < lowest)
+                RemoveObject(_moving[i].Id);
+    }
+
+    // Every moving object keeps the ground under it, resting ones too, or it would fall through.
+    private ReadOnlySpan<Vector3> WithMovingObjects(ReadOnlySpan<Vector3> points)
+    {
+        if (_moving.Count == 0) return points;
+        var count = points.Length + _moving.Count;
+        if (_points.Length < count) _points = new Vector3[count * 2];
+        points.CopyTo(_points);
+        for (var i = 0; i < _moving.Count; i++) _points[points.Length + i] = (Vector3)_moving[i].To;
+        return _points.AsSpan(0, count);
+    }
+
+    /// <summary>Where <paramref name="moving" /> is now: between the last two steps, by the time since the last one.</summary>
+    internal (Vector3 Position, Quaternion Rotation) PoseOf(MovingObject moving)
+    {
+        if (moving.From == moving.To && moving.FromRotation == moving.ToRotation)
+            return ((Vector3)moving.To, moving.ToRotation);
+        var t = _accumulator / TimeStep;
+        return ((Vector3)Vector3d.Lerp(moving.From, moving.To, t),
+            Quaternion.Slerp(moving.FromRotation, moving.ToRotation, t));
     }
 
     /// <summary>Appends trigger-volume enter/exit events from the last <see cref="PhysicsWorld.Step" /> into <paramref name="destination" />.</summary>
@@ -201,16 +273,18 @@ public sealed class LevelPhysics : IDisposable
         var asset = LoadAsset(obj.Mesh);
         var rotation = RotationOf(obj.Rotation);
         var userData = LandscapeColliders.UserData(ColliderKind.LevelObject);
-        var body = Physics.CreateBody(BodyType.Static, (Vector3d)obj.Position, rotation, userData);
+        var moves = MoveObjects && !obj.Static;
+        var body = Physics.CreateBody(moves ? BodyType.Dynamic : BodyType.Static, (Vector3d)obj.Position, rotation, userData);
         var options = new ShapeOptions { UserData = userData };
         try
         {
-            switch (obj.Collider)
+            var size = Abs((asset.BoundsMax - asset.BoundsMin) * 0.5f * obj.Scale);
+            var center = (asset.BoundsMax + asset.BoundsMin) * 0.5f * obj.Scale;
+            if (moves) AddMovingShape(body, obj, asset, Vector3.Zero, Quaternion.Identity, options);
+            else switch (obj.Collider)
             {
                 case ColliderMode.Box:
-                    var size = (asset.BoundsMax - asset.BoundsMin) * 0.5f * obj.Scale;
-                    var center = (asset.BoundsMax + asset.BoundsMin) * 0.5f * obj.Scale;
-                    Physics.AddBox(body, Abs(size), center, options);
+                    Physics.AddBox(body, size, center, options);
                     break;
                 case ColliderMode.Convex:
                     Physics.AddHull(body, asset.Hull ?? throw new InvalidDataException($"{obj.Mesh} has no convex hull."),
@@ -228,8 +302,91 @@ public sealed class LevelPhysics : IDisposable
             throw;
         }
 
-        _bodies[obj.Id] = new ObjectEntry(body, obj.Collider, obj.Mesh, obj.Scale);
+        _bodies[obj.Id] = new ObjectEntry(body, obj.Collider, obj.Mesh, obj.Scale, moves);
         _objects[body] = obj.Id;
+        if (!moves) return;
+        var at = (Vector3d)obj.Position;
+        var (min, max) = (Vector3.ComponentMin(asset.BoundsMin * obj.Scale, asset.BoundsMax * obj.Scale),
+            Vector3.ComponentMax(asset.BoundsMin * obj.Scale, asset.BoundsMax * obj.Scale));
+        var moving = new MovingObject(obj.Id, body)
+        {
+            From = at, To = at, FromRotation = rotation, ToRotation = rotation,
+            OwnMin = min, OwnMax = max, Min = min, Max = max
+        };
+        _moving.Add(moving);
+        Weigh(moving);
+    }
+
+    /// <summary>The object <paramref name="id" /> when physics moves it by itself, else null.</summary>
+    internal MovingObject? FindMoving(Guid id)
+    {
+        if (!_bodies.TryGetValue(id, out var entry) || !entry.Moves) return null;
+        foreach (var moving in _moving)
+            if (moving.Id == id)
+                return moving;
+        return null;
+    }
+
+    /// <summary>
+    ///     Makes <paramref name="child" />'s collider part of <paramref name="moving" />'s body, placed as it is against
+    ///     <paramref name="owner" />, the moving object. Call <see cref="WeighMovingObjects" /> after the last one.
+    /// </summary>
+    internal void Attach(MovingObject moving, LevelObject owner, LevelObject child)
+    {
+        RemoveObject(child.Id);
+        if (child.Collider == ColliderMode.None) return;
+        var asset = LoadAsset(child.Mesh);
+        var inverse = Quaternion.Invert(RotationOf(owner.Rotation));
+        var rotation = inverse * RotationOf(child.Rotation);
+        var position = Vector3.Transform(child.Position - owner.Position, inverse);
+        var options = new ShapeOptions { UserData = LandscapeColliders.UserData(ColliderKind.LevelObject) };
+        _attached[child.Id] = AddMovingShape(moving.Body, child, asset, position, rotation, options);
+        for (var corner = 0; corner < 8; corner++)
+        {
+            var local = new Vector3(
+                (corner & 1) == 0 ? asset.BoundsMin.X : asset.BoundsMax.X,
+                (corner & 2) == 0 ? asset.BoundsMin.Y : asset.BoundsMax.Y,
+                (corner & 4) == 0 ? asset.BoundsMin.Z : asset.BoundsMax.Z) * child.Scale;
+            var at = position + Vector3.Transform(local, rotation);
+            moving.Min = Vector3.ComponentMin(moving.Min, at);
+            moving.Max = Vector3.ComponentMax(moving.Max, at);
+        }
+    }
+
+    /// <summary>Takes every attached object off the body it's on. They have no collider until they get one again.</summary>
+    internal void DetachAll()
+    {
+        foreach (var shape in _attached.Values)
+            if (Physics.IsValid(shape))
+                Physics.DestroyShape(shape);
+        _attached.Clear();
+        foreach (var moving in _moving) (moving.Min, moving.Max) = (moving.OwnMin, moving.OwnMax);
+    }
+
+    /// <summary>Gives the moving objects the weight and buoyancy of the shapes they have now.</summary>
+    internal void WeighMovingObjects()
+    {
+        foreach (var moving in _moving) Weigh(moving);
+    }
+
+    private void Weigh(MovingObject moving)
+    {
+        var mass = Physics.LimitMass(moving.Body, MaxMovingMass);
+        Buoyancy.Register(moving.Body, new BuoyancyBodyConfig((moving.Max - moving.Min) * 0.5f,
+            VolumeOverride: mass / MovingDensity, Center: (moving.Max + moving.Min) * 0.5f));
+    }
+
+    // Triangle meshes only collide on static bodies, so a moving one uses its convex hull, or its box when it has none.
+    private ShapeId AddMovingShape(BodyId body, LevelObject obj, CollisionAsset asset, Vector3 position, Quaternion rotation,
+        ShapeOptions options)
+    {
+        options = options with { Density = MovingDensity };
+        if (obj.Collider != ColliderMode.Box && asset.Hull is { } hull)
+            return Physics.AddHull(body, hull, obj.Scale, position, rotation, options);
+        var size = Abs((asset.BoundsMax - asset.BoundsMin) * 0.5f * obj.Scale);
+        var center = (asset.BoundsMax + asset.BoundsMin) * 0.5f * obj.Scale;
+        return Physics.AddBox(body, Vector3.ComponentMax(size, new Vector3(0.01f)),
+            position + Vector3.Transform(center, rotation), rotation, options);
     }
 
     /// <summary>
@@ -241,7 +398,8 @@ public sealed class LevelPhysics : IDisposable
         if (_bodies.TryGetValue(obj.Id, out var existing)
             && existing.Mode == obj.Collider
             && string.Equals(existing.Mesh, obj.Mesh, StringComparison.Ordinal)
-            && existing.Scale == obj.Scale)
+            && existing.Scale == obj.Scale
+            && !existing.Moves && (obj.Static || !MoveObjects))
         {
             Physics.SetTransform(existing.Body, (Vector3d)obj.Position, RotationOf(obj.Rotation));
             return;
@@ -252,16 +410,30 @@ public sealed class LevelPhysics : IDisposable
 
     public void RemoveObject(Guid id)
     {
+        if (_attached.Remove(id, out var shape) && Physics.IsValid(shape)) Physics.DestroyShape(shape);
         if (!_bodies.Remove(id, out var entry)) return;
         _objects.Remove(entry.Body);
+        if (entry.Moves)
+        {
+            Buoyancy.Unregister(entry.Body);
+            for (var i = _moving.Count - 1; i >= 0; i--)
+                if (_moving[i].Id == id)
+                    _moving.RemoveAt(i);
+        }
         Physics.DestroyBody(entry.Body);
     }
 
     /// <summary>Removes every object's collider and frees their meshes, and drops the ground and trees.</summary>
     public void Clear()
     {
-        foreach (var entry in _bodies.Values) Physics.DestroyBody(entry.Body);
+        foreach (var entry in _bodies.Values)
+        {
+            if (entry.Moves) Buoyancy.Unregister(entry.Body);
+            Physics.DestroyBody(entry.Body);
+        }
         _bodies.Clear();
+        _moving.Clear();
+        _attached.Clear();
         _objects.Clear();
         foreach (var entry in _volumeBodies.Values)
         {

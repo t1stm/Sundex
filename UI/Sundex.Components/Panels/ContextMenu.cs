@@ -33,6 +33,7 @@ public static class ContextMenu
         var menu = new DropdownMenu(ui, x, y);
         Populate(ui, menu, items);
         root.AddChild(menu);
+        AlignKeyColumn(menu);
         return menu;
     }
 
@@ -42,7 +43,23 @@ public static class ContextMenu
         var menu = DropdownMenu.Below(anchor);
         Populate(ui, menu, items);
         root.AddChild(menu);
+        AlignKeyColumn(menu);
         return menu;
+    }
+
+    // Every chip and keyless gap as wide as the widest chip, so the labels after them line up. Run once the menu
+    // is styled: a chip's width is its key's text at the sheet's font, plus its padding.
+    private static void AlignKeyColumn(DropdownMenu menu)
+    {
+        float widest = 0;
+        foreach (var row in menu.Menu.Children)
+            if (row is Button { Children: [FlexPanel chip, ..] } && chip.Classes.Contains("key-chip"))
+                widest = MathF.Max(widest, chip.Measure(float.PositiveInfinity, float.PositiveInfinity).width);
+        if (widest <= 0) return;
+
+        foreach (var row in menu.Menu.Children)
+            if (row is Button { Children: [Panel lead, ..] } && (lead.Classes.Contains("key-chip") || lead.Classes.Contains("key-chip-gap")))
+                lead.Width = MathF.Ceiling(widest);
     }
 
     private static void Populate(UIContext ui, DropdownMenu menu, IReadOnlyList<MenuItemSpec> items)
@@ -52,6 +69,10 @@ public static class ContextMenu
         menu.Menu.Padding = 4;
         menu.Menu.Gap = 2;
 
+        // When any row has a key, a keyless row keeps the chip's room (key-chip-gap), so every label lines up.
+        var hasKeys = false;
+        foreach (var spec in items) hasKeys |= !string.IsNullOrWhiteSpace(spec.Shortcut);
+
         foreach (var spec in items)
         {
             if (spec.IsSeparator)
@@ -59,8 +80,8 @@ public static class ContextMenu
                 menu.Menu.AddChild(new Panel(ui)
                 {
                     Height = 1,
-                    Width = 140,
-                    Background = new ColoredPlane { Color = SeparatorFill }
+                    Background = new ColoredPlane { Color = SeparatorFill },
+                    Classes = ["menu-sep"]
                 });
                 continue;
             }
@@ -81,6 +102,8 @@ public static class ContextMenu
             btn.Label.Color = spec.Enabled ? TextColor : DisabledText;
             if (!string.IsNullOrWhiteSpace(spec.Shortcut))
                 KeyChip.Add(btn, spec.Shortcut);
+            else if (hasKeys)
+                KeyChip.AddGap(btn);
             btn.Classes.Add("context-menu-item");
             menu.Menu.AddChild(btn);
         }

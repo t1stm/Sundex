@@ -70,7 +70,7 @@ public enum ColliderMode : byte
     TriMesh
 }
 
-/// <summary>Time, season, calendar year, weather, wind, atmosphere, and tonemapper defaults saved in a level.</summary>
+/// <summary>Time, season, calendar year, weather, wind, atmosphere, and image defaults saved in a level.</summary>
 public readonly record struct LevelEnvironment(
     float Season = Seasons.Summer,
     float Time = 16f + 50f / 60f,
@@ -82,7 +82,38 @@ public readonly record struct LevelEnvironment(
     float HazeDensity = 0.00050f,
     float HazeHeightFalloff = 0.016f,
     float CloudCoverage = 0.54f,
-    Tonemapper Tonemapper = Tonemapper.TonyMcMapface);
+    Tonemapper Tonemapper = Tonemapper.TonyMcMapface,
+    float? MoonAge = null,
+    bool FollowCalendar = true,
+    float NightSkyBrightness = 1.0f,
+    float CloudDensity = 0.90f,
+    float CloudShadowStrength = 0.55f,
+    float PrecipitationAmount = 1.0f,
+    float FallingLeafAmount = 1.0f,
+    float SkyIntensity = 1.0f,
+    float MieAnisotropy = 0.78f,
+    bool AutoExposure = true,
+    float ExposureEv = 0.0f,
+    bool NightVision = true,
+    float BloomIntensity = 0.5f,
+    float BloomThreshold = 1.5f);
+
+/// <summary>One typed component attached to a <see cref="LevelObject" />, kept as pure JSON so the level format stays decoupled from ECS and game assemblies.</summary>
+public sealed record LevelComponentData(string Type, JsonElement Data)
+{
+    public bool Equals(LevelComponentData? other) =>
+        other is not null
+        && string.Equals(Type, other.Type, StringComparison.Ordinal)
+        && string.Equals(RawText(Data), RawText(other.Data), StringComparison.Ordinal);
+
+    public override int GetHashCode() =>
+        HashCode.Combine(
+            StringComparer.Ordinal.GetHashCode(Type ?? ""),
+            StringComparer.Ordinal.GetHashCode(RawText(Data)));
+
+    private static string RawText(JsonElement element) =>
+        element.ValueKind == JsonValueKind.Undefined ? "" : element.GetRawText();
+}
 
 /// <summary>
 ///     A placed 3D model instance in a level. Rotation is Euler degrees [X, Y, Z] applied Rx * Ry * Rz. Undo, the
@@ -103,6 +134,10 @@ public sealed record LevelObject
     public IReadOnlyList<string> Tags { get; init; } = [];
     public bool Static { get; init; } = true;
     public bool CastShadows { get; init; } = true;
+
+    /// <summary>When true, stays inline in <c>level.snx.json</c> even in world-partitioned levels (landmarks, global triggers).</summary>
+    public bool AlwaysLoaded { get; init; }
+
     public ColliderMode Collider { get; init; } = ColliderMode.None;
 
     /// <summary>Extra horizontal radius in metres around this object's footprint where grass and trees are suppressed.</summary>
@@ -110,6 +145,12 @@ public sealed record LevelObject
 
     /// <summary>Game-specific values, kept as JSON so the level format doesn't need to know the game's types.</summary>
     public IReadOnlyDictionary<string, JsonElement> Properties { get; init; } = EmptyProperties;
+
+    /// <summary>The spline this prop was scattered along and follows, or null for one placed on its own.</summary>
+    public SplinePropLink? SplineLink { get; init; }
+
+    /// <summary>Typed ECS components attached to this object, serialized as <c>components[]</c> in <c>level.snx.json</c>.</summary>
+    public IReadOnlyList<LevelComponentData> Components { get; init; } = [];
 
     private static readonly Dictionary<string, JsonElement> EmptyProperties = [];
 
@@ -170,6 +211,11 @@ public sealed class Level
     private long _treeBarkRevision = 1;
     private long _structureRevision = 1;
     private long _exclusionRevision = 1;
+    private long _waterRevision = 1;
+    private long _waterBoxRevision = 1;
+
+    private WaterSpatialIndex? _waterIndex;
+    private WaterSpatialIndex? _notifiedWater;
 
     private sealed record ExclusionSnapshot(VegetationExclusion[] Boxes, Vector2 MinXZ, Vector2 MaxXZ);
     private ExclusionSnapshot? _exclusionSnapshot;
@@ -184,6 +230,7 @@ public sealed class Level
     public List<LevelImport> Imports { get; } = [];
     public LevelHeightRange HeightRange { get; set; } = new(MinSculptHeight, MaxSculptHeight);
     public LevelBounds? Bounds { get; set; }
+    public WorldPartitionConfig? WorldPartition { get; set; }
     public LevelOutside Outside { get; set; } = LevelOutside.Base;
     public LevelGenerator Generator { get; set; } = LevelGenerator.Forest;
     public int Seed { get; set; } = 1337;
@@ -236,6 +283,24 @@ public sealed class Level
         return null;
     }
 
+    /// <summary>The placed audio emitter with <paramref name="id" />, or null.</summary>
+    public LevelAudioEmitter? FindAudioEmitter(Guid id)
+    {
+        foreach (var emitter in AudioEmitters)
+            if (emitter.Id == id)
+                return emitter;
+        return null;
+    }
+
+    /// <summary>The water body with <paramref name="id" />, or null.</summary>
+    public LevelWaterBody? FindWaterBody(Guid id)
+    {
+        foreach (var body in WaterBodies)
+            if (body.Id == id)
+                return body;
+        return null;
+    }
+
     /// <summary>The prefab instance with <paramref name="id" />, or null.</summary>
     public LevelPrefabInstance? FindPrefabInstance(Guid id)
     {
@@ -245,13 +310,45 @@ public sealed class Level
         return null;
     }
 
+    /// <summary>The placed decal with <paramref name="id" />, or null.</summary>
+    public LevelDecal? FindDecal(Guid id)
+    {
+        foreach (var decal in Decals)
+            if (decal.Id == id)
+                return decal;
+        return null;
+    }
+
+    /// <summary>The placed lighting probe with <paramref name="id" />, or null.</summary>
+    public LevelProbe? FindProbe(Guid id)
+    {
+        foreach (var probe in Probes)
+            if (probe.Id == id)
+                return probe;
+        return null;
+    }
+
+    /// <summary>The off-mesh navigation link with <paramref name="id" />, or null.</summary>
+    public LevelOffMeshLink? FindOffMeshLink(Guid id)
+    {
+        foreach (var link in OffMeshLinks)
+            if (link.Id == id)
+                return link;
+        return null;
+    }
+
     public LevelEnvironment Environment { get; set; } = new(Seasons.Summer);
     public byte[] TreeBark { get; } = [SurfaceMaterialTable.BuiltInOakBark, SurfaceMaterialTable.BuiltInBirchBark, SurfaceMaterialTable.BuiltInSpruceBark];
     public SurfaceMaterialTable Materials { get; } = new();
     public List<LevelObject> Objects { get; } = [];
     public List<LevelLight> Lights { get; } = [];
     public List<LevelVolume> Volumes { get; } = [];
+    public List<LevelAudioEmitter> AudioEmitters { get; } = [];
+    public List<LevelWaterBody> WaterBodies { get; } = [];
     public List<LevelSpline> Splines { get; } = [];
+    public List<LevelDecal> Decals { get; } = [];
+    public List<LevelProbe> Probes { get; } = [];
+    public List<LevelOffMeshLink> OffMeshLinks { get; } = [];
     public List<LevelPrefabInstance> PrefabInstances { get; } = [];
     public List<VegetationExclusion> VegetationExclusions { get; } = [];
 
@@ -268,6 +365,75 @@ public sealed class Level
     public long TreeBarkRevision => Volatile.Read(ref _treeBarkRevision);
     public long StructureRevision => Volatile.Read(ref _structureRevision);
     public long ExclusionRevision => Volatile.Read(ref _exclusionRevision);
+    public long WaterRevision => Volatile.Read(ref _waterRevision);
+    public long WaterBoxRevision => Volatile.Read(ref _waterBoxRevision);
+
+    /// <summary>GPU water surface primitives mirrored into <see cref="LevelGpu" /> for wet shores and vegetation suppression.</summary>
+    public ReadOnlySpan<WaterGpuBox> ActiveWaterBoxes => GetWaterIndex().GpuBoxes;
+
+    /// <summary>Rebuilds the spatial water index and marks GPU water/clipmap data dirty after editing <see cref="WaterBodies" /> or river splines.</summary>
+    public void NotifyWaterBodiesChanged()
+    {
+        var wRev = Interlocked.Increment(ref _waterRevision);
+        var built = WaterSpatialIndex.Build(this, wRev);
+        Volatile.Write(ref _waterIndex, built);
+        var before = _notifiedWater;
+        _notifiedWater = built;
+
+        var beforeBoxes = before?.GpuBoxes ?? [];
+        var afterBoxes = built.GpuBoxes;
+        var boxesEqual = before is not null && beforeBoxes.AsSpan().SequenceEqual(afterBoxes);
+        if (boxesEqual && WaterPolygonsEqual(before!.SourceBodies, built.SourceBodies))
+        {
+            // Only water-rendering properties changed (color, clarity, waves, flow, name, etc.) — ground/clipmaps unaffected.
+            return;
+        }
+
+        Interlocked.Increment(ref _waterBoxRevision);
+        var rev = Interlocked.Increment(ref _revision);
+        if (boxesEqual)
+        {
+            // A lake polygon's interior shape changed without altering its AABB; dirty the affected lake boxes.
+            MarkChangedGround([], afterBoxes,
+                box => new VegetationExclusion(box.CenterX, box.CenterZ, box.HalfExtentX, box.HalfExtentZ, box.CosYaw, box.SinYaw).WorldAabb(), rev);
+            return;
+        }
+        MarkChangedGround(beforeBoxes, afterBoxes,
+            box => new VegetationExclusion(box.CenterX, box.CenterZ, box.HalfExtentX, box.HalfExtentZ, box.CosYaw, box.SinYaw).WorldAabb(), rev);
+    }
+
+    private static bool WaterPolygonsEqual(LevelWaterBody[] a, LevelWaterBody[] b)
+    {
+        if (a.Length != b.Length) return false;
+        for (var i = 0; i < a.Length; i++)
+        {
+            var pa = a[i].Polygon;
+            var pb = b[i].Polygon;
+            if (ReferenceEquals(pa, pb)) continue;
+            if (pa.Count != pb.Count) return false;
+            for (var j = 0; j < pa.Count; j++)
+                if (pa[j] != pb[j])
+                    return false;
+        }
+        return true;
+    }
+
+    internal WaterSpatialIndex GetWaterIndex()
+    {
+        var snap = Volatile.Read(ref _waterIndex);
+        if (snap is not null && snap.Revision == Volatile.Read(ref _waterRevision) && snap.MatchesLevel(this))
+            return snap;
+
+        var wRev = Interlocked.Increment(ref _waterRevision);
+        var built = WaterSpatialIndex.Build(this, wRev);
+        Volatile.Write(ref _waterIndex, built);
+        Interlocked.Increment(ref _waterBoxRevision);
+        lock (_dirtyLock)
+        {
+            _gpuNeedsFullRebuild = true;
+        }
+        return built;
+    }
 
     /// <summary>Combined explicit and per-object vegetation exclusion OBBs mirrored to the GPU.</summary>
     public ReadOnlySpan<VegetationExclusion> ActiveExclusions =>
@@ -339,10 +505,32 @@ public sealed class Level
         Volatile.Write(ref _exclusionSnapshot, next);
         var rev = Interlocked.Increment(ref _revision);
         Interlocked.Increment(ref _exclusionRevision);
-        Volatile.Write(ref _globalRevision, rev);
+        MarkChangedGround(prev?.Boxes ?? [], next?.Boxes ?? [], box => box.WorldAabb(), rev);
+    }
+
+    // Marks the ground under the boxes that came, went or moved, so grass and trees are rebuilt there and not everywhere.
+    private void MarkChangedGround<T>(T[] before, T[] after, Func<T, (Vector2 Min, Vector2 Max)> boundsOf, long rev)
+    {
+        var changed = new HashSet<T>(before);
+        changed.SymmetricExceptWith(after);
         lock (_dirtyLock)
         {
-            _gpuNeedsFullRebuild = true;
+            foreach (var box in changed)
+            {
+                var (min, max) = boundsOf(box);
+                var (x0, z0) = ((int)MathF.Floor(min.X / LevelChunk.Side), (int)MathF.Floor(min.Y / LevelChunk.Side));
+                var (x1, z1) = ((int)MathF.Floor(max.X / LevelChunk.Side), (int)MathF.Floor(max.Y / LevelChunk.Side));
+                if ((x1 - x0 + 1L) * (z1 - z0 + 1L) > MaxChunks)
+                {
+                    Volatile.Write(ref _globalRevision, rev);
+                    return;
+                }
+                for (var z = z0; z <= z1; z++)
+                for (var x = x0; x <= x1; x++)
+                    _chunkRevisions[new Vector2i(x, z)] = rev;
+                Volatile.Write(ref _hasChunkRevisions, 1);
+                _dirtyRects.Add(new LevelDirtyRect(min, max, HeightChanged: false, SurfaceChanged: true, rev));
+            }
         }
     }
 
@@ -399,16 +587,7 @@ public sealed class Level
 
             var (heights, surfaces) = chunk.CloneBuffers();
             for (var i = 0; i < surfaces.Length; i++)
-            {
-                var packed = surfaces[i];
-                if (packed == 0u) continue;
-                var (matA, matB, blendB, cover) = LevelChunk.UnpackSurface(packed);
-                if (cover == 0) continue;
-                if (matA == oldId) matA = newId;
-                if (matB == oldId) matB = newId;
-                if (matA == matB) blendB = 0;
-                surfaces[i] = LevelChunk.PackSurface(matA, matB, blendB, cover);
-            }
+                surfaces[i] = LevelChunk.RemapSurface(surfaces[i], oldId, newId);
             var updated = new LevelChunk(chunk.Coord, heights, surfaces, 0);
             if (TrySetChunk(chunk.Coord, updated, heightChanged: false, surfaceChanged: true))
                 changes.Add((chunk.Coord, chunk, TryGetChunk(chunk.Coord)));
@@ -789,6 +968,42 @@ public sealed class Level
             tSum += wB * b.Trees;
             if (b.Variant == SurfaceMaterialVariant.Rock) rSum += wB;
         }
+    }
+
+    /// <summary>
+    ///     Copies everything but the ground into <paramref name="target" />, a new level: metadata, environment,
+    ///     materials and all that's placed. The ground is <see cref="Generator" />, <see cref="Seed" />,
+    ///     <see cref="Bounds" />, <see cref="Outside" /> and the chunks.
+    /// </summary>
+    public void CopyContentTo(Level target)
+    {
+        target.Id = Id;
+        target.Name = Name;
+        target.Author = Author;
+        target.Description = Description;
+        target.WorldPartition = WorldPartition;
+        target.HeightRange = HeightRange;
+        target.Environment = Environment;
+        target.Tags.AddRange(Tags);
+        target.Imports.AddRange(Imports);
+        // A new level comes with a spawn of its own.
+        target.Spawns.Clear();
+        target.Spawns.AddRange(Spawns);
+        TreeBark.CopyTo(target.TreeBark, 0);
+        foreach (var material in Materials.CustomMaterials) target.Materials.Set(material);
+        target.Objects.AddRange(Objects);
+        target.Lights.AddRange(Lights);
+        target.Volumes.AddRange(Volumes);
+        target.AudioEmitters.AddRange(AudioEmitters);
+        target.WaterBodies.AddRange(WaterBodies);
+        target.Splines.AddRange(Splines);
+        target.Decals.AddRange(Decals);
+        target.Probes.AddRange(Probes);
+        target.OffMeshLinks.AddRange(OffMeshLinks);
+        target.PrefabInstances.AddRange(PrefabInstances);
+        target.VegetationExclusions.AddRange(VegetationExclusions);
+        target.NotifyExclusionsChanged();
+        target.NotifyWaterBodiesChanged();
     }
 
     /// <summary>

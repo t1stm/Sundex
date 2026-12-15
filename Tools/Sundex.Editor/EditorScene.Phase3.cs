@@ -30,7 +30,8 @@ public sealed partial class EditorScene
             : null;
 
     private bool HasPhase3GizmoTarget =>
-        _selectedLightId.HasValue || _selectedVolumeId.HasValue || SelectedSpawn.HasValue;
+        _selectedLightId.HasValue || _selectedVolumeId.HasValue || _selectedAudioEmitterId.HasValue
+        || _selectedWaterBodyId.HasValue || SelectedSpawn.HasValue;
 
     private void WirePhase3Callbacks()
     {
@@ -61,14 +62,34 @@ public sealed partial class EditorScene
             _state.Season.Value = season;
             EditEnvironment(ActiveLevel.Environment with { Season = Seasons.Wrap((float)season) });
         };
+        _state.OnSetSkyPreset = preset =>
+        {
+            var (coverage, density, shadow) = preset switch
+            {
+                "Partly cloudy" => (0.56f, 0.92f, 0.52f),
+                "Dramatic cumulus" => (0.68f, 1.15f, 0.65f),
+                "Overcast" => (0.84f, 1.25f, 0.72f),
+                "Clear sky" => (0.0f, 0.80f, 0.0f),
+                _ => (ActiveLevel.Environment.CloudCoverage, ActiveLevel.Environment.CloudDensity, ActiveLevel.Environment.CloudShadowStrength)
+            };
+            EditEnvironment(ActiveLevel.Environment with
+            {
+                CloudCoverage = coverage,
+                CloudDensity = density,
+                CloudShadowStrength = shadow
+            });
+            _renderer.ResetTemporalHistory();
+        };
+        _state.OnResetMoonPhaseAuto = () =>
+        {
+            _state.MoonAgeAuto.Value = true;
+            EditEnvironment(ActiveLevel.Environment with { MoonAge = null });
+        };
 
         // Light callbacks
         _state.OnAddLight = type =>
         {
-            var pos = _hasCursorHit
-                ? _cursorHit + Vector3.UnitY * 2.5f
-                : _camera.Position + Vector3.Normalize(_camera.Front) * 6f;
-            PlaceLightAt(pos, type);
+            PlaceLightAt(AddTarget(2.5f, 6f), type);
         };
         _state.OnSelectLight = id => SelectLight(id);
         _state.OnLightChanged = ApplyLightFromUi;
@@ -83,10 +104,7 @@ public sealed partial class EditorScene
         // Volume callbacks
         _state.OnAddVolume = kind =>
         {
-            var pos = _hasCursorHit
-                ? _cursorHit + Vector3.UnitY * 3f
-                : _camera.Position + Vector3.Normalize(_camera.Front) * 8f;
-            PlaceVolumeAt(pos, kind);
+            PlaceVolumeAt(AddTarget(3f, 8f), kind);
         };
         _state.OnSelectVolume = id => SelectVolume(id);
         _state.OnVolumeChanged = ApplyVolumeFromUi;
@@ -119,6 +137,7 @@ public sealed partial class EditorScene
     {
         _selectedLightId = null;
         _selectedVolumeId = null;
+        _selectedAudioEmitterId = null;
         _selectedSpawnIndex = -1;
         SyncPhase3Ui();
     }
@@ -131,6 +150,7 @@ public sealed partial class EditorScene
         {
             _selection.Clear();
             _selectedVolumeId = null;
+            _selectedAudioEmitterId = null;
             _state.SyncSelectedObject(null);
         }
         _selectedSpawnIndex = -1;
@@ -147,6 +167,7 @@ public sealed partial class EditorScene
         {
             _selection.Clear();
             _selectedLightId = null;
+            _selectedAudioEmitterId = null;
             _state.SyncSelectedObject(null);
         }
         _selectedSpawnIndex = -1;
@@ -162,6 +183,7 @@ public sealed partial class EditorScene
         _selection.Clear();
         _selectedLightId = null;
         _selectedVolumeId = null;
+        _selectedAudioEmitterId = null;
         _selectedSpawnIndex = index;
         _state.SyncSelectedObject(null);
         _state.RightTab.Value = "spawn";
@@ -190,6 +212,10 @@ public sealed partial class EditorScene
             volRows.Add(new VolumeRow(v.Id, v.Name, v.Kind.ToString().ToLowerInvariant(), v.Id == _selectedVolumeId));
         _state.VolumeRows.Value = volRows;
         _state.SyncSelectedVolume(SelectedVolume);
+
+        // Audio emitters list & inspector
+        SyncAudioEmittersUi();
+        SyncWaterBodiesUi();
 
         // Spawns list & inspector with live validation
         RefreshSpawnRows();
@@ -234,7 +260,7 @@ public sealed partial class EditorScene
             Type = type,
             Position = worldPos,
             Color = LevelLight.KelvinToLinearRgb(LevelLight.LanternKelvin),
-            Intensity = 14f,
+            Intensity = LevelLight.DefaultIntensityCandela,
             Radius = 16f
         };
         _runtime.AddLight(light);
@@ -643,7 +669,7 @@ public sealed partial class EditorScene
         ActiveLevel.PrefabInstances.Add(instance);
         for (var i = 0; i < objects.Count; i++)
         {
-            var linked = objects[i] with { PrefabInstanceId = instance.Id, PrefabMemberId = prefab.Objects[i].LocalId };
+            var linked = objects[i] with { PrefabInstanceId = instance.Id, PrefabMemberId = prefab.Objects[i].LocalId, SplineLink = null };
             _runtime.UpdateObject(linked);
         }
         for (var i = 0; i < lights.Count; i++)
@@ -805,17 +831,34 @@ public sealed partial class EditorScene
     {
         var dayLen = _state.DayPlaying.Peek ? (float)Math.Clamp(_state.DayLengthMinutes.Peek, 0.25, 1440.0) : 0f;
         var year = Math.Clamp((int)Math.Round(_state.EnvYear.Peek ?? ActiveLevel.Environment.Year), 1900, 2200);
+        float? moonAge = _state.MoonAgeAuto.Peek
+            ? null
+            : Math.Clamp((float)_state.MoonAge.Peek, 0f, Ephemeris.SynodicMonth - 0.01f);
         EditEnvironment(ActiveLevel.Environment with
         {
             Time = (float)Math.Clamp(_state.TimeOfDay.Peek, 0.0, 23.999),
             Season = Seasons.Wrap((float)_state.Season.Peek),
             Year = year,
             DayLengthMinutes = dayLen,
+            MoonAge = moonAge,
+            FollowCalendar = _state.FollowCalendar.Peek,
+            NightSkyBrightness = (float)Math.Clamp(_state.NightSkyBrightness.Peek, 0.0, 2.0),
+            PrecipitationAmount = (float)Math.Clamp(_state.PrecipitationAmount.Peek, 0.0, 1.0),
+            FallingLeafAmount = (float)Math.Clamp(_state.FallingLeafAmount.Peek, 0.0, 1.0),
             WindDirectionDeg = (float)_state.WindDirectionDeg.Peek,
             WindStrength = (float)Math.Clamp(_state.WindStrength.Peek, 0.0, 5.0),
             HazeDensity = (float)Math.Clamp(_state.HazeDensity.Peek, 0.0, 0.05),
             HazeHeightFalloff = (float)Math.Clamp(_state.HazeHeightFalloff.Peek, 0.001, 1.0),
-            CloudCoverage = (float)Math.Clamp(_state.CloudCoverage.Peek, 0.0, 1.0)
+            CloudCoverage = (float)Math.Clamp(_state.CloudCoverage.Peek, 0.0, 1.0),
+            CloudDensity = (float)Math.Clamp(_state.CloudDensity.Peek, 0.0, 2.0),
+            CloudShadowStrength = (float)Math.Clamp(_state.CloudShadowStrength.Peek, 0.0, 1.0),
+            SkyIntensity = (float)Math.Clamp(_state.SkyIntensity.Peek, 0.25, 2.0),
+            MieAnisotropy = (float)Math.Clamp(_state.MieAnisotropy.Peek, 0.6, 0.9),
+            AutoExposure = _state.AutoExposure.Peek,
+            ExposureEv = (float)Math.Clamp(_state.ExposureEv.Peek, -2.0, 2.0),
+            NightVision = _state.NightVision.Peek,
+            BloomIntensity = (float)Math.Clamp(_state.BloomIntensity.Peek, 0.0, 2.0),
+            BloomThreshold = (float)Math.Clamp(_state.BloomThreshold.Peek, 0.5, 4.0)
         });
     }
 
@@ -825,6 +868,8 @@ public sealed partial class EditorScene
     {
         DrawLightsOverlay();
         DrawVolumesOverlay();
+        DrawAudioEmittersOverlay();
+        DrawWaterBodiesOverlay();
     }
 
     private void DrawLightsOverlay()
@@ -943,6 +988,18 @@ public sealed partial class EditorScene
             axes = _state.LocalSpace.Peek ? vol.BuildRotationMatrix3() : Matrix3.Identity;
             return true;
         }
+        if (SelectedAudioEmitter is { } emitter)
+        {
+            origin = emitter.Position;
+            axes = Matrix3.Identity;
+            return true;
+        }
+        if (SelectedWaterBody is { } wb)
+        {
+            origin = WaterBodyGizmoOrigin(wb);
+            axes = Matrix3.Identity;
+            return true;
+        }
         if (SelectedSpawn is { } sp)
         {
             origin = new Vector3(sp.Position.X, _runtime.World.HeightAt(sp.Position.X, sp.Position.Y) + 0.9f, sp.Position.Y);
@@ -958,6 +1015,8 @@ public sealed partial class EditorScene
     {
         _dragLightStart = SelectedLight;
         _dragVolumeStart = SelectedVolume;
+        _dragAudioStart = SelectedAudioEmitter;
+        _dragWaterStart = SelectedWaterBody;
         _dragSpawnStart = SelectedSpawn;
         _dragSpawnIndex = _selectedSpawnIndex;
         if (TryGetPhase3GizmoFrame(out var pivot, out var axes))
@@ -968,7 +1027,8 @@ public sealed partial class EditorScene
     }
 
     private bool IsPhase3GizmoDragging =>
-        _dragLightStart is not null || _dragVolumeStart is not null || _dragSpawnStart.HasValue;
+        _dragLightStart is not null || _dragVolumeStart is not null || _dragAudioStart is not null
+        || _dragWaterStart is not null || _dragSpawnStart.HasValue;
 
     private void ContinuePhase3GizmoDrag(Vector3 rayOrigin, Vector3 rayDir)
     {
@@ -1008,6 +1068,44 @@ public sealed partial class EditorScene
             _state.SyncSelectedVolume(updated);
             _gizmo.Origin = updated.Position;
         }
+        else if (_dragAudioStart is { } aes)
+        {
+            var updated = mode switch
+            {
+                GizmoMode.Translate => aes with { Position = aes.Position + delta.Translation },
+                GizmoMode.Scale => aes with { MaxDistance = MathF.Max(aes.MinDistance, aes.MaxDistance * MathF.Max(delta.Scale.X, MathF.Max(delta.Scale.Y, delta.Scale.Z))) },
+                _ => aes
+            };
+            _runtime.UpdateAudioEmitter(updated);
+            _state.SyncSelectedAudioEmitter(updated);
+            _gizmo.Origin = updated.Position;
+        }
+        else if (_dragWaterStart is { } ws)
+        {
+            var updated = mode switch
+            {
+                GizmoMode.Translate => ws.Kind == WaterBodyKind.Lake
+                    ? ws with
+                    {
+                        Center = ws.Center + delta.Translation.Xz,
+                        Elevation = ws.Elevation + delta.Translation.Y
+                    }
+                    : ws with { Elevation = ws.Elevation + delta.Translation.Y },
+                GizmoMode.Scale when ws.Kind == WaterBodyKind.Lake => ws with
+                {
+                    HalfExtents = new Vector2(
+                        MathF.Max(0.5f, ws.HalfExtents.X * delta.Scale.X),
+                        MathF.Max(0.5f, ws.HalfExtents.Y * delta.Scale.Z))
+                },
+                _ => ws
+            };
+            if (updated != SelectedWaterBody)
+            {
+                _runtime.UpdateWaterBody(updated);
+                SyncSelectedWaterBodyUi(updated);
+                _gizmo.Origin = WaterBodyGizmoOrigin(updated);
+            }
+        }
         else if (_dragSpawnStart is { } ss && _dragSpawnIndex >= 0 && _dragSpawnIndex < ActiveLevel.Spawns.Count)
         {
             var updated = mode switch
@@ -1045,6 +1143,24 @@ public sealed partial class EditorScene
                 _undo.Push(new VolumeEditCommand(_runtime, vs, after, idx, () => { SyncPhase3Ui(); SyncUndoAndChunksUi(); }));
             }
         }
+        else if (_dragAudioStart is { } aes)
+        {
+            _dragAudioStart = null;
+            if (ActiveLevel.FindAudioEmitter(aes.Id) is { } after && after != aes)
+            {
+                var idx = ActiveLevel.AudioEmitters.FindIndex(e => e.Id == aes.Id);
+                _undo.Push(new AudioEmitterEditCommand(_runtime, aes, after, idx, () => { SyncPhase3Ui(); SyncUndoAndChunksUi(); }));
+            }
+        }
+        else if (_dragWaterStart is { } ws)
+        {
+            _dragWaterStart = null;
+            if (ActiveLevel.FindWaterBody(ws.Id) is { } after && after != ws)
+            {
+                var idx = ActiveLevel.WaterBodies.FindIndex(w => w.Id == ws.Id);
+                _undo.Push(new WaterBodyEditCommand(_runtime, ws, after, idx, () => { SyncPhase3Ui(); SyncUndoAndChunksUi(); }));
+            }
+        }
         else if (_dragSpawnStart is { } ss && _dragSpawnIndex >= 0 && _dragSpawnIndex < ActiveLevel.Spawns.Count)
         {
             _dragSpawnStart = null;
@@ -1066,6 +1182,16 @@ public sealed partial class EditorScene
         if (_selectedVolumeId.HasValue)
         {
             DeleteSelectedVolume();
+            return true;
+        }
+        if (_selectedAudioEmitterId.HasValue)
+        {
+            DeleteSelectedAudioEmitter();
+            return true;
+        }
+        if (_selectedWaterBodyId.HasValue)
+        {
+            DeleteSelectedWaterBody();
             return true;
         }
         if (_selectedSpawnIndex >= 0 && ActiveLevel.Spawns.Count > 1)

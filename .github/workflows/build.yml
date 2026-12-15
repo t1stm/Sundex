@@ -144,8 +144,8 @@ jobs:
           dotnet build Sundex.slnx -c "$CONFIGURATION" -p:Version="$VERSION"
           dotnet test --solution Sundex.slnx -c "$CONFIGURATION" --no-build
           dotnet pack Sundex.slnx -c "$CONFIGURATION" --no-build -p:Version="$VERSION" -o artifacts
-          test "$(find artifacts -maxdepth 1 -name '*.nupkg' | wc -l)" -eq 17
-          test "$(find artifacts -maxdepth 1 -name '*.snupkg' | wc -l)" -eq 17
+          test "$(find artifacts -maxdepth 1 -name '*.nupkg' | wc -l)" -eq 21
+          test "$(find artifacts -maxdepth 1 -name '*.snupkg' | wc -l)" -eq 21
       - uses: actions/upload-artifact@v4
         with:
           name: sundex-packages

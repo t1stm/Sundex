@@ -7,6 +7,7 @@ import tree_common;
 struct FinalizePush
 {
     uint Mode; // 1 = Level1 compute args, 2 = Level2 compute args, 3 = Stem & Leaf mesh task args
+    uint NoTask; // 1 = the mesh groups take the records themselves, without a task stage
 };
 [[vk::push_constant]] ConstantBuffer<FinalizePush> Push;
 
@@ -31,15 +32,19 @@ void computeMain()
     else
     {
         uint segCount = min(Counters[CntSegments], Gen.Caps.w);
-        uint stemGroups = (segCount + StemTaskGroupSize - 1u) / StemTaskGroupSize;
-        Counters[CntStemIndirect + 0u] = min(stemGroups, MaxGroupsPerDimension);
-        Counters[CntStemIndirect + 1u] = stemGroups > 0u ? (stemGroups + MaxGroupsPerDimension - 1u) / MaxGroupsPerDimension : 0u;
+        uint stemsPerGroup = Push.NoTask != 0u ? 1u : StemTaskGroupSize;
+        uint stemGroups = (segCount + stemsPerGroup - 1u) / stemsPerGroup;
+        // At least one group: an indirect task dispatch of zero groups hangs the GPU on RADV. The task shaders
+        // check each lane against the record count, so the spare group draws nothing.
+        Counters[CntStemIndirect + 0u] = clamp(stemGroups, 1u, MaxGroupsPerDimension);
+        Counters[CntStemIndirect + 1u] = max((stemGroups + MaxGroupsPerDimension - 1u) / MaxGroupsPerDimension, 1u);
         Counters[CntStemIndirect + 2u] = 1u;
 
         uint leafCount = min(Counters[CntLeaves], Gen.Caps2.x);
-        uint leafGroups = (leafCount + LeafTaskGroupSize - 1u) / LeafTaskGroupSize;
-        Counters[CntLeafIndirect + 0u] = min(leafGroups, MaxGroupsPerDimension);
-        Counters[CntLeafIndirect + 1u] = leafGroups > 0u ? (leafGroups + MaxGroupsPerDimension - 1u) / MaxGroupsPerDimension : 0u;
+        uint leavesPerGroup = Push.NoTask != 0u ? LeavesPerMeshGroup : LeafTaskGroupSize;
+        uint leafGroups = (leafCount + leavesPerGroup - 1u) / leavesPerGroup;
+        Counters[CntLeafIndirect + 0u] = clamp(leafGroups, 1u, MaxGroupsPerDimension);
+        Counters[CntLeafIndirect + 1u] = max((leafGroups + MaxGroupsPerDimension - 1u) / MaxGroupsPerDimension, 1u);
         Counters[CntLeafIndirect + 2u] = 1u;
     }
 }

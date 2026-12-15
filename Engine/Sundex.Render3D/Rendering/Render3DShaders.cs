@@ -31,8 +31,12 @@ internal sealed class Render3DShaders : IDisposable
     public Shader GtaoMain { get; }
     public Shader GtaoDenoise { get; }
     public Shader ScreenDepth { get; }
+    public Shader DepthCopy { get; }
     public Shader MsaaResolve { get; }
     public Shader Cluster { get; }
+    public Shader ClusterDepthBounds { get; }
+    public Shader TransparentSort { get; }
+    public Shader Skinning { get; }
     public Shader ParticleSim { get; }
     public Shader ParticleDraw { get; }
     public Shader BloomPrefilter { get; }
@@ -48,15 +52,19 @@ internal sealed class Render3DShaders : IDisposable
     public Shader RtDenoiseAtrous { get; }
     public Shader RtBilateralUpsample { get; }
     public Shader UpscaleInputs { get; }
+    public Shader ProbeCaptureCopy { get; }
+    public Shader ProbePrefilter { get; }
 
-    public Render3DShaders()
+    /// <param name="taskShaders">Whether meshlets are culled in a task stage; otherwise the mesh stage does it.</param>
+    public Render3DShaders(bool taskShaders = true)
     {
+        var noTask = taskShaders ? "" : "_notask";
         Depth = Load("depth");
-        DepthMesh = Load("depth_mesh");
+        DepthMesh = Load("depth_mesh" + noTask);
         DepthNormal = Load("depth_normal");
-        DepthNormalMesh = Load("depth_normal_mesh");
+        DepthNormalMesh = Load("depth_normal_mesh" + noTask);
         Forward = Load("forward");
-        ForwardMesh = Load("forward_mesh");
+        ForwardMesh = Load("forward_mesh" + noTask);
         Transparent = Load("transparent");
         Sky = Load("sky");
         SkyLut = Load("sky_lut");
@@ -74,8 +82,12 @@ internal sealed class Render3DShaders : IDisposable
         GtaoMain = Load("gtao_main");
         GtaoDenoise = Load("gtao_denoise");
         ScreenDepth = Load("screen_depth");
+        DepthCopy = Load("depth_copy");
         MsaaResolve = Load("msaa_resolve");
         Cluster = Load("cluster");
+        ClusterDepthBounds = Load("cluster_depth_bounds");
+        TransparentSort = Load("transparent_sort");
+        Skinning = Load("skinning");
         ParticleSim = Load("particle_sim");
         ParticleDraw = Load("particle_draw");
         BloomPrefilter = Load("bloom_prefilter");
@@ -90,6 +102,8 @@ internal sealed class Render3DShaders : IDisposable
         RtDenoiseAtrous = Load("r3d_rt_denoise_atrous");
         RtBilateralUpsample = Load("r3d_rt_bilateral_upsample");
         UpscaleInputs = Load("upscale_inputs");
+        ProbeCaptureCopy = Load("probe_capture_copy");
+        ProbePrefilter = Load("probe_prefilter");
         // The 2D path's dual Kawase pass, from Sundex.Core.
         Kawase = Load(typeof(Core.Renderable).Assembly, "Sundex.Core.Assets.Shaders.Blur.kawase.snx.shader", "kawase");
     }

@@ -49,6 +49,7 @@ public struct TerrainDrawUniforms
 [[vk::binding(17, 0)]] Sampler2DArray SplatAtlas;
 [[vk::binding(18, 0)]] ConstantBuffer<SurfaceMaterialSettings> GroundMaterial;
 [[vk::binding(19, 0)]] Sampler2DArray VistaAtlas;
+[[vk::binding(21, 0)]] StructuredBuffer<uint> LevelData;
 [[vk::binding(22, 0)]] StructuredBuffer<SurfaceMaterialGpu> SurfaceMaterials;
 [[vk::binding(23, 0)]] Sampler2DArray MaterialAtlas;
 
@@ -712,6 +713,19 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
         ao = lerp(ao, 0.96, meadowMatch);
     }
 
+    // Wet shoreline darkening + glossiness within 0.4 m above active water surfaces (and submerged bed).
+    float shoreWaterY;
+    if (levelSampleWaterSurface(LevelData, i.WorldPos.xz, shoreWaterY))
+    {
+        float heightAboveWater = i.WorldPos.y - shoreWaterY;
+        float wetness = 1.0 - smoothstep(-0.05, 0.42, heightAboveWater);
+        if (wetness > 0.001)
+        {
+            s.BaseColor *= lerp(1.0, 0.48, wetness);
+            s.Roughness = lerp(s.Roughness, 0.15, wetness * 0.88);
+        }
+    }
+
     float canopyShelter = forestEdges ? vista.a : wTree;
     float snowNoise = 0.65 * nMacro + 0.35 * nMed;
     float snowCover = seasonGroundSnowCover(season, height, N.y, canopyShelter, snowNoise)
@@ -749,6 +763,7 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
     DirectSurfaceLighting direct = (DirectSurfaceLighting)0;
     applyDistantMeadow(s, direct, sunVisibility, i.WorldPos.xz, N, v, sunL, footprint,
         meadowWeight * (1.0 - snowCover), geology ? vista.b : lush, vista.a, Wind, WindTex0, WindTex1);
+    ApplyClusteredDecals(s, i.WorldPos, i.Pos, dpdxW, dpdyW);
     float3 lit = ShadeWithDirectLighting(s, i.WorldPos, i.Pos, v, sunL, direct, ao, 1.0, sunVisibility, distantSun);
 
     // Optional topographic contour elevation lines (BrushParams2.y = interval in metres).

@@ -68,10 +68,23 @@ public readonly struct Render3DContext
     public GPUTexture? OcclusionFinalDepth { get; init; }
 
     /// <summary>
-    ///     The scene's finished single-sample depth, reversed Z, in <see cref="ICustomGeometry3D.DrawOverlay" /> only.
-    ///     It may be smaller than the overlay's target when the frame is upscaled.
+    ///     Single-sample linear HDR opaque + sky color snapshot, populated in <see cref="ICustomGeometry3D.DrawTransparent" />
+    ///     when any registered custom geometry sets <see cref="ICustomGeometry3D.NeedsSceneColor" />.
+    /// </summary>
+    public GPUTexture? SceneColor { get; init; }
+
+    /// <summary>
+    ///     The scene's single-sample reversed-Z depth: populated in <see cref="ICustomGeometry3D.DrawTransparent" /> when
+    ///     <see cref="ICustomGeometry3D.NeedsSceneDepth" /> is requested, in <see cref="ICustomGeometry3D.DrawPostProcess" />,
+    ///     and in <see cref="ICustomGeometry3D.DrawOverlay" /> (where it may be smaller than the overlay target when upscaled).
     /// </summary>
     public GPUTexture? SceneDepth { get; init; }
+
+    /// <summary>Atmosphere sky-view LUT (<c>256×128 Rgba16Float</c>) for reflections and underwater sky transmittance.</summary>
+    public GPUTexture? SkyLut { get; init; }
+
+    /// <summary>Current frame's volumetric clouds texture for environment reflections.</summary>
+    public GPUTexture? Clouds { get; init; }
 }
 
 /// <summary>How <see cref="ReferenceRenderer3D" /> helps custom geometry cull itself by occlusion.</summary>
@@ -118,11 +131,32 @@ public interface ICustomGeometry3D
     /// </summary>
     void DrawForward(ICommandList commands, in Render3DContext context) { }
 
+    /// <summary>Whether <see cref="DrawTransparent" /> reads <see cref="Render3DContext.SceneColor" /> (single-sample opaque+sky HDR snapshot).</summary>
+    bool NeedsSceneColor => false;
+
+    /// <summary>Whether <see cref="DrawTransparent" /> reads <see cref="Render3DContext.SceneDepth" /> (single-sample reversed-Z opaque depth).</summary>
+    bool NeedsSceneDepth => false;
+
     /// <summary>
     ///     Draws alpha-blended custom geometry into the sky/transparent pass (HDR color only, depth tested).
     ///     View (binding 0), lighting and shadow map (bindings 3..7), and transparent Frame (binding 8) are bound.
     /// </summary>
     void DrawTransparent(ICommandList commands, in Render3DContext context) { }
+
+    /// <summary>Whether <see cref="DrawPostProcess" /> runs this frame (in linear HDR between MSAA resolve and exposure/bloom/tonemap).</summary>
+    bool DrawsPostProcess => false;
+
+    /// <summary>
+    ///     Context-aware predicate for <see cref="DrawPostProcess" />, evaluated during render-graph setup before
+    ///     <see cref="Prepare" /> so frame-0 effects (such as starting underwater) engage without a one-frame delay.
+    /// </summary>
+    bool ShouldDrawPostProcess(in Render3DContext context) => DrawsPostProcess;
+
+    /// <summary>
+    ///     Runs an optional linear-HDR post-process pass outside any render pass (may dispatch compute or open a render pass
+    ///     into <paramref name="hdrOutput" />). <see cref="Render3DContext.SceneDepth" /> holds single-sample reversed-Z depth.
+    /// </summary>
+    void DrawPostProcess(ICommandList commands, in Render3DContext context, GPUTexture hdrInput, GPUTexture hdrOutput) { }
 
     /// <summary>Whether <see cref="DrawOverlay" /> has anything to draw this frame. Without it the overlay pass is skipped.</summary>
     bool DrawsOverlay => false;

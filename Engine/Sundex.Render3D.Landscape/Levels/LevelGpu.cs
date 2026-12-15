@@ -23,6 +23,8 @@ public sealed class LevelGpu : IDisposable
     private const int ChunkBytes = ChunkWords * sizeof(uint);
     private const int ExclusionWords = 8; // 8 floats = 32 bytes (VegetationExclusion)
     private const int ExclusionBytes = ExclusionWords * sizeof(uint);
+    private const int WaterBoxWords = 8; // 8 uint/float words = 32 bytes (WaterGpuBox)
+    private const int WaterBoxBytes = WaterBoxWords * sizeof(uint);
     private const uint EmptySlot = 0xFFFFFFFFu;
     private const BufferUsage LevelBufferUsage = BufferUsage.Storage;
 
@@ -40,6 +42,9 @@ public sealed class LevelGpu : IDisposable
     private long _uploadedMaterialRev = -1;
     private long _uploadedStructureRev = -1;
     private long _uploadedExclusionRev = -1;
+    private long _uploadedWaterBoxRev = -1;
+    private int _uploadedWaterOffsetBytes;
+    private int _uploadedWaterCount = -1;
     private bool _defaultUploaded;
 
     /// <summary>Resolves bindless texture indices (+1, 0 = none) for <see cref="SurfaceMaterialVariant.Textured" /> materials.</summary>
@@ -81,6 +86,9 @@ public sealed class LevelGpu : IDisposable
                 _uploadedMaterialRev = -1;
                 _uploadedStructureRev = -1;
                 _uploadedExclusionRev = -1;
+                _uploadedWaterBoxRev = -1;
+                _uploadedWaterCount = -1;
+                _uploadedWaterOffsetBytes = 0;
             }
             return;
         }
@@ -94,6 +102,9 @@ public sealed class LevelGpu : IDisposable
             _uploadedMaterialRev = -1;
             _uploadedStructureRev = -1;
             _uploadedExclusionRev = -1;
+            _uploadedWaterBoxRev = -1;
+            _uploadedWaterCount = -1;
+            _uploadedWaterOffsetBytes = 0;
         }
 
         var matRev = level.MaterialRevision;
@@ -108,11 +119,30 @@ public sealed class LevelGpu : IDisposable
                           || levelSwitched
                           || level.StructureRevision != _uploadedStructureRev
                           || level.ExclusionRevision != _uploadedExclusionRev;
+        var waterBoxesChanged = level.WaterBoxRevision != _uploadedWaterBoxRev;
+        if (!fullRebuild && waterBoxesChanged)
+        {
+            var waterBoxes = level.ActiveWaterBoxes;
+            if (_dirtyCoords.Count == 0 && waterBoxes.Length == _uploadedWaterCount)
+            {
+                if (waterBoxes.Length > 0)
+                {
+                    var waterBytes = MemoryMarshal.AsBytes(waterBoxes);
+                    _staging ??= new GpuBuffer<byte>(BufferUsage.Storage) { Placement = MemoryPlacement.Host };
+                    _staging.SetData(waterBytes);
+                    cmd.CopyBuffer(_staging, 0, _levelBuffer, _uploadedWaterOffsetBytes, waterBytes.Length);
+                }
+                _uploadedWaterBoxRev = level.WaterBoxRevision;
+                return;
+            }
+            fullRebuild = true;
+        }
         if (fullRebuild)
         {
             UploadFullLevel(cmd, level);
             _uploadedStructureRev = level.StructureRevision;
             _uploadedExclusionRev = level.ExclusionRevision;
+            _uploadedWaterBoxRev = level.WaterBoxRevision;
             return;
         }
 
@@ -163,7 +193,7 @@ public sealed class LevelGpu : IDisposable
         var hashCap = _hashCapacity;
         var headerAndHashWords = HeaderWords + hashCap * HashEntryWords;
         var words = new uint[headerAndHashWords];
-        WriteHeader(words, LevelGenerator.Forest, LevelOutside.Base, null, 0, hashCap, seed, 0, 0);
+        WriteHeader(words, LevelGenerator.Forest, LevelOutside.Base, null, 0, hashCap, seed, 0, 0, 0, 0);
         ClearHashTable(words, hashCap);
 
         var bytes = MemoryMarshal.AsBytes(words.AsSpan());
@@ -178,15 +208,17 @@ public sealed class LevelGpu : IDisposable
         var count = chunks.Count;
         var exclusions = level.ActiveExclusions;
         var exclusionCount = exclusions.Length;
+        var waterBoxes = level.ActiveWaterBoxes;
+        var waterCount = waterBoxes.Length;
         var neededHash = Math.Max(16, (int)BitOperations.RoundUpToPowerOf2((uint)Math.Max(16, count * 2 + 1)));
         var neededSlots = Math.Max(1, count);
 
-        var neededBytes = ComputeBufferBytes(neededHash, neededSlots, exclusionCount);
+        var neededBytes = ComputeBufferBytes(neededHash, neededSlots, exclusionCount, waterCount);
         if (neededBytes > _levelBuffer.Capacity || neededHash != _hashCapacity)
         {
             _hashCapacity = neededHash;
             _slotCapacity = Math.Max(_slotCapacity, neededSlots);
-            var allocBytes = ComputeBufferBytes(_hashCapacity, _slotCapacity, exclusionCount);
+            var allocBytes = ComputeBufferBytes(_hashCapacity, _slotCapacity, exclusionCount, waterCount);
             _levelBuffer.Dispose();
             _levelBuffer = new GpuOnlyBuffer(LevelBufferUsage, allocBytes);
         }
@@ -194,12 +226,13 @@ public sealed class LevelGpu : IDisposable
         var hashMask = _hashCapacity - 1;
         var headerAndHashWords = HeaderWords + _hashCapacity * HashEntryWords;
         var exclusionOffsetWords = headerAndHashWords + count * ChunkWords;
-        var totalBytes = exclusionOffsetWords * sizeof(uint) + exclusionCount * ExclusionBytes;
+        var waterOffsetWords = exclusionOffsetWords + exclusionCount * ExclusionWords;
+        var totalBytes = waterOffsetWords * sizeof(uint) + waterCount * WaterBoxBytes;
         var data = new byte[totalBytes];
         var headerAndHashUints = MemoryMarshal.Cast<byte, uint>(data.AsSpan(0, headerAndHashWords * sizeof(uint)));
 
         WriteHeader(headerAndHashUints, level.Generator, level.Outside, level.Bounds, count, _hashCapacity, level.Seed,
-            exclusionOffsetWords, exclusionCount);
+            exclusionOffsetWords, exclusionCount, waterOffsetWords, waterCount);
         ClearHashTable(headerAndHashUints, _hashCapacity);
 
         _coordToSlot.Clear();
@@ -229,13 +262,22 @@ public sealed class LevelGpu : IDisposable
             exclBytes.CopyTo(data.AsSpan(exclusionOffsetWords * sizeof(uint), exclBytes.Length));
         }
 
+        if (waterCount > 0)
+        {
+            var waterBytes = MemoryMarshal.AsBytes(waterBoxes);
+            waterBytes.CopyTo(data.AsSpan(waterOffsetWords * sizeof(uint), waterBytes.Length));
+        }
+
         _staging ??= new GpuBuffer<byte>(BufferUsage.Storage) { Placement = MemoryPlacement.Host };
         _staging.SetData(data);
         cmd.CopyBuffer(_staging, 0, _levelBuffer, 0, data.Length);
+        _uploadedWaterOffsetBytes = waterOffsetWords * sizeof(uint);
+        _uploadedWaterCount = waterCount;
     }
 
     private static void WriteHeader(Span<uint> words, LevelGenerator generator, LevelOutside outside,
-        LevelBounds? bounds, int chunkCount, int hashCapacity, int seed, int exclusionOffsetWords, int exclusionCount)
+        LevelBounds? bounds, int chunkCount, int hashCapacity, int seed, int exclusionOffsetWords, int exclusionCount,
+        int waterOffsetWords, int waterCount)
     {
         words[0] = (uint)generator;
         words[1] = (uint)outside;
@@ -251,8 +293,8 @@ public sealed class LevelGpu : IDisposable
         words[11] = unchecked((uint)seed);
         words[12] = (uint)exclusionOffsetWords;
         words[13] = (uint)exclusionCount;
-        words[14] = 0u;
-        words[15] = 0u;
+        words[14] = (uint)waterOffsetWords;
+        words[15] = (uint)waterCount;
     }
 
     private static void ClearHashTable(Span<uint> words, int hashCapacity)
@@ -275,8 +317,9 @@ public sealed class LevelGpu : IDisposable
         surfBytes.CopyTo(dest.Slice(heightBytes.Length, surfBytes.Length));
     }
 
-    private static int ComputeBufferBytes(int hashCapacity, int slotCapacity, int exclusionCount = 0) =>
-        (HeaderWords + hashCapacity * HashEntryWords + slotCapacity * ChunkWords + exclusionCount * ExclusionWords) * sizeof(uint);
+    private static int ComputeBufferBytes(int hashCapacity, int slotCapacity, int exclusionCount = 0, int waterCount = 0) =>
+        (HeaderWords + hashCapacity * HashEntryWords + slotCapacity * ChunkWords
+         + exclusionCount * ExclusionWords + waterCount * WaterBoxWords) * sizeof(uint);
 
     public static uint HashChunkCoord(int cx, int cz)
     {

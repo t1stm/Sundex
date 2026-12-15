@@ -32,11 +32,146 @@ public sealed record LevelSpline
     public byte MaterialId { get; init; } = SurfaceMaterialTable.BuiltInDirt;
     public byte? BankMaterialId { get; init; }
     public bool ClearVegetation { get; init; } = true;
+
+    /// <summary>How deep stamping a <see cref="SplineKind.River" /> carves its channel, in metres.</summary>
+    public float ChannelDepth { get; init; } = 1.6f;
+
     public string ScatterMesh { get; init; } = "";
     public float ScatterSpacing { get; init; } = 4.0f;
     public float ScatterOffset { get; init; }
     public bool ScatterAlignTangent { get; init; } = true;
     public IReadOnlyList<LevelSplinePoint> Points { get; init; } = [];
+
+    /// <summary>What stamping this spline into the terrain changed, or null while it isn't stamped.</summary>
+    public SplineStamp? Stamp { get; init; }
+}
+
+/// <summary>
+///     Links a prop to the spline it was scattered along, so it follows the spline. Props scattered together share a
+///     <see cref="SetId" />.
+/// </summary>
+public sealed record SplinePropLink(Guid SplineId, Guid SetId, float Spacing, float Offset, bool AlignTangent);
+
+/// <summary>One terrain sample under a spline's stamp: its stored height delta and surface before and after it.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public readonly record struct SplineStampSample(
+    int X, int Z, float HeightBefore, float HeightAfter, uint SurfaceBefore, uint SurfaceAfter);
+
+/// <summary>
+///     What stamping a <see cref="LevelSpline" /> changed: the samples it graded or painted and the vegetation
+///     exclusions it needs. Stamps are layers over the ground, a higher <see cref="Order" /> over a lower one. What
+///     differs from a layer's "after" was edited on top of it.
+/// </summary>
+public sealed record SplineStamp(
+    IReadOnlyList<SplineStampSample> Samples,
+    IReadOnlyList<VegetationExclusion> Exclusions,
+    int Order)
+{
+    private const int Version = -2;
+    private const int HeaderBytes = 16;
+
+    // The first format started with its sample count, which is never negative, and kept only the height a stamp added.
+    private const int FirstHeaderBytes = 12;
+    private const int FirstSampleBytes = 20;
+    private const int FirstFormatOrder = -1;
+
+    /// <summary>The stamp as one base64 string, for <c>level.snx.json</c>.</summary>
+    public string Encode()
+    {
+        var samples = MemoryMarshal.AsBytes((Samples as SplineStampSample[] ?? [.. Samples]).AsSpan());
+        var exclusions = MemoryMarshal.AsBytes((Exclusions as VegetationExclusion[] ?? [.. Exclusions]).AsSpan());
+        var bytes = new byte[HeaderBytes + samples.Length + exclusions.Length];
+        BitConverter.TryWriteBytes(bytes.AsSpan(0, 4), Version);
+        BitConverter.TryWriteBytes(bytes.AsSpan(4, 4), Samples.Count);
+        BitConverter.TryWriteBytes(bytes.AsSpan(8, 4), Exclusions.Count);
+        BitConverter.TryWriteBytes(bytes.AsSpan(12, 4), Order);
+        samples.CopyTo(bytes.AsSpan(HeaderBytes));
+        exclusions.CopyTo(bytes.AsSpan(HeaderBytes + samples.Length));
+        return Convert.ToBase64String(bytes);
+    }
+
+    /// <summary>Reads what <see cref="Encode" /> wrote; throws <see cref="InvalidDataException" /> on anything else.</summary>
+    public static SplineStamp Decode(string text) => Decode(text, out _);
+
+    /// <summary>
+    ///     <see cref="Decode(string)" />, also giving the channel depth that the first format kept here.
+    ///     <see cref="UpgradeFirstFormat" /> has to complete such a stamp once the level has its chunks.
+    /// </summary>
+    internal static SplineStamp Decode(string text, out float? channelDepth)
+    {
+        byte[] bytes;
+        try
+        {
+            bytes = Convert.FromBase64String(text);
+        }
+        catch (FormatException ex)
+        {
+            throw new InvalidDataException("A spline's stamp isn't valid base64.", ex);
+        }
+
+        channelDepth = null;
+        if (bytes.Length < FirstHeaderBytes) throw new InvalidDataException("A spline's stamp is truncated.");
+        var first = BitConverter.ToInt32(bytes, 0) >= 0;
+        if (!first && (BitConverter.ToInt32(bytes, 0) != Version || bytes.Length < HeaderBytes))
+            throw new InvalidDataException("A spline's stamp has an unknown version.");
+        var header = first ? FirstHeaderBytes : HeaderBytes;
+        var sampleSize = first ? FirstSampleBytes : Unsafe.SizeOf<SplineStampSample>();
+        var exclusionSize = Unsafe.SizeOf<VegetationExclusion>();
+        var sampleCount = BitConverter.ToInt32(bytes, first ? 0 : 4);
+        var exclusionCount = BitConverter.ToInt32(bytes, first ? 4 : 8);
+        if (sampleCount < 0 || exclusionCount < 0 ||
+            bytes.Length != header + (long)sampleCount * sampleSize + (long)exclusionCount * exclusionSize)
+            throw new InvalidDataException("A spline's stamp has the wrong length.");
+
+        SplineStampSample[] samples;
+        if (first)
+        {
+            var depth = BitConverter.ToSingle(bytes, 8);
+            channelDepth = float.IsFinite(depth) && depth > 0f ? depth : null;
+            samples = new SplineStampSample[sampleCount];
+            for (var i = 0; i < sampleCount; i++)
+            {
+                var at = header + i * sampleSize;
+                samples[i] = new SplineStampSample(BitConverter.ToInt32(bytes, at), BitConverter.ToInt32(bytes, at + 4),
+                    0f, BitConverter.ToSingle(bytes, at + 8),
+                    BitConverter.ToUInt32(bytes, at + 12), BitConverter.ToUInt32(bytes, at + 16));
+            }
+        }
+        else
+        {
+            samples = MemoryMarshal.Cast<byte, SplineStampSample>(bytes.AsSpan(header, sampleCount * sampleSize)).ToArray();
+        }
+        foreach (var sample in samples)
+            if (!float.IsFinite(sample.HeightBefore) || !float.IsFinite(sample.HeightAfter))
+                throw new InvalidDataException("A spline's stamp has a non-finite height.");
+        var exclusions = MemoryMarshal.Cast<byte, VegetationExclusion>(
+            bytes.AsSpan(header + sampleCount * sampleSize, exclusionCount * exclusionSize)).ToArray();
+        return new SplineStamp(samples, exclusions, first ? FirstFormatOrder : BitConverter.ToInt32(bytes, 12));
+    }
+
+    /// <summary>
+    ///     Completes stamps saved in the first format by reading the heights under them off the terrain. Sculpting
+    ///     already done on top of one counts as ground.
+    /// </summary>
+    internal static void UpgradeFirstFormat(Level level)
+    {
+        Dictionary<(int X, int Z), float>? addedAbove = null;
+        for (var i = level.Splines.Count - 1; i >= 0; i--)
+        {
+            if (level.Splines[i].Stamp is not { Order: FirstFormatOrder } stamp) continue;
+            addedAbove ??= [];
+            var samples = new SplineStampSample[stamp.Samples.Count];
+            for (var n = 0; n < samples.Length; n++)
+            {
+                var sample = stamp.Samples[n];
+                addedAbove.TryGetValue((sample.X, sample.Z), out var above);
+                var after = level.SampleHeightDeltaGrid(sample.X, sample.Z) - above;
+                addedAbove[(sample.X, sample.Z)] = above + sample.HeightAfter;
+                samples[n] = sample with { HeightBefore = after - sample.HeightAfter, HeightAfter = after };
+            }
+            level.Splines[i] = level.Splines[i] with { Stamp = stamp with { Samples = samples, Order = i } };
+        }
+    }
 }
 
 /// <summary>

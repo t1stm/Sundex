@@ -16,6 +16,40 @@ public sealed partial class ReferenceRenderer3D
         public float Exposure;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DepthCopyPush
+    {
+        public Vector2i Size;
+        public uint Pad0;
+        public uint Pad1;
+    }
+
+    private void CopySceneDepth(ICommandList cmd, GPUTexture srcDepth, GPUTexture dstDepth)
+    {
+        cmd.SetComputePipeline(_depthCopy ??= new ComputePipeline(_shaders.DepthCopy));
+        cmd.SetTexture(2, srcDepth, Sampler.NearestClamp);
+        cmd.SetStorageTexture(3, dstDepth);
+        cmd.PushConstants(new DepthCopyPush { Size = new Vector2i(dstDepth.Width, dstDepth.Height) });
+        cmd.Dispatch((dstDepth.Width + 7) / 8, (dstDepth.Height + 7) / 8);
+    }
+
+    private void DrawCustomPostProcess(ICommandList cmd, in PassResources res)
+    {
+        var context = _customContext with { SceneDepth = res.GetTexture(_hHiZDepth) };
+        var src = res.GetTexture(_hHdrResolved);
+        var ping = res.GetTexture(_hHdrPostPing);
+        var pong = _customPostProcessCount > 1 ? res.GetTexture(_hHdrPostPong) : ping;
+        var dst = ping;
+        var index = 0;
+        foreach (var custom in _scene.CustomGeometry)
+        {
+            if (!custom.ShouldDrawPostProcess(in context)) continue;
+            custom.DrawPostProcess(cmd, in context, src, dst);
+            src = dst;
+            dst = (++index & 1) == 1 ? pong : ping;
+        }
+    }
+
     private void ResolveMsaaHdr(ICommandList cmd, GPUTexture hdr, GPUTexture resolved)
     {
         cmd.SetComputePipeline(_msaaResolve ??= new ComputePipeline(_shaders.MsaaResolve));
@@ -60,8 +94,9 @@ public sealed partial class ReferenceRenderer3D
         cmd.EndPass();
     }
 
-    // tonemap.slang's curve that only encodes for the display.
+    // tonemap.slang's curve that only encodes for the display (4), or raw linear HDR output (5).
     private const uint PassthroughCurve = 4;
+    private const uint LinearHdrCurve = 5;
 
     private void Tonemap(ICommandList cmd, in PassResources res)
     {
@@ -74,12 +109,13 @@ public sealed partial class ReferenceRenderer3D
         cmd.SetTexture(4, _tonyMcMapfaceLut ??= LoadTonyMcMapface(), Sampler.LinearClamp);
         // A debug view shows its term as it is: no exposure, bloom, night vision or curve.
         var debugView = ShadingView != ShadingView.Lit;
+        var linearHdr = LinearHdrOutput && !debugView && !RtDebugActive;
         cmd.PushConstants(new TonemapPush
         {
-            Exposure = RtDebugActive || debugView ? 1f : AppliedExposure,
-            BloomIntensity = RtOverridesHdr || debugView ? 0f : BloomIntensity,
-            Curve = debugView ? PassthroughCurve : (uint)Tonemapper,
-            NightVision = RtDebugActive || debugView ? Vector2.Zero : NightVision
+            Exposure = RtDebugActive || debugView || linearHdr ? 1f : AppliedExposure,
+            BloomIntensity = RtOverridesHdr || debugView || linearHdr ? 0f : BloomIntensity,
+            Curve = linearHdr ? LinearHdrCurve : debugView ? PassthroughCurve : (uint)Tonemapper,
+            NightVision = RtDebugActive || debugView || linearHdr ? Vector2.Zero : NightVision
         });
         cmd.Draw(3);
         cmd.EndPass();

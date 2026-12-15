@@ -52,7 +52,7 @@ public static class SundexEnvironment
 
     /// <summary>Device features to treat as missing.</summary>
     [SundexVariable("SUNDEX_DISABLE_FEATURES", OldName = "SUNDEX_VULKAN_DISABLE",
-        Values = "async-compute|transfer-queue|mesh-shader|acceleration-structure|ray-query|opacity-micromap|divisor|rebar")]
+        Values = "async-compute|transfer-queue|mesh-shader|task-shader|acceleration-structure|ray-query|opacity-micromap|divisor|rebar")]
     public static IReadOnlySet<string> DisabledFeatures { get; set; } = Empty;
 
     /// <summary>Vulkan pipeline cache folder, or <c>off</c>.</summary>

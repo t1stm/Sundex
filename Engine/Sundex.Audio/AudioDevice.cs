@@ -6,9 +6,10 @@ using Sundex.Reactive;
 namespace Sundex.Audio;
 
 /// <summary>
-///     An output device and everything playing on it: buffers with their voices, and push streams.
+///     An output device and everything playing on it: buffers with their voices, mixing buses,
+///     a shared reverb bus, and push streams.
 ///     <see cref="Open" /> picks miniaudio and falls back to a silent device that still keeps time.
-///     Disposing it disposes every buffer and stream made from it.
+///     Disposing it disposes every buffer, bus, and stream made from it.
 ///     <para>
 ///         Streams are fed through <see cref="AudioStream.Refill" />, which this device calls from
 ///         a feeder thread of its own every 10 ms, or sooner after <see cref="AudioStream.RequestRefill" />.
@@ -22,6 +23,7 @@ public abstract class AudioDevice(ILogger logger) : IDisposable
 
     private readonly Lock _lock = new();
     private readonly HashSet<AudioBuffer> _buffers = [];
+    private readonly List<AudioBus> _buses = [];
     private readonly ManualResetEventSlim _wake = new(false);
     private AudioStream[] _streams = [];
     private AudioStream? _refilling;
@@ -49,6 +51,12 @@ public abstract class AudioDevice(ILogger logger) : IDisposable
     /// <summary>True for the device that only keeps time: audio is off, or no output opened.</summary>
     public bool Silent => this is NullAudioDevice;
 
+    /// <summary>Last listener pose passed to <see cref="SetListener" />.</summary>
+    public AudioListener3D LastListener { get; private set; } = AudioListener3D.Default;
+
+    /// <summary>Last reverb settings passed to <see cref="SetReverb" />.</summary>
+    public ReverbPreset LastReverb { get; private set; } = ReverbPreset.None;
+
     /// <summary>
     ///     Opens the output whose name contains <paramref name="device" /> (any case), or the
     ///     default output without one or when nothing matches. Falls back to a silent device when
@@ -60,6 +68,50 @@ public abstract class AudioDevice(ILogger logger) : IDisposable
         if (silent || SundexEnvironment.Audio == false) return new NullAudioDevice(logger, sampleRate);
         return (AudioDevice?)MiniaudioDevice.TryOpen(logger, MiniaudioBackend.Default, device, sampleRate)
                ?? new NullAudioDevice(logger, sampleRate);
+    }
+
+    /// <summary>Creates a silent device explicitly, useful for headless simulations and tests.</summary>
+    public static AudioDevice CreateNull(ILogger logger, int sampleRate = DefaultSampleRate)
+        => new NullAudioDevice(logger, sampleRate);
+
+    /// <summary>Updates the 3D listener transform (position, forward, world up, velocity).</summary>
+    public void SetListener(in AudioListener3D listener, uint index = 0)
+    {
+        if (_closing) return;
+        if (index == 0) LastListener = listener;
+        SetListenerCore(index, listener);
+    }
+
+    /// <summary>Sets the listener's directional attenuation cone in radians.</summary>
+    public void SetListenerCone(float innerRadians, float outerRadians, float outerGain, uint index = 0)
+    {
+        if (_closing) return;
+        SetListenerConeCore(index, innerRadians, outerRadians, outerGain);
+    }
+
+    /// <summary>Updates the shared algorithmic reverb parameters (smoothly interpolated per audio block).</summary>
+    public void SetReverb(in ReverbPreset preset)
+    {
+        if (_closing) return;
+        LastReverb = preset;
+        SetReverbCore(preset);
+    }
+
+    /// <summary>Creates a mixing bus optionally feeding a <paramref name="parent" /> bus on the same device.</summary>
+    public AudioBus CreateBus(AudioBus? parent = null)
+    {
+        if (parent != null && parent.Device != this)
+            throw new ArgumentException("Parent bus belongs to a different AudioDevice.", nameof(parent));
+
+        lock (_lock)
+        {
+            ObjectDisposedException.ThrowIf(_closing, this);
+            if (parent != null && parent.Disposed)
+                throw new ObjectDisposedException(nameof(AudioBus));
+            var bus = CreateBusCore(parent);
+            _buses.Add(bus);
+            return bus;
+        }
     }
 
     /// <summary>
@@ -113,7 +165,7 @@ public abstract class AudioDevice(ILogger logger) : IDisposable
             var stream = CreateStreamCore(sampleRate, channels, capacityFrames);
             _streams = [.._streams, stream];
             if (_feeder != null || OperatingSystem.IsBrowser() || OperatingSystem.IsWasi()) return stream;
-            
+
             _feeder = new Thread(Feed)
                 { IsBackground = true, Name = "Sundex Audio Thread", Priority = ThreadPriority.AboveNormal };
             _feeder.Start();
@@ -126,18 +178,22 @@ public abstract class AudioDevice(ILogger logger) : IDisposable
     {
         AudioStream[] streams;
         AudioBuffer[] buffers;
+        AudioBus[] buses;
         lock (_lock)
         {
             if (_closing) return;
             _closing = true;
             streams = _streams;
             buffers = [.._buffers];
+            buses = [.._buses];
         }
 
         _wake.Set();
         _feeder?.Join();
         foreach (var stream in streams) stream.Dispose();
         foreach (var buffer in buffers) buffer.Dispose();
+        // Dispose child buses before their parents.
+        for (var i = buses.Length - 1; i >= 0; i--) buses[i].Dispose();
         Close();
         _wake.Dispose();
         GC.SuppressFinalize(this);
@@ -148,12 +204,25 @@ public abstract class AudioDevice(ILogger logger) : IDisposable
 
     protected abstract AudioStream CreateStreamCore(int sampleRate, int channels, int capacityFrames);
 
-    /// <summary>Frees the device itself, after every buffer and stream on it is gone.</summary>
+    protected abstract AudioBus CreateBusCore(AudioBus? parent);
+
+    protected abstract void SetListenerCore(uint index, in AudioListener3D listener);
+
+    protected abstract void SetListenerConeCore(uint index, float innerRadians, float outerRadians, float outerGain);
+
+    protected abstract void SetReverbCore(in ReverbPreset preset);
+
+    /// <summary>Frees the device itself, after every buffer, bus, and stream on it is gone.</summary>
     protected abstract void Close();
 
     internal void Forget(AudioBuffer buffer)
     {
         lock (_lock) _buffers.Remove(buffer);
+    }
+
+    internal void Forget(AudioBus bus)
+    {
+        lock (_lock) _buses.Remove(bus);
     }
 
     internal void Forget(AudioStream stream)

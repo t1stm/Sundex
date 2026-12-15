@@ -1,11 +1,13 @@
 using OpenTK.Mathematics;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
+using Sundex.Audio;
 using Sundex.Engine.AssetManagement.Helpers;
 using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.Assets;
 using Sundex.Engine.Renderer.Scene;
 using Sundex.Engine.Renderer.Textures;
+using Sundex.Render3D.Landscape.Audio;
 
 namespace Sundex.Render3D.Landscape.Levels;
 
@@ -23,6 +25,12 @@ public sealed class LevelRuntimeOptions
 
     /// <summary>Whether the runtime keeps a <see cref="LevelPhysics" /> of the level's ground, trees and colliders.</summary>
     public bool EnablePhysics { get; init; }
+
+    /// <summary>Whether the runtime creates a <see cref="LevelAudioRuntime" /> for 3D emitters, acoustic zones, weather, and footsteps.</summary>
+    public bool EnableAudio { get; init; }
+
+    /// <summary>Optional pre-opened <see cref="AudioDevice" /> used when <see cref="EnableAudio" /> is set (otherwise opens the default output with silent fallback).</summary>
+    public AudioDevice? AudioDevice { get; init; }
 
     /// <summary>Watches the level folder and imported library folders and reloads saved edits in-place.</summary>
     public bool EnableHotReload { get; init; }
@@ -47,7 +55,8 @@ public enum SpawnIssues : byte
     None = 0,
     OutsideVoidBounds = 1 << 0,
     OutOfHeightRange = 1 << 1,
-    IntersectingMesh = 1 << 2
+    IntersectingMesh = 1 << 2,
+    Underwater = 1 << 3
 }
 
 /// <summary>Validation report for a <see cref="LevelSpawn" />.</summary>
@@ -79,6 +88,9 @@ public sealed class LevelObjectRuntime
     /// <summary>Whether the object is hidden from rendering and collision.</summary>
     public bool Hidden { get; internal set; }
 
+    /// <summary>GPU scene instance slots currently owned by this object.</summary>
+    public IReadOnlyList<(bool Transparent, int InstanceIndex)> InstanceHandles => Handles;
+
     internal List<(bool Transparent, int InstanceIndex)> Handles { get; } = [];
 }
 
@@ -97,6 +109,9 @@ public sealed class LevelRuntime : IDisposable
     private readonly int _baseMaterials;
     private readonly List<LevelObjectRuntime> _objects = [];
     private readonly Dictionary<Guid, LevelObjectRuntime> _byId = [];
+    // Objects under a moving one, and where they sit against it. Out of date once objects change.
+    private readonly List<(LevelObjectRuntime Live, LevelPhysics.MovingObject Mover, Matrix4 Local)> _followers = [];
+    private bool _followersDirty;
     // Which object owns each scene instance, so a swap-remove can fix up the instance it moved.
     private readonly Dictionary<(bool Transparent, int InstanceIndex), (LevelObjectRuntime Owner, int Handle)> _owners = [];
     private readonly Dictionary<string, LoadedMeshAsset> _meshes = new(StringComparer.Ordinal);
@@ -119,17 +134,33 @@ public sealed class LevelRuntime : IDisposable
         _device = device;
         _renderer = renderer;
         _options = options ?? new LevelRuntimeOptions();
+        VistaFeatures = _options.VistaFeatures;
         StagingFolder = _options.StagingFolder;
         Level = level;
-        World = new World(level, _options.VistaFeatures);
+        World = new World(level, VistaFeatures);
         Scene = World.CreateSceneData(device, shaders, _options.EnableGrass);
         if (World.GpuTerrain is { } gpuTerrain)
             gpuTerrain.LevelGpu.MaterialTextureResolver = ResolveMaterialTextures;
         _baseMeshes = Scene.MeshPool.Mark();
         _baseMaterials = Scene.Materials.Count;
         if (_options.EnablePhysics) Physics = new LevelPhysics(World, OpenAsset, ResolveAsset);
+        if (_options.EnableAudio)
+        {
+            Audio = new LevelAudioRuntime(
+                level,
+                World,
+                DayNight,
+                Physics,
+                OpenAsset,
+                AssetExists,
+                device: _options.AudioDevice,
+                ownsDevice: _options.AudioDevice is null,
+                logger: _renderer.Logger);
+        }
         SpawnLevelObjects();
         SyncVolumes();
+        SyncDecals();
+        SyncProbes();
         ApplyEnvironment();
         SetupChunkStreaming();
         SetupWatcher();
@@ -160,8 +191,14 @@ public sealed class LevelRuntime : IDisposable
     public DayNight DayNight { get; } = new();
     public IReadOnlyList<LevelObjectRuntime> Objects => _objects;
 
+    /// <summary>Asynchronous 128×128 m cell, HLOD, and terrain chunk streamer when <see cref="Level.WorldPartition" /> is set.</summary>
+    public WorldPartitionStreamer? WorldPartition { get; private set; }
+
     /// <summary>The level's collision, when <see cref="LevelRuntimeOptions.EnablePhysics" /> is set. Call its Update each frame.</summary>
     public LevelPhysics? Physics { get; }
+
+    /// <summary>The level's 3D audio runtime, when <see cref="LevelRuntimeOptions.EnableAudio" /> is set. Call its Update each frame.</summary>
+    public LevelAudioRuntime? Audio { get; }
 
     /// <summary>Where assets of a level that isn't saved yet are kept; ignored once the level has a folder.</summary>
     public string? StagingFolder { get; set; }
@@ -212,8 +249,11 @@ public sealed class LevelRuntime : IDisposable
         _watcher = null;
         Level = level;
         World.SetLevel(level);
+        Audio?.SwitchLevel(level);
         SpawnLevelObjects();
         SyncVolumes();
+        SyncDecals();
+        SyncProbes();
         _lightsDirty = true;
         ApplyEnvironment();
         SetupChunkStreaming();
@@ -221,16 +261,25 @@ public sealed class LevelRuntime : IDisposable
         _renderer.ResetTemporalHistory();
     }
 
-    /// <summary>Puts the world, sun, sky, wind, haze, clouds, and tonemapper at <see cref="Level" />'s environment.</summary>
+    /// <summary>Active vista features requested each frame in <see cref="PrepareFrame" />.</summary>
+    public VistaFeatures VistaFeatures { get; set; }
+
+    /// <summary>Puts the world, sun, sky, wind, haze, clouds, and image settings at <see cref="Level" />'s environment.</summary>
     public void ApplyEnvironment()
     {
         var env = Level.Environment;
         World.Season = env.Season;
         World.Weather = env.Weather;
+        World.PrecipitationAmount = Math.Clamp(env.PrecipitationAmount, 0f, 1f);
+        World.FallingLeafAmount = Math.Clamp(env.FallingLeafAmount, 0f, 1f);
         DayNight.TimeOfDay = env.Time;
         DayNight.Year = env.Year;
         DayNight.DayLengthMinutes = env.DayLengthMinutes;
-        DayNight.MoonAge = Ephemeris.MoonAgeOn(Ephemeris.Day(DayNight.Year, World.Season, DayNight.TimeOfDay));
+        DayNight.FollowCalendar = env.FollowCalendar;
+        DayNight.NightSkyBrightness = Math.Clamp(env.NightSkyBrightness, 0f, 2f);
+        DayNight.MoonAge = env.MoonAge is { } age
+            ? Math.Clamp(age, 0f, Ephemeris.SynodicMonth - 0.01f)
+            : Ephemeris.MoonAgeOn(Ephemeris.Day(DayNight.Year, World.Season, DayNight.TimeOfDay));
 
         var windAngle = MathHelper.DegreesToRadians(env.WindDirectionDeg);
         var windStrength = Math.Clamp(env.WindStrength, 0f, 5f);
@@ -244,7 +293,17 @@ public sealed class LevelRuntime : IDisposable
         _renderer.Atmosphere.HazeDensity = Math.Clamp(env.HazeDensity, 0f, 0.05f);
         _renderer.Atmosphere.HazeHeightFalloff = Math.Clamp(env.HazeHeightFalloff, 0.001f, 1f);
         _renderer.Atmosphere.CloudCoverage = Math.Clamp(env.CloudCoverage, 0f, 1f);
+        _renderer.Atmosphere.CloudDensity = Math.Clamp(env.CloudDensity, 0f, 2f);
+        _renderer.Atmosphere.CloudShadowStrength = Math.Clamp(env.CloudShadowStrength, 0f, 1f);
+        _renderer.Atmosphere.SkyIntensity = Math.Clamp(env.SkyIntensity, 0.25f, 2f);
+        _renderer.Atmosphere.MieAnisotropy = Math.Clamp(env.MieAnisotropy, 0.6f, 0.9f);
         _renderer.Tonemapper = env.Tonemapper;
+        _renderer.AutoExposure = env.AutoExposure;
+        _renderer.Exposure = MathF.Pow(2f, Math.Clamp(env.ExposureEv, -8f, 8f));
+        _savedExposure = _renderer.Exposure;
+        _renderer.NightVision = env.NightVision ? DayNight.RodRange : Vector2.Zero;
+        _renderer.BloomIntensity = Math.Clamp(env.BloomIntensity, 0f, 2f);
+        _renderer.BloomThreshold = Math.Clamp(env.BloomThreshold, 0.5f, 4f);
 
         _lightsDirty = true;
         Update(0f);
@@ -414,6 +473,25 @@ public sealed class LevelRuntime : IDisposable
             else if (existing != vol) UpdateVolume(vol);
         }
 
+        // 7b. Diff Audio Emitters
+        Level.AudioEmitters.Clear();
+        Level.AudioEmitters.AddRange(updated.AudioEmitters);
+        Audio?.SyncEmitters();
+
+        // 7c. Diff Water Bodies
+        Level.WaterBodies.Clear();
+        Level.WaterBodies.AddRange(updated.WaterBodies);
+        Level.NotifyWaterBodiesChanged();
+
+        // 7d. Diff Decals & Probes
+        Level.Decals.Clear();
+        Level.Decals.AddRange(updated.Decals);
+        SyncDecals();
+
+        Level.Probes.Clear();
+        Level.Probes.AddRange(updated.Probes);
+        SyncProbes();
+
         // 8. Environment
         Level.Environment = updated.Environment;
         ApplyEnvironment();
@@ -427,11 +505,34 @@ public sealed class LevelRuntime : IDisposable
 
     private void SetupChunkStreaming()
     {
+        WorldPartition?.Dispose();
+        WorldPartition = null;
         _chunkStore?.Dispose();
         _chunkStore = null;
         _lastStreamPos = new Vector2(float.NaN, float.NaN);
-        if (_options.StreamChunksRadius <= 0f) return;
-        _chunkStore = LevelFile.OpenChunkStore(Level);
+
+        if (Level.WorldPartition is not null || _options.StreamChunksRadius > 0f)
+            _chunkStore = LevelFile.OpenChunkStore(Level);
+
+        if (Level.WorldPartition is not null)
+        {
+            SnxArchive? wpArchive = Level.ArchivePath is { } ap && File.Exists(ap) ? SnxArchive.Open(ap) : null;
+            WorldPartition = new WorldPartitionStreamer(
+                _device,
+                Scene,
+                Level,
+                levelFolder: Level.FolderPath,
+                archive: wpArchive,
+                chunkStore: _chunkStore,
+                ownsArchive: wpArchive is not null);
+            if (_options.StreamChunksRadius > 0f)
+                WorldPartition.ChunkLoadRadius = _options.StreamChunksRadius;
+            WorldPartition.OnSceneEntitiesChanged += () =>
+            {
+                _lightsDirty = true;
+                SyncDecals();
+            };
+        }
     }
 
     private void StreamChunksAround(Vector2 posXz, bool force = false)
@@ -468,8 +569,12 @@ public sealed class LevelRuntime : IDisposable
     /// <summary>Readies the world for drawing a frame from <paramref name="cameraPosition" />. Call it before rendering.</summary>
     public void PrepareFrame(Vector3 cameraPosition)
     {
-        StreamChunksAround(cameraPosition.Xz);
-        World.BeginVistaFrame(_options.VistaFeatures, cameraPosition);
+        if (WorldPartition is not null)
+            WorldPartition.Update(cameraPosition);
+        else
+            StreamChunksAround(cameraPosition.Xz);
+        SyncMovingObjects();
+        World.BeginVistaFrame(VistaFeatures, cameraPosition);
         var baseAltitude = World.ValleyBaselineAt(cameraPosition.Xz);
         _renderer.Atmosphere.ValleyHaze = (World.FrameFeatures & VistaFeatures.ValleyHaze) != 0
             ? new Vector4(0.00052f, 1f / 28f, baseAltitude, 0.44f)
@@ -513,6 +618,12 @@ public sealed class LevelRuntime : IDisposable
             : null;
     }
 
+    /// <summary>
+    ///     Adds lights that aren't in <see cref="Level.Lights" />, such as lights objects carry as components, each time
+    ///     the light list is rebuilt. Gets the list and the sun's altitude. Object edits rebuild the list while it's set.
+    /// </summary>
+    public Action<LightTable, float>? AppendLights { get; set; }
+
     /// <summary>Rebuilds <see cref="Scene3DData.Lights" /> from <see cref="Level.Lights" /> for the current sun/clock state.</summary>
     public void SyncLights()
     {
@@ -533,6 +644,7 @@ public sealed class LevelRuntime : IDisposable
                 Scene.Lights.AddPointLight(light.Position, light.Radius, light.Color, intensity);
             }
         }
+        AppendLights?.Invoke(Scene.Lights, sunAlt);
         _lightsDirty = false;
         _lastLightEvalTime = timeOfDay;
         _lastLightEvalSunAlt = sunAlt;
@@ -543,7 +655,8 @@ public sealed class LevelRuntime : IDisposable
         if (!_lightsDirty)
         {
             var sunAlt = Ephemeris.Altitude(DayNight.Sky.TowardSun);
-            var hasDynamic = false;
+            // Appended lights may switch with the sun, as night-only ones do.
+            var hasDynamic = AppendLights is not null;
             foreach (var l in Level.Lights)
             {
                 if (l.NightOnly || l.TimeCurve.HasValue)
@@ -622,6 +735,239 @@ public sealed class LevelRuntime : IDisposable
         return removed;
     }
 
+    public void AddAudioEmitter(LevelAudioEmitter emitter, int index = -1)
+    {
+        if (Level.FindAudioEmitter(emitter.Id) is not null)
+            throw new InvalidOperationException($"The level already has an audio emitter with ID {emitter.Id}.");
+        if (index < 0 || index > Level.AudioEmitters.Count) index = Level.AudioEmitters.Count;
+        Level.AudioEmitters.Insert(index, emitter);
+        Audio?.SyncEmitters();
+    }
+
+    public void UpdateAudioEmitter(LevelAudioEmitter updated)
+    {
+        var index = Level.AudioEmitters.FindIndex(e => e.Id == updated.Id);
+        if (index < 0) throw new KeyNotFoundException($"No audio emitter with ID {updated.Id}.");
+        Level.AudioEmitters[index] = updated;
+        Audio?.SyncEmitters();
+    }
+
+    public LevelAudioEmitter? RemoveAudioEmitter(Guid id, out int index)
+    {
+        index = Level.AudioEmitters.FindIndex(e => e.Id == id);
+        if (index < 0) return null;
+        var removed = Level.AudioEmitters[index];
+        Level.AudioEmitters.RemoveAt(index);
+        Audio?.SyncEmitters();
+        return removed;
+    }
+
+    /// <summary>Zero-allocation water hydrology query at world (<paramref name="x" />, <paramref name="z" />).</summary>
+    public WaterSample QueryWater(float x, float z) => World.QueryWater(x, z);
+
+    public void AddWaterBody(LevelWaterBody body, int index = -1)
+    {
+        if (Level.FindWaterBody(body.Id) is not null)
+            throw new InvalidOperationException($"The level already has a water body with ID {body.Id}.");
+        if (index < 0 || index > Level.WaterBodies.Count) index = Level.WaterBodies.Count;
+        Level.WaterBodies.Insert(index, body);
+        Level.NotifyWaterBodiesChanged();
+    }
+
+    public void UpdateWaterBody(LevelWaterBody updated)
+    {
+        var index = Level.WaterBodies.FindIndex(w => w.Id == updated.Id);
+        if (index < 0) throw new KeyNotFoundException($"No water body with ID {updated.Id}.");
+        if (Level.WaterBodies[index] == updated) return;
+        Level.WaterBodies[index] = updated;
+        Level.NotifyWaterBodiesChanged();
+    }
+
+    public LevelWaterBody? RemoveWaterBody(Guid id, out int index)
+    {
+        index = Level.WaterBodies.FindIndex(w => w.Id == id);
+        if (index < 0) return null;
+        var removed = Level.WaterBodies[index];
+        Level.WaterBodies.RemoveAt(index);
+        Level.NotifyWaterBodiesChanged();
+        return removed;
+    }
+
+    public void AddDecal(LevelDecal decal, int index = -1)
+    {
+        if (Level.FindDecal(decal.Id) is not null)
+            throw new InvalidOperationException($"The level already has a decal with ID {decal.Id}.");
+        if (index < 0 || index > Level.Decals.Count) index = Level.Decals.Count;
+        Level.Decals.Insert(index, decal);
+        SyncDecals();
+    }
+
+    public void UpdateDecal(LevelDecal updated)
+    {
+        var index = Level.Decals.FindIndex(d => d.Id == updated.Id);
+        if (index < 0) throw new KeyNotFoundException($"No decal with ID {updated.Id}.");
+        Level.Decals[index] = updated;
+        SyncDecals();
+    }
+
+    public LevelDecal? RemoveDecal(Guid id, out int index)
+    {
+        index = Level.Decals.FindIndex(d => d.Id == id);
+        if (index < 0) return null;
+        var removed = Level.Decals[index];
+        Level.Decals.RemoveAt(index);
+        SyncDecals();
+        return removed;
+    }
+
+    public void AddProbe(LevelProbe probe, int index = -1)
+    {
+        if (Level.FindProbe(probe.Id) is not null)
+            throw new InvalidOperationException($"The level already has a probe with ID {probe.Id}.");
+        if (index < 0 || index > Level.Probes.Count) index = Level.Probes.Count;
+        Level.Probes.Insert(index, probe);
+        SyncProbes();
+    }
+
+    public void UpdateProbe(LevelProbe updated)
+    {
+        var index = Level.Probes.FindIndex(p => p.Id == updated.Id);
+        if (index < 0) throw new KeyNotFoundException($"No probe with ID {updated.Id}.");
+        Level.Probes[index] = updated;
+        SyncProbes();
+    }
+
+    public LevelProbe? RemoveProbe(Guid id, out int index)
+    {
+        index = Level.Probes.FindIndex(p => p.Id == id);
+        if (index < 0) return null;
+        var removed = Level.Probes[index];
+        Level.Probes.RemoveAt(index);
+        SyncProbes();
+        return removed;
+    }
+
+    /// <summary>Rebuilds <see cref="Scene3DData.Decals" /> from <see cref="Level.Decals" />.</summary>
+    public void SyncDecals()
+    {
+        Scene.Decals.Clear();
+        foreach (var decal in Level.Decals)
+        {
+            if (!decal.Enabled) continue;
+            var albedo = ResolveTextureBindlessIndex(decal.AlbedoTexture, srgb: true);
+            var normal = ResolveTextureBindlessIndex(decal.NormalTexture, srgb: false);
+            var orm = ResolveTextureBindlessIndex(decal.OrmTexture, srgb: false);
+            var model = decal.BuildModelMatrix();
+            Scene.Decals.AddDecal(in model, decal.TintAndOpacity, albedo, normal, orm,
+                decal.Priority, decal.FadeAngleCos, decal.Channels);
+        }
+    }
+
+    /// <summary>Rebuilds <see cref="Scene3DData.Probes" /> from <see cref="Level.Probes" />.</summary>
+    public void SyncProbes()
+    {
+        Scene.Probes.Clear();
+        foreach (var probe in Level.Probes)
+        {
+            if (!probe.Enabled) continue;
+            var (cubeIdx, maxMip) = ResolveCubemapBindlessIndex(probe.CubemapPath);
+            SphericalHarmonicsL2? sh = probe.ShCoefficients is { Length: 27 }
+                ? SphericalHarmonicsL2.FromFloatArray(probe.ShCoefficients)
+                : null;
+            if (cubeIdx < 0 && !sh.HasValue) continue;
+            Scene.Probes.AddProbe(
+                probe.Position,
+                probe.HalfExtents,
+                probe.BuildRotation(),
+                probe.BlendDistance,
+                probe.Priority,
+                cubeIdx,
+                maxMip,
+                sh,
+                probe.IsSphere,
+                probe.Intensity);
+        }
+    }
+
+    /// <summary>
+    ///     Bakes all enabled <see cref="Level.Probes" /> by rendering 6 HDR cubemap faces via
+    ///     <see cref="ProbeBaker" />, saving <c>Assets/Probes/&lt;id&gt;.ktx2</c> when the level has a folder on disk,
+    ///     updating each probe's L2 SH coefficients, and syncing <see cref="Scene3DData.Probes" />.
+    ///     Must be called outside an open GPU frame.
+    /// </summary>
+    public int BakeProbes(int faceSize = ProbeBaker.DefaultFaceSize, bool compressBc6h = true)
+    {
+        if (Level.Probes.Count == 0) return 0;
+        var bakedCount = 0;
+        // Disable probes while capturing so probes do not feedback into themselves.
+        Scene.Probes.Clear();
+        using var baker = new ProbeBaker();
+        for (var i = 0; i < Level.Probes.Count; i++)
+        {
+            var probe = Level.Probes[i];
+            if (!probe.Enabled) continue;
+
+            var result = baker.Bake(_device, _renderer, Scene, probe.Position, faceSize, compressBc6h);
+            var relPath = string.IsNullOrWhiteSpace(probe.CubemapPath) ? probe.DefaultCubemapPath : probe.CubemapPath;
+            if (AssetsRoot is not null)
+            {
+                var fullPath = Path.Combine(AssetsRoot, relPath);
+                result.CubemapKtx2.Save(fullPath);
+                // Invalidate cached cubemap texture so SyncProbes reloads the fresh bake.
+                var cacheKey = Path.GetFullPath(fullPath);
+                if (_textures.Remove((cacheKey, false), out var oldTex))
+                {
+                    if (oldTex is not null)
+                    {
+                        Scene.Textures.Remove(oldTex);
+                        oldTex.Dispose();
+                    }
+                }
+            }
+            else
+            {
+                // In-memory level without a folder: register cubemap directly.
+                var tex = result.CubemapKtx2.CreateTexture();
+                _device.RegisterBindless(tex);
+                Scene.Textures.Add(tex);
+                _textures[(relPath, false)] = tex;
+            }
+
+            Level.Probes[i] = probe with
+            {
+                CubemapPath = relPath,
+                ShCoefficients = result.Sh.ToFloatArray()
+            };
+            bakedCount++;
+        }
+
+        SyncProbes();
+        return bakedCount;
+    }
+
+    private int ResolveTextureBindlessIndex(string assetPath, bool srgb)
+    {
+        var texPlusOne = LoadMaterialTexture(assetPath, srgb);
+        return texPlusOne > 0u ? (int)(texPlusOne - 1u) : -1;
+    }
+
+    private (int BindlessIndex, int MaxMip) ResolveCubemapBindlessIndex(string assetPath)
+    {
+        if (string.IsNullOrWhiteSpace(assetPath)) return (-1, 0);
+        if (_textures.TryGetValue((assetPath, false), out var directTex) && directTex is not null)
+            return (directTex.BindlessIndex, Math.Max(0, directTex.MipLevels - 1));
+        if (AssetsRoot is null) return (-1, 0);
+
+        var texPlusOne = LoadMaterialTexture(assetPath, srgb: false);
+        if (texPlusOne == 0u) return (-1, 0);
+        var resolver = GetResolver();
+        var key = resolver.Resolve(assetPath);
+        var mip = _textures.TryGetValue((key, false), out var loaded) && loaded is not null
+            ? Math.Max(0, loaded.MipLevels - 1)
+            : 0;
+        return ((int)(texPlusOne - 1u), mip);
+    }
+
     /// <summary>Appends every <see cref="LevelVolume" /> containing <paramref name="worldPoint" /> to <paramref name="results" />.</summary>
     public void QueryVolumesContaining(Vector3 worldPoint, List<LevelVolume> results, LevelVolumeKind? kind = null)
     {
@@ -678,6 +1024,13 @@ public sealed class LevelRuntime : IDisposable
                 reasons.Add($"intersects '{live.Data.Name}'");
                 break;
             }
+        }
+
+        var water = World.QueryWater(spawn.Position.X, spawn.Position.Y);
+        if (water.InWater && water.Depth > 0.25f)
+        {
+            issues |= SpawnIssues.Underwater;
+            reasons.Add($"underwater ({water.Depth:F1} m deep)");
         }
 
         return new SpawnValidation(issues, reasons.Count == 0 ? "Valid" : string.Join(", ", reasons));
@@ -760,6 +1113,7 @@ public sealed class LevelRuntime : IDisposable
         Level.Objects.Insert(index, obj);
         var live = Spawn(obj, index);
         SyncObjectExclusions();
+        if (AppendLights is not null) _lightsDirty = true;
         _renderer.RtCache?.RequestClear();
         return live;
     }
@@ -771,6 +1125,7 @@ public sealed class LevelRuntime : IDisposable
         if (index < 0) throw new KeyNotFoundException($"No object with ID {updated.Id}.");
         var live = _objects[index];
         Level.Objects[index] = updated;
+        _followersDirty = true;
         if (!string.Equals(live.Data.Mesh, updated.Mesh, StringComparison.Ordinal))
         {
             Despawn(live);
@@ -792,13 +1147,113 @@ public sealed class LevelRuntime : IDisposable
             else Physics?.RemoveObject(updated.Id);
         }
         SyncObjectExclusions();
+        if (AppendLights is not null) _lightsDirty = true;
         _renderer.RtCache?.RequestClear();
+    }
+
+    /// <summary>
+    ///     Lets objects that aren't <see cref="LevelObject.Static" /> and have a collider fall and be pushed as
+    ///     <see cref="Physics" /> is updated. The objects under one move with it as one body, except those that move by
+    ///     themselves. <see cref="Level" /> keeps where they were placed, and turning this off puts them back there.
+    /// </summary>
+    public bool MoveObjects
+    {
+        get => Physics is { MoveObjects: true };
+        set
+        {
+            if (Physics is null || Physics.MoveObjects == value) return;
+            ReleaseFollowers();
+            Physics.MoveObjects = value;
+            foreach (var live in _objects)
+            {
+                if (live.Data.Static || live.Hidden || live.Asset is null) continue;
+                Physics.RemoveObject(live.Id);
+                AddCollider(live.Data);
+                if (!value) MoveInstances(live, live.Data.BuildWorldMatrix());
+            }
+            if (value) AttachFollowers();
+            else _renderer.RtCache?.RequestClear();
+        }
+    }
+
+    // Puts the objects under a moving one back where they were placed, with colliders of their own.
+    private void ReleaseFollowers()
+    {
+        if (_followers.Count == 0) return;
+        Physics!.DetachAll();
+        foreach (var (live, _, _) in _followers)
+        {
+            if (_byId.GetValueOrDefault(live.Id) != live) continue;
+            if (live.Asset is not null && !live.Hidden) UpdateCollider(live.Data);
+            MoveInstances(live, live.Data.BuildWorldMatrix());
+        }
+        _followers.Clear();
+    }
+
+    private void AttachFollowers()
+    {
+        var physics = Physics!;
+        if (physics.Moving.Count > 0)
+            foreach (var live in _objects)
+                AttachFollower(physics, live);
+        physics.WeighMovingObjects();
+        _followersDirty = false;
+    }
+
+    // Makes the object part of the closest moving one above it, unless it moves by itself.
+    private void AttachFollower(LevelPhysics physics, LevelObjectRuntime live)
+    {
+        if (live.Data.ParentId is null || physics.FindMoving(live.Id) is not null) return;
+        LevelPhysics.MovingObject? mover = null;
+        LevelObjectRuntime? owner = live;
+        // A level edited by hand can have objects that are each other's parents.
+        for (var steps = 0; mover is null && steps < _objects.Count; steps++)
+        {
+            owner = owner.Data.ParentId is { } parent ? FindObject(parent) : null;
+            if (owner is null) return;
+            mover = physics.FindMoving(owner.Id);
+        }
+        if (mover is null) return;
+
+        if (live.Asset is not null && !live.Hidden) Collide(live.Data, () => physics.Attach(mover, owner.Data, live.Data));
+        var placed = (owner.Data with { Scale = Vector3.One }).BuildWorldMatrix();
+        _followers.Add((live, mover, live.Data.BuildWorldMatrix() * placed.Inverted()));
+    }
+
+    // Draws the moving objects where physics has them now.
+    private void SyncMovingObjects()
+    {
+        if (!MoveObjects) return;
+        if (_followersDirty)
+        {
+            ReleaseFollowers();
+            AttachFollowers();
+        }
+        foreach (var moving in Physics!.Moving)
+        {
+            if (FindObject(moving.Id) is not { } live) continue;
+            var (position, rotation) = Physics.PoseOf(moving);
+            moving.Pose = Matrix4.CreateFromQuaternion(rotation) * Matrix4.CreateTranslation(position);
+            MoveInstances(live, Matrix4.CreateScale(live.Data.Scale) * moving.Pose);
+        }
+        foreach (var (live, mover, local) in _followers) MoveInstances(live, local * mover.Pose);
+    }
+
+    private void MoveInstances(LevelObjectRuntime live, in Matrix4 world)
+    {
+        if (live.WorldMatrix == world) return;
+        live.WorldMatrix = world;
+        foreach (var (transparent, instance) in live.Handles)
+            (transparent ? Scene.TransparentScene : Scene.OpaqueScene).UpdateTransform(instance, world);
+        if (AppendLights is not null) _lightsDirty = true;
     }
 
     /// <summary>Stops drawing the object with <paramref name="id" />, or draws it again. It stays in the level.</summary>
     public void SetHidden(Guid id, bool hidden)
     {
-        if (FindObject(id) is { } live) SetHidden(live, hidden);
+        if (FindObject(id) is not { } live) return;
+        SetHidden(live, hidden);
+        if (AppendLights is not null) _lightsDirty = true;
     }
 
     /// <summary>Removes the object with <paramref name="id" />. Returns it and the index it had, or null when there is none.</summary>
@@ -812,6 +1267,7 @@ public sealed class LevelRuntime : IDisposable
         _byId.Remove(id);
         Level.Objects.RemoveAt(index);
         SyncObjectExclusions();
+        if (AppendLights is not null) _lightsDirty = true;
         _renderer.RtCache?.RequestClear();
         return live.Data;
     }
@@ -868,12 +1324,15 @@ public sealed class LevelRuntime : IDisposable
 
     public void Dispose()
     {
+        WorldPartition?.Dispose();
+        WorldPartition = null;
         _watcher?.Dispose();
         _watcher = null;
         _chunkStore?.Dispose();
         _chunkStore = null;
         InvalidateAssetResolver();
         ClearObjects();
+        Audio?.Dispose();
         Physics?.Dispose();
         Scene.Dispose();
     }
@@ -1050,26 +1509,17 @@ public sealed class LevelRuntime : IDisposable
         return live;
     }
 
-    private void AddCollider(LevelObject obj)
-    {
-        if (Physics is null) return;
-        try
-        {
-            Physics.AddObject(obj);
-        }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException
-                                       or UnauthorizedAccessException or NotSupportedException)
-        {
-            _renderer.Logger?.Warning("Level object {Name} doesn't collide: {Error}", obj.Name, ex.Message);
-        }
-    }
+    private void AddCollider(LevelObject obj) => Collide(obj, () => Physics?.AddObject(obj));
 
-    private void UpdateCollider(LevelObject obj)
+    private void UpdateCollider(LevelObject obj) => Collide(obj, () => Physics?.UpdateObject(obj));
+
+    // Every change to an object's collider comes through here, so what moves with what is worked out again.
+    private void Collide(LevelObject obj, Action change)
     {
-        if (Physics is null) return;
+        _followersDirty = true;
         try
         {
-            Physics.UpdateObject(obj);
+            change();
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException
                                        or UnauthorizedAccessException or NotSupportedException)
@@ -1082,6 +1532,7 @@ public sealed class LevelRuntime : IDisposable
     {
         if (live.Hidden == hidden) return;
         live.Hidden = hidden;
+        _followersDirty = true;
         if (hidden)
         {
             RemoveInstances(live);
@@ -1107,6 +1558,7 @@ public sealed class LevelRuntime : IDisposable
 
     private void Despawn(LevelObjectRuntime live)
     {
+        _followersDirty = true;
         RemoveInstances(live);
         Physics?.RemoveObject(live.Id);
     }
@@ -1135,6 +1587,7 @@ public sealed class LevelRuntime : IDisposable
         _objects.Clear();
         _byId.Clear();
         _owners.Clear();
+        _followers.Clear();
         Physics?.Clear();
 
         if (keepSharedLibraries)

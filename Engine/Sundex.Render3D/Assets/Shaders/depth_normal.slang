@@ -33,7 +33,7 @@ DepthNormalVertex vertexMain(uint vid : SV_VertexID, uint iid : SV_InstanceID,
 float4 fragmentMain(DepthNormalVertex i, bool isFrontFace : SV_IsFrontFace) : SV_Target0
 {
     MaterialRecord mat = Materials[i.Material];
-    if (AlphaMask && MaterialAlpha(mat, i.Uv) < mat.AlphaCutoff) discard;
+    if (AlphaMask && (MaterialAlpha(mat, i.Uv) < mat.AlphaCutoff || ShouldDitherDiscard(mat.DitherFade, i.Pos.xy))) discard;
     float3 n = normalize(i.Normal);
     if (AlphaMask && !isFrontFace) n = -n;
     return float4(n, clamp(mat.EmissiveAndRoughness.w, 0.045, 1.0));

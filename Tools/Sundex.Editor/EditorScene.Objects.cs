@@ -49,6 +49,7 @@ public sealed partial class EditorScene
             if (_walk is null) StartWalking();
             else StopWalking();
         };
+        _state.OnToggleSimulate = () => Simulate(!_simulating);
         _state.OnViewModeChanged = ApplyViewMode;
         _state.OnPropertyEdit = EditProperty;
     }
@@ -92,6 +93,8 @@ public sealed partial class EditorScene
     private void SyncSelectionUi()
     {
         _state.SyncSelectedObject(ActiveObject);
+        _state.ObjSplineName.Value = ActiveObject?.SplineLink is { } link ? ActiveLevel.FindSpline(link.SplineId)?.Name ?? "" : "";
+        RebuildComponentsInspector();
         _state.SelectionText.Value = _selection.Count > 1
             ? string.Create(CultureInfo.InvariantCulture, $"{_selection.Count} selected, editing all")
             : "";
@@ -118,19 +121,24 @@ public sealed partial class EditorScene
         return set;
     }
 
-    /// <summary>Where the gizmo sits: the active object, or the middle of the selection.</summary>
-    private Vector3 SelectionPivot()
+    /// <summary>
+    ///     Where the gizmo sits: the active object, or the middle of the selection. <paramref name="asDrawn" /> takes
+    ///     objects where they are while simulating, not where they were placed.
+    /// </summary>
+    private Vector3 SelectionPivot(bool asDrawn = false)
     {
-        if (_state.PivotActive.Peek && ActiveObject is { } active) return active.Position;
+        if (_state.PivotActive.Peek && ActiveId is { } activeId && _runtime.FindObject(activeId) is { } active) return At(active);
         var sum = Vector3.Zero;
         var count = 0;
         foreach (var id in _selection)
         {
             if (_runtime.FindObject(id) is not { } live) continue;
-            sum += live.Data.Position;
+            sum += At(live);
             count++;
         }
         return count > 0 ? sum / count : Vector3.Zero;
+
+        Vector3 At(LevelObjectRuntime live) => asDrawn ? live.WorldMatrix.Row3.Xyz : live.Data.Position;
     }
 
     /// <summary>The gizmo's axes: the world's, or the active object's when local, as scaling always is.</summary>
@@ -311,7 +319,7 @@ public sealed partial class EditorScene
         {
             var parent = obj.ParentId is { } p && ids.TryGetValue(p, out var mapped) ? mapped : obj.ParentId;
             if (parent is { } pid && _runtime.FindObject(pid) is null && !ids.ContainsValue(pid)) parent = null;
-            var copy = obj with { Id = ids[obj.Id], ParentId = parent, Position = obj.Position + offset };
+            var copy = obj with { Id = ids[obj.Id], ParentId = parent, SplineLink = null, Position = obj.Position + offset };
             _runtime.AddObject(copy);
             changes.Add(new ObjectChange(copy.Id, null, copy, _runtime.IndexOf(copy.Id)));
             if (obj.ParentId is not { } op || !ids.ContainsKey(op)) top.Add(copy.Id);

@@ -2,7 +2,7 @@
   <style language="sundex" src="Markup/Editor.snx.ss"/>
 
   <layout>
-    <flex class="status-bar">
+    <flex class="status-bar glass">
       <label class="status-text" value="{Context.CursorCoordsText.Value}"/>
       <panel class="spacer"/>
       <label class="status-text" value="{Context.StatusMessage.Value}"/>

@@ -13,8 +13,9 @@ namespace Sundex.Components.Inputs;
 ///     Numeric spinner: a <see cref="TextInput" /> in numeric mode with +/− step buttons,
 ///     min/max clamping, Up/Down key stepping, and nullable-value support
 ///     (empty text commits as null when <see cref="AllowNull" /> is set).
-///     While typing, <see cref="Value" /> parses the raw text live; the text itself is
-///     normalized (clamped/reformatted, or reverted to the last committed value) on blur.
+///     While typing, <see cref="Value" /> parses the raw text live, while <see cref="TextInput.OnValueChanged" />
+///     and text normalization wait until the field loses focus so partial edits like <c>"0."</c> aren't
+///     overwritten by two-way bindings mid-edit.
 /// </summary>
 [MarkupTag("numeric-input")]
 public class NumericInput : TextInput
@@ -26,6 +27,10 @@ public class NumericInput : TextInput
 
     /// <summary>The text the last <see cref="Value" /> set wrote; null after an empty one.</summary>
     private string? _shown;
+    private double? _committedValue;
+    private bool _hasPendingEdit;
+    private bool _settingValue;
+    private bool _suppressTextChanged;
 
     public NumericInput(UIContext context, double? value = null) : base(context)
     {
@@ -117,17 +122,45 @@ public class NumericInput : TextInput
         }
         set
         {
-            if (value is { } number)
+            _settingValue = true;
+            try
             {
-                _lastValid = Math.Clamp(number, Min, Max);
-                _shown = _lastValid.ToString("0.####", CultureInfo.InvariantCulture);
-                base.Value = _shown;
+                ApplyValue(value);
+                _hasPendingEdit = false;
             }
-            else
+            finally
             {
-                _shown = null;
-                base.Value = "";
+                _settingValue = false;
             }
+        }
+    }
+
+    private void ApplyValue(double? value)
+    {
+        if (value is { } number)
+        {
+            _lastValid = Math.Clamp(number, Min, Max);
+            _shown = _lastValid.ToString("0.####", CultureInfo.InvariantCulture);
+            base.Value = _shown;
+        }
+        else
+        {
+            _shown = null;
+            base.Value = "";
+        }
+        _committedValue = Value;
+    }
+
+    private void SetValueSilent(double? value)
+    {
+        _suppressTextChanged = true;
+        try
+        {
+            ApplyValue(value);
+        }
+        finally
+        {
+            _suppressTextChanged = false;
         }
     }
 
@@ -171,15 +204,38 @@ public class NumericInput : TextInput
         }
     }
 
+    protected override void OnTextChanged()
+    {
+        if (_suppressTextChanged) return;
+        if (IsFocused && !_settingValue)
+        {
+            _hasPendingEdit = true;
+            return;
+        }
+        base.OnTextChanged();
+    }
+
+    protected override void FocusGained()
+    {
+        base.FocusGained();
+        _committedValue = Value;
+        _hasPendingEdit = false;
+    }
+
     protected override void FocusLost()
     {
         base.FocusLost();
+        if (!_hasPendingEdit) return;
+        _hasPendingEdit = false;
+
         // Normalize: reformat a valid value, revert garbage/empty to the last committed
-        // value, or keep it empty (null) when AllowNull. Assigned unconditionally, because
-        // text that parsed fine still needs the reformat - "150" typed against a Max of
-        // 100 has to show 100, not its raw text.
-        // ReSharper disable once ConvertToNullCoalescingCompoundAssignment
-        Value = Value ?? (AllowNull ? null : _lastValid);
+        // value, or keep it empty (null) when AllowNull. Assigned silently first so
+        // OnValueChanged fires at most once, and only when the committed value changed.
+        var before = _committedValue;
+        var next = Value ?? (AllowNull ? null : _lastValid);
+        SetValueSilent(next);
+        if (next != before)
+            OnValueChanged?.Invoke(this);
     }
 
     protected override void DoLayout()

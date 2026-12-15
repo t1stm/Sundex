@@ -16,7 +16,8 @@ internal unsafe partial class VkCommandList
     public void BuildBlas(
         GpuAccelerationStructure blas,
         ReadOnlySpan<BlasTriangleGeometry> geometries,
-        AccelerationStructureFlags flags = AccelerationStructureFlags.PreferFastTrace)
+        AccelerationStructureFlags flags = AccelerationStructureFlags.PreferFastTrace,
+        bool update = false)
     {
         RequireOutsidePass();
         RequireAccelerationStructureSupport();
@@ -174,20 +175,40 @@ internal unsafe partial class VkCommandList
                 &buildInfo, pMaxPrims, &sizeInfo);
 
             VkAccelerationStructureResource asRes;
+            bool doUpdate;
             lock (blas.Backing)
             {
                 asRes = blas.Backing.Get<VkAccelerationStructureResource>(device)
                         ?? blas.Backing.Set(device, new VkAccelerationStructureResource(device, isTopLevel: false));
-                asRes.EnsureAllocated(sizeInfo.accelerationStructureSize, forceReallocateIfCompacted: true);
+
+                doUpdate = update
+                           && asRes.HasBeenBuilt
+                           && !asRes.IsCompacted
+                           && asRes.Handle != VkAccelerationStructureKHR.Zero
+                           && asRes.SizeBytes >= sizeInfo.accelerationStructureSize
+                           && asRes.BuildFlags.HasFlag(AccelerationStructureFlags.AllowUpdate)
+                           && flags.HasFlag(AccelerationStructureFlags.AllowUpdate);
+
+                if (!doUpdate)
+                    asRes.EnsureAllocated(sizeInfo.accelerationStructureSize, forceReallocateIfCompacted: true);
+
                 asRes.BuildFlags = flags;
-                asRes.HasBeenBuilt = true;
+                asRes.MarkBuilt();
                 blas.DeviceAddress = asRes.DeviceAddress;
                 blas.SizeBytes = asRes.SizeBytes;
                 blas.IsCompacted = asRes.IsCompacted;
                 if (!asRes.IsCompacted) blas.CompactedSizeBytes = 0;
             }
 
-            var scratchAddr = device.AsScratchPool!.Allocate(MainCommandBuffer, sizeInfo.buildScratchSize);
+            if (doUpdate && _hasPendingAsWrite)
+                EmitAsBuildToAsBuildBarrier();
+
+            var requiredScratch = doUpdate ? sizeInfo.updateScratchSize : sizeInfo.buildScratchSize;
+            var scratchAddr = device.AsScratchPool!.Allocate(MainCommandBuffer, requiredScratch);
+            buildInfo.mode = doUpdate
+                ? VkBuildAccelerationStructureModeKHR.BuildAccelerationStructureModeUpdateKhr
+                : VkBuildAccelerationStructureModeKHR.BuildAccelerationStructureModeBuildKhr;
+            buildInfo.srcAccelerationStructure = doUpdate ? asRes.Handle : VkAccelerationStructureKHR.Zero;
             buildInfo.dstAccelerationStructure = asRes.Handle;
             buildInfo.scratchData = new VkDeviceOrHostAddressKHR { deviceAddress = scratchAddr };
 

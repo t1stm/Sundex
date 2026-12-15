@@ -2,22 +2,17 @@
   <style language="sundex" src="Markup/Editor.snx.ss"/>
 
   <layout>
-    <flex class="editor-root">
+    <!-- The 3D view fills the window behind this root; everything here floats over it. A click on the
+         root itself, or on an empty part of the HUD, reaches the scene. -->
+    <flex class="editor-root" pointer-events="Children">
+      <editor-viewport-hud/>
+      <toast-host id="toasts" class="toasts"/>
       <editor-toolbar/>
-
-      <!-- Middle row: outliner, transparent 3D viewport hole with its HUD, inspector -->
-      <flex id="middle-row" class="middle-row">
-        <editor-outliner/>
-        <!-- Only the HUD's buttons take the pointer, so the 3D view receives everything else. -->
-        <flex id="viewport-hole" class="viewport-hole" pointer-events="Children">
-          <editor-viewport-hud/>
-        </flex>
-        <editor-inspector/>
+      <editor-outliner/>
+      <flex class="tool-dock-row">
+        <editor-tool-dock/>
       </flex>
-
-      <if condition="{Context.ShowContentBrowser.Value}">
-        <editor-content-browser/>
-      </if>
+      <editor-inspector/>
       <editor-status-bar/>
     </flex>
   </layout>

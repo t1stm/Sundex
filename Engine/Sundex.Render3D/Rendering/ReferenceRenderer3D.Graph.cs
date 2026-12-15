@@ -16,9 +16,14 @@ public sealed partial class ReferenceRenderer3D
         var rtFinalGatherActive = RtFinalGatherActive;
         var rtDebugActive = RtDebugActive;
         var rtPathActive = RtPathTracerActive;
+        _needsSceneColor = NeedsCustomSceneColor(scene);
+        _needsSceneDepth = NeedsCustomSceneDepth(scene);
+        _customPostProcessCount = !RtOverridesHdr && ShadingView == ShadingView.Lit ? CountCustomPostProcess(scene, in _customContext) : 0;
         const TextureUsage depthUsage = TextureUsage.DepthTarget | TextureUsage.Sampled;
         const TextureUsage hdrBaseUsage = TextureUsage.Sampled | TextureUsage.RenderTarget;
-        var hdrResolvedUsage = RtOverridesHdr || Multisampled ? hdrBaseUsage | TextureUsage.Storage : hdrBaseUsage;
+        var hdrResolvedUsage = RtOverridesHdr || Multisampled || _customPostProcessCount > 0
+            ? hdrBaseUsage | TextureUsage.Storage
+            : hdrBaseUsage;
         _hDepth = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Depth32Float, depthUsage, MsaaSamples));
         _hHdr = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Rgba16Float,
             Multisampled ? hdrBaseUsage : hdrResolvedUsage, MsaaSamples));
@@ -26,6 +31,24 @@ public sealed partial class ReferenceRenderer3D
         // Multisampled depth resolves to a single sample for Hi-Z, and colour to one for post-processing.
         _hHiZDepth = Multisampled ? _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Depth32Float, depthUsage)) : _hDepth;
         _hHdrResolved = Multisampled ? _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Rgba16Float, hdrResolvedUsage)) : _hHdr;
+        _hSceneDepthCopy = _needsSceneDepth
+            ? _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.R32Float, TextureUsage.Storage | TextureUsage.Sampled))
+            : default;
+        if (_customPostProcessCount > 0)
+        {
+            const TextureUsage postUsage = TextureUsage.Sampled | TextureUsage.RenderTarget | TextureUsage.Storage;
+            _hHdrPostPing = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Rgba16Float, postUsage));
+            _hHdrPostPong = _customPostProcessCount > 1
+                ? _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Rgba16Float, postUsage))
+                : default;
+            _hHdrShaded = (_customPostProcessCount & 1) == 1 ? _hHdrPostPing : _hHdrPostPong;
+        }
+        else
+        {
+            _hHdrPostPing = default;
+            _hHdrPostPong = default;
+            _hHdrShaded = _hHdrResolved;
+        }
         _hVelocity = Multisampled
             ? _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Rg16Float, Samples: MsaaSamples))
             : _hVelocityResolved;
@@ -56,10 +79,16 @@ public sealed partial class ReferenceRenderer3D
             _hBloom[i] = _graph.CreateTexture(new TransientTexture(Math.Max(1, postWidth >> (i + 1)), Math.Max(1, postHeight >> (i + 1)), TextureFormat.Rgba16Float));
         _hClusterCounts = _graph.Import(scene.Lights.ClusterCountsBuffer);
         _hClusterIndices = _graph.Import(scene.Lights.ClusterIndicesBuffer);
+        _hClusterDepthBounds = _graph.Import(scene.Lights.ClusterDepthBoundsBuffer);
+        _hDecalClusterCounts = _graph.Import(scene.Decals.ClusterCountsBuffer);
+        _hDecalClusterIndices = _graph.Import(scene.Decals.ClusterIndicesBuffer);
+        _hProbeClusterCounts = _graph.Import(scene.Probes.ClusterCountsBuffer);
+        _hProbeClusterIndices = _graph.Import(scene.Probes.ClusterIndicesBuffer);
         _hParticles = scene.Particles is null ? default : _graph.Import(scene.Particles.ParticleBuffer);
         _hPhase1 = _graph.Import(_culling.Phase1.Commands!);
         _hPhase2 = _graph.Import(_culling.Phase2.Commands!);
         _hTransparent = _graph.Import(_culling.Transparent.Commands!);
+        _hTransparentVisible = _graph.Import(_culling.Transparent.VisibleEntries!);
         for (var c = 0; c < ShadowCascades.CascadeCount; c++)
             _hCascades[c] = _graph.Import(_culling.Cascades[c].Commands!);
         if (rtActive)
@@ -92,9 +121,27 @@ public sealed partial class ReferenceRenderer3D
         var computeQueue = UseAsyncCompute ? PassQueue.AsyncCompute : PassQueue.Graphics;
         var hasOpaque = scene.OpaqueScene.InstanceCount > 0 && _culling.Opaque.BatchCount > 0;
         var hasTransparent = scene.TransparentScene.InstanceCount > 0 && _culling.TransparentBatches.BatchCount > 0;
+        var hasSkinned = _skinningDispatches.Count > 0;
         var hasGenericGeometry = hasOpaque || hasTransparent;
         _hasOpaqueGeometry = hasOpaque;
         _hasTransparentGeometry = hasTransparent;
+
+        if (hasSkinned)
+        {
+            _hMeshPositions = _graph.Import(scene.MeshPool.PositionBuffer);
+            _hMeshPrevPositions = _graph.Import(scene.MeshPool.PrevPositionBuffer);
+            _hMeshAttributes = _graph.Import(scene.MeshPool.AttributeBuffer);
+            _graph.AddPass("Skinning", state,
+                static (ref b, in s) =>
+                {
+                    var r = s.Renderer;
+                    b.Write(r._hMeshPositions);
+                    b.Write(r._hMeshPrevPositions);
+                    b.Write(r._hMeshAttributes);
+                    b.SideEffects();
+                },
+                static (cmd, in _, in s) => s.Renderer.DispatchSkinning(cmd));
+        }
 
         if (hasOpaque)
         {
@@ -104,7 +151,7 @@ public sealed partial class ReferenceRenderer3D
                     var r = s.Renderer;
                     b.Write(r._hPhase1);
                     b.Write(r._hPhase2);
-                    b.Write(r._hTransparent);
+                    b.Write(r._hTransparentVisible);
                     for (var c = 0; c < r._shadowCascadeCount; c++) b.Write(r._hCascades[c]);
                 },
                 static (cmd, in _, in s) => s.Renderer.CullPhase1(cmd));
@@ -131,7 +178,12 @@ public sealed partial class ReferenceRenderer3D
         if (rtActive)
         {
             _graph.AddPass("RT_BlasMaintenance", state,
-                static (ref b, in _) => b.SideEffects(),
+                static (ref b, in s) =>
+                {
+                    if (s.Renderer._skinningDispatches.Count > 0)
+                        b.Read(s.Renderer._hMeshPositions, BufferAccess.AccelerationStructureInput);
+                    b.SideEffects();
+                },
                 static (cmd, in _, in s) => s.Renderer.MaintainRtBlases(cmd));
 
             _graph.AddPass("RT_BuildTlas", state,
@@ -186,9 +238,21 @@ public sealed partial class ReferenceRenderer3D
                 {
                     var r = s.Renderer;
                     if (r._hasOpaqueGeometry) b.Write(r._hPhase2);
-                    if (r._hasTransparentGeometry) b.Write(r._hTransparent);
+                    if (r._hasTransparentGeometry) b.Write(r._hTransparentVisible);
                 },
                 static (cmd, in _, in s) => s.Renderer.CullPhase2(cmd));
+        }
+
+        if (hasTransparent)
+        {
+            _graph.AddPass("TransparentSort", state,
+                static (ref b, in s) =>
+                {
+                    var r = s.Renderer;
+                    b.Read(r._hTransparentVisible);
+                    b.Write(r._hTransparent);
+                },
+                static (cmd, in _, in s) => s.Renderer.SortTransparents(cmd));
         }
 
         if (hasOpaque || _customTwoPhase)
@@ -267,13 +331,37 @@ public sealed partial class ReferenceRenderer3D
                 static (cmd, in res, in s) => s.Renderer.DrawAmbientOcclusion(cmd, in res));
         }
 
-        if (scene.Lights.Count > 0)
+        if (scene.Lights.Count > 0 || scene.Decals.Count > 0 || scene.Probes.Count > 0)
         {
+            if (UseDepthBoundedClustering)
+            {
+                _graph.AddPass("ClusterDepthBounds", state,
+                    static (ref b, in s) =>
+                    {
+                        b.Read(s.Renderer._hHiZDepth);
+                        b.Write(s.Renderer._hClusterDepthBounds);
+                    },
+                    static (cmd, in res, in s) => s.Renderer.BuildClusterDepthBounds(cmd, res.GetTexture(s.Renderer._hHiZDepth)));
+            }
+
             _graph.AddPass("ClusterLights", computeQueue, state,
                 static (ref b, in s) =>
                 {
-                    b.Write(s.Renderer._hClusterCounts);
-                    b.Write(s.Renderer._hClusterIndices);
+                    var r = s.Renderer;
+                    if (r.UseDepthBoundedClustering)
+                        b.Read(r._hClusterDepthBounds);
+                    b.Write(r._hClusterCounts);
+                    b.Write(r._hClusterIndices);
+                    if (r._scene.Decals.Count > 0)
+                    {
+                        b.Write(r._hDecalClusterCounts);
+                        b.Write(r._hDecalClusterIndices);
+                    }
+                    if (r._scene.Probes.Count > 0)
+                    {
+                        b.Write(r._hProbeClusterCounts);
+                        b.Write(r._hProbeClusterIndices);
+                    }
                 },
                 static (cmd, in _, in s) => s.Renderer.ClusterLights(cmd));
         }
@@ -445,6 +533,16 @@ public sealed partial class ReferenceRenderer3D
                 if (r._frameData.MacroShadowTexture != 0) b.Read(r._hMacroShadow);
                 b.Read(r._hClusterCounts);
                 b.Read(r._hClusterIndices);
+                if (r._scene.Decals.Count > 0)
+                {
+                    b.Read(r._hDecalClusterCounts);
+                    b.Read(r._hDecalClusterIndices);
+                }
+                if (r._scene.Probes.Count > 0)
+                {
+                    b.Read(r._hProbeClusterCounts);
+                    b.Read(r._hProbeClusterIndices);
+                }
                 if (r._hasOpaqueGeometry)
                 {
                     b.Read(r._hPhase1, BufferAccess.Indirect);
@@ -464,28 +562,94 @@ public sealed partial class ReferenceRenderer3D
             },
             static (cmd, in res, in s) => s.Renderer.OpaqueForward(cmd, res));
 
-        _graph.AddPass("SkyTransparentParticles", state,
-            static (ref b, in s) =>
-            {
-                var r = s.Renderer;
-                b.Color(r._hHdr);
-                if (r.Upscaling) b.Write(r._hOpaqueColor);
-                b.Depth(r._hDepth, readOnly: true);
-                b.Read(r._hShadow);
-                if (r._frameData.ShadowTilesTexture != 0) b.Read(r._hShadowTiles);
-                if (r._frameData.MacroShadowTexture != 0) b.Read(r._hMacroShadow);
-                b.Read(r._hClusterCounts);
-                b.Read(r._hClusterIndices);
-                if (r._hasTransparentGeometry) b.Read(r._hTransparent, BufferAccess.Indirect);
-                if (r._scene.Particles is not null) b.Read(r._hParticles);
-                if (r.RtCacheActive)
+        if (_needsSceneColor || _needsSceneDepth)
+        {
+            _graph.AddPass("Sky", state,
+                static (ref b, in s) =>
                 {
-                    b.Read(r._hRtCacheKeyLo);
-                    b.Read(r._hRtCacheKeyHi);
-                    b.Read(r._hRtCacheCells);
-                }
-            },
-            static (cmd, in res, in s) => s.Renderer.SkyTransparentParticles(cmd, res));
+                    var r = s.Renderer;
+                    b.Color(r._hHdr);
+                    b.Depth(r._hDepth, readOnly: true);
+                },
+                static (cmd, in res, in s) => s.Renderer.DrawSkyPass(cmd, res));
+
+            _graph.AddPass("OpaqueColorSnapshot", state,
+                static (ref b, in s) =>
+                {
+                    var r = s.Renderer;
+                    if (r._needsSceneColor)
+                    {
+                        b.Read(r._hHdr);
+                        b.Write(r._hOpaqueColor);
+                    }
+                    if (r._needsSceneDepth)
+                    {
+                        b.Read(r._hHiZDepth);
+                        b.Write(r._hSceneDepthCopy);
+                    }
+                },
+                static (cmd, in res, in s) => s.Renderer.OpaqueColorSnapshot(cmd, res));
+
+            _graph.AddPass("TransparentParticles", state,
+                static (ref b, in s) =>
+                {
+                    var r = s.Renderer;
+                    b.Color(r._hHdr);
+                    if (r._needsSceneColor) b.Read(r._hOpaqueColor);
+                    else if (r.Upscaling) b.Write(r._hOpaqueColor);
+                    if (r._needsSceneDepth) b.Read(r._hSceneDepthCopy);
+                    b.Depth(r._hDepth, readOnly: true);
+                    b.Read(r._hShadow);
+                    if (r._frameData.ShadowTilesTexture != 0) b.Read(r._hShadowTiles);
+                    if (r._frameData.MacroShadowTexture != 0) b.Read(r._hMacroShadow);
+                    b.Read(r._hClusterCounts);
+                    b.Read(r._hClusterIndices);
+                    if (r._scene.Probes.Count > 0)
+                    {
+                        b.Read(r._hProbeClusterCounts);
+                        b.Read(r._hProbeClusterIndices);
+                    }
+                    if (r._hasTransparentGeometry) b.Read(r._hTransparent, BufferAccess.Indirect);
+                    if (r._scene.Particles is not null) b.Read(r._hParticles);
+                    if (r.RtCacheActive)
+                    {
+                        b.Read(r._hRtCacheKeyLo);
+                        b.Read(r._hRtCacheKeyHi);
+                        b.Read(r._hRtCacheCells);
+                    }
+                },
+                static (cmd, in res, in s) => s.Renderer.TransparentParticlesPass(cmd, res));
+        }
+        else
+        {
+            _graph.AddPass("SkyTransparentParticles", state,
+                static (ref b, in s) =>
+                {
+                    var r = s.Renderer;
+                    b.Color(r._hHdr);
+                    if (r.Upscaling) b.Write(r._hOpaqueColor);
+                    b.Depth(r._hDepth, readOnly: true);
+                    b.Read(r._hShadow);
+                    if (r._frameData.ShadowTilesTexture != 0) b.Read(r._hShadowTiles);
+                    if (r._frameData.MacroShadowTexture != 0) b.Read(r._hMacroShadow);
+                    b.Read(r._hClusterCounts);
+                    b.Read(r._hClusterIndices);
+                    if (r._scene.Probes.Count > 0)
+                    {
+                        b.Read(r._hProbeClusterCounts);
+                        b.Read(r._hProbeClusterIndices);
+                    }
+                    if (r._hasTransparentGeometry) b.Read(r._hTransparent, BufferAccess.Indirect);
+                    if (r._scene.Particles is not null) b.Read(r._hParticles);
+                    if (r.RtCacheActive)
+                    {
+                        b.Read(r._hRtCacheKeyLo);
+                        b.Read(r._hRtCacheKeyHi);
+                        b.Read(r._hRtCacheCells);
+                    }
+                },
+                static (cmd, in res, in s) => s.Renderer.SkyTransparentParticles(cmd, res));
+        }
 
         if (Multisampled && !RtOverridesHdr)
         {
@@ -497,6 +661,20 @@ public sealed partial class ReferenceRenderer3D
                 },
                 static (cmd, in res, in s) => s.Renderer.ResolveMsaaHdr(cmd, res.GetTexture(s.Renderer._hHdr),
                     res.GetTexture(s.Renderer._hHdrResolved)));
+        }
+
+        if (_customPostProcessCount > 0)
+        {
+            _graph.AddPass("CustomPostProcess", state,
+                static (ref b, in s) =>
+                {
+                    var r = s.Renderer;
+                    b.Read(r._hHdrResolved);
+                    b.Read(r._hHiZDepth);
+                    b.Write(r._hHdrPostPing);
+                    if (r._customPostProcessCount > 1) b.Write(r._hHdrPostPong);
+                },
+                static (cmd, in res, in s) => s.Renderer.DrawCustomPostProcess(cmd, res));
         }
 
         if (rtDebugActive)
@@ -564,5 +742,27 @@ public sealed partial class ReferenceRenderer3D
         foreach (var custom in scene.CustomGeometry)
             if (custom.DrawsOverlay) return true;
         return false;
+    }
+
+    private static bool NeedsCustomSceneColor(Scene3DData scene)
+    {
+        foreach (var custom in scene.CustomGeometry)
+            if (custom.NeedsSceneColor) return true;
+        return false;
+    }
+
+    private static bool NeedsCustomSceneDepth(Scene3DData scene)
+    {
+        foreach (var custom in scene.CustomGeometry)
+            if (custom.NeedsSceneDepth) return true;
+        return false;
+    }
+
+    private static int CountCustomPostProcess(Scene3DData scene, in Render3DContext context)
+    {
+        var count = 0;
+        foreach (var custom in scene.CustomGeometry)
+            if (custom.ShouldDrawPostProcess(in context)) count++;
+        return count;
     }
 }

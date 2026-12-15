@@ -13,6 +13,8 @@ public static const uint ClusterX = 16u;
 public static const uint ClusterY = 9u;
 public static const uint ClusterZ = 24u;
 public static const uint MaxLightsPerCluster = 64u;
+public static const uint MaxDecalsPerCluster = 16u;
+public static const uint MaxProbesPerCluster = 4u;
 // sxSamplers follows the Sampler enum: 4 is AnisotropicRepeat.
 public static const uint RepeatSampler = 4u;
 
@@ -61,6 +63,13 @@ public struct FrameData
     public uint AmbientOcclusionTexture; // bindless index plus one: screen-space ambient occlusion (gtao_denoise)
     public float AmbientOcclusionReach;  // meters of view depth a fragment may be from where the AO was computed
     public uint ScreenTermsPad;
+    public uint64_t DecalTableAddr;
+    public uint64_t DecalClusterCountsAddr;
+    public uint64_t DecalClusterIndicesAddr;
+    public uint64_t ProbeTableAddr;
+    public uint64_t ProbeClusterCountsAddr;
+    public uint64_t ProbeClusterIndicesAddr;
+    public uint4 DecalProbeCounts; // x = DecalCount, y = ProbeCount
 };
 [[vk::binding(8, 0)]] public ConstantBuffer<FrameData> Frame;
 
@@ -78,7 +87,7 @@ public struct GeometryData
     public uint64_t MeshletTriangles;
     public uint64_t Batches;
     public uint64_t Counters;
-    public uint64_t Pad;
+    public uint64_t PrevPositions;
 };
 [[vk::binding(9, 0)]] public ConstantBuffer<GeometryData> Geo;
 
@@ -93,7 +102,7 @@ public struct MaterialRecord
     public float MetallicFactor;
     public float AlphaCutoff;
     public uint AlphaMode;
-    public uint Pad;
+    public float DitherFade;
 };
 [[vk::binding(2, 0)]] public StructuredBuffer<MaterialRecord> Materials;
 
@@ -112,6 +121,13 @@ public float4x4 CurrentViewProj()
 public float3 LoadPosition(uint vertex)
 {
     float* p = (float*)Geo.Positions;
+    return float3(p[vertex * 3u], p[vertex * 3u + 1u], p[vertex * 3u + 2u]);
+}
+
+public float3 LoadPrevPosition(uint vertex)
+{
+    uint64_t addr = Geo.PrevPositions != 0ull ? Geo.PrevPositions : Geo.Positions;
+    float* p = (float*)addr;
     return float3(p[vertex * 3u], p[vertex * 3u + 1u], p[vertex * 3u + 2u]);
 }
 
@@ -179,6 +195,14 @@ public float MaterialAlpha(MaterialRecord mat, float2 uv)
     float alpha = mat.BaseColorFactor.a;
     if (mat.BaseColorTex != NoTexture) alpha *= SampleBindless(mat.BaseColorTex, uv).a;
     return alpha;
+}
+
+public bool ShouldDitherDiscard(float ditherFade, float2 fragPos)
+{
+    if (ditherFade <= 0.001) return false;
+    if (ditherFade >= 0.999) return true;
+    float ign = frac(52.9829189 * frac(dot(floor(fragPos), float2(0.06711056, 0.00583715))));
+    return ign < ditherFade;
 }
 
 // ---- Meshlets ----
@@ -264,10 +288,20 @@ public bool SphereInView(float3 center, float radius)
 // lane's meshlet by frustum, and by normal cone for the camera.
 public bool CullMeshlet(uint3 groupId, uint lane, uint drawIndex, out uint meshlet, out uint instance)
 {
+    // Groups wrap into rows of 65535 (cull_finalize); the last row's tail is past the end.
+    return CullMeshletPair((groupId.x + groupId.y * 65535u) * TaskGroupSize + lane, drawIndex, meshlet, instance);
+}
+
+// The same test for mesh groups without a task stage, which take one (instance, meshlet) pair each.
+public bool CullMeshletGroup(uint3 groupId, uint drawIndex, out uint meshlet, out uint instance)
+{
+    return CullMeshletPair(groupId.x + groupId.y * 65535u, drawIndex, meshlet, instance);
+}
+
+bool CullMeshletPair(uint pair, uint drawIndex, out uint meshlet, out uint instance)
+{
     uint batch = Push.FirstBatch + drawIndex;
     uint4 b = LoadBatch(batch);
-    // Groups wrap into rows of 65535 (cull_finalize); the last row's tail is past the end.
-    uint pair = (groupId.x + groupId.y * 65535u) * TaskGroupSize + lane;
     meshlet = 0u;
     instance = 0u;
     if (b.w == 0u || pair >= LoadBatchInstanceCount(batch) * b.w) return false;

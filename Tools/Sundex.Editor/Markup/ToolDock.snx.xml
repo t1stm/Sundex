@@ -1,0 +1,82 @@
+<sundex version="2.0" component="editor-tool-dock">
+  <style language="sundex" src="Markup/Editor.snx.ss"/>
+
+  <layout>
+    <!-- Each tool's name opens beside its icon for a moment when the tool is picked (ToolButton), and the dock
+         widens to fit it. -->
+    <flex id="tool-dock" class="tool-dock glass">
+      <tooltip class="dock-slot" text="Select and move objects" on.click="{() => Context.SelectTool(EditorTool.Select)}">
+        <tool-button id="tool-select" class="dock-btn dock-obj tool-button" class.dock-obj-on="{Context.Tool.Value == EditorTool.Select}"
+                     icon="{EditorIcons.Select}" icon-class="{Context.Tool.Value == EditorTool.Select ? &quot;dock-icon-on&quot; : &quot;dock-icon-obj&quot;}"
+                     name-class="{Context.Tool.Value == EditorTool.Select ? &quot;dock-name-on&quot; : &quot;dock-name&quot;}" text="Select"
+                     active="{Context.Tool.Value == EditorTool.Select}" pulse="{Context.ToolPicks.Value}"/>
+        <flex class="dock-key dock-key-obj"><label class="dock-key-label" value="{EditorKeys.Tool(EditorTool.Select).Label}"/></flex>
+      </tooltip>
+      <tooltip class="dock-slot" text="Place models" on.click="{() => Context.SelectTool(EditorTool.Place)}">
+        <tool-button id="tool-place" class="dock-btn dock-obj tool-button" class.dock-obj-on="{Context.Tool.Value == EditorTool.Place}"
+                     icon="{EditorIcons.Place}" icon-class="{Context.Tool.Value == EditorTool.Place ? &quot;dock-icon-on&quot; : &quot;dock-icon-obj&quot;}"
+                     name-class="{Context.Tool.Value == EditorTool.Place ? &quot;dock-name-on&quot; : &quot;dock-name&quot;}" text="Place"
+                     active="{Context.Tool.Value == EditorTool.Place}" pulse="{Context.ToolPicks.Value}"/>
+        <flex class="dock-key dock-key-obj"><label class="dock-key-label" value="{EditorKeys.Tool(EditorTool.Place).Label}"/></flex>
+      </tooltip>
+      <panel class="dock-sep"/>
+      <tooltip class="dock-slot" text="Sculpt the terrain" on.click="{() => Context.SelectTool(EditorTool.Sculpt)}">
+        <tool-button id="tool-sculpt" class="dock-btn dock-ter tool-button" class.dock-ter-on="{Context.Tool.Value == EditorTool.Sculpt}"
+                     icon="{EditorIcons.Sculpt}" icon-class="{Context.Tool.Value == EditorTool.Sculpt ? &quot;dock-icon-on&quot; : &quot;dock-icon-ter&quot;}"
+                     name-class="{Context.Tool.Value == EditorTool.Sculpt ? &quot;dock-name-on&quot; : &quot;dock-name&quot;}" text="Sculpt"
+                     active="{Context.Tool.Value == EditorTool.Sculpt}" pulse="{Context.ToolPicks.Value}"/>
+        <flex class="dock-key dock-key-ter"><label class="dock-key-label" value="{EditorKeys.Tool(EditorTool.Sculpt).Label}"/></flex>
+      </tooltip>
+      <tooltip class="dock-slot" text="Paint terrain materials" on.click="{() => Context.SelectTool(EditorTool.Paint)}">
+        <tool-button id="tool-paint" class="dock-btn dock-grow tool-button" class.dock-grow-on="{Context.Tool.Value == EditorTool.Paint}"
+                     icon="{EditorIcons.Paint}" icon-class="{Context.Tool.Value == EditorTool.Paint ? &quot;dock-icon-on&quot; : &quot;dock-icon-grow&quot;}"
+                     name-class="{Context.Tool.Value == EditorTool.Paint ? &quot;dock-name-on&quot; : &quot;dock-name&quot;}" text="Paint"
+                     active="{Context.Tool.Value == EditorTool.Paint}" pulse="{Context.ToolPicks.Value}"/>
+        <flex class="dock-key dock-key-grow"><label class="dock-key-label" value="{EditorKeys.Tool(EditorTool.Paint).Label}"/></flex>
+      </tooltip>
+      <tooltip class="dock-slot" text="Draw roads, trails, rivers and fences" on.click="{() => Context.SelectTool(EditorTool.Spline)}">
+        <tool-button id="tool-spline" class="dock-btn dock-ter tool-button" class.dock-ter-on="{Context.Tool.Value == EditorTool.Spline}"
+                     icon="{EditorIcons.Spline}" icon-class="{Context.Tool.Value == EditorTool.Spline ? &quot;dock-icon-on&quot; : &quot;dock-icon-ter&quot;}"
+                     name-class="{Context.Tool.Value == EditorTool.Spline ? &quot;dock-name-on&quot; : &quot;dock-name&quot;}" text="Spline"
+                     active="{Context.Tool.Value == EditorTool.Spline}" pulse="{Context.ToolPicks.Value}"/>
+        <flex class="dock-key dock-key-ter"><label class="dock-key-label" value="{EditorKeys.Tool(EditorTool.Spline).Label}"/></flex>
+      </tooltip>
+      <tooltip class="dock-slot" text="Scatter props" on.click="{() => Context.SelectTool(EditorTool.Scatter)}">
+        <tool-button id="tool-scatter" class="dock-btn dock-grow tool-button" class.dock-grow-on="{Context.Tool.Value == EditorTool.Scatter}"
+                     icon="{EditorIcons.Scatter}" icon-class="{Context.Tool.Value == EditorTool.Scatter ? &quot;dock-icon-on&quot; : &quot;dock-icon-grow&quot;}"
+                     name-class="{Context.Tool.Value == EditorTool.Scatter ? &quot;dock-name-on&quot; : &quot;dock-name&quot;}" text="Scatter"
+                     active="{Context.Tool.Value == EditorTool.Scatter}" pulse="{Context.ToolPicks.Value}"/>
+        <flex class="dock-key dock-key-grow"><label class="dock-key-label" value="{EditorKeys.Tool(EditorTool.Scatter).Label}"/></flex>
+      </tooltip>
+      <panel class="dock-sep"/>
+      <tooltip class="dock-slot" text="Add and edit lights" on.click="{() => Context.SelectTool(EditorTool.Light)}">
+        <tool-button id="tool-light" class="dock-btn dock-light tool-button" class.dock-light-on="{Context.Tool.Value == EditorTool.Light}"
+                     icon="{EditorIcons.Light}" icon-class="{Context.Tool.Value == EditorTool.Light ? &quot;dock-icon-on&quot; : &quot;dock-icon-light&quot;}"
+                     name-class="{Context.Tool.Value == EditorTool.Light ? &quot;dock-name-on&quot; : &quot;dock-name&quot;}" text="Light"
+                     active="{Context.Tool.Value == EditorTool.Light}" pulse="{Context.ToolPicks.Value}"/>
+        <flex class="dock-key dock-key-light"><label class="dock-key-label" value="{EditorKeys.Tool(EditorTool.Light).Label}"/></flex>
+      </tooltip>
+      <tooltip class="dock-slot" text="Add and edit volumes" on.click="{() => Context.SelectTool(EditorTool.Volume)}">
+        <tool-button id="tool-volume" class="dock-btn dock-obj tool-button" class.dock-obj-on="{Context.Tool.Value == EditorTool.Volume}"
+                     icon="{EditorIcons.Volume}" icon-class="{Context.Tool.Value == EditorTool.Volume ? &quot;dock-icon-on&quot; : &quot;dock-icon-obj&quot;}"
+                     name-class="{Context.Tool.Value == EditorTool.Volume ? &quot;dock-name-on&quot; : &quot;dock-name&quot;}" text="Volume"
+                     active="{Context.Tool.Value == EditorTool.Volume}" pulse="{Context.ToolPicks.Value}"/>
+        <flex class="dock-key dock-key-obj"><label class="dock-key-label" value="{EditorKeys.Tool(EditorTool.Volume).Label}"/></flex>
+      </tooltip>
+      <tooltip class="dock-slot" text="Add and edit audio emitters" on.click="{() => Context.SelectTool(EditorTool.Audio)}">
+        <tool-button id="tool-audio" class="dock-btn dock-aud tool-button" class.dock-aud-on="{Context.Tool.Value == EditorTool.Audio}"
+                     icon="{EditorIcons.Audio}" icon-class="{Context.Tool.Value == EditorTool.Audio ? &quot;dock-icon-on&quot; : &quot;dock-icon-aud&quot;}"
+                     name-class="{Context.Tool.Value == EditorTool.Audio ? &quot;dock-name-on&quot; : &quot;dock-name&quot;}" text="Audio"
+                     active="{Context.Tool.Value == EditorTool.Audio}" pulse="{Context.ToolPicks.Value}"/>
+        <flex class="dock-key dock-key-aud"><label class="dock-key-label" value="{EditorKeys.Tool(EditorTool.Audio).Label}"/></flex>
+      </tooltip>
+      <tooltip class="dock-slot" text="Add and edit water" on.click="{() => Context.SelectTool(EditorTool.Water)}">
+        <tool-button id="tool-water" class="dock-btn dock-wat tool-button" class.dock-wat-on="{Context.Tool.Value == EditorTool.Water}"
+                     icon="{EditorIcons.Water}" icon-class="{Context.Tool.Value == EditorTool.Water ? &quot;dock-icon-on&quot; : &quot;dock-icon-wat&quot;}"
+                     name-class="{Context.Tool.Value == EditorTool.Water ? &quot;dock-name-on&quot; : &quot;dock-name&quot;}" text="Water"
+                     active="{Context.Tool.Value == EditorTool.Water}" pulse="{Context.ToolPicks.Value}"/>
+        <flex class="dock-key dock-key-wat"><label class="dock-key-label" value="{EditorKeys.Tool(EditorTool.Water).Label}"/></flex>
+      </tooltip>
+    </flex>
+  </layout>
+</sundex>

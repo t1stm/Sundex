@@ -35,8 +35,9 @@ public bool TreeOcclusionRecord(uint kind, TreeDrawUniforms draw, uint linear, u
     return true;
 }
 
-// Whether a record the camera sees is drawn in this phase; in the early phase a hidden one goes on the late list.
-public bool TreeOcclusionKeep(uint kind, TreeDrawUniforms draw, uint idx, float3 boxMin, float3 boxMax)
+// Whether a record the camera sees is drawn in this phase; in the early phase a hidden one goes on the late list,
+// which the late draw works through perGroup records at a time.
+public bool TreeOcclusionKeep(uint kind, TreeDrawUniforms draw, uint idx, float3 boxMin, float3 boxMax, uint perGroup)
 {
     if (draw.OcclusionPhase == TreeOcclusionOff) return true;
     if (!HiZOccludesBox(OcclusionHiZ, draw.OcclusionInfo, draw.OcclusionViewProj, boxMin, boxMax)) return true;
@@ -45,7 +46,11 @@ public bool TreeOcclusionKeep(uint kind, TreeDrawUniforms draw, uint idx, float3
         uint slot;
         InterlockedAdd(LateList[6u + kind], 1u, slot);
         LateList[LateListBase(kind, draw) + slot] = idx;
-        InterlockedMax(LateList[kind * 3u], slot / 32u + 1u);
+        uint groups = slot / perGroup + 1u;
+        InterlockedMax(LateList[kind * 3u], min(groups, MaxGroupsPerDimension));
+        // Only groups without a task stage are small enough to need more rows.
+        if (groups > MaxGroupsPerDimension)
+            InterlockedMax(LateList[kind * 3u + 1u], (groups - 1u) / MaxGroupsPerDimension + 1u);
     }
     return false;
 }

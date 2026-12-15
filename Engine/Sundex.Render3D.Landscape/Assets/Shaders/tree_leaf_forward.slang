@@ -61,6 +61,9 @@ struct LeafForwardVertex
 
 groupshared LeafPayload sPayload;
 groupshared uint sCount;
+#ifdef NO_TASK
+groupshared uint sLeafIndices[LeavesPerMeshGroup];
+#endif
 groupshared uint sTested;
 groupshared uint sKept;
 groupshared float3 sLeafSway[LeavesPerMeshGroup];
@@ -68,6 +71,27 @@ groupshared float3 sLeafSway[LeavesPerMeshGroup];
 groupshared float3 sLeafSwayPrev[LeavesPerMeshGroup];
 
 
+// Whether this pass draws the record at a place in the dispatch; idx is the record, and tested says whether its
+// occlusion was checked.
+bool KeepLeaf(uint linear, uint perGroup, out uint idx, out bool tested)
+{
+    tested = false;
+    uint total = min(Counters[CntLeaves], TreeDraw.MaxLeaves);
+    idx = linear;
+    if (linear >= total) return false;
+    LeafRecord leaf = Leaves[idx];
+    bool keep = (UnpackVisMask(leaf.Meta) & 1u) != 0u;
+    if (keep && TreeDraw.OcclusionPhase != TreeOcclusionOff)
+    {
+        float3 boxMin, boxMax;
+        TreeLeafBox(leaf, TreeDraw.WindAxisAmp, boxMin, boxMax);
+        keep = TreeOcclusionKeep(TreeKindLeaf, TreeDraw, idx, boxMin, boxMax, perGroup);
+        tested = true;
+    }
+    return keep;
+}
+
+#ifndef NO_TASK
 [shader("amplification")]
 [numthreads(32, 1, 1)]
 void taskMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex)
@@ -80,26 +104,19 @@ void taskMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex)
     }
     GroupMemoryBarrierWithGroupSync();
 
-    uint total = min(Counters[CntLeaves], TreeDraw.MaxLeaves);
-    uint idx = (groupId.x + groupId.y * MaxGroupsPerDimension) * LeafTaskGroupSize + lane;
-    if (idx < total)
+    uint idx;
+    bool tested;
+    bool keep = KeepLeaf((groupId.x + groupId.y * MaxGroupsPerDimension) * LeafTaskGroupSize + lane, LeafTaskGroupSize, idx, tested);
+    if (tested)
     {
-        LeafRecord leaf = Leaves[idx];
-        bool keep = (UnpackVisMask(leaf.Meta) & 1u) != 0u;
-        if (keep && TreeDraw.OcclusionPhase != TreeOcclusionOff)
-        {
-            float3 boxMin, boxMax;
-            TreeLeafBox(leaf, TreeDraw.WindAxisAmp, boxMin, boxMax);
-            keep = TreeOcclusionKeep(TreeKindLeaf, TreeDraw, idx, boxMin, boxMax);
-            InterlockedAdd(sTested, 1u);
-            if (keep) InterlockedAdd(sKept, 1u);
-        }
-        if (keep)
-        {
-            uint slot;
-            InterlockedAdd(sCount, 1u, slot);
-            sPayload.Indices[slot] = idx;
-        }
+        InterlockedAdd(sTested, 1u);
+        if (keep) InterlockedAdd(sKept, 1u);
+    }
+    if (keep)
+    {
+        uint slot;
+        InterlockedAdd(sCount, 1u, slot);
+        sPayload.Indices[slot] = idx;
     }
 
     GroupMemoryBarrierWithGroupSync();
@@ -112,13 +129,60 @@ void taskMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex)
     uint meshGroups = (sCount + LeavesPerMeshGroup - 1u) / LeavesPerMeshGroup;
     DispatchMesh(meshGroups, 1, 1, sPayload);
 }
+#endif
+
+// The record a mesh group draws as its n-th leaf.
+#ifdef NO_TASK
+#define MeshLeaf(n) sLeafIndices[n]
+#else
+#define MeshLeaf(n) min(payload.Indices[baseLeaf + (n)], max(TreeDraw.MaxLeaves, 1u) - 1u)
+#endif
 
 [shader("mesh")]
 [outputtopology("triangle")]
 [numthreads(64, 1, 1)]
-void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, in payload LeafPayload payload,
+void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex,
+#ifndef NO_TASK
+    in payload LeafPayload payload,
+#endif
     OutputVertices<LeafForwardVertex, 64> verts, OutputIndices<uint3, 32> tris)
 {
+#ifdef NO_TASK
+    // Each group takes LeavesPerMeshGroup records and packs the drawn ones together.
+    if (lane == 0u)
+    {
+        sCount = 0u;
+        sTested = 0u;
+        sKept = 0u;
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (lane < LeavesPerMeshGroup)
+    {
+        uint idx;
+        bool tested;
+        bool keep = KeepLeaf((groupId.x + groupId.y * MaxGroupsPerDimension) * LeavesPerMeshGroup + lane,
+            LeavesPerMeshGroup, idx, tested);
+        if (tested)
+        {
+            InterlockedAdd(sTested, 1u);
+            if (keep) InterlockedAdd(sKept, 1u);
+        }
+        if (keep)
+        {
+            uint slot;
+            InterlockedAdd(sCount, 1u, slot);
+            sLeafIndices[slot] = idx;
+        }
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (lane == 0u) TreeOcclusionCount(TreeKindLeaf, TreeDraw.OcclusionPhase, sTested, sKept);
+    uint leafCount = sCount;
+    if (leafCount == 0u)
+    {
+        SetMeshOutputCounts(0u, 0u);
+        return;
+    }
+#else
     uint baseLeaf = groupId.x * LeavesPerMeshGroup;
     uint safeCount = min(payload.Count, 32u);
     if (baseLeaf >= safeCount)
@@ -127,6 +191,7 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, in payload 
         return;
     }
     uint leafCount = min(LeavesPerMeshGroup, safeCount - baseLeaf);
+#endif
     SetMeshOutputCounts(leafCount * 4u, leafCount * 2u);
 
     bool hasWind = TreeDraw.WindAxisAmp.z > 1e-5;
@@ -134,7 +199,7 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, in payload 
     {
         if (lane < leafCount)
         {
-            uint leafIdx = min(payload.Indices[baseLeaf + lane], max(TreeDraw.MaxLeaves, 1u) - 1u);
+            uint leafIdx = MeshLeaf(lane);
             LeafRecord leaf = Leaves[leafIdx];
             float3 unusedDeriv;
             sLeafSway[lane] = TreeWindSway(leaf.Pos, UnpackLeafSwayV(leaf.PackedSize),
@@ -149,7 +214,7 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, in payload 
     {
         uint localLeaf = lane >> 2u;
         uint corner = lane & 3u;
-        uint leafIdx = min(payload.Indices[baseLeaf + localLeaf], max(TreeDraw.MaxLeaves, 1u) - 1u);
+        uint leafIdx = MeshLeaf(localLeaf);
         LeafRecord leaf = Leaves[leafIdx];
 
         float3 dir = UnpackOct(leaf.PackedDir);

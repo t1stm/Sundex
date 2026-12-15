@@ -45,13 +45,29 @@ public sealed partial class ReferenceRenderer3D
         public uint ContactShadowTexture, AmbientOcclusionTexture;
         public float AmbientOcclusionReach;
         public uint ScreenTermsPad;
+        public ulong DecalTableAddr;
+        public ulong DecalClusterCountsAddr;
+        public ulong DecalClusterIndicesAddr;
+        public ulong ProbeTableAddr;
+        public ulong ProbeClusterCountsAddr;
+        public ulong ProbeClusterIndicesAddr;
+        public uint DecalCount, ProbeCount, DecalProbePad0, DecalProbePad1;
     }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct GeometryData
     {
         public ulong Positions, Attributes, Transforms, PrevTransforms, MaterialIndices, InstanceIds;
-        public ulong Meshlets, MeshletVertices, MeshletTriangles, Batches, Counters, Pad;
+        public ulong Meshlets, MeshletVertices, MeshletTriangles, Batches, Counters, PrevPositions;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SkinPush
+    {
+        public uint VertexCount;
+        public uint DstFirstVertex;
+        public uint JointOffset;
+        public uint FirstFrame;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -67,6 +83,28 @@ public sealed partial class ReferenceRenderer3D
         public Matrix4 View;
         public Vector4 Proj;
         public uint LightCount;
+        public uint UseDepthBounds;
+        public uint DecalCount;
+        public uint ProbeCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ClusterExtras
+    {
+        public ulong DecalBoundsAddr;
+        public ulong DecalCountsAddr;
+        public ulong DecalIndicesAddr;
+        public ulong ProbeBoundsAddr;
+        public ulong ProbeCountsAddr;
+        public ulong ProbeIndicesAddr;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ClusterDepthBoundsPush
+    {
+        public Vector2i Size;
+        public float NearPlane;
+        public uint Pad;
     }
 
     /// <summary>Matches <c>SkyUniforms</c> in <c>r3d_atmosphere.slang</c>.</summary>

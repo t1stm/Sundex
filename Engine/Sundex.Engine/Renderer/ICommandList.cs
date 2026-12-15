@@ -56,7 +56,7 @@ public interface ICommandList
 
     // Ray tracing acceleration structures (Vulkan RT tier; builds/compaction/barriers between passes only).
     void BuildBlas(GpuAccelerationStructure blas, ReadOnlySpan<BlasTriangleGeometry> geometries,
-        AccelerationStructureFlags flags = AccelerationStructureFlags.PreferFastTrace);
+        AccelerationStructureFlags flags = AccelerationStructureFlags.PreferFastTrace, bool update = false);
     void RequestBlasCompaction(GpuAccelerationStructure blas);
     void CompactPendingBlases();
     void BuildTlas(GpuAccelerationStructure tlas, GpuBuffer instanceBuffer, int instanceCount,

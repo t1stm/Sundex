@@ -34,10 +34,11 @@ public static class CollisionLayers
     public const ulong Trees = 1 << 2;
     public const ulong Character = 1 << 3;
     public const ulong Sensor = 1 << 4;
+    public const ulong Water = 1UL << 5;
     public const ulong All = ulong.MaxValue;
 
-    /// <summary>What a walking character runs into: everything but sensors.</summary>
-    public const ulong Solid = All & ~Sensor;
+    /// <summary>What a walking character runs into: everything but sensors and water volumes.</summary>
+    public const ulong Solid = All & ~(Sensor | Water);
 }
 
 /// <summary>How a new shape collides and what it weighs.</summary>

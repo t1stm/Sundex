@@ -2,8 +2,12 @@
   <Folder Name="/Engine/">
     <Project Path="Engine/Sundex.Audio/Sundex.Audio.csproj" />
     <Project Path="Engine/Sundex.Core/Sundex.Core.csproj" />
+    <Project Path="Engine/Sundex.ECS/Sundex.ECS.csproj" />
+    <Project Path="Engine/Sundex.ECS.Generator/Sundex.ECS.Generator.csproj" />
     <Project Path="Engine/Sundex.Engine/Sundex.Engine.csproj" />
+    <Project Path="Engine/Sundex.Navigation/Sundex.Navigation.csproj" />
     <Project Path="Engine/Sundex.Physics/Sundex.Physics.csproj" />
+    <Project Path="Engine/Sundex.Render3D.Animation/Sundex.Render3D.Animation.csproj" />
     <Project Path="Engine/Sundex.Render3D.Landscape/Sundex.Render3D.Landscape.csproj" />
     <Project Path="Engine/Sundex.Render3D/Sundex.Render3D.csproj" />
     <Project Path="Engine/Sundex.ShaderCompiler/Sundex.ShaderCompiler.csproj" />
@@ -19,14 +23,17 @@
       <Build Project="false" />
     </Project>
     <Project Path="Samples/FlyingMoai/FlyingMoai.csproj" />
+    <Project Path="Samples/Forest.Components/Forest.Components.csproj" />
     <Project Path="Samples/LanternGrove/LanternGrove.csproj" />
   </Folder>
   <Folder Name="/Tests/">
     <Project Path="Tests/Sundex.Audio.Tests/Sundex.Audio.Tests.csproj" />
     <Project Path="Tests/Sundex.Components.Tests/Sundex.Components.Tests.csproj" />
+    <Project Path="Tests/Sundex.ECS.Tests/Sundex.ECS.Tests.csproj" />
     <Project Path="Tests/Sundex.Engine.Tests/Sundex.Engine.Tests.csproj" />
     <Project Path="Tests/Sundex.Render3D.Landscape.Tests/Sundex.Render3D.Landscape.Tests.csproj" />
     <Project Path="Tests/Sundex.Markup.Tests/Sundex.Markup.Tests.csproj" />
+    <Project Path="Tests/Sundex.Navigation.Tests/Sundex.Navigation.Tests.csproj" />
     <Project Path="Tests/Sundex.Physics.Tests/Sundex.Physics.Tests.csproj" />
     <Project Path="Tests/Sundex.Reactive.Tests/Sundex.Reactive.Tests.csproj" />
     <Project Path="Tests/Sundex.Slug.Tests/Sundex.Slug.Tests.csproj" />

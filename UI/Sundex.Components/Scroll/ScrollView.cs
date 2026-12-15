@@ -140,6 +140,25 @@ public class ScrollView : Panel
         ApplyClip(_inheritedClip);
     }
 
+    /// <summary>It scrolls what doesn't fit, so a column may squeeze it to nothing (CSS's min-height 0 for an overflow box).</summary>
+    public override bool CanCollapseY => true;
+
+    /// <summary>
+    ///     With no height of its own, the view is as tall as its content, so a box sized to what it holds can hold
+    ///     one; a column with a height to divide still squeezes it (<see cref="CanCollapseY" />).
+    /// </summary>
+    public override (float width, float height) Measure(float parentWidth, float parentHeight)
+    {
+        var (width, height) = base.Measure(parentWidth, parentHeight);
+        if (!Height.Auto && (Height.Value != 0 || Height.IsPercentage)) return (width, height);
+
+        var innerWidth = Math.Max(0, (width > 0 ? width : parentWidth) - 2 * Padding - _bar.Width.Value - 2 * ScrollBarGutter);
+        var content = 0f;
+        for (var index = 0; index < Children.Count; index++)
+            content += Children[index].Measure(innerWidth, parentHeight).height + (index > 0 ? Spacing : 0);
+        return (width, content + 2 * Padding);
+    }
+
     /// <summary>Clips the content children to this view's bounds, intersected with any outer clip.</summary>
     public override void ApplyClip(Vector4i? clip)
     {

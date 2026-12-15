@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="DotRecast.Core" Version="2026.3.1"/>
+    <PackageReference Include="DotRecast.Recast" Version="2026.3.1"/>
+    <PackageReference Include="DotRecast.Detour" Version="2026.3.1"/>
+    <PackageReference Include="DotRecast.Detour.Crowd" Version="2026.3.1"/>
+    <PackageReference Include="DotRecast.Detour.TileCache" Version="2026.3.1"/>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Sundex.Render3D.Landscape\Sundex.Render3D.Landscape.csproj"/>
+  </ItemGroup>
+
+</Project>

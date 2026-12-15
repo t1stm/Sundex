@@ -184,6 +184,66 @@ public static class LevelValidator
                     || v.Extents.X <= 0f || v.Extents.Y <= 0f || v.Extents.Z <= 0f)
                     report.Issues.Add(new ValidationIssue(ValidationSeverity.Error, "Volume",
                         $"Volume '{v.Name}' has invalid transform or extents."));
+                if (v.Kind == LevelVolumeKind.Audio && v.TryGetString("ambientClip", out var ambClip) && !string.IsNullOrWhiteSpace(ambClip))
+                    CheckAssetRef(ambClip, $"Audio volume '{v.Name}' ambientClip");
+            }
+
+            foreach (var em in level.AudioEmitters)
+            {
+                if (!IsFinite(em.Position)
+                    || !float.IsFinite(em.Volume) || em.Volume < 0f
+                    || !float.IsFinite(em.Pitch) || em.Pitch <= 0f
+                    || !float.IsFinite(em.MinDistance) || em.MinDistance <= 0f
+                    || !float.IsFinite(em.MaxDistance) || em.MaxDistance < em.MinDistance
+                    || !float.IsFinite(em.Rolloff) || em.Rolloff < 0f)
+                {
+                    report.Issues.Add(new ValidationIssue(ValidationSeverity.Error, "Audio",
+                        $"Audio emitter '{em.Name}' has invalid parameters."));
+                }
+                if (!string.IsNullOrWhiteSpace(em.Clip))
+                    CheckAssetRef(em.Clip, $"Audio emitter '{em.Name}'");
+            }
+
+            foreach (var wb in level.WaterBodies)
+            {
+                if (!float.IsFinite(wb.Elevation)
+                    || !float.IsFinite(wb.Center.X) || !float.IsFinite(wb.Center.Y)
+                    || !float.IsFinite(wb.Clarity) || wb.Clarity <= 0f
+                    || !float.IsFinite(wb.WaveScale) || wb.WaveScale < 0f
+                    || !float.IsFinite(wb.FlowSpeed) || wb.FlowSpeed < 0f
+                    || !IsFinite(wb.ShallowColor) || !IsFinite(wb.DeepColor))
+                {
+                    report.Issues.Add(new ValidationIssue(ValidationSeverity.Error, "Water",
+                        $"Water body '{wb.Name}' has invalid parameters."));
+                }
+                if (wb.Kind == WaterBodyKind.Lake)
+                {
+                    if (wb.Polygon.Count > 0)
+                    {
+                        if (wb.Polygon.Count < 3 || wb.Polygon.Any(p => !float.IsFinite(p.X) || !float.IsFinite(p.Y)))
+                            report.Issues.Add(new ValidationIssue(ValidationSeverity.Error, "Water",
+                                $"Lake '{wb.Name}' polygon must have at least 3 finite vertices."));
+                    }
+                    else if (!float.IsFinite(wb.HalfExtents.X) || !float.IsFinite(wb.HalfExtents.Y)
+                             || wb.HalfExtents.X <= 0f || wb.HalfExtents.Y <= 0f)
+                    {
+                        report.Issues.Add(new ValidationIssue(ValidationSeverity.Error, "Water",
+                            $"Lake '{wb.Name}' has non-positive half-extents."));
+                    }
+                }
+                else if (wb.Kind == WaterBodyKind.River)
+                {
+                    if (wb.SplineId is not { } sid || level.FindSpline(sid) is not { } sp)
+                    {
+                        report.Issues.Add(new ValidationIssue(ValidationSeverity.Error, "Water",
+                            $"River '{wb.Name}' references missing spline."));
+                    }
+                    else if (sp.Points.Count < 2)
+                    {
+                        report.Issues.Add(new ValidationIssue(ValidationSeverity.Warning, "Water",
+                            $"River '{wb.Name}' linked spline '{sp.Name}' has fewer than 2 control points."));
+                    }
+                }
             }
 
             // 6. Prefab references (verify prefab file + every mesh referenced inside it)
@@ -234,7 +294,7 @@ public static class LevelValidator
                 else if (runtime is not null)
                 {
                     var val = runtime.ValidateSpawn(sp);
-                    if ((val.Issues & (SpawnIssues.IntersectingMesh | SpawnIssues.OutOfHeightRange)) != 0)
+                    if ((val.Issues & (SpawnIssues.IntersectingMesh | SpawnIssues.OutOfHeightRange | SpawnIssues.Underwater)) != 0)
                         report.Issues.Add(new ValidationIssue(ValidationSeverity.Warning, "Spawn",
                             $"Spawn '{sp.Name}': {val.Summary}."));
                 }

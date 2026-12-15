@@ -41,9 +41,22 @@ public sealed class Ktx2Image
             MipmapMode = MipmapMode.Disabled
         };
 
-        // Queue each mip level explicitly
+        // Queue each mip level and array/cubemap face slice explicitly
+        var slices = FaceCount == 6 ? 6 : Math.Max(1, LayerCount);
         for (var mip = 0; mip < MipLevels.Length; mip++)
-            tex.QueueUpload(mip, 0, MipLevels[mip]);
+        {
+            var data = MipLevels[mip];
+            if (slices <= 1)
+            {
+                tex.QueueUpload(mip, 0, data);
+            }
+            else
+            {
+                var sliceBytes = data.Length / slices;
+                for (var slice = 0; slice < slices; slice++)
+                    tex.QueueUpload(mip, slice, data.AsSpan(slice * sliceBytes, sliceBytes));
+            }
+        }
         return tex;
     }
 

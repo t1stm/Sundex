@@ -9,6 +9,7 @@ using Sundex.Components.Panels;
 using Sundex.Editor.Gizmos;
 using Sundex.Editor.Markup;
 using Sundex.Editor.Picking;
+using Sundex.Editor.Terrain;
 using Sundex.Engine;
 using Sundex.Engine.Input;
 using Sundex.Engine.Renderer.Cameras;
@@ -23,7 +24,10 @@ using Sundex.Render3D;
 namespace Sundex.Editor;
 
 /// <summary>Live 3D level editor scene: sculpts terrain, paints materials, places/edits objects, and saves level folders.</summary>
-public sealed partial class EditorScene(GameRuntime runtime, string? initialLevelPath = null) : Scene(runtime)
+public sealed partial class EditorScene(
+    GameRuntime runtime,
+    string? initialLevelPath = null,
+    IReadOnlyList<string>? gameAssemblyPaths = null) : Scene(runtime)
 {
     // Seconds between autosaves of unsaved changes.
     private const float AutosaveSeconds = 60f;
@@ -48,8 +52,6 @@ public sealed partial class EditorScene(GameRuntime runtime, string? initialLeve
     private UICamera _uiCamera = null!;
     private UIContext _ui = null!;
     private Panel _overlay = null!;
-    private UIElement? _middleRow;
-    private UIElement? _viewportHole;
     private ToastHost? _toastHost;
 
     private KeyboardInput _keys;
@@ -61,6 +63,7 @@ public sealed partial class EditorScene(GameRuntime runtime, string? initialLeve
     private Vector3 _cursorHit;
     private double _fpsTimer;
     private int _fpsFrames;
+    private readonly FrameProfilerRecorder _profilerRecorder = new();
 
     public LevelRuntime LevelRuntime => _runtime;
     public Level ActiveLevel => _runtime.Level;
@@ -88,14 +91,18 @@ public sealed partial class EditorScene(GameRuntime runtime, string? initialLeve
         }
 
         _runtime = new LevelRuntime(Runtime.Device, Runtime.AssetProvider.ShaderPool, _renderer, level,
-            new LevelRuntimeOptions { StagingFolder = _objects.StagingFolder, EnablePhysics = true });
+            new LevelRuntimeOptions { StagingFolder = _objects.StagingFolder, EnablePhysics = true, EnableAudio = true });
+        _runtime.AppendLights = AppendComponentLights;
         _debug = new DebugDraw3D();
         _runtime.Scene.CustomGeometry.Add(_debug);
         _state.RayTracingAvailable.Value = _renderer.SupportsRayTracing;
         _editorCamera.JumpToSpawn(level.Spawn, _runtime.World);
         _editorCamera.ApplyTo(_camera);
 
+        InitializeComponents(gameAssemblyPaths);
         WireStateCallbacks();
+        SetUpControls();
+        SetUpGraphics();
         BuildOverlay(Runtime.ClientSize, Runtime.FramebufferSize);
         SyncAllUiState();
         OfferRecovery();
@@ -121,6 +128,7 @@ public sealed partial class EditorScene(GameRuntime runtime, string? initialLeve
             path => GuardUnsaved("open another level", () => OpenLevelFromFolder(path)));
 
         _state.OnBakeLevel = BakeCurrentLevel;
+        WireTrack6Callbacks();
 
         _state.OnUndo = () =>
         {
@@ -196,8 +204,11 @@ public sealed partial class EditorScene(GameRuntime runtime, string? initialLeve
         _state.OnSelectedObjectTransformChanged = () => ApplyInspectorField("transform");
         _state.OnDeleteSelectedObject = DeleteSelection;
         WireObjectCallbacks();
+        WireComponentCallbacks();
         WirePhase2Callbacks();
         WirePhase3Callbacks();
+        WireAudioCallbacks();
+        WireWaterCallbacks();
         WirePhase4Callbacks();
     }
 
@@ -209,8 +220,13 @@ public sealed partial class EditorScene(GameRuntime runtime, string? initialLeve
         if (after == before) return;
         ActiveLevel.Environment = after;
         _runtime.ApplyEnvironment();
-        _state.SyncEnvironmentFromLevel(ActiveLevel);
-        _undo.Push(new EnvironmentEditCommand(_runtime, before, after, () => _state.SyncEnvironmentFromLevel(ActiveLevel)));
+        _state.SyncEnvironmentFromLevel(ActiveLevel, _runtime.DayNight);
+        RefreshGraphicsUi();
+        _undo.Push(new EnvironmentEditCommand(_runtime, before, after, () =>
+        {
+            _state.SyncEnvironmentFromLevel(ActiveLevel, _runtime.DayNight);
+            RefreshGraphicsUi();
+        }));
         SyncUndoAndChunksUi();
     }
 
@@ -226,10 +242,12 @@ public sealed partial class EditorScene(GameRuntime runtime, string? initialLeve
     private void ShowLevel(Level level, bool jumpToSpawn)
     {
         StopWalking();
+        Simulate(false);
         _hidden.Clear();
         _locked.Clear();
         _selectedLightId = null;
         _selectedVolumeId = null;
+        _selectedAudioEmitterId = null;
         _selectedSpawnIndex = -1;
         SetSelection([]);
         _runtime.SwitchLevel(level);
@@ -293,33 +311,21 @@ public sealed partial class EditorScene(GameRuntime runtime, string? initialLeve
         }
     }
 
+    // A partitioned level unloads the ground far from the camera, which would lose baked chunks before they're saved.
+    private static bool CanBake(Level level) =>
+        level is { Bounds: not null, Generator: LevelGenerator.Forest, WorldPartition: null };
+
     private void BakeCurrentLevel()
     {
         var before = ActiveLevel;
-        if (before.Bounds is not { } bounds || before.Generator != LevelGenerator.Forest) return;
+        if (!CanBake(before) || before.Bounds is not { } bounds) return;
         try
         {
             var baked = Level.BakeFixedToFlat(_runtime.World, bounds, before.Name, before.Outside);
-            baked.Id = before.Id;
-            baked.Author = before.Author;
-            baked.Description = before.Description;
-            baked.Tags.AddRange(before.Tags);
-            baked.Imports.AddRange(before.Imports);
-            baked.HeightRange = before.HeightRange;
-            baked.Environment = before.Environment;
-            baked.Spawns.Clear();
-            baked.Spawns.AddRange(before.Spawns);
+            before.CopyContentTo(baked);
+            SplineLayers.Rebase(_runtime.World, before, bounds, baked);
             baked.FolderPath = before.FolderPath;
-            for (var i = 0; i < before.TreeBark.Length; i++) baked.TreeBark[i] = before.TreeBark[i];
-            foreach (var mat in before.Materials.CustomMaterials)
-                baked.Materials.Set(mat);
-            baked.Objects.AddRange(before.Objects);
-            baked.Lights.AddRange(before.Lights);
-            baked.Volumes.AddRange(before.Volumes);
-            baked.Splines.AddRange(before.Splines);
-            baked.PrefabInstances.AddRange(before.PrefabInstances);
-            baked.VegetationExclusions.AddRange(before.VegetationExclusions);
-            baked.NotifyExclusionsChanged();
+            baked.ArchivePath = before.ArchivePath;
             ShowLevel(baked, jumpToSpawn: false);
             _undo.Push(new SwitchLevelCommand("Bake level", before, baked, l => ShowLevel(l, jumpToSpawn: false)));
             SyncUndoAndChunksUi();
@@ -392,9 +398,10 @@ public sealed partial class EditorScene(GameRuntime runtime, string? initialLeve
     {
         var level = ActiveLevel;
         _state.LevelTitle.Value = level.Name;
-        _state.CanBake.Value = level.Bounds.HasValue && level.Generator == LevelGenerator.Forest;
+        _state.CanBake.Value = CanBake(level);
         _state.SyncMaterialsFromLevel(level);
-        _state.SyncEnvironmentFromLevel(level);
+        _state.SyncEnvironmentFromLevel(level, _runtime.DayNight);
+        RefreshGraphicsUi();
         _state.SyncHeightRangeFromLevel(level);
         RefreshLevelMeshesUi();
         RefreshOutliner();
@@ -409,7 +416,8 @@ public sealed partial class EditorScene(GameRuntime runtime, string? initialLeve
     {
         _state.CanUndo.Value = _undo.CanUndo;
         _state.CanRedo.Value = _undo.CanRedo;
-        var dirtyMark = _undo.IsDirty ? " *" : "";
+        _state.Dirty.Value = _undo.IsDirty;
+        var dirtyMark = _undo.IsDirty ? " •" : "";
         _state.LevelTitle.Value = ActiveLevel.Name + dirtyMark;
         _state.ChunksText.Value = string.Create(CultureInfo.InvariantCulture,
             $"{ActiveLevel.ChunkCount:N0} of {Level.MaxChunks:N0} chunks");
@@ -421,19 +429,9 @@ public sealed partial class EditorScene(GameRuntime runtime, string? initialLeve
         _ui = new UIContext { Camera = _uiCamera };
         _overlay = (Panel)new EditorOverlay(new SundexContext<EditorState>(_ui, _state)).Create();
         _overlay.DrawTo(_ui);
-        _middleRow = FindById(_overlay, "middle-row");
-        _viewportHole = FindById(_overlay, "viewport-hole");
-        _toastHost = new ToastHost(_ui)
-        {
-            X = 0,
-            Y = 0,
-            Padding = 12
-        };
-        if (_viewportHole is Panel holePanel)
-        {
-            holePanel.AddChild(_toastHost);
-            _toastHost.DrawTo(_ui);
-        }
+        _ui.OverlayHost = _overlay;
+        _toastHost = FindById(_overlay, "toasts") as ToastHost;
+        SetUpChrome();
         ResizeUi(clientSize, framebufferSize);
     }
 
@@ -460,11 +458,9 @@ public sealed partial class EditorScene(GameRuntime runtime, string? initialLeve
 
     private bool IsPointerOverUi(float x, float y)
     {
+        // The overlay root and the HUD only pass the pointer through, so any hit is a control.
         var hit = _overlay.HitTest(x, y);
-        return hit is not null
-               && !ReferenceEquals(hit, _overlay)
-               && !ReferenceEquals(hit, _middleRow)
-               && !ReferenceEquals(hit, _viewportHole);
+        return hit is not null && !ReferenceEquals(hit, _overlay);
     }
 
     public override void RenderOffscreen(RenderArguments renderArgs)
@@ -491,9 +487,19 @@ public sealed partial class EditorScene(GameRuntime runtime, string? initialLeve
         {
             _pendingPreviewExport = null;
             _debug.Clear();
-            _runtime.PrepareFrame(_camera.Position);
-            _renderer.RenderFrame(renderArgs.Commands, _runtime.Scene, _camera, size.X, size.Y, (float)renderArgs.Delta, _frame);
-            var preview = CaptureCleanFramePng(size);
+            var commands = renderArgs.Commands;
+            var delta = (float)renderArgs.Delta;
+            byte[]? preview = null;
+            _editorCamera.WithExportPreviewCamera(pending.PreviewFromSpawn, ActiveLevel.Spawn, _runtime.World, _camera, () =>
+            {
+                _runtime.PrepareFrame(_camera.Position);
+                // One frame has no history to upscale from.
+                var (upscaler, scale) = (_renderer.Upscaler, _renderer.RenderScale);
+                (_renderer.Upscaler, _renderer.RenderScale) = (Upscaler.Off, 1f);
+                _renderer.RenderFrame(commands, _runtime.Scene, _camera, size.X, size.Y, delta, _frame);
+                (_renderer.Upscaler, _renderer.RenderScale) = (upscaler, scale);
+                preview = CaptureCleanFramePng(size);
+            });
             FinishPendingExport(pending, preview);
             return;
         }
@@ -558,6 +564,7 @@ public sealed partial class EditorScene(GameRuntime runtime, string? initialLeve
         ResetAutosave();
         _cameraLink?.Dispose();
         _cameraLink = null;
+        _componentPlugins.Dispose();
         _objects.Dispose();
         _renderer.Dispose();
         _runtime?.Dispose();

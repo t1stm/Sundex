@@ -156,36 +156,53 @@ public static class SceneCooker
     public static void CookScene(string inputDir, string outputDir, bool quantizePositions = true, Action<string>? log = null)
     {
         Directory.CreateDirectory(outputDir);
+        var modelFiles = new List<string>();
+        var imageFiles = new List<string>();
         foreach (var file in Directory.EnumerateFiles(inputDir, "*.*", SearchOption.AllDirectories))
         {
             var ext = Path.GetExtension(file).ToLowerInvariant();
+            if (ext is ".gltf" or ".glb") modelFiles.Add(file);
+            else if (ext is ".png" or ".jpg" or ".jpeg") imageFiles.Add(file);
+        }
+
+        // Cook models first so textures referenced by glTF/GLB materials receive exact sRGB / BC5 normal-map semantics
+        // even when filenames are opaque hashes (e.g., Sponza).
+        var cookedTextures = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var file in modelFiles)
+        {
             var rel = Path.GetRelativePath(inputDir, file);
-            if (ext is ".gltf" or ".glb")
+            var dst = Path.Combine(outputDir, Path.ChangeExtension(rel, null) + CookedMesh.FileExtension);
+            var dstDir = Path.GetDirectoryName(dst) ?? outputDir;
+            Directory.CreateDirectory(dstDir);
+            var result = GltfCooker.CookWithTextures(file, quantizePositions);
+            foreach (var tex in result.Textures)
             {
-                var dst = Path.Combine(outputDir, Path.ChangeExtension(rel, null) + CookedMesh.FileExtension);
-                var dstDir = Path.GetDirectoryName(dst) ?? outputDir;
-                Directory.CreateDirectory(dstDir);
-                var result = GltfCooker.CookWithTextures(file, quantizePositions);
-                foreach (var tex in result.Textures)
+                var dstTex = Path.GetFullPath(Path.Combine(dstDir, tex.OutputFileName));
+                if (cookedTextures.Add(dstTex))
                 {
-                    var dstTex = Path.Combine(dstDir, tex.OutputFileName);
-                    if (!File.Exists(dstTex))
-                        TextureCooker.Cook(tex.EncodedBytes, tex.Srgb, isNormalMap: tex.IsNormalMap).Save(dstTex);
+                    var cookedTex = TextureCooker.Cook(tex.EncodedBytes, tex.Srgb, isNormalMap: tex.IsNormalMap);
+                    cookedTex.Save(dstTex);
+                    log?.Invoke($"Texture: {tex.OutputFileName} -> {dstTex} ({cookedTex.MipLevels.Length} mips, {cookedTex.Format})");
                 }
-                result.Mesh.Save(dst);
-                log?.Invoke($"Mesh: {rel} -> {dst} ({result.Mesh.Meshlets.Length} meshlets)");
             }
-            else if (ext is ".png" or ".jpg" or ".jpeg")
-            {
-                var dst = Path.Combine(outputDir, Path.ChangeExtension(rel, ".ktx2"));
-                var isNormal = rel.Contains("normal", StringComparison.OrdinalIgnoreCase);
-                var srgb = !isNormal &&
-                           !rel.Contains("rough", StringComparison.OrdinalIgnoreCase) &&
-                           !rel.Contains("metal", StringComparison.OrdinalIgnoreCase);
-                var cooked = TextureCooker.Cook(file, srgb, isNormalMap: isNormal);
-                cooked.Save(dst);
-                log?.Invoke($"Texture: {rel} -> {dst} ({cooked.MipLevels.Length} mips, {cooked.Format})");
-            }
+            result.Mesh.Save(dst);
+            log?.Invoke($"Mesh: {rel} -> {dst} ({result.Mesh.VertexCount} verts, {result.Mesh.Indices.Length / 3} tris, {result.Mesh.Meshlets.Length} meshlets, {result.Mesh.Lods.Length} LODs)");
+        }
+
+        foreach (var file in imageFiles)
+        {
+            var rel = Path.GetRelativePath(inputDir, file);
+            var dst = Path.GetFullPath(Path.Combine(outputDir, Path.ChangeExtension(rel, ".ktx2")));
+            if (!cookedTextures.Add(dst))
+                continue;
+
+            var isNormal = rel.Contains("normal", StringComparison.OrdinalIgnoreCase);
+            var srgb = !isNormal &&
+                       !rel.Contains("rough", StringComparison.OrdinalIgnoreCase) &&
+                       !rel.Contains("metal", StringComparison.OrdinalIgnoreCase);
+            var cooked = TextureCooker.Cook(file, srgb, isNormalMap: isNormal);
+            cooked.Save(dst);
+            log?.Invoke($"Texture: {rel} -> {dst} ({cooked.MipLevels.Length} mips, {cooked.Format})");
         }
     }
 }

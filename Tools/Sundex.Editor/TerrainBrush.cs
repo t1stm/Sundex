@@ -138,7 +138,7 @@ public sealed class TerrainBrush
             smoothRef = new float[w, h];
             for (var gz = minZ - 1; gz <= maxZ + 1; gz++)
             for (var gx = minX - 1; gx <= maxX + 1; gx++)
-                smoothRef[gx - (minX - 1), gz - (minZ - 1)] = world.EvalHeight(gx, gz);
+                smoothRef[gx - (minX - 1), gz - (minZ - 1)] = ReadWorldHeight(world, level, gx, gz);
         }
 
         var flattenH = options.LockFlattenHeight ? options.TargetHeight : _flattenTargetHeight;
@@ -240,8 +240,27 @@ public sealed class TerrainBrush
         float hardness = 0.5f)
     {
         var ab = end.Xz - start.Xz;
+        if (ab.LengthSquared < 0.04f || halfWidth <= 0.1f) return null;
+        var brush = new TerrainBrush();
+        brush.BeginStroke("Sculpt ramp", start.Y);
+        brush.ApplyRampInStroke(world, level, start, end, halfWidth, strength, falloff, hardness);
+        return brush.EndStroke(level);
+    }
+
+    /// <summary>Grades a linear ramp inside an already-open stroke.</summary>
+    public void ApplyRampInStroke(
+        World world,
+        Level level,
+        Vector3 start,
+        Vector3 end,
+        float halfWidth,
+        float strength = 1f,
+        BrushFalloff falloff = BrushFalloff.Smooth,
+        float hardness = 0.5f)
+    {
+        var ab = end.Xz - start.Xz;
         var lenSq = ab.LengthSquared;
-        if (lenSq < 0.04f || halfWidth <= 0.1f) return null;
+        if (lenSq < 0.04f || halfWidth <= 0.1f) return;
 
         var pad = halfWidth + 1f;
         var minX = (int)MathF.Floor(MathF.Min(start.X, end.X) - pad);
@@ -249,9 +268,6 @@ public sealed class TerrainBrush
         var minZ = (int)MathF.Floor(MathF.Min(start.Z, end.Z) - pad);
         var maxZ = (int)MathF.Ceiling(MathF.Max(start.Z, end.Z) + pad);
         var range = level.HeightRange;
-
-        var brush = new TerrainBrush();
-        brush.BeginStroke("Sculpt ramp", start.Y);
 
         for (var gz = minZ; gz <= maxZ; gz++)
         for (var gx = minX; gx <= maxX; gx++)
@@ -271,7 +287,7 @@ public sealed class TerrainBrush
             if (w <= 0.001f) continue;
 
             var coord = new Vector2i(LevelChunk.FloorDiv32(gx), LevelChunk.FloorDiv32(gz));
-            if (!brush.TryGetMutableChunk(level, coord, heightEdit: true, surfaceEdit: false, out var heights, out _))
+            if (!TryGetMutableChunk(level, coord, heightEdit: true, surfaceEdit: false, out var heights, out _))
                 continue;
 
             var idx = (LevelChunk.Mod32(gz) << 5) | LevelChunk.Mod32(gx);
@@ -281,8 +297,6 @@ public sealed class TerrainBrush
             var nextH = Math.Clamp(float.Lerp(curH, rampH, w), range.Min, range.Max);
             heights[idx] = nextH - baseH;
         }
-
-        return brush.EndStroke(level);
     }
 
     public void ApplyPaint(Level level, Vector2 centerXZ, float radius, float strength, byte materialId, float dt) =>
@@ -346,6 +360,77 @@ public sealed class TerrainBrush
         var clamped = Math.Clamp(worldHeight, range.Min, range.Max);
         heights[(LevelChunk.Mod32(gz) << 5) | LevelChunk.Mod32(gx)] = clamped - baseH;
         return true;
+    }
+
+    /// <summary>Sets one integer metre sample's stored height delta and packed surface inside an active stroke.</summary>
+    public bool SetSample(Level level, int gx, int gz, float heightDelta, uint surface)
+    {
+        var coord = new Vector2i(LevelChunk.FloorDiv32(gx), LevelChunk.FloorDiv32(gz));
+        if (!TryGetMutableChunk(level, coord, heightEdit: true, surfaceEdit: true, out var heights, out var surfaces))
+            return false;
+        var idx = (LevelChunk.Mod32(gz) << 5) | LevelChunk.Mod32(gx);
+        heights[idx] = heightDelta;
+        surfaces[idx] = surface;
+        return true;
+    }
+
+    /// <summary>One sample's stored height delta and packed surface, with what this stroke hasn't published yet.</summary>
+    public (float HeightDelta, uint Surface) Read(Level level, int gx, int gz)
+    {
+        var coord = new Vector2i(LevelChunk.FloorDiv32(gx), LevelChunk.FloorDiv32(gz));
+        if (!_frameEdits.TryGetValue(coord, out var edit)) return ReadSample(level, gx, gz);
+        var idx = (LevelChunk.Mod32(gz) << 5) | LevelChunk.Mod32(gx);
+        return (edit.Heights[idx], edit.Surfaces[idx]);
+    }
+
+    /// <summary>World height at an integer grid sample, including unpublished edits in this stroke.</summary>
+    public float ReadWorldHeight(World world, Level level, int gx, int gz) =>
+        world.EvalBaseHeight(gx, gz) + Read(level, gx, gz).HeightDelta;
+
+    /// <summary>Exact triangle-interpolated terrain height at world (<paramref name="x" />, <paramref name="z" />), including unpublished edits.</summary>
+    public float ReadWorldHeight(World world, Level level, float x, float z)
+    {
+        var gx = MathF.Floor(x);
+        var gz = MathF.Floor(z);
+        int ix = (int)gx, iz = (int)gz;
+        float fx = x - gx, fz = z - gz;
+
+        var ha = ReadWorldHeight(world, level, ix, iz);
+        var hb = ReadWorldHeight(world, level, ix + 1, iz);
+        var hc = ReadWorldHeight(world, level, ix, iz + 1);
+        var hd = ReadWorldHeight(world, level, ix + 1, iz + 1);
+        return fx + fz < 1f
+            ? ha + (hb - ha) * fx + (hc - ha) * fz
+            : hd + (hc - hd) * (1f - fx) + (hb - hd) * (1f - fz);
+    }
+
+    /// <summary>Adds <paramref name="delta" /> metres to one integer metre sample inside an active stroke.</summary>
+    public bool AddHeightSample(Level level, int gx, int gz, float delta)
+    {
+        var coord = new Vector2i(LevelChunk.FloorDiv32(gx), LevelChunk.FloorDiv32(gz));
+        if (!TryGetMutableChunk(level, coord, heightEdit: true, surfaceEdit: false, out var heights, out _))
+            return false;
+        heights[(LevelChunk.Mod32(gz) << 5) | LevelChunk.Mod32(gx)] += delta;
+        return true;
+    }
+
+    /// <summary>Sets one integer metre sample's packed surface inside an active stroke.</summary>
+    public bool SetSurfaceSample(Level level, int gx, int gz, uint surface)
+    {
+        var coord = new Vector2i(LevelChunk.FloorDiv32(gx), LevelChunk.FloorDiv32(gz));
+        if (!TryGetMutableChunk(level, coord, heightEdit: false, surfaceEdit: true, out _, out var surfaces))
+            return false;
+        surfaces[(LevelChunk.Mod32(gz) << 5) | LevelChunk.Mod32(gx)] = surface;
+        return true;
+    }
+
+    /// <summary>One sample's stored height delta and packed surface: zero for a sample with no chunk yet.</summary>
+    public static (float HeightDelta, uint Surface) ReadSample(Level level, int gx, int gz)
+    {
+        if (level.TryGetChunk(new Vector2i(LevelChunk.FloorDiv32(gx), LevelChunk.FloorDiv32(gz))) is not { } chunk)
+            return (0f, 0u);
+        var idx = (LevelChunk.Mod32(gz) << 5) | LevelChunk.Mod32(gx);
+        return (chunk.HeightDelta[idx], chunk.Surface[idx]);
     }
 
     /// <summary>Flattens a circular area and paints a material in one deterministic step (with a soft outer blend rim).</summary>
@@ -459,7 +544,7 @@ public sealed class TerrainBrush
         for (var z = 0; z < h; z++)
         for (var x = 0; x < w; x++)
         {
-            var val = world.EvalHeight(minX + x, minZ + z);
+            var val = ReadWorldHeight(world, level, minX + x, minZ + z);
             grid[z * w + x] = val;
             next[z * w + x] = val;
         }

@@ -1,10 +1,12 @@
 using System.Globalization;
 using OpenTK.Mathematics;
 using OpenTK.Windowing.Common;
+using OpenTK.Windowing.Common.Input;
 using OpenTK.Windowing.GraphicsLibraryFramework;
 using Sundex.Components.Abstractions;
 using Sundex.Components.Panels;
 using Sundex.Editor.Gizmos;
+using Sundex.Editor.Terrain;
 using Sundex.Engine.Input;
 using Sundex.Engine.Scenes.Arguments;
 using Sundex.Render3D.Landscape.Levels;
@@ -20,6 +22,7 @@ public sealed partial class EditorScene
 
     private KeyboardInput _modifiers;
     private WalkPreview? _walk;
+    private bool _simulating;
     private bool _orbiting, _panning;
     private Vector3 _orbitPivot;
     private bool _altClickCandidate;
@@ -43,17 +46,42 @@ public sealed partial class EditorScene
     private Vector2 _rowPressPosition;
     private float _hudTimer;
 
-    private bool GizmoVisible => _walk is null && _state.Tool.Peek == EditorTool.Select && (_selection.Count > 0 || HasPhase3GizmoTarget);
+    // What a pan or orbit by scrolling turns about, kept until the scrolling pauses. Looked up at every step, the
+    // ground under the pointer would slide away as the camera moves.
+    private const float ScrollPauseSeconds = 0.25f;
+    private Vector3 _scrollPivot;
+    private float _sinceScrollPivot = ScrollPauseSeconds;
+
+    // Objects have no gizmo while they simulate: it would move where they were placed, not where they are.
+    private bool GizmoVisible => _walk is null && _state.Tool.Peek == EditorTool.Select
+                                 && (_selection.Count > 0 ? !_simulating : HasPhase3GizmoTarget);
 
     private GizmoView CurrentView() => new(_camera.Position, Vector3.Normalize(_camera.Front),
         Vector3.Normalize(Vector3.Cross(_camera.Front, _camera.Up)),
         Vector3.Normalize(Vector3.Cross(Vector3.Cross(_camera.Front, _camera.Up), _camera.Front)),
         _camera.FieldOfViewY, MathF.Max(1f, Runtime.ClientSize.Y));
 
+    // Where an Add button puts a new item: the spot under the pointer, else the ground at the centre of the view,
+    // else the ground below a point in front of the camera, lifted off the ground or water surface. The pointer is
+    // over the button when it's clicked, so the centre of the view is the usual answer.
+    private Vector3 AddTarget(float lift, float fallbackDistance)
+    {
+        var world = _runtime.World;
+        var front = Vector3.Normalize(_camera.Front);
+        var p = _hasCursorHit ? _cursorHit
+            : EditorCamera.RayMarchTerrain(world, _camera.Position, front, 600f, out var hit) ? hit
+            : _camera.Position + front * fallbackDistance;
+        var surface = world.TryGetWaterHeight(p.X, p.Z, out var water)
+            ? MathF.Max(water, world.HeightAt(p.X, p.Z))
+            : world.HeightAt(p.X, p.Z);
+        return new Vector3(p.X, surface + lift, p.Z);
+    }
+
     public override void Update(UpdateArguments updateArgs)
     {
         _objects.DrainMainThreadQueue();
         DrainPendingThumbnails();
+        _componentPlugins.PollPendingReloads();
         var dt = (float)updateArgs.Delta;
         _toastHost?.Update(dt);
         var uiBlockingKeys = HasOpenModal() || _ui.FocusedElement is not null;
@@ -75,6 +103,9 @@ public sealed partial class EditorScene
             if (!uiBlockingKeys && !_orbiting && (_rmbCaptured || !_lastPointer.IsButtonDown(MouseButton.Left)))
                 _editorCamera.Update(_keys, dt);
             _editorCamera.ApplyTo(_camera);
+            // Orbiting, bookmarks and going to a spawn change it too, not only the button and key.
+            _state.TopDownView.Value = _editorCamera.TopDown;
+            if (_simulating) _runtime.Physics!.Update(dt, []);
         }
 
         // Apply active terrain brush or prop scatter stroke on LMB hold.
@@ -84,15 +115,34 @@ public sealed partial class EditorScene
             var radius = (float)_state.BrushRadius.Peek;
             var strength = (float)_state.BrushStrength.Peek;
             var opts = CurrentBrushOptions();
+            List<Guid>? sculptedSplines = null;
             if (_brush.TryAdvanceDab(_cursorHit.Xz, radius, opts.Spacing, opts.Jitter, out var dabXZ))
             {
                 if (tool == EditorTool.Sculpt)
-                    _brush.ApplySculpt(_runtime.World, ActiveLevel, dabXZ, radius, strength, _state.SculptMode.Peek, dt, opts);
+                {
+                    var mode = _state.SculptMode.Peek;
+                    if (mode == SculptMode.Reset && opts.ResetTarget == ResetTarget.SurfaceOnly)
+                    {
+                        _brush.ApplySculpt(_runtime.World, ActiveLevel, dabXZ, radius, strength, mode, dt, opts);
+                    }
+                    else
+                    {
+                        var rVec = new Vector2(radius);
+                        sculptedSplines = SplineLayers.SculptUnderStamps(
+                            _brush, _runtime.World, ActiveLevel, dabXZ - rVec, dabXZ + rVec,
+                            () => _brush.ApplySculpt(_runtime.World, ActiveLevel, dabXZ, radius, strength, mode, dt, opts),
+                            _sculptSplineOriginals);
+                    }
+                }
                 else if (tool == EditorTool.Paint)
+                {
                     _brush.ApplyPaint(ActiveLevel, dabXZ, radius, strength, _state.SelectedMaterialId.Peek, dt, opts);
+                }
             }
 
             _brush.FlushFrame(ActiveLevel);
+            if (sculptedSplines is { Count: > 0 })
+                SyncSculptedSplinesLive(sculptedSplines);
             if (_brush.HitChunkLimit)
                 _state.StatusMessage.Value = $"Chunk limit reached ({Level.MaxChunks:N0} chunks)";
             SyncUndoAndChunksUi();
@@ -105,10 +155,14 @@ public sealed partial class EditorScene
         }
 
         _runtime.Update(dt);
+        UpdateEditorAudio(dt);
         if (_state.DayPlaying.Peek)
             _state.SetLiveTimeOfDay(_runtime.DayNight.TimeOfDay);
         BroadcastLiveCameraIfActive();
         _keys = default;
+        _sinceScrollPivot += dt;
+        // Not while a sensitivity is being dragged.
+        if (_controlsUnsaved && !_lastPointer.IsButtonDown(MouseButton.Left)) SaveControls();
 
         _autosaveTimer += dt;
         if (_autosaveTimer >= AutosaveSeconds)
@@ -145,14 +199,81 @@ public sealed partial class EditorScene
 
         _fpsTimer += updateArgs.Delta;
         _fpsFrames++;
+        if (_state.ShowGpuTimings.Peek) RefreshGpuTimings(updateArgs.Delta * 1000.0);
         if (_fpsTimer >= 0.25)
         {
             _state.FpsText.Value = $"{_fpsFrames / _fpsTimer:F0} fps";
             _fpsTimer = 0;
             _fpsFrames = 0;
-            if (_state.ShowGpuTimings.Peek) RefreshGpuTimings();
         }
+        SyncComponentsHost();
         _overlay.Layout();
+        UpdateHostCursor();
+    }
+
+    // The pointer shows what the control under it asks for: a hand on buttons and menu rows, a beam in text.
+    private void UpdateHostCursor()
+    {
+        var busy = _walk is not null || _rmbCaptured || _orbiting || _panning;
+        var cursor = (busy ? CursorType.Default : _ui.CursorAtPointer) switch
+        {
+            CursorType.Pointer => MouseCursor.PointingHand,
+            CursorType.Text => MouseCursor.IBeam,
+            CursorType.ResizeX => MouseCursor.ResizeEW,
+            CursorType.ResizeY => MouseCursor.ResizeNS,
+            _ => MouseCursor.Default
+        };
+        if (Runtime.Host.Cursor != cursor) Runtime.Host.Cursor = cursor;
+    }
+
+    // A scroll over the view looks, pans, orbits or sets the speed, by the device's profile and the modifiers held.
+    private void ScrollViewport(Vector2 scroll, KeyboardInput keys)
+    {
+        if (scroll == Vector2.Zero) return;
+        var pixels = _controls.ScrollPixels(scroll);
+        // With the right button held the pointer already looks around, so the wheel sets the speed. Shift with a move
+        // key is flying fast, not panning.
+        var action = _rmbCaptured
+            ? ViewportScrollAction.MoveSpeed
+            : _controls.ScrollActionFor(IsControlDown(keys), IsShiftDown(keys) && !EditorCamera.IsMoveKeyDown(keys),
+                IsAltDown(keys), _editorCamera.TopDown);
+        switch (action)
+        {
+            case ViewportScrollAction.Look:
+                // Scrolling up looks up, where a pointer moving up is negative.
+                _editorCamera.Look(_controls.Device == InputDeviceMode.Mouse ? _controls.LookDelta(-pixels) : -pixels);
+                break;
+            case ViewportScrollAction.Pan:
+                _editorCamera.Pan(pixels, CurrentView().WorldPerPixel(ScrollPivot()));
+                break;
+            case ViewportScrollAction.Orbit:
+                _editorCamera.Orbit(pixels, ScrollPivot());
+                break;
+            default:
+                if (pixels.Y != 0f) ScrollCamera(pixels.Y / EditorControlsSettings.PixelsPerNotch);
+                break;
+        }
+    }
+
+    private Vector3 ScrollPivot()
+    {
+        if (_sinceScrollPivot >= ScrollPauseSeconds) _scrollPivot = OrbitPivot();
+        _sinceScrollPivot = 0f;
+        return _scrollPivot;
+    }
+
+    // The viewport's button opens to name the view it switched to.
+    private void ToggleTopDown() => _editorCamera.ToggleTopDown(_runtime.World);
+
+    private void JumpCameraToSpawn() => _editorCamera.JumpToSpawn(ActiveLevel.Spawn, _runtime.World);
+
+    // Sets the fly speed, or the height in the top-down view.
+    private void ScrollCamera(float notches)
+    {
+        _editorCamera.Scroll(notches);
+        ShowHud(_editorCamera.TopDown
+            ? string.Create(CultureInfo.InvariantCulture, $"Height {_editorCamera.Position.Y:F0} m")
+            : string.Create(CultureInfo.InvariantCulture, $"Speed {_editorCamera.Speed:F1} m/s"));
     }
 
     private void ShowHud(string text, float seconds = 1.5f)
@@ -161,17 +282,18 @@ public sealed partial class EditorScene
         _hudTimer = seconds;
     }
 
-    private void RefreshGpuTimings()
+    private void RefreshGpuTimings(double cpuFrameMs)
     {
-        var timings = Runtime.Device.LastPassTimings;
-        var sorted = new List<(string Name, double GpuMs)>(timings);
-        sorted.Sort((a, b) => b.GpuMs.CompareTo(a.GpuMs));
-        var total = 0.0;
-        foreach (var (_, ms) in timings) total += ms;
-        var rows = new List<string>(13) { string.Create(CultureInfo.InvariantCulture, $"GPU {total:F2} ms") };
-        for (var i = 0; i < Math.Min(12, sorted.Count); i++)
-            rows.Add(string.Create(CultureInfo.InvariantCulture, $"{sorted[i].GpuMs,6:F2}  {sorted[i].Name}"));
-        _state.GpuTimings.Value = rows;
+        var scene = _runtime.Scene;
+        var instanceCount = scene.OpaqueScene.InstanceCount + scene.TransparentScene.InstanceCount;
+        long triCount = 0;
+        foreach (var live in _runtime.Objects)
+        {
+            if (live.Hidden || live.Asset is null) continue;
+            foreach (var sub in live.Asset.Submeshes)
+                triCount += sub.Handle.IndexCount / 3;
+        }
+        _state.ProfilerSnapshot.Value = _profilerRecorder.Record(Runtime.Device, cpuFrameMs, instanceCount, triCount);
     }
 
     public override void Mouse(PointerInput mouseState, KeyboardInput keyboardState)
@@ -184,14 +306,15 @@ public sealed partial class EditorScene
         if (_walk is { } walk)
         {
             if (_skipFirstDelta) _skipFirstDelta = false;
-            else walk.Look(mouseState.Delta);
+            else walk.Look(_controls.LookDelta(mouseState.Delta));
             return;
         }
 
         if (_rmbCaptured)
         {
             if (_skipFirstDelta) _skipFirstDelta = false;
-            else _editorCamera.Look(mouseState.Delta);
+            else _editorCamera.Look(_controls.LookDelta(mouseState.Delta));
+            ScrollViewport(mouseState.ScrollDelta, keyboardState);
 
             if (!mouseState.IsButtonDown(MouseButton.Right))
             {
@@ -236,8 +359,19 @@ public sealed partial class EditorScene
             mouseState.IsButtonReleased(MouseButton.Left),
             overUi ? mouseState.ScrollDelta : Vector2.Zero,
             mouseState.IsButtonDown(MouseButton.Right));
+        // A clicked button or switch takes focus, and focus holds back the camera keys and
+        // turns Space into another click. Only a text field keeps it: the keys belong to the
+        // viewport unless someone is typing.
+        if (mouseState.IsButtonPressed(MouseButton.Left) && !modal &&
+            _ui.FocusedElement is not (null or Sundex.Components.Inputs.TextInput))
+            _ui.Blur();
         // Releasing the button ends a slider drag, so the next drag is its own undo step.
-        if (mouseState.IsButtonReleased(MouseButton.Left)) _undo.EndGesture();
+        if (mouseState.IsButtonReleased(MouseButton.Left))
+        {
+            // Props the drag added or removed.
+            if (_undo.OpenCommand is SplineChangeCommand) RefreshOutliner();
+            _undo.EndGesture();
+        }
         TrackOutlinerDrag(mouseState, pointer);
         TrackContentBrowserDrag(mouseState, pointer, overUi);
 
@@ -264,13 +398,7 @@ public sealed partial class EditorScene
                 _altPressPosition = pointer;
                 return;
             }
-            if (mouseState.ScrollDelta.Y != 0f)
-            {
-                _editorCamera.Scroll(mouseState.ScrollDelta.Y);
-                ShowHud(_editorCamera.TopDown
-                    ? string.Create(CultureInfo.InvariantCulture, $"Height {_editorCamera.Position.Y:F0} m")
-                    : string.Create(CultureInfo.InvariantCulture, $"Speed {_editorCamera.Speed:F1} m/s"));
-            }
+            ScrollViewport(mouseState.ScrollDelta, keyboardState);
         }
 
         var (rayOrigin, rayDir) = EditorCamera.BuildPickRay(pointer, Runtime.ClientSize, _camera);
@@ -312,7 +440,7 @@ public sealed partial class EditorScene
                     else
                     {
                         var opts = CurrentBrushOptions();
-                        if (TerrainBrush.ApplyRamp(_runtime.World, ActiveLevel, start, _cursorHit,
+                        if (ApplyRampWithSplines(start, _cursorHit,
                                 (float)_state.BrushRadius.Peek, (float)_state.BrushStrength.Peek, opts.Falloff, opts.Hardness) is { } cmd)
                         {
                             _undo.Push(cmd);
@@ -326,12 +454,15 @@ public sealed partial class EditorScene
                 else
                 {
                     var desc = tool == EditorTool.Sculpt ? $"Sculpt ({_state.SculptMode.Peek})" : "Paint material";
+                    _sculptSplineOriginals.Clear();
+                    _sculptPropOriginals.Clear();
                     _brush.BeginStroke(desc, _cursorHit.Y);
                     _lmbStrokeActive = true;
                 }
             }
             else if (tool == EditorTool.Spline)
             {
+                _pressPosition = pointer;
                 HandleSplinePress(rayOrigin, rayDir, IsShiftDown(keyboardState));
             }
             else if (tool == EditorTool.Scatter && _hasCursorHit)
@@ -348,11 +479,19 @@ public sealed partial class EditorScene
             }
             else if (tool == EditorTool.Light && _hasCursorHit)
             {
-                PlaceLightAt(_cursorHit + Vector3.UnitY * 2.5f, _state.LightType.Peek);
+                PlaceLightAt(AddTarget(2.5f, 6f), _state.LightType.Peek);
             }
             else if (tool == EditorTool.Volume && _hasCursorHit)
             {
-                PlaceVolumeAt(_cursorHit + Vector3.UnitY * 3f, _state.VolumeKind.Peek);
+                PlaceVolumeAt(AddTarget(3f, 8f), _state.VolumeKind.Peek);
+            }
+            else if (tool == EditorTool.Audio && _hasCursorHit)
+            {
+                PlaceAudioEmitterAt(AddTarget(1.2f, 6f));
+            }
+            else if (tool == EditorTool.Water && _hasCursorHit)
+            {
+                PlaceWaterBodyAt(_cursorHit, WaterBodyKind.Lake);
             }
             else if (tool == EditorTool.Select)
             {
@@ -380,6 +519,11 @@ public sealed partial class EditorScene
                         _selectPressed = false;
                         SelectLight(lightId);
                     }
+                    else if (PickAudioEmitter(rayOrigin, rayDir, out var audioId))
+                    {
+                        _selectPressed = false;
+                        SelectAudioEmitter(audioId);
+                    }
                     else if (PickSpawn(rayOrigin, rayDir, out var spawnIdx))
                     {
                         _selectPressed = false;
@@ -390,13 +534,18 @@ public sealed partial class EditorScene
                         _selectPressed = false;
                         SelectVolume(volId);
                     }
+                    else if (PickWaterBody(rayOrigin, rayDir, out var waterId))
+                    {
+                        _selectPressed = false;
+                        SelectWaterBody(waterId);
+                    }
                 }
             }
         }
 
         if (mouseState.IsButtonDown(MouseButton.Left))
         {
-            if (_draggingSpline) HandleSplineDrag();
+            if (_draggingSpline) HandleSplineDrag(pointer, rayOrigin, rayDir);
             else if (_volumeResize.IsDragging)
             {
                 var snapStep = IsControlDown(_modifiers) ? SnapSteps.Move : 0f;
@@ -413,7 +562,11 @@ public sealed partial class EditorScene
             else if (_selectPressed && (pointer - _pressPosition).Length > ClickSlopPixels)
             {
                 _selectPressed = false;
-                if (_pressedObject is not null && _selection.Contains(_pressedObject.Value) && _hasCursorHit)
+                if (_pressedObject is not null && _simulating)
+                {
+                    ShowHud("Stop Simulate to move objects");
+                }
+                else if (_pressedObject is not null && _selection.Contains(_pressedObject.Value) && _hasCursorHit)
                 {
                     // Drag the selection over the ground, as the editor always has.
                     _groundDrag = true;
@@ -429,7 +582,7 @@ public sealed partial class EditorScene
 
         if (!mouseState.IsButtonDown(MouseButton.Left) || mouseState.IsButtonReleased(MouseButton.Left))
         {
-            if (_draggingSpline) HandleSplineRelease();
+            _draggingSpline = false;
             if (_volumeResize.IsDragging)
             {
                 var before = _volumeResize.End();
@@ -458,11 +611,7 @@ public sealed partial class EditorScene
         if (_lmbStrokeActive && (!mouseState.IsButtonDown(MouseButton.Left) || mouseState.IsButtonReleased(MouseButton.Left)))
         {
             _lmbStrokeActive = false;
-            if (_brush.EndStroke(ActiveLevel) is { } cmd)
-            {
-                _undo.Push(cmd);
-                SyncUndoAndChunksUi();
-            }
+            CommitBrushStroke();
         }
         if (_scatterStrokeActive && (!mouseState.IsButtonDown(MouseButton.Left) || mouseState.IsButtonReleased(MouseButton.Left)))
         {
@@ -487,7 +636,7 @@ public sealed partial class EditorScene
     // Orbit and pan turn about the selection, else the ground under the cursor, else a point ahead.
     private Vector3 OrbitPivot()
     {
-        if (_selection.Count > 0) return SelectionPivot();
+        if (_selection.Count > 0) return SelectionPivot(asDrawn: true);
         if (_hasCursorHit) return _cursorHit;
         return _camera.Position + _camera.Front * 20f;
     }
@@ -638,9 +787,12 @@ public sealed partial class EditorScene
         if (_editorCamera.TopDown) _editorCamera.ToggleTopDown(_runtime.World);
         var position = _editorCamera.Position;
         var ground = _runtime.World.HeightAt(position.X, position.Z);
+        _runtime.MoveObjects = true;
         _walk = new WalkPreview(physics, new Vector3(position.X, ground, position.Z), _editorCamera.Yaw, _editorCamera.Pitch);
         _skipFirstDelta = true;
         Runtime.Host.CursorCaptured = true;
+        // The overlay gets no pointer while walking. Take it off whatever it was on, or a hover and its hint stay.
+        _ui.UpdatePointer(_overlay, -1, -1, false, false, false, Vector2.Zero, false);
         _state.Walking.Value = true;
         _state.StatusMessage.Value = "Walking: WASD, Shift to run, Space to jump, Ctrl to crouch";
     }
@@ -653,9 +805,26 @@ public sealed partial class EditorScene
         _editorCamera.Yaw = walk.Yaw;
         _editorCamera.Pitch = walk.Pitch;
         walk.Dispose();
+        _runtime.MoveObjects = _simulating;
         Runtime.Host.CursorCaptured = false;
         _state.Walking.Value = false;
         _state.HudText.Value = "";
+    }
+
+    /// <summary>
+    ///     Starts or stops moving the objects that can move, with the camera free. Walk mode can start and stop in
+    ///     between and leaves them moving.
+    /// </summary>
+    private void Simulate(bool on)
+    {
+        if (_simulating == on || _runtime.Physics is null) return;
+        _simulating = on;
+        _state.Simulating.Value = on;
+        if (_walk is null) _runtime.MoveObjects = on;
+        _state.StatusMessage.Value = !on ? "Stopped simulating: objects are back in their places"
+            : ActiveLevel.Objects.Exists(obj => !obj.Static && obj.Collider != ColliderMode.None)
+                ? "Simulating: objects go back to their places when you stop"
+                : "Nothing to simulate: turn off Static on an object and pick a collider";
     }
 
     private void ApplyViewMode()
@@ -672,10 +841,18 @@ public sealed partial class EditorScene
         _renderer.RtDebugMode = mode == EditorViewMode.RtNormals && _renderer.SupportsRayTracing
             ? Render3D.RtDebugMode.PrimaryNormals
             : Render3D.RtDebugMode.Off;
+        RefreshGraphicsUi();
     }
 
     public override void KeyDown(KeyboardKeyEventArgs args)
     {
+        // Before the UI: a focused button would take the Space as a press.
+        if (EditorKeys.HidePanels.Matches(args) && _ui.FocusedElement is not Sundex.Components.Inputs.TextInput)
+        {
+            _state.ToggleAllPanels();
+            return;
+        }
+
         if (_ui.DispatchKeyDown(args)) return;
 
         // Forward keys to open FileSelection / ModalLayer before editor shortcuts.
@@ -700,26 +877,64 @@ public sealed partial class EditorScene
             return;
         }
 
-        if (args.Control && !args.IsRepeat)
+        if (args.Control && !args.IsRepeat && HandleCtrlKey(args)) return;
+        if (EditorKeys.SpeedUp.Matches(args) || EditorKeys.SpeedUpAlt.Matches(args))
         {
-            switch (args.Key)
-            {
-                case Keys.Z: _state.OnUndo?.Invoke(); return;
-                case Keys.Y: _state.OnRedo?.Invoke(); return;
-                case Keys.S: _state.OnSaveLevel?.Invoke(); return;
-                case Keys.D: DuplicateSelection(); return;
-                case Keys.C: CopySelection(); return;
-                case Keys.V: PasteClipboard(); return;
-                case Keys.G when args.Shift: UngroupSelection(); return;
-                case Keys.G: GroupSelection(); return;
-                case >= Keys.D1 and <= Keys.D9:
-                    _editorCamera.Bookmarks[args.Key - Keys.D1] = _editorCamera.Bookmark();
-                    ShowHud($"Saved camera {args.Key - Keys.D1 + 1}");
-                    return;
-            }
+            ScrollCamera(1f);
+            return;
         }
-
+        if (EditorKeys.SpeedDown.Matches(args) || EditorKeys.SpeedDownAlt.Matches(args))
+        {
+            ScrollCamera(-1f);
+            return;
+        }
         if (args.IsRepeat && args.Key is not (Keys.LeftBracket or Keys.RightBracket)) return;
+        if (EditorKeys.Timings.Matches(args)) _state.ShowGpuTimings.Value = !_state.ShowGpuTimings.Peek;
+        else if (EditorKeys.JumpToSpawn.Matches(args)) JumpCameraToSpawn();
+        else if (EditorKeys.Delete.Matches(args) || EditorKeys.DeleteAlt.Matches(args)) DeleteSelected();
+        else if (EditorKeys.Walk.Matches(args)) StartWalking();
+        else if (EditorKeys.Simulate.Matches(args)) Simulate(!_simulating);
+        else if (EditorKeys.Move.Matches(args)) _state.SelectGizmo(GizmoMode.Translate);
+        else if (EditorKeys.Rotate.Matches(args)) _state.SelectGizmo(GizmoMode.Rotate);
+        else if (EditorKeys.Scale.Matches(args)) _state.SelectGizmo(GizmoMode.Scale);
+        else if (EditorKeys.Axes.Matches(args))
+        {
+            _state.LocalSpace.Value = !_state.LocalSpace.Peek;
+            ShowHud(_state.LocalSpace.Peek ? "Local axes" : "World axes");
+        }
+        else if (EditorKeys.Frame.Matches(args)) FrameSelection();
+        else if (EditorKeys.DropToGround.Matches(args)) DropSelectionToGround();
+        else if (EditorKeys.TopDown.Matches(args) || EditorKeys.TopDownAlt.Matches(args)) ToggleTopDown();
+        else HandleOtherKey(args);
+    }
+
+    /// <summary>Deletes the selected spline point, else the selected light, volume, emitter or water body, else the selected objects.</summary>
+    private void DeleteSelected()
+    {
+        if (!DeleteSelectedSplinePoint() && !DeleteSelectedPhase3Entity()) DeleteSelection();
+    }
+
+    private bool HandleCtrlKey(KeyboardKeyEventArgs args)
+    {
+        if (EditorKeys.Undo.Matches(args)) _state.OnUndo?.Invoke();
+        else if (EditorKeys.Redo.Matches(args)) _state.OnRedo?.Invoke();
+        else if (EditorKeys.Save.Matches(args)) _state.OnSaveLevel?.Invoke();
+        else if (EditorKeys.Duplicate.Matches(args)) DuplicateSelection();
+        else if (EditorKeys.Copy.Matches(args)) CopySelection();
+        else if (EditorKeys.Paste.Matches(args)) PasteClipboard();
+        else if (EditorKeys.Ungroup.Matches(args)) UngroupSelection();
+        else if (EditorKeys.Group.Matches(args)) GroupSelection();
+        else if (args.Key is >= Keys.D1 and <= Keys.D9)
+        {
+            _editorCamera.Bookmarks[args.Key - Keys.D1] = _editorCamera.Bookmark();
+            ShowHud($"Saved camera {args.Key - Keys.D1 + 1}");
+        }
+        else return false;
+        return true;
+    }
+
+    private void HandleOtherKey(KeyboardKeyEventArgs args)
+    {
         switch (args.Key)
         {
             case Keys.LeftBracket:
@@ -728,41 +943,12 @@ public sealed partial class EditorScene
             case Keys.RightBracket:
                 _state.BrushRadius.Value = Math.Clamp(_state.BrushRadius.Peek + 1.0, 1.0, 40.0);
                 return;
-            case Keys.Home:
-                _editorCamera.JumpToSpawn(ActiveLevel.Spawn, _runtime.World);
-                return;
-            case Keys.Delete:
-                if (!DeleteSelectedSplinePoint() && !DeleteSelectedPhase3Entity()) DeleteSelection();
-                return;
             case Keys.Escape when _dragStart is null && !IsPhase3GizmoDragging && !_volumeResize.IsDragging:
                 SetSelection([]);
                 ClearPhase3Selection();
                 return;
-            case Keys.Tab:
-                StartWalking();
-                return;
-            case Keys.T:
-                _state.SelectGizmo(GizmoMode.Translate);
-                return;
-            case Keys.R:
-                _state.SelectGizmo(GizmoMode.Rotate);
-                return;
-            case Keys.Y:
-                _state.SelectGizmo(GizmoMode.Scale);
-                return;
-            case Keys.X:
-                _state.LocalSpace.Value = !_state.LocalSpace.Peek;
-                ShowHud(_state.LocalSpace.Peek ? "Local axes" : "World axes");
-                return;
-            case Keys.F:
-                FrameSelection();
-                return;
-            case Keys.End:
-                DropSelectionToGround();
-                return;
-            case Keys.KeyPad7:
-                _editorCamera.ToggleTopDown(_runtime.World);
-                ShowHud(_editorCamera.TopDown ? "Top-down view" : "Perspective view");
+            case >= Keys.D0 and <= Keys.D9 when args is { Control: false, Shift: false }:
+                _state.SelectTool(EditorKeys.ToolFor(args.Key));
                 return;
             case >= Keys.D1 and <= Keys.D9 when !args.Control:
                 if (_editorCamera.Bookmarks[args.Key - Keys.D1] is { } bookmark)

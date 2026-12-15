@@ -57,7 +57,7 @@ public sealed class EditorPhase2GpuTests(ITestOutputHelper output)
     [Fact]
     public void CSharpAndSlang_AgreeOnTexturedMaterial_AndVegetationExclusion()
     {
-        if (!HasDisplay()) return;
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
 
         var previous = SundexEnvironment.VulkanValidation;
         SundexEnvironment.VulkanValidation = new HashSet<string> { "sync" };
@@ -197,7 +197,7 @@ public sealed class EditorPhase2GpuTests(ITestOutputHelper output)
     [Fact]
     public void Phase2Scenario_RoadTexturedCourtyardScatterAndHouseExclusion_SyncValidationClean()
     {
-        if (!HasDisplay()) return;
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
 
         var root = Path.Combine(Path.GetTempPath(), "sundex-p2-scene-" + Guid.NewGuid().ToString("N"));
         var previous = SundexEnvironment.VulkanValidation;
@@ -275,7 +275,7 @@ public sealed class EditorPhase2GpuTests(ITestOutputHelper output)
                 ]
             };
             level.Splines.Add(road);
-            SplineTool.StampToTerrain(runtime.World, level, road);
+            SplineLayers.Stamp(runtime.World, level, road);
 
             // 2. Paint textured cobblestone courtyard
             var brush = new TerrainBrush();

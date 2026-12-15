@@ -25,9 +25,16 @@ public struct LightShade
 /// </summary>
 public sealed class LightTable : IDisposable
 {
+    /// <summary>
+    ///     Converts luminous intensity in candela (cd) to linear shader units calibrated to Sundex's sun/moon
+    ///     exposure range (140 cd lantern = 14.0 shader units, 1000 cd streetlamp = 100.0).
+    /// </summary>
+    public const float CandelaToLinear = 0.1f;
+
     public const int ClusterX = 16;
     public const int ClusterY = 9;
     public const int ClusterZ = 24;
+    public const int TileCount = ClusterX * ClusterY;
     public const int TotalClusters = ClusterX * ClusterY * ClusterZ;
     public const int MaxLightsPerCluster = 64;
 
@@ -55,6 +62,8 @@ public sealed class LightTable : IDisposable
         new(BufferUsage.Storage, TotalClusters * sizeof(uint));
     public GpuOnlyBuffer ClusterIndicesBuffer { get; } =
         new(BufferUsage.Storage, TotalClusters * MaxLightsPerCluster * sizeof(uint));
+    public GpuOnlyBuffer ClusterDepthBoundsBuffer { get; } =
+        new(BufferUsage.Storage, TileCount * 2 * sizeof(float));
 
     public int Count => _bounds.Count;
 
@@ -65,28 +74,32 @@ public sealed class LightTable : IDisposable
         _dirty = true;
     }
 
-    /// <summary>Adds a point light whose inverse-square falloff is windowed to reach zero at <paramref name="radius" />.</summary>
-    public void AddPointLight(Vector3 position, float radius, Vector3 color, float intensity)
+    /// <summary>
+    ///     Adds a point light with luminous intensity in candela (<paramref name="intensityCandela" />) whose
+    ///     inverse-square falloff is windowed to reach zero at <paramref name="radius" />.
+    /// </summary>
+    public void AddPointLight(Vector3 position, float radius, Vector3 color, float intensityCandela)
     {
         _bounds.Add(new Vector4(position, radius));
         _shades.Add(new LightShade
         {
-            ColorIntensity = new Vector4(color, intensity),
+            ColorIntensity = new Vector4(color, intensityCandela * CandelaToLinear),
             SpotDirScale = new Vector4(0f, 0f, 0f, 1f)
         });
         _dirty = true;
     }
 
     /// <summary>
-    ///     Adds a spot light pointing along <paramref name="direction" /> with inner/outer cone half-angles in degrees
-    ///     and inverse-square falloff windowed to <paramref name="radius" />.
+    ///     Adds a spot light with luminous intensity in candela (<paramref name="intensityCandela" />) pointing along
+    ///     <paramref name="direction" /> with inner/outer cone half-angles in degrees and inverse-square falloff
+    ///     windowed to <paramref name="radius" />.
     /// </summary>
     public void AddSpotLight(
         Vector3 position,
         Vector3 direction,
         float radius,
         Vector3 color,
-        float intensity,
+        float intensityCandela,
         float innerConeDegrees,
         float outerConeDegrees)
     {
@@ -101,7 +114,7 @@ public sealed class LightTable : IDisposable
         _bounds.Add(new Vector4(position, radius));
         _shades.Add(new LightShade
         {
-            ColorIntensity = new Vector4(color, intensity),
+            ColorIntensity = new Vector4(color, intensityCandela * CandelaToLinear),
             SpotDirScale = new Vector4(dir * scale, offset)
         });
         _dirty = true;
@@ -151,5 +164,6 @@ public sealed class LightTable : IDisposable
         ShadeBuffer.Dispose();
         ClusterCountsBuffer.Dispose();
         ClusterIndicesBuffer.Dispose();
+        ClusterDepthBoundsBuffer.Dispose();
     }
 }

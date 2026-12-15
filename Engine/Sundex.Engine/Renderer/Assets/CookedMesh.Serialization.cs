@@ -73,6 +73,45 @@ public sealed partial class CookedMesh
         if (ColliderHullVertices.Length > 0) WriteStructArray(bw, ColliderHullVertices);
         if (ColliderVertices.Length > 0) WriteStructArray(bw, ColliderVertices);
         if (ColliderIndices.Length > 0) WriteStructArray(bw, ColliderIndices);
+
+        // Format v3 skinning streams, skeleton hierarchy, and animation clips.
+        bw.Write(Joints.Length);
+        bw.Write(Weights.Length);
+        if (Joints.Length > 0) WriteStructArray(bw, Joints);
+        if (Weights.Length > 0) WriteStructArray(bw, Weights);
+
+        bw.Write(Skeleton is not null);
+        if (Skeleton is not null)
+        {
+            var skel = Skeleton;
+            var jointCount = skel.JointCount;
+            bw.Write(jointCount);
+            bw.Write(skel.SkinJointCount > 0 ? skel.SkinJointCount : jointCount);
+            for (var j = 0; j < jointCount; j++) bw.Write(skel.JointNames[j] ?? "");
+            WriteStructArray(bw, skel.ParentIndices);
+            WriteStructArray(bw, skel.InverseBindMatrices);
+            WriteStructArray(bw, skel.BindLocalTranslations);
+            WriteStructArray(bw, skel.BindLocalRotations);
+            WriteStructArray(bw, skel.BindLocalScales);
+        }
+
+        bw.Write(AnimationClips.Length);
+        foreach (var clip in AnimationClips)
+        {
+            bw.Write(clip.Name ?? "");
+            bw.Write(clip.DurationSeconds);
+            bw.Write(clip.Channels.Length);
+            foreach (var ch in clip.Channels)
+            {
+                bw.Write(ch.JointIndex);
+                bw.Write((byte)ch.Target);
+                bw.Write((byte)ch.Interpolation);
+                bw.Write(ch.Times.Length);
+                if (ch.Times.Length > 0) WriteStructArray(bw, ch.Times);
+                bw.Write(ch.Values.Length);
+                if (ch.Values.Length > 0) WriteStructArray(bw, ch.Values);
+            }
+        }
     }
 
     public static CookedMesh Read(Stream stream)
@@ -81,7 +120,7 @@ public sealed partial class CookedMesh
         var magic = br.ReadUInt32();
         if (magic != Magic) throw new InvalidDataException($"Invalid SXMS magic: 0x{magic:X8}");
         var ver = br.ReadUInt32();
-        if (ver is not (LegacyFormatVersion or FormatVersion))
+        if (ver < LegacyFormatVersion || ver > FormatVersion)
             throw new InvalidDataException($"Unsupported SXMS version: {ver}");
 
         var mode = (MeshPositionMode)br.ReadByte();
@@ -145,7 +184,7 @@ public sealed partial class CookedMesh
             };
         }
 
-        if (ver >= FormatVersion)
+        if (ver >= V2FormatVersion)
         {
             var hullCount = br.ReadInt32();
             var colVertCount = br.ReadInt32();
@@ -155,6 +194,73 @@ public sealed partial class CookedMesh
             if (hullCount > 0) mesh.ColliderHullVertices = ReadStructArray<Vector3>(br, hullCount);
             if (colVertCount > 0) mesh.ColliderVertices = ReadStructArray<Vector3>(br, colVertCount);
             if (colIdxCount > 0) mesh.ColliderIndices = ReadStructArray<uint>(br, colIdxCount);
+        }
+
+        if (ver >= FormatVersion)
+        {
+            var jointArrLen = br.ReadInt32();
+            var weightArrLen = br.ReadInt32();
+            if (jointArrLen < 0 || weightArrLen < 0)
+                throw new InvalidDataException("Invalid cooked skinning stream counts.");
+            if (jointArrLen > 0) mesh.Joints = ReadStructArray<CookedJoints4>(br, jointArrLen);
+            if (weightArrLen > 0) mesh.Weights = ReadStructArray<CookedWeights4>(br, weightArrLen);
+
+            if (br.ReadBoolean())
+            {
+                var jointCount = br.ReadInt32();
+                var skinJointCount = br.ReadInt32();
+                if (jointCount < 0 || skinJointCount < 0)
+                    throw new InvalidDataException("Invalid cooked skeleton joint count.");
+                var names = new string[jointCount];
+                for (var j = 0; j < jointCount; j++) names[j] = br.ReadString();
+                mesh.Skeleton = new CookedSkeleton
+                {
+                    JointNames = names,
+                    SkinJointCount = skinJointCount,
+                    ParentIndices = ReadStructArray<short>(br, jointCount),
+                    InverseBindMatrices = ReadStructArray<Matrix4>(br, jointCount),
+                    BindLocalTranslations = ReadStructArray<Vector3>(br, jointCount),
+                    BindLocalRotations = ReadStructArray<Quaternion>(br, jointCount),
+                    BindLocalScales = ReadStructArray<Vector3>(br, jointCount)
+                };
+            }
+
+            var clipCount = br.ReadInt32();
+            if (clipCount < 0) throw new InvalidDataException("Invalid cooked animation clip count.");
+            var clips = new CookedAnimationClip[clipCount];
+            for (var c = 0; c < clipCount; c++)
+            {
+                var name = br.ReadString();
+                var duration = br.ReadSingle();
+                var chCount = br.ReadInt32();
+                if (chCount < 0) throw new InvalidDataException("Invalid animation channel count.");
+                var channels = new CookedAnimationChannel[chCount];
+                for (var k = 0; k < chCount; k++)
+                {
+                    var jointIdx = br.ReadInt32();
+                    var target = (CookedAnimationTarget)br.ReadByte();
+                    var interp = (CookedAnimationInterpolation)br.ReadByte();
+                    var timeCount = br.ReadInt32();
+                    var times = timeCount > 0 ? ReadStructArray<float>(br, timeCount) : [];
+                    var valCount = br.ReadInt32();
+                    var values = valCount > 0 ? ReadStructArray<float>(br, valCount) : [];
+                    channels[k] = new CookedAnimationChannel
+                    {
+                        JointIndex = jointIdx,
+                        Target = target,
+                        Interpolation = interp,
+                        Times = times,
+                        Values = values
+                    };
+                }
+                clips[c] = new CookedAnimationClip
+                {
+                    Name = name,
+                    DurationSeconds = duration,
+                    Channels = channels
+                };
+            }
+            mesh.AnimationClips = clips;
         }
         return mesh;
     }

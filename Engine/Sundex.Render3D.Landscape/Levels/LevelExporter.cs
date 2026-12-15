@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Sundex.Engine.Renderer.Assets;
 
 namespace Sundex.Render3D.Landscape.Levels;
@@ -151,6 +152,59 @@ public static class LevelExporter
                 exportLevel.PrefabInstances[i] = inst with { PrefabPath = newPath };
         }
 
+        // Rewrite and gather audio emitter clips
+        for (var i = 0; i < exportLevel.AudioEmitters.Count; i++)
+        {
+            var em = exportLevel.AudioEmitters[i];
+            if (em.Clip.Length > 0)
+            {
+                var newClip = ProcessAsset(em.Clip, isMesh: false);
+                if (newClip != em.Clip)
+                    exportLevel.AudioEmitters[i] = em with { Clip = newClip };
+            }
+        }
+
+        // Rewrite and gather Audio volume ambientClip paths
+        for (var i = 0; i < exportLevel.Volumes.Count; i++)
+        {
+            var vol = exportLevel.Volumes[i];
+            if (vol.Kind == LevelVolumeKind.Audio
+                && vol.TryGetString("ambientClip", out var ambClip)
+                && !string.IsNullOrWhiteSpace(ambClip))
+            {
+                var newClip = ProcessAsset(ambClip, isMesh: false);
+                if (newClip != ambClip)
+                {
+                    var props = new Dictionary<string, JsonElement>(vol.Properties)
+                    {
+                        ["ambientClip"] = JsonSerializer.SerializeToElement(newClip)
+                    };
+                    exportLevel.Volumes[i] = vol with { Properties = props };
+                }
+            }
+        }
+
+        // Rewrite and gather decal textures & baked probe cubemaps
+        for (var i = 0; i < exportLevel.Decals.Count; i++)
+        {
+            var d = exportLevel.Decals[i];
+            var albedo = d.AlbedoTexture.Length > 0 ? ProcessAsset(d.AlbedoTexture, isMesh: false) : "";
+            var normal = d.NormalTexture.Length > 0 ? ProcessAsset(d.NormalTexture, isMesh: false) : "";
+            var orm = d.OrmTexture.Length > 0 ? ProcessAsset(d.OrmTexture, isMesh: false) : "";
+            if (albedo != d.AlbedoTexture || normal != d.NormalTexture || orm != d.OrmTexture)
+                exportLevel.Decals[i] = d with { AlbedoTexture = albedo, NormalTexture = normal, OrmTexture = orm };
+        }
+        for (var i = 0; i < exportLevel.Probes.Count; i++)
+        {
+            var p = exportLevel.Probes[i];
+            if (p.CubemapPath.Length > 0)
+            {
+                var newCube = ProcessAsset(p.CubemapPath, isMesh: false);
+                if (newCube != p.CubemapPath)
+                    exportLevel.Probes[i] = p with { CubemapPath = newCube };
+            }
+        }
+
         if (options.Mode == LevelExportMode.Standalone)
             exportLevel.Imports.Clear();
 
@@ -174,6 +228,64 @@ public static class LevelExporter
             }
         }
 
+        // Include partitioned Cells/*.snx.cell files and baked Assets/HLOD/* proxies.
+        var cellsDir = Path.Combine(sourceAssetsRoot, LevelCellFile.CellsDirName);
+        if (Directory.Exists(cellsDir))
+        {
+            foreach (var file in Directory.EnumerateFiles(cellsDir, "*" + LevelCellFile.CellExtension, SearchOption.TopDirectoryOnly))
+            {
+                var rel = Path.GetRelativePath(sourceAssetsRoot, file).Replace('\\', '/');
+                bundleFiles[rel] = File.ReadAllBytes(file);
+            }
+        }
+        else if (srcArchive is not null)
+        {
+            foreach (var entry in srcArchive.Entries)
+            {
+                if (entry.Path.StartsWith(LevelCellFile.CellsDirName + "/", StringComparison.OrdinalIgnoreCase) &&
+                    entry.Path.EndsWith(LevelCellFile.CellExtension, StringComparison.OrdinalIgnoreCase) &&
+                    !bundleFiles.ContainsKey(entry.Path))
+                {
+                    bundleFiles[entry.Path] = srcArchive.ReadBytes(entry.Path);
+                }
+            }
+        }
+
+        var hlodDir = Path.Combine(sourceAssetsRoot, LevelFile.AssetsDirName, "HLOD");
+        if (Directory.Exists(hlodDir))
+        {
+            foreach (var file in Directory.EnumerateFiles(hlodDir, "*", SearchOption.TopDirectoryOnly))
+            {
+                var rel = Path.GetRelativePath(sourceAssetsRoot, file).Replace('\\', '/');
+                referencedLocal.Add(rel);
+                if (!bundleFiles.ContainsKey(rel))
+                    bundleFiles[rel] = File.ReadAllBytes(file);
+            }
+        }
+
+        // Include baked NavMesh/<cx>_<cz>.snx.nav tiles from folder or source archive.
+        var navDir = Path.Combine(sourceAssetsRoot, "NavMesh");
+        if (Directory.Exists(navDir))
+        {
+            foreach (var file in Directory.EnumerateFiles(navDir, "*.snx.nav", SearchOption.TopDirectoryOnly))
+            {
+                var rel = Path.GetRelativePath(sourceAssetsRoot, file).Replace('\\', '/');
+                bundleFiles[rel] = File.ReadAllBytes(file);
+            }
+        }
+        else if (srcArchive is not null)
+        {
+            foreach (var entry in srcArchive.Entries)
+            {
+                if (entry.Path.StartsWith("NavMesh/", StringComparison.OrdinalIgnoreCase) &&
+                    entry.Path.EndsWith(".snx.nav", StringComparison.OrdinalIgnoreCase) &&
+                    !bundleFiles.ContainsKey(entry.Path))
+                {
+                    bundleFiles[entry.Path] = srcArchive.ReadBytes(entry.Path);
+                }
+            }
+        }
+
         // Include preview.png (either captured bytes or existing preview.png from source folder).
         if (options.PreviewPngBytes is { Length: > 0 } preview)
             bundleFiles[PreviewFileName] = preview;
@@ -194,7 +306,10 @@ public static class LevelExporter
             };
             foreach (var (rel, data) in bundleFiles)
             {
-                var compress = !rel.EndsWith(".png", StringComparison.OrdinalIgnoreCase);
+                var compress = !rel.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
+                               && !rel.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase)
+                               && !rel.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase)
+                               && !rel.EndsWith(".flac", StringComparison.OrdinalIgnoreCase);
                 entries.Add((rel, data, compress));
             }
             SnxArchive.Create(outputPath, SnxArchiveKind.Level, entries);
@@ -223,29 +338,12 @@ public static class LevelExporter
     {
         var copy = new Level
         {
-            Id = src.Id,
-            Name = src.Name,
-            Author = src.Author,
-            Description = src.Description,
             Bounds = src.Bounds,
             Outside = src.Outside,
-            HeightRange = src.HeightRange,
             Generator = src.Generator,
-            Seed = src.Seed,
-            Environment = src.Environment
+            Seed = src.Seed
         };
-        copy.Tags.AddRange(src.Tags);
-        copy.Imports.AddRange(src.Imports);
-        copy.Spawns.Clear();
-        copy.Spawns.AddRange(src.Spawns);
-        for (var i = 0; i < src.TreeBark.Length; i++) copy.TreeBark[i] = src.TreeBark[i];
-        foreach (var mat in src.Materials.CustomMaterials) copy.Materials.Set(mat);
-        copy.Objects.AddRange(src.Objects);
-        copy.Lights.AddRange(src.Lights);
-        copy.Volumes.AddRange(src.Volumes);
-        copy.Splines.AddRange(src.Splines);
-        copy.PrefabInstances.AddRange(src.PrefabInstances);
-        copy.VegetationExclusions.AddRange(src.VegetationExclusions);
+        src.CopyContentTo(copy);
         copy.LoadChunks(src.Chunks);
         return copy;
     }

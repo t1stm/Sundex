@@ -125,4 +125,11 @@ public abstract class Scene(GameRuntime runtime)
     public virtual void KeyDown(KeyboardKeyEventArgs args)
     {
     }
+
+    /// <summary>
+    ///     Called each update with the current state of up to four gamepads.
+    /// </summary>
+    public virtual void Gamepad(GamepadInput state)
+    {
+    }
 }

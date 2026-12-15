@@ -1,4 +1,5 @@
 using Sundex.Components.Panels;
+using Sundex.Engine.Input;
 
 namespace Sundex.Components.Labels;
 
@@ -28,10 +29,54 @@ public static class KeyChip
         return button;
     }
 
+    /// <summary>
+    ///     Lays a keyless button out like a chipped one, an empty key-chip-gap where the chip would be, so its label
+    ///     lines up with its chipped neighbours' in a menu.
+    /// </summary>
+    public static T AddGap<T>(T button) where T : Button
+    {
+        var context = button.Context;
+        button.Children =
+        [
+            new Panel(context) { Classes = ["key-chip-gap"] },
+            button.Label,
+            new Panel(context) { Classes = ["button-tail"] }
+        ];
+        button.SetClass("key-button", true);
+        return button;
+    }
+
     /// <summary>Renames the key on a button <see cref="Add{T}" /> gave a chip - after a rebind.</summary>
     public static void SetKey(Button button, string key)
     {
         ChipLabel(button)?.SetTextContents(key);
+    }
+
+    /// <summary>
+    ///     Adds a key chip whose text tracks <paramref name="input" />'s active device (e.g. <c>[E]</c> vs <c>[A]</c>).
+    ///     Returns an <see cref="IDisposable" /> that unsubscribes from device-change notifications.
+    /// </summary>
+    public static IDisposable BindAction<T>(
+        T button,
+        InputSystem input,
+        string actionName,
+        string? contextName = null) where T : Button
+    {
+        var initial = input.GetDisplayLabel(actionName, null, contextName) ?? "";
+        Add(button, initial);
+        Action<InputDeviceKind> handler = device =>
+        {
+            var label = input.GetDisplayLabel(actionName, device, contextName);
+            if (label is not null) SetKey(button, label);
+        };
+        input.ActiveDeviceChanged += handler;
+        return new Unsubscriber(() => input.ActiveDeviceChanged -= handler);
+    }
+
+    private sealed class Unsubscriber(Action dispose) : IDisposable
+    {
+        private Action? _dispose = dispose;
+        public void Dispose() => Interlocked.Exchange(ref _dispose, null)?.Invoke();
     }
 
     /// <summary>

@@ -2,53 +2,54 @@
   <style language="sundex" src="Markup/Editor.snx.ss"/>
 
   <layout>
-    <flex class="bottom-drawer">
-        <flex class="drawer-header">
-          <label class="section-title" value="CONTENT BROWSER"/>
-          <button class="hud-btn" class.active="{Context.ContentSourceFilter.Value == &quot;all&quot;}"
-                  on.click="{() => { Context.ContentSourceFilter.Value = &quot;all&quot;; Context.OnContentFilterChanged?.Invoke(); }}"><label class="btn-small" value="All"/></button>
-          <button class="hud-btn" class.active="{Context.ContentSourceFilter.Value == &quot;local&quot;}"
-                  on.click="{() => { Context.ContentSourceFilter.Value = &quot;local&quot;; Context.OnContentFilterChanged?.Invoke(); }}"><label class="btn-small" value="Local"/></button>
-          <button class="hud-btn" class.active="{Context.ContentSourceFilter.Value == &quot;imports&quot;}"
-                  on.click="{() => { Context.ContentSourceFilter.Value = &quot;imports&quot;; Context.OnContentFilterChanged?.Invoke(); }}"><label class="btn-small" value="Imports"/></button>
-          <button class="hud-btn" class.active="{Context.ContentSourceFilter.Value == &quot;prefabs&quot;}"
-                  on.click="{() => { Context.ContentSourceFilter.Value = &quot;prefabs&quot;; Context.OnContentFilterChanged?.Invoke(); }}"><label class="btn-small" value="Prefabs"/></button>
-          <text-input class="drawer-search" placeholder="Filter assets..." value="{Context.ContentSearch.Value}"
-                      on.value-changed="{t => { Context.ContentSearch.Value = ((Sundex.Components.Inputs.TextInput)t).Value; Context.OnContentFilterChanged?.Invoke(); }}"/>
-          <panel class="spacer"/>
-          <button class="hud-btn" on.click="{() => Context.OnImportModel?.Invoke()}"><label class="btn-small" value="+ Import glTF"/></button>
-          <button class="hud-btn" on.click="{() => Context.OnManageLibraryImports?.Invoke()}"><label class="btn-small" value="Libraries"/></button>
-          <if condition="{Context.SelectedContentAsset.Value.Length > 0}">
-            <panel class="bar-sep"/>
-            <button class="hud-btn" on.click="{() => Context.OnShowSelectedAssetUsages?.Invoke()}"><label class="btn-small" value="Usages"/></button>
-            <if condition="{Context.SelectedContentKind.Value == &quot;mesh&quot;}">
-              <button class="hud-btn" on.click="{() => Context.OnReplaceAllWithSelectedAsset?.Invoke()}"><label class="btn-small" value="Replace All"/></button>
-            </if>
-            <if condition="{Context.SelectedContentIsLocal.Value}">
-              <button class="hud-btn" on.click="{() => Context.OnRecookSelectedAsset?.Invoke()}"><label class="btn-small" value="Re-cook"/></button>
-              <button class="hud-btn" on.click="{() => Context.OnPromoteAssetToLibrary?.Invoke()}"><label class="btn-small" value="Promote"/></button>
-              <button class="hud-btn danger-btn" on.click="{() => Context.OnDeleteUnusedSelectedAsset?.Invoke()}"><label class="btn-small" value="Delete"/></button>
-            </if>
+    <flex class="list-col grow">
+      <flex class="mode-row">
+        <button class="mode-btn" class.active="{Context.ContentSourceFilter.Value == &quot;all&quot;}"
+                on.click="{() => { Context.ContentSourceFilter.Value = &quot;all&quot;; Context.OnContentFilterChanged?.Invoke(); }}"><label class="btn-small" value="All"/></button>
+        <button class="mode-btn" class.active="{Context.ContentSourceFilter.Value == &quot;local&quot;}"
+                on.click="{() => { Context.ContentSourceFilter.Value = &quot;local&quot;; Context.OnContentFilterChanged?.Invoke(); }}"><label class="btn-small" value="Local"/></button>
+        <button class="mode-btn" class.active="{Context.ContentSourceFilter.Value == &quot;imports&quot;}"
+                on.click="{() => { Context.ContentSourceFilter.Value = &quot;imports&quot;; Context.OnContentFilterChanged?.Invoke(); }}"><label class="btn-small" value="Imports"/></button>
+        <button class="mode-btn" class.active="{Context.ContentSourceFilter.Value == &quot;prefabs&quot;}"
+                on.click="{() => { Context.ContentSourceFilter.Value = &quot;prefabs&quot;; Context.OnContentFilterChanged?.Invoke(); }}"><label class="btn-small" value="Prefabs"/></button>
+      </flex>
+      <text-input class="search" placeholder="Filter assets" value="{Context.ContentSearch.Value}"
+                  on.value-changed="{t => { Context.ContentSearch.Value = ((Sundex.Components.Inputs.TextInput)t).Value; Context.OnContentFilterChanged?.Invoke(); }}"/>
+      <flex class="mode-row">
+        <button class="mode-btn" on.click="{() => Context.OnImportModel?.Invoke()}"><label class="btn-small" value="Import glTF"/></button>
+        <button class="mode-btn" on.click="{() => Context.OnManageLibraryImports?.Invoke()}"><label class="btn-small" value="Libraries"/></button>
+      </flex>
+      <if condition="{Context.SelectedContentAsset.Value.Length > 0}">
+        <flex class="mode-row">
+          <button class="mode-btn" on.click="{() => Context.OnShowSelectedAssetUsages?.Invoke()}"><label class="btn-small" value="Usages"/></button>
+          <if condition="{Context.SelectedContentKind.Value == &quot;mesh&quot;}">
+            <button class="mode-btn" on.click="{() => Context.OnReplaceAllWithSelectedAsset?.Invoke()}"><label class="btn-small" value="Replace all"/></button>
+          </if>
+          <if condition="{Context.SelectedContentIsLocal.Value}">
+            <button class="mode-btn" on.click="{() => Context.OnRecookSelectedAsset?.Invoke()}"><label class="btn-small" value="Re-cook"/></button>
+            <button class="mode-btn" on.click="{() => Context.OnPromoteAssetToLibrary?.Invoke()}"><label class="btn-small" value="Promote"/></button>
+            <button class="mode-btn danger-btn" on.click="{() => Context.OnDeleteUnusedSelectedAsset?.Invoke()}"><label class="btn-small" value="Delete"/></button>
           </if>
         </flex>
+      </if>
 
-        <scroll-view class="drawer-scroll">
-          <flex class="asset-strip">
-            <each items="{Context.ContentAssets.Value}" as="item" key="{item.AssetPath}">
-              <outliner-row class="asset-card" class.active="{item.Selected}" row-key="{&quot;asset:&quot; + item.AssetPath}">
-                <button class="asset-card-btn" on.click="{() => Context.OnSelectContentAsset?.Invoke(item.AssetPath)}">
-                  <if condition="{item.ThumbnailPath.Length > 0}">
-                    <image class="asset-thumb" src="{item.ThumbnailPath}" storage="Disk" texture-fit="Fit"/>
-                  </if>
-                  <flex class="asset-meta">
-                    <label class="mat-name" value="{item.DisplayName}"/>
-                    <label class="hint" value="{item.SourceLabel + &quot; • &quot; + item.Kind}"/>
-                  </flex>
-                </button>
-              </outliner-row>
-            </each>
-          </flex>
-        </scroll-view>
-      </flex>
+      <scroll-view class="list-scroll">
+        <flex class="asset-grid">
+          <each items="{Context.ContentAssets.Value}" as="item" key="{item.AssetPath}">
+            <outliner-row class="asset-card" class.active="{item.Selected}" row-key="{&quot;asset:&quot; + item.AssetPath}">
+              <button class="asset-card-btn" on.click="{() => Context.OnSelectContentAsset?.Invoke(item.AssetPath)}">
+                <if condition="{item.ThumbnailPath.Length > 0}">
+                  <image class="asset-thumb" src="{item.ThumbnailPath}" storage="Disk" texture-fit="Fit"/>
+                </if>
+                <flex class="asset-meta">
+                  <clipped-label class="asset-name" value="{item.DisplayName}"/>
+                  <label class="hint" value="{item.Kind}"/>
+                </flex>
+              </button>
+            </outliner-row>
+          </each>
+        </flex>
+      </scroll-view>
+    </flex>
   </layout>
 </sundex>

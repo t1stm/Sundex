@@ -5,7 +5,7 @@ namespace Sundex.Editor;
 /// <summary>What a crashed session left to recover: where its autosave is, and the level folder or staging folder it belongs to.</summary>
 public sealed record RecoveryInfo(string Autosave, string? LevelFolder, string? StagingFolder, string LevelName, DateTime SavedUtc);
 
-/// <summary>The editor's state between sessions in <c>$LOCAL/SundexEditor</c>: recent levels and the crash-recovery marker.</summary>
+/// <summary>The editor's state between sessions in <c>$LOCAL/SundexEditor</c>: recent levels, graphics and control settings and the crash-recovery marker.</summary>
 public static class EditorSession
 {
     private const int MaxRecent = 10;
@@ -24,6 +24,8 @@ public static class EditorSession
 
     private static string RecentPath => Path.Combine(DataFolder, "recent.json");
     private static string RecoveryPath => Path.Combine(DataFolder, "recovery.json");
+    private static string GraphicsPath => Path.Combine(DataFolder, "graphics.json");
+    private static string ControlsPath => Path.Combine(DataFolder, "controls.json");
 
     /// <summary>Recently opened or saved level folders, newest first, leaving out ones that no longer exist.</summary>
     public static List<string> LoadRecent()
@@ -42,6 +44,16 @@ public static class EditorSession
         if (list.Count > MaxRecent) list.RemoveRange(MaxRecent, list.Count - MaxRecent);
         Write(RecentPath, list);
     }
+
+    /// <summary>The graphics settings the user picked: the choice's name by <see cref="GraphicsOption.Id" />.</summary>
+    public static Dictionary<string, string> LoadGraphics() => Read<Dictionary<string, string>>(GraphicsPath) ?? [];
+
+    public static void SaveGraphics(Dictionary<string, string> picks) => Write(GraphicsPath, picks);
+
+    /// <summary>The user's mouse and trackpad control settings.</summary>
+    public static EditorControlsSettings LoadControls() => Read<EditorControlsSettings>(ControlsPath) ?? EditorControlsSettings.Default;
+
+    public static void SaveControls(EditorControlsSettings settings) => Write(ControlsPath, settings);
 
     public static RecoveryInfo? LoadRecovery() => Read<RecoveryInfo>(RecoveryPath);
 

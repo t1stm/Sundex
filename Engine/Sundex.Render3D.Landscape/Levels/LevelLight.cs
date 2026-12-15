@@ -55,6 +55,7 @@ public sealed record LevelLight
     public const float LanternKelvin = 2400f;
     public const float WarmWhiteKelvin = 3200f;
     public const float DaylightKelvin = 6500f;
+    public const float DefaultIntensityCandela = 140f;
 
     private static readonly Dictionary<string, JsonElement> EmptyProperties = [];
 
@@ -72,7 +73,8 @@ public sealed record LevelLight
     /// <summary>Linear RGB color.</summary>
     public Vector3 Color { get; init; } = KelvinToLinearRgb(LanternKelvin);
 
-    public float Intensity { get; init; } = 14f;
+    /// <summary>Luminous intensity in candela (cd).</summary>
+    public float Intensity { get; init; } = DefaultIntensityCandela;
     public float Radius { get; init; } = 16f;
     public float InnerConeDegrees { get; init; } = 22f;
     public float OuterConeDegrees { get; init; } = 38f;

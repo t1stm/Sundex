@@ -9,6 +9,7 @@ using Sundex.Components.Labels;
 using Sundex.Components.Panels;
 using Sundex.Components.Scroll;
 using Sundex.Style.DSL;
+using Sundex.Style.DSL.Abstract;
 
 namespace Sundex.Components.FileSelector;
 
@@ -53,6 +54,7 @@ public sealed class FileSelection : FlexPanel
     private readonly string? _workspaceRoot;
     private readonly bool _folderMode;
     private bool _useHostStyle;
+    private StyleSheet? _themed, _themedFrom;
 
     /// <summary>The keyboard's row in <see cref="_rows" />; -1 for none.</summary>
     private int _cursor = -1;
@@ -210,7 +212,9 @@ public sealed class FileSelection : FlexPanel
     /// </summary>
     public override void ApplyStyleSheet(StyleSheet styleSheet)
     {
-        var sheet = _useHostStyle ? styleSheet : OwnStyle.Value;
+        var sheet = _useHostStyle ? styleSheet
+            : ThemeFromHost && !ReferenceEquals(styleSheet, OwnStyle.Value) ? Themed(styleSheet)
+            : OwnStyle.Value;
         if (ReferenceEquals(StoredStyleSheet, sheet)) return;
         base.ApplyStyleSheet(sheet);
     }
@@ -220,6 +224,36 @@ public sealed class FileSelection : FlexPanel
     {
         _useHostStyle = true;
         ApplyStyleSheet(styleSheet);
+    }
+
+    /// <summary>
+    ///     Keeps the built-in sheet and lays the host's rules over it: the host recolours the picker, and styles its
+    ///     buttons and title, without restating its layout.
+    /// </summary>
+    public bool ThemeFromHost { get; set; }
+
+    private StyleSheet Themed(StyleSheet host)
+    {
+        if (_themed is { } cached && ReferenceEquals(_themedFrom, host)) return cached;
+        var holder = new StyleSheetHolder();
+        foreach (var sheet in (ReadOnlySpan<StyleSheet>)[OwnStyle.Value, host])
+        {
+            MergeRules(holder.Components, sheet.Components);
+            MergeRules(holder.Classes, sheet.Classes);
+            MergeRules(holder.IDTags, sheet.IDTags);
+        }
+        _themedFrom = host;
+        return _themed = new StyleSheet(holder);
+
+        static void MergeRules(Dictionary<string, Dictionary<string, IStyleValue>> into,
+            Dictionary<string, Dictionary<string, IStyleValue>> from)
+        {
+            foreach (var (name, rules) in from)
+            {
+                if (!into.TryGetValue(name, out var merged)) into[name] = merged = [];
+                foreach (var (property, value) in rules) merged[property] = value;
+            }
+        }
     }
 
     private static readonly Lazy<StyleSheet> OwnStyle = new(() =>

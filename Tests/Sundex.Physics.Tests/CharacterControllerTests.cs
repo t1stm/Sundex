@@ -34,6 +34,195 @@ public sealed class CharacterControllerTests
     }
 
     [Fact]
+    public void Walk_IntoCrate_PushesItNoFasterThanTheWalk_AndOnlyWithPushForce()
+    {
+        (double X, float Speed) Push(float force, float density)
+        {
+            using var world = FlatWorld();
+            var crate = world.CreateBody(BodyType.Dynamic, new Vector3d(2, 0.5, 0));
+            world.AddBox(crate, new Vector3(0.5f), Vector3.Zero, Solid with { Density = density });
+            var c = new KinematicCharacterController(world, Vector3d.Zero) { PushForce = force };
+            var fastest = 0f;
+            for (var i = 0; i < 180; i++)
+            {
+                c.Move(new Vector3(3, 0, 0), Dt);
+                world.Step(Dt);
+                fastest = MathF.Max(fastest, world.GetLinearVelocity(crate).X);
+            }
+            Assert.True(c.Position.X < world.GetPosition(crate).X - 0.5, "Walked into the crate.");
+            return (world.GetPosition(crate).X, fastest);
+        }
+
+        var (pushed, speed) = Push(2500f, 200f);
+        Assert.True(pushed > 5.0, $"The crate only got to {pushed}.");
+        Assert.InRange(speed, 2f, 3.1f);
+        Assert.Equal(2.0, Push(0f, 200f).X, 0.01);
+        Assert.Equal(2.0, Push(2500f, 2000f).X, 0.01); // Its friction is stronger than the push.
+    }
+
+    [Fact]
+    public void FallingCrate_LandsOnTheCharacter_AndFallsOnceItWalksAway()
+    {
+        using var world = FlatWorld();
+        using var c = new KinematicCharacterController(world, Vector3d.Zero);
+        c.EnableBody();
+        var crate = world.CreateBody(BodyType.Dynamic, new Vector3d(0, 4, 0));
+        world.AddBox(crate, new Vector3(1f, 0.25f, 1f), Vector3.Zero, Solid with { Density = 50f });
+        void Step(Vector3 walk, int frames)
+        {
+            for (var i = 0; i < frames; i++)
+            {
+                world.Step(Dt);
+                c.Move(walk, Dt);
+            }
+        }
+
+        Step(Vector3.Zero, 400);
+        Assert.Equal(c.StandingHeight + 0.25, world.GetPosition(crate).Y, 0.05);
+        Assert.False(world.IsAwake(crate), "The crate should be at rest, so that walking away has to wake it.");
+        Assert.True(c.Grounded);
+        Assert.Equal(0.0, c.Position.Y, 0.01);
+
+        Step(new Vector3(3, 0, 0), 180);
+        Assert.Equal(0.25, world.GetPosition(crate).Y, 0.05);
+        Assert.True(c.Position.X > 5.0, $"Stuck at {c.Position}.");
+    }
+
+    [Fact]
+    public void StandingOnAMovingBody_CarriesTheCharacter_AlsoThroughAJump()
+    {
+        using var world = FlatWorld();
+        var cart = world.CreateBody(BodyType.Kinematic, new Vector3d(0, 0.5, 0));
+        world.AddBox(cart, new Vector3(3f, 0.5f, 3f), Vector3.Zero, Solid);
+        world.SetLinearVelocity(cart, new Vector3(4f, 0f, 0f));
+        var c = new KinematicCharacterController(world, new Vector3d(0, 1, 0));
+        void Ride(Vector3 walk, int frames)
+        {
+            for (var i = 0; i < frames; i++)
+            {
+                world.Step(Dt);
+                c.Move(walk, Dt);
+            }
+        }
+
+        Ride(Vector3.Zero, 120);
+        Assert.True(c.Grounded);
+        var offset = c.Position.X - world.GetPosition(cart).X;
+        Assert.Equal(0.0, offset, 0.2);
+        Assert.True(c.Jump());
+        Ride(Vector3.Zero, 20);
+        Assert.False(c.Grounded);
+        Ride(Vector3.Zero, 60);
+        Assert.True(c.Grounded);
+        Assert.Equal(offset, c.Position.X - world.GetPosition(cart).X, 0.1);
+
+        // Walking adds to the ride, and the ground stops it.
+        Ride(new Vector3(0, 0, 3), 30);
+        Assert.Equal(1.5, c.Position.Z, 0.15);
+        Assert.Equal(offset, c.Position.X - world.GetPosition(cart).X, 0.1);
+        Ride(new Vector3(0, 0, 3), 90);
+        Assert.Equal(0.0, c.Position.Y, 0.01);
+        Assert.Equal(Vector3.Zero, c.GroundVelocity);
+    }
+
+    [Fact]
+    public void PushingTheBodyItStandsOn_DoesNotDriveIt()
+    {
+        using var world = FlatWorld();
+        var cart = world.CreateBody(BodyType.Dynamic, new Vector3d(0, 0.25, 0));
+        world.AddBox(cart, new Vector3(2f, 0.2f, 2f), Vector3.Zero, Solid with { Density = 50f, Friction = 0.05f });
+        world.AddBox(cart, new Vector3(0.1f, 1f, 2f), new Vector3(1.8f, 1.2f, 0f), Solid with { Density = 50f, Friction = 0.05f });
+        var c = new KinematicCharacterController(world, new Vector3d(0, 0.45, 0)) { PushForce = 2500f };
+        for (var i = 0; i < 240; i++)
+        {
+            world.Step(Dt);
+            c.Move(new Vector3(3, 0, 0), Dt);
+        }
+        Assert.True(c.Grounded);
+        Assert.Equal(0.0, world.GetPosition(cart).X, 0.05);
+    }
+
+    /// <summary>A crate slides into a character standing still, from 3 m away.</summary>
+    private static (double Moved, float Fastest, float CrateSlowest, double Gap) Slide(float mass, float speed, double wallAt = 1000.0)
+    {
+        using var world = FlatWorld();
+        var wall = world.CreateBody(BodyType.Static, new Vector3d(wallAt + 0.5, 2, 0));
+        world.AddBox(wall, new Vector3(0.5f, 2f, 5f), Vector3.Zero, Solid);
+        var crate = world.CreateBody(BodyType.Dynamic, new Vector3d(-4, 1, 0));
+        world.AddBox(crate, new Vector3(1f), Vector3.Zero, Solid with { Density = mass / 8f, Friction = 0.001f });
+        world.SetLinearVelocity(crate, new Vector3(speed, 0f, 0f));
+        using var c = new KinematicCharacterController(world, Vector3d.Zero) { PushForce = 2500f };
+        c.EnableBody();
+        var (fastest, slowest) = (0f, speed);
+        for (var i = 0; i < 120; i++)
+        {
+            world.Step(Dt);
+            c.Move(Vector3.Zero, Dt);
+            fastest = MathF.Max(fastest, c.Velocity.X);
+            slowest = MathF.Min(slowest, world.GetLinearVelocity(crate).X);
+        }
+        Assert.Equal(0.0, c.Position.Y, 0.01);
+        Assert.Equal(0.0, c.Position.Z, 0.1);
+        return (c.Position.X, fastest, slowest, c.Position.X - world.GetPosition(crate).X - 1.0 - c.Radius);
+    }
+
+    [Fact]
+    public void RunIntoByACrate_IsShovedAsMuchAsTheCrateWeighs()
+    {
+        // Half a tonne carries the character along, and pays for it with some of its speed.
+        var heavy = Slide(500f, 4f);
+        Assert.InRange(heavy.Fastest, 3f, 4f);
+        Assert.True(heavy.Moved > 1.5, $"Only shoved {heavy.Moved} m.");
+        Assert.InRange(heavy.CrateSlowest, 0.5f, 3.6f);
+        Assert.True(heavy.Gap > -0.03, $"The crate is {-heavy.Gap} m inside the character.");
+
+        // Five kilograms stop at its feet.
+        var light = Slide(5f, 4f);
+        Assert.True(light.Moved < 0.05, $"A light crate shoved it {light.Moved} m.");
+        Assert.InRange(light.CrateSlowest, -0.1f, 0.3f);
+        Assert.True(light.Gap > -0.03, $"The crate is {-light.Gap} m inside the character.");
+
+        // A fast one doesn't stop dead against it, or get inside.
+        var fast = Slide(500f, 13f);
+        Assert.True(fast.CrateSlowest > 6f, $"The fast crate slowed down to {fast.CrateSlowest} m/s.");
+        Assert.True(fast.Gap > -0.03, $"The fast crate is {-fast.Gap} m inside the character.");
+    }
+
+    [Fact]
+    public void ShovedAgainstAWall_StopsTheCrate_AndStaysOutOfTheWall()
+    {
+        var squeezed = Slide(500f, 4f, 1.0);
+        Assert.InRange(squeezed.Moved, 0.5, 0.71);
+        Assert.InRange(squeezed.CrateSlowest, -0.1f, 0.1f);
+        Assert.True(squeezed.Gap > -0.05, $"The crate is {-squeezed.Gap} m inside the character.");
+    }
+
+    [Fact]
+    public void Weight_TipsAPlank_OnlyWithABody()
+    {
+        double Tip(bool body)
+        {
+            using var world = FlatWorld();
+            var trestle = world.CreateBody(BodyType.Static, new Vector3d(0, 0.5, 0));
+            world.AddBox(trestle, new Vector3(0.6f, 0.5f, 1f), Vector3.Zero, Solid);
+            var plank = world.CreateBody(BodyType.Dynamic, new Vector3d(0, 1.05, 0));
+            world.AddBox(plank, new Vector3(2f, 0.05f, 1f), Vector3.Zero, Solid with { Density = 100f }); // 80 kg
+            using var c = new KinematicCharacterController(world, new Vector3d(1.5, 1.1, 0));
+            if (body) c.EnableBody();
+            for (var i = 0; i < 60; i++)
+            {
+                world.Step(Dt);
+                c.Move(Vector3.Zero, Dt);
+            }
+            world.GetTransform(plank, out var at, out var turn);
+            return at.Y + Vector3.Transform(new Vector3(2f, 0f, 0f), turn).Y;
+        }
+
+        Assert.Equal(1.05, Tip(false), 0.02);
+        Assert.True(Tip(true) < 0.5, "The plank didn't tip under the character.");
+    }
+
+    [Fact]
     public void Walk_UpLowStep_ButNotUpHighOne()
     {
         using var world = FlatWorld();

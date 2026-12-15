@@ -147,6 +147,40 @@ public sealed class DebugDraw3D : ICustomGeometry3D, IDisposable
             Quad(c[i], c[(i + 1) & 3], c[((i + 1) & 3) + 4], c[i + 4], color, depth);
     }
 
+    /// <summary>Draws a projected decal's OBB unit cube <c>[-0.5, 0.5]^3</c> and local <c>-Y</c> projection arrow.</summary>
+    public void DecalGizmo(in Matrix4 modelMatrix, Vector4 color, DebugDepth depth = DebugDepth.Tested, float width = 0f)
+    {
+        WireBox(in modelMatrix, new Vector3(-0.5f), new Vector3(0.5f), color, depth, width);
+        var top = Vector4.TransformRow(new Vector4(0f, 0.5f, 0f, 1f), modelMatrix).Xyz;
+        var bottom = Vector4.TransformRow(new Vector4(0f, -0.5f, 0f, 1f), modelMatrix).Xyz;
+        var headA = Vector4.TransformRow(new Vector4(0.15f, -0.25f, 0f, 1f), modelMatrix).Xyz;
+        var headB = Vector4.TransformRow(new Vector4(-0.15f, -0.25f, 0f, 1f), modelMatrix).Xyz;
+        var headC = Vector4.TransformRow(new Vector4(0f, -0.25f, 0.15f, 1f), modelMatrix).Xyz;
+        var headD = Vector4.TransformRow(new Vector4(0f, -0.25f, -0.15f, 1f), modelMatrix).Xyz;
+        Line(top, bottom, color, depth, width);
+        Line(bottom, headA, color, depth, width);
+        Line(bottom, headB, color, depth, width);
+        Line(bottom, headC, color, depth, width);
+        Line(bottom, headD, color, depth, width);
+    }
+
+    /// <summary>Draws a lighting probe's influence box or sphere and capture origin crosshair.</summary>
+    public void ProbeGizmo(Vector3 center, Vector3 halfExtents, Quaternion rotation, bool isSphere, Vector4 color,
+        DebugDepth depth = DebugDepth.Tested, float width = 0f)
+    {
+        if (isSphere)
+        {
+            var r = MathF.Max(halfExtents.X, MathF.Max(halfExtents.Y, halfExtents.Z));
+            WireSphere(center, r, color, depth, width);
+        }
+        else
+        {
+            var m = Matrix4.CreateScale(halfExtents * 2f) * Matrix4.CreateFromQuaternion(rotation) * Matrix4.CreateTranslation(center);
+            WireBox(in m, new Vector3(-0.5f), new Vector3(0.5f), color, depth, width);
+        }
+        WireSphere(center, 0.28f, color, depth, width);
+    }
+
     public void Circle(Vector3 center, Vector3 normal, float radius, Vector4 color, DebugDepth depth = DebugDepth.Tested,
         float width = 0f, int segments = 48) =>
         Arc(center, normal, AnyPerpendicular(normal), MathHelper.TwoPi, radius, color, depth, width, segments);

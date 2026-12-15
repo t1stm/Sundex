@@ -84,10 +84,12 @@ public sealed class ChunkProxySystem : ICustomGeometry3D, IDisposable
     private readonly long[] _slotRevision = new long[VramSlotCapacity];
     private readonly Dictionary<ProxyKey, int> _chunkToSlot = new(VramSlotCapacity);
 
+    private static readonly int MaxPendingJobs = Math.Max(4, Environment.ProcessorCount / 2);
+
     // Bounded CPU cache of on-device-baked chunk proxies + background worker queue.
     private readonly Dictionary<ProxyKey, BakedChunkProxy> _baked = new(MaxCpuBakedCache);
-    private readonly HashSet<(Vector2i Coord, long Generation, long Revision)> _bakeQueued = [];
-    private readonly ConcurrentQueue<(Vector2i Coord, PlacementRequest Request, long Revision, long LevelGeneration, BakedChunkProxy? Proxy)> _completedBakes = new();
+    private readonly HashSet<(Vector2i Coord, long Generation, long LevelGeneration)> _bakeQueued = [];
+    private readonly ConcurrentQueue<(Vector2i Coord, PlacementRequest Request, long LevelGeneration, BakedChunkProxy? Proxy)> _completedBakes = new();
     private PlacementRequest? _stagedRequest;
 
     private readonly GpuBuffer<ChunkProxyDrawGpu> _drawBuffer = new(BufferUsage.Storage) { Placement = MemoryPlacement.DeviceMapped };
@@ -161,10 +163,10 @@ public sealed class ChunkProxySystem : ICustomGeometry3D, IDisposable
         var levelGen = _world.LevelGeneration;
         while (_completedBakes.TryDequeue(out var done))
         {
-            _bakeQueued.Remove((done.Coord, done.Request.Generation, done.Revision));
+            _bakeQueued.Remove((done.Coord, done.Request.Generation, done.LevelGeneration));
             Interlocked.Decrement(ref _pendingJobs);
             if (!_world.Accepts(done.Request) || done.Proxy is not { } proxy) continue;
-            if (done.LevelGeneration != levelGen || done.Revision != _world.GetNeighborhoodRevision(done.Coord)) continue;
+            if (done.LevelGeneration != levelGen || proxy.Revision != _world.GetNeighborhoodRevision(done.Coord)) continue;
             proxy.LastUsedFrame = _frame;
             _baked[new ProxyKey(done.Coord, done.Request.Features)] = proxy;
             _totalBaked++;
@@ -225,7 +227,9 @@ public sealed class ChunkProxySystem : ICustomGeometry3D, IDisposable
             cached = proxy;
         }
 
-        if (!_bakeQueued.Add((coord, request.Generation, wantedRev))) return cached;
+        if (Volatile.Read(ref _pendingJobs) >= MaxPendingJobs
+            || !_bakeQueued.Add((coord, request.Generation, levelGen)))
+            return cached;
 
         Interlocked.Increment(ref _pendingJobs);
         _ = Task.Run(() =>
@@ -240,7 +244,7 @@ public sealed class ChunkProxySystem : ICustomGeometry3D, IDisposable
             }
             finally
             {
-                _completedBakes.Enqueue((coord, request, wantedRev, levelGen, baked));
+                _completedBakes.Enqueue((coord, request, levelGen, baked));
             }
         });
         return cached;
@@ -394,15 +398,26 @@ public sealed class ChunkProxySystem : ICustomGeometry3D, IDisposable
 
         byte[]? canopyVoxels = null;
         var canopyOccupancy = 0f;
-        if (_tier != ProxyTier.Macro2DAndVoxelCanopy || chunk.Trees.Count <= 0)
-            return new BakedChunkProxy
-            {
-                MacroTileRgba = rgba,
-                CanopyVoxels = canopyVoxels,
-                CanopyOccupancy = canopyOccupancy
-            };
-        
-        canopyVoxels = new byte[CanopyVoxelXZ * CanopyVoxelY * CanopyVoxelXZ];
+        if (_tier == ProxyTier.Macro2DAndVoxelCanopy && chunk.Trees.Count > 0)
+            (canopyVoxels, canopyOccupancy) = BakeCanopy(chunk, origin);
+
+        if (_world.GetNeighborhoodRevision(coord) != revBefore || _world.LevelGeneration != levelGen)
+            return null;
+
+        // GetOrQueue rebakes any proxy whose revision or generation doesn't match, so both must be set.
+        return new BakedChunkProxy
+        {
+            MacroTileRgba = rgba,
+            CanopyVoxels = canopyVoxels,
+            CanopyOccupancy = canopyOccupancy,
+            Revision = revBefore,
+            LevelGeneration = levelGen
+        };
+    }
+
+    private static (byte[] Voxels, float Occupancy) BakeCanopy(Chunk chunk, Vector3 origin)
+    {
+        var canopyVoxels = new byte[CanopyVoxelXZ * CanopyVoxelY * CanopyVoxelXZ];
         const float voxXZ = World.ChunkSize / CanopyVoxelXZ;
         const float maxCanopyH = 24f;
         const float voxY = maxCanopyH / CanopyVoxelY;
@@ -433,19 +448,7 @@ public sealed class ChunkProxySystem : ICustomGeometry3D, IDisposable
                 canopyVoxels[idx] = (byte)Math.Min(255, canopyVoxels[idx] + 85);
             }
         }
-        canopyOccupancy = filled / (float)canopyVoxels.Length;
-
-        if (_world.GetNeighborhoodRevision(coord) != revBefore || _world.LevelGeneration != levelGen)
-            return null;
-
-        return new BakedChunkProxy
-        {
-            MacroTileRgba = rgba,
-            CanopyVoxels = canopyVoxels,
-            CanopyOccupancy = canopyOccupancy,
-            Revision = revBefore,
-            LevelGeneration = levelGen
-        };
+        return (canopyVoxels, filled / (float)canopyVoxels.Length);
     }
 
     public void Dispose()

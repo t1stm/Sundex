@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Numerics;
 using Serilog;
 
 namespace Sundex.Audio.Null;
@@ -6,15 +7,61 @@ namespace Sundex.Audio.Null;
 /// <summary>
 ///     Plays nothing but keeps time like a device would, so a clock read off a voice or a stream
 ///     still moves when audio is off or no output opens: voices advance while unpaused and stop at
-///     their end, streams advance while unpaused and stall where the data runs out.
+///     their end (or wrap while looping), streams advance while unpaused and stall where the data
+///     runs out. Mirrors all 3D spatial, bus, and reverb properties for deterministic testing.
 /// </summary>
-internal sealed class NullAudioDevice(ILogger logger, int sampleRate) : AudioDevice(logger)
+public sealed class NullAudioDevice(ILogger logger, int sampleRate) : AudioDevice(logger)
 {
+    private readonly Lock _eventsLock = new();
+    private readonly List<OneShot3DEvent> _oneShots3D = [];
+
     public override string Name => "Null";
     public override int SampleRate { get; } = sampleRate;
     public override double LatencySeconds => 0;
     public override bool Suspended => false;
     public override float Volume { get; set; } = 1;
+
+    /// <summary>Listener cone last set via <see cref="AudioDevice.SetListenerCone" />.</summary>
+    public (float InnerRadians, float OuterRadians, float OuterGain) LastListenerCone { get; private set; }
+        = (MathF.PI * 2f, MathF.PI * 2f, 1f);
+
+    /// <summary>Snapshot of 3D one-shots played on this device (for deterministic unit testing).</summary>
+    public IReadOnlyList<OneShot3DEvent> OneShots3D
+    {
+        get
+        {
+            lock (_eventsLock) return [.._oneShots3D];
+        }
+    }
+
+    public void ClearRecordedOneShots()
+    {
+        lock (_eventsLock) _oneShots3D.Clear();
+    }
+
+    internal void RecordOneShot3D(in OneShot3DEvent evt)
+    {
+        lock (_eventsLock)
+        {
+            if (_oneShots3D.Count >= 512) _oneShots3D.RemoveAt(0);
+            _oneShots3D.Add(evt);
+        }
+    }
+
+    protected override AudioBus CreateBusCore(AudioBus? parent) => new NullAudioBus(this, parent);
+
+    protected override void SetListenerCore(uint index, in AudioListener3D listener)
+    {
+    }
+
+    protected override void SetListenerConeCore(uint index, float innerRadians, float outerRadians, float outerGain)
+    {
+        if (index == 0) LastListenerCone = (innerRadians, outerRadians, outerGain);
+    }
+
+    protected override void SetReverbCore(in ReverbPreset preset)
+    {
+    }
 
     protected override AudioBuffer CreateBufferCore(ReadOnlySpan<byte> samples, SampleFormat format, int channels,
         int rate, long frames)
@@ -39,19 +86,25 @@ internal sealed class NullAudioDevice(ILogger logger, int sampleRate) : AudioDev
 
         public double Frames { get; private set; }
 
-        /// <summary>Frames per stopwatch frame: a stream's <see cref="AudioStream.Rate" />.</summary>
+        /// <summary>Frames per stopwatch frame: a stream's <see cref="AudioStream.Rate" /> or voice pitch.</summary>
         public double Speed { get; set; } = 1;
 
-        public void Advance(double limit)
+        public bool Running => _running;
+
+        public void Advance(double limit, bool looping = false)
         {
             var now = Stopwatch.GetTimestamp();
-            if (_running) Frames = Math.Min(Frames + (double)(now - _last) * rate * Speed / Stopwatch.Frequency, limit);
+            if (_running && limit > 0)
+            {
+                var next = Frames + (double)(now - _last) * rate * Speed / Stopwatch.Frequency;
+                Frames = looping ? next % limit : Math.Min(next, limit);
+            }
             _last = now;
         }
 
-        public void Run(bool running, double limit)
+        public void Run(bool running, double limit, bool looping = false)
         {
-            Advance(limit);
+            Advance(limit, looping);
             _running = running;
         }
 
@@ -62,16 +115,38 @@ internal sealed class NullAudioDevice(ILogger logger, int sampleRate) : AudioDev
         }
     }
 
-    private sealed class Buffer(AudioDevice device, int channels, int rate, long frames)
+    private sealed class NullAudioBus(AudioDevice device, AudioBus? parent) : AudioBus(device, parent)
+    {
+        protected override void SetVolume(float volume) { }
+        protected override void SetLowPass(float cutoffHz) { }
+        protected override void SetReverbSend(float wetGain) { }
+        protected override void Free() { }
+    }
+
+    private sealed class Buffer(NullAudioDevice device, int channels, int rate, long frames)
         : AudioBuffer(device, channels, rate, frames)
     {
         protected override void PlayOnceCore(float volume, float pan)
         {
         }
 
-        protected override AudioVoice CreateVoiceCore()
+        protected override void PlayOnce3DCore(
+            AudioBus? bus,
+            float volume,
+            float pitch,
+            Vector3 position,
+            float minDistance,
+            float maxDistance,
+            float rolloff,
+            float lowPassCutoffHz)
         {
-            return new Voice(this);
+            device.RecordOneShot3D(new OneShot3DEvent(
+                this, bus, position, volume, pitch, minDistance, maxDistance, rolloff, lowPassCutoffHz));
+        }
+
+        protected override AudioVoice CreateVoiceCore(AudioBus? bus, bool spatial)
+        {
+            return new Voice(this, bus, spatial);
         }
 
         protected override void Free()
@@ -79,15 +154,16 @@ internal sealed class NullAudioDevice(ILogger logger, int sampleRate) : AudioDev
         }
     }
 
-    private sealed class Voice(AudioBuffer buffer) : AudioVoice(buffer)
+    private sealed class Voice(AudioBuffer buffer, AudioBus? bus, bool spatial) : AudioVoice(buffer, bus, spatial)
     {
         private Clock _clock = new(buffer.SampleRate);
         private bool _ended;
+        private bool _looping;
 
         protected override long GetPosition()
         {
-            _clock.Advance(Buffer.Frames);
-            if (_clock.Frames >= Buffer.Frames) _ended = true;
+            _clock.Advance(Buffer.Frames, _looping);
+            if (!_looping && _clock.Frames >= Buffer.Frames) _ended = true;
             return (long)_clock.Frames;
         }
 
@@ -102,20 +178,46 @@ internal sealed class NullAudioDevice(ILogger logger, int sampleRate) : AudioDev
             // as a real voice does, one unpaused at its end plays again from the start
             GetPosition();
             if (!paused && _ended) SeekTo(0);
-            _clock.Run(!paused, Buffer.Frames);
+            _clock.Run(!paused, Buffer.Frames, _looping);
         }
 
-        protected override void SetVolume(float volume)
+        protected override void SetVolume(float volume) { }
+        protected override void SetPan(float pan) { }
+
+        protected override void SetLooping(bool looping)
         {
+            _clock.Advance(Buffer.Frames, _looping);
+            _looping = looping;
+            if (looping) _ended = false;
         }
 
-        protected override void SetPan(float pan)
+        protected override void SetPitch(float pitch)
         {
+            _clock.Advance(Buffer.Frames, _looping);
+            _clock.Speed = pitch;
         }
 
-        protected override void Free()
+        protected override bool GetIsPlaying()
         {
+            GetPosition();
+            return _clock.Running && !_ended;
         }
+
+        protected override bool GetAtEnd()
+        {
+            GetPosition();
+            return !_looping && _ended;
+        }
+
+        protected override void SetSpatial(bool enabled) { }
+        protected override void SetWorldPosition(Vector3 position) { }
+        protected override void SetVelocity(Vector3 velocity) { }
+        protected override void SetDirection(Vector3 direction) { }
+        protected override void SetAttenuationCore(AudioAttenuationModel model, float minDistance, float maxDistance,
+            float rolloff, float dopplerFactor) { }
+        protected override void SetConeCore(float innerRadians, float outerRadians, float outerGain) { }
+        protected override void SetLowPass(float cutoffHz) { }
+        protected override void Free() { }
     }
 
     private sealed class Stream(AudioDevice device, int rate, int channels, int capacityFrames)
@@ -156,9 +258,7 @@ internal sealed class NullAudioDevice(ILogger logger, int sampleRate) : AudioDev
             _clock.Run(!paused, _put);
         }
 
-        protected override void SetVolume(float volume)
-        {
-        }
+        protected override void SetVolume(float volume) { }
 
         protected override void SetRate(float rate)
         {
@@ -166,8 +266,6 @@ internal sealed class NullAudioDevice(ILogger logger, int sampleRate) : AudioDev
             _clock.Speed = rate;
         }
 
-        protected override void Free()
-        {
-        }
+        protected override void Free() { }
     }
 }

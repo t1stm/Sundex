@@ -1,0 +1,247 @@
+using OpenTK.Windowing.Common;
+using Sundex.Reactive;
+using Sundex.Render3D;
+using Sundex.Render3D.Landscape;
+
+namespace Sundex.Editor;
+
+// The Graphics panel: how the editor draws, kept between sessions and never saved with a level.
+public sealed partial class EditorScene
+{
+    private const VistaFeatures TerrainDetailBits =
+        VistaFeatures.MeadowColorMatch | VistaFeatures.MeadowDetail | VistaFeatures.L2Feathering;
+
+    private const VegetationFeatures LeafEffectBits =
+        VegetationFeatures.Transmission | VegetationFeatures.CuticleSpecular | VegetationFeatures.EllipsoidCrownNormals;
+
+    private readonly record struct GraphicsQualityPreset(
+        int Samples,
+        RtGiQuality Gi,
+        int ShadowInterval,
+        VistaFeatures Vista,
+        float Reach,
+        float RayRange,
+        bool ShadowMapSun,
+        int GrassDensity,
+        float GrassDistance,
+        TreeDetail Trees,
+        float Horizon);
+
+    private static readonly (string Name, GraphicsQualityPreset Value)[] QualityPresets =
+    [
+        ("Low", new GraphicsQualityPreset(1, RtGiQuality.Off, 2, VistaFeatures.None, 32f, 180f, true,
+            4, 180f, TreeDetail.Low, 2400f)),
+        ("Medium", new GraphicsQualityPreset(2, RtGiQuality.CacheOnly, 2, TerrainDetailBits | VistaFeatures.ValleyHaze, 32f, 180f, true,
+            8, 220f, TreeDetail.Medium, 3000f)),
+        ("High", new GraphicsQualityPreset(4, RtGiQuality.FinalGatherHalfRes, 2, VistaFeatures.All, 32f, 180f, true,
+            16, GpuGrass.MaxLod2Cutoff, TreeDetail.High, 3820f)),
+        ("Ultra", new GraphicsQualityPreset(4, RtGiQuality.FinalGatherFullRes, 1, VistaFeatures.All, 64f, 360f, false,
+            16, GpuGrass.MaxLod2Cutoff, TreeDetail.Ultra, 3820f))
+    ];
+
+    // What the user picked, by option id. Options that were never touched keep the renderer's own defaults.
+    private Dictionary<string, string> _graphicsPicks = [];
+
+    private void SetUpGraphics()
+    {
+        var world = _runtime.World;
+        var upscalers = new List<(string, Upscaler)> { ("Off", Upscaler.Off) };
+        if (_renderer.UpscalerUnavailableReason(Upscaler.Fsr3) is null) upscalers.Add(("FSR 3", Upscaler.Fsr3));
+        if (_renderer.UpscalerUnavailableReason(Upscaler.Fsr4) is null) upscalers.Add(("FSR 4", Upscaler.Fsr4));
+
+        var options = new List<GraphicsOption>
+        {
+            GraphicsOption.Create("vsync", "VSync", () => Runtime.Host.VSync != VSyncMode.Off,
+                on => Runtime.Host.VSync = on ? VSyncMode.On : VSyncMode.Off, ("Off", false), ("On", true)),
+            GraphicsOption.Create("renderScale", "Render scale", () => _renderer.RenderScale,
+                scale => _renderer.RenderScale = scale, ("50%", 0.5f), ("67%", 0.67f), ("75%", 0.75f), ("100%", 1f)),
+            GraphicsOption.Create("upscaler", "Upscaler", () => _renderer.Upscaler,
+                upscaler => _renderer.Upscaler = upscaler, [.. upscalers]),
+            GraphicsOption.Create("upscaleSharpness", "Upscaler sharpness", () => _renderer.UpscaleSharpness,
+                sharp => _renderer.UpscaleSharpness = sharp,
+                ("0%", 0f), ("25%", 0.25f), ("50%", 0.5f), ("75%", 0.75f), ("100%", 1f)),
+            GraphicsOption.Create("antiAliasing", "Anti-aliasing", () => _renderer.Samples,
+                samples => _renderer.Samples = samples, ("Off", 1), ("2x", 2), ("4x", 4), ("8x", 8)),
+            GraphicsOption.Create("ambientOcclusion", "Ambient occlusion", () => _renderer.AmbientOcclusion,
+                on => _renderer.AmbientOcclusion = on, ("Off", false), ("On", true)),
+            GraphicsOption.Create("bloom", "Bloom", () => _renderer.BloomIntensity > 0f,
+                on => _renderer.BloomIntensity = on ? MathF.Max(0.5f, ActiveLevel.Environment.BloomIntensity) : 0f,
+                ("Off", false), ("On", true)),
+            GraphicsOption.Create("farShadowUpdates", "Far shadow updates", () => _renderer.LastCascadeUpdateInterval,
+                interval => _renderer.LastCascadeUpdateInterval = interval, ("Every frame", 1), ("Every 2nd", 2)),
+            GraphicsOption.Create("terrainDetail", "Terrain detail",
+                () => (_runtime.VistaFeatures & TerrainDetailBits) == TerrainDetailBits,
+                on => _runtime.VistaFeatures = on ? _runtime.VistaFeatures | TerrainDetailBits : _runtime.VistaFeatures & ~TerrainDetailBits,
+                ("Off", false), ("On", true)),
+            GraphicsOption.Create("forestEdges", "Forest edges and rock",
+                () => (_runtime.VistaFeatures & VistaFeatures.Placement) == VistaFeatures.Placement,
+                on => _runtime.VistaFeatures = on ? _runtime.VistaFeatures | VistaFeatures.Placement : _runtime.VistaFeatures & ~VistaFeatures.Placement,
+                ("Off", false), ("On", true)),
+            GraphicsOption.Create("valleyHaze", "Valley haze",
+                () => (_runtime.VistaFeatures & VistaFeatures.ValleyHaze) == VistaFeatures.ValleyHaze,
+                on => _runtime.VistaFeatures = on ? _runtime.VistaFeatures | VistaFeatures.ValleyHaze : _runtime.VistaFeatures & ~VistaFeatures.ValleyHaze,
+                ("Off", false), ("On", true)),
+            GraphicsOption.Create("treeDetail", "Tree detail", () => world.TreeDetail, detail => world.TreeDetail = detail,
+                ("Low", TreeDetail.Low), ("Medium", TreeDetail.Medium), ("High", TreeDetail.High), ("Ultra", TreeDetail.Ultra)),
+            GraphicsOption.Create("grassDensity", "Near grass", () => world.GrassDetailRanks,
+                ranks => world.GrassDetailRanks = ranks, ("25%", 4), ("50%", 8), ("75%", 12), ("100%", 16)),
+            GraphicsOption.Create("grassDistance", "Grass draw distance", () => GpuGrass.Lod2Cutoff,
+                dist => GpuGrass.Lod2Cutoff = dist, ("180 m", 180f), ("220 m", 220f), ("255 m", GpuGrass.MaxLod2Cutoff)),
+            GraphicsOption.Create("forestDistance", "Forest distance", () => world.ForestHorizon,
+                metres => world.ForestHorizon = metres, ("1 km", 1000f), ("2.4 km", 2400f), ("3 km", 3000f), ("Full", 3820f)),
+            GraphicsOption.Create("leafEffects", "Leaf effects",
+                () => (world.Vegetation & LeafEffectBits) == LeafEffectBits,
+                on => world.Vegetation = on ? world.Vegetation | LeafEffectBits : world.Vegetation & ~LeafEffectBits,
+                ("Off", false), ("On", true)),
+            GraphicsOption.Create("asyncCompute", "Async compute", () => _renderer.UseAsyncCompute,
+                on => _renderer.UseAsyncCompute = on, ("Off", false), ("On", true)),
+            GraphicsOption.Create("parallelShadows", "Parallel shadows", () => _renderer.UseParallelShadows,
+                on => _renderer.UseParallelShadows = on, ("Off", false), ("On", true))
+        };
+        if (_renderer.SupportsRayTracing)
+        {
+            options.Insert(5, GraphicsOption.Create("rayTracedLighting", "Ray-traced lighting", () => _renderer.RtGiQuality,
+                quality => _renderer.RtGiQuality = quality, ("Off", RtGiQuality.Off), ("Low", RtGiQuality.CacheOnly),
+                ("Medium", RtGiQuality.FinalGatherHalfRes), ("High", RtGiQuality.FinalGatherFullRes)));
+            options.Insert(6, GraphicsOption.Create("rtReach", "Detailed lighting reach", () => _renderer.RtFinalGatherMaxDistance,
+                dist => _renderer.RtFinalGatherMaxDistance = dist, ("16 m", 16f), ("32 m", 32f), ("64 m", 64f)));
+            options.Insert(7, GraphicsOption.Create("rtRayRange", "Bounce ray range", () => _renderer.RtFinalGatherRayMaxDistance,
+                dist => _renderer.RtFinalGatherRayMaxDistance = dist, ("90 m", 90f), ("180 m", 180f), ("360 m", 360f)));
+            options.Insert(8, GraphicsOption.Create("rtBounceSun", "Sun in bounced light", () => _renderer.RtUseShadowMapForBounceSun,
+                sm => _renderer.RtUseShadowMapForBounceSun = sm, ("Shadow map", true), ("Ray traced", false)));
+            options.Add(GraphicsOption.Create("rtDebugMode", "Ray tracing view", () => _renderer.RtDebugMode,
+                mode => _renderer.RtDebugMode = mode,
+                ("Off", RtDebugMode.Off), ("Normals", RtDebugMode.PrimaryNormals),
+                ("Geometry", RtDebugMode.GeometryKind), ("Path traced", RtDebugMode.ReferencePathTracer)));
+        }
+
+        _graphicsPicks = EditorSession.LoadGraphics();
+        foreach (var option in options)
+            if (option.Id != "rtDebugMode" && _graphicsPicks.TryGetValue(option.Id, out var choice) && !SetByEnvironment(option.Id))
+                option.Apply(choice);
+
+        _state.GraphicsOptions.Value = options;
+        RefreshGraphicsUi();
+
+        _state.OnPickGraphicsPreset = presetName =>
+        {
+            var idx = Array.FindIndex(QualityPresets, p => p.Name == presetName);
+            if (idx < 0) return;
+            var preset = ForThisGpu(QualityPresets[idx].Value);
+            ApplyGraphics($"Quality preset: {presetName}", () =>
+            {
+                _renderer.Samples = preset.Samples;
+                _renderer.RtGiQuality = preset.Gi;
+                _renderer.LastCascadeUpdateInterval = preset.ShadowInterval;
+                _runtime.VistaFeatures = preset.Vista;
+                _renderer.RtFinalGatherMaxDistance = preset.Reach;
+                _renderer.RtFinalGatherRayMaxDistance = preset.RayRange;
+                _renderer.RtUseShadowMapForBounceSun = preset.ShadowMapSun;
+                world.GrassDetailRanks = preset.GrassDensity;
+                GpuGrass.Lod2Cutoff = preset.GrassDistance;
+                world.TreeDetail = preset.Trees;
+                world.ForestHorizon = preset.Horizon;
+                foreach (var opt in options)
+                {
+                    opt.Refresh();
+                    if (opt.Id != "rtDebugMode" && !string.IsNullOrEmpty(opt.Picked.Peek))
+                        _graphicsPicks[opt.Id] = opt.Picked.Peek;
+                }
+            });
+        };
+
+        _state.OnPickGraphics = (option, choice) =>
+        {
+            option.Picked.Value = choice;
+            ApplyGraphics($"{option.Label}: {choice}", () =>
+            {
+                option.Apply(choice);
+                if (option.Id != "rtDebugMode")
+                    _graphicsPicks[option.Id] = choice;
+            });
+        };
+        _state.OnResetGraphics = () => ApplyGraphics("Default graphics settings", () =>
+        {
+            foreach (var option in options) option.Restore();
+            _graphicsPicks.Clear();
+        });
+    }
+
+    private GraphicsQualityPreset CurrentQualityPreset() => new(
+        _renderer.Samples,
+        _renderer.RtGiQuality,
+        _renderer.LastCascadeUpdateInterval,
+        _runtime.VistaFeatures,
+        _renderer.RtFinalGatherMaxDistance,
+        _renderer.RtFinalGatherRayMaxDistance,
+        _renderer.RtUseShadowMapForBounceSun,
+        _runtime.World.GrassDetailRanks,
+        GpuGrass.Lod2Cutoff,
+        _runtime.World.TreeDetail,
+        _runtime.World.ForestHorizon);
+
+    private GraphicsQualityPreset ForThisGpu(GraphicsQualityPreset preset) =>
+        _renderer.SupportsRayTracing ? preset : preset with { Gi = RtGiQuality.Off };
+
+    private void ApplyGraphics(string what, Action apply)
+    {
+        _state.StatusMessage.Value = $"{what}. The window can pause the first time, while shaders compile.";
+        // Later, so the message is on screen before the pause.
+        Frame.After(50, () =>
+        {
+            apply();
+            RefreshGraphicsUi();
+            // Saved once a frame has drawn with it, so a setting that crashes the editor doesn't come back.
+            Frame.Post(() =>
+            {
+                _state.StatusMessage.Value = what;
+                SaveGraphics();
+            });
+        });
+    }
+
+    // A variable set for this run wins over the saved choice.
+    private static bool SetByEnvironment(string id) => id switch
+    {
+        "vsync" => SundexEnvironment.VSync is not null,
+        "renderScale" => SundexEnvironment.RenderScale is not null,
+        "upscaler" => SundexEnvironment.Upscaler is not null,
+        "rayTracedLighting" => SundexEnvironment.RtGi is not null,
+        _ => false
+    };
+
+    private void RefreshGraphicsUi()
+    {
+        var current = CurrentQualityPreset();
+        var presetIdx = Array.FindIndex(QualityPresets, p => ForThisGpu(p.Value) == current);
+        _state.GraphicsPreset.Value = presetIdx >= 0 ? QualityPresets[presetIdx].Name : "Custom";
+
+        var gi = _renderer.RtGiQuality;
+        var finalGather = gi is RtGiQuality.FinalGatherHalfRes or RtGiQuality.FinalGatherFullRes;
+        foreach (var option in _state.GraphicsOptions.Peek)
+        {
+            option.Refresh();
+            option.Note.Value = option.Id switch
+            {
+                "upscaleSharpness" when _renderer.Upscaler == Upscaler.Off => "Only used while the upscaler is on.",
+                "antiAliasing" when _renderer.Upscaler != Upscaler.Off => "Not used while the upscaler is on.",
+                "ambientOcclusion" when gi != RtGiQuality.Off => "Not used while ray-traced lighting is on.",
+                "rtReach" or "rtRayRange" when !finalGather => "Needs Medium or High ray-traced lighting.",
+                "rtBounceSun" when gi == RtGiQuality.Off => "Turn on ray-traced lighting first.",
+                _ => ""
+            };
+        }
+    }
+
+    private void SaveGraphics()
+    {
+        try
+        {
+            EditorSession.SaveGraphics(_graphicsPicks);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Logger.Warning(ex, "Couldn't save the graphics settings");
+        }
+    }
+}

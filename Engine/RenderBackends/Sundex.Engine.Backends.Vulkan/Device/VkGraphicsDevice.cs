@@ -73,7 +73,8 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
 
     public DeviceCapabilities Capabilities { get; private set; } = new();
     public ReadOnlySpan<MemoryHeapStats> MemoryStats => _memoryStats;
-    public IReadOnlyList<(string Name, double GpuMs)> LastPassTimings => RenderGraph.LastPassTimings;
+    public IReadOnlyList<GpuPassTiming> LastPassTimings => RenderGraph.LastPassTimings;
+    public double LastFrameGpuMs => RenderGraph.LastFrameGpuMs;
 
     internal VkDevice Device => _device;
     internal VkPhysicalDevice PhysicalDevice { get; private set; }
@@ -90,6 +91,8 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
     internal uint TransferFamily { get; private set; }
     internal bool HasAsyncComputeQueue { get; private set; }
     internal bool HasTransferQueue { get; private set; }
+    internal bool GraphicsSupportsTimestamps { get; private set; }
+    internal bool ComputeSupportsTimestamps { get; private set; }
     internal VkRenderGraph RenderGraph { get; private set; } = null!;
 
     internal bool IsVulkan14 { get; private set; }
@@ -218,7 +221,9 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
     {
         if (_disposed)
         {
-            destroyAction();
+            // Statics, such as a UI blur's pooled targets, let go of their resources only once the next device is set
+            // up. This device is gone by then, and destroying anything on it would crash.
+            if (_device != VkDevice.Zero) destroyAction();
             return;
         }
         _crossThreadRetire.Enqueue(destroyAction);
@@ -292,6 +297,7 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
             if (_computeTimeline != VkSemaphore.Zero) Vk.DestroySemaphore(_device, _computeTimeline, null);
             if (_timeline != VkSemaphore.Zero) Vk.DestroySemaphore(_device, _timeline, null);
             Vk.DestroyDevice(_device, null);
+            _device = VkDevice.Zero;
         }
 
         if (_surface != VkSurfaceKHR.Zero) Vk.DestroySurfaceKHR(_instance, _surface, null);

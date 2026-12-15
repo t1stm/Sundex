@@ -108,6 +108,7 @@ float4 fragmentMain(FullscreenVertex i) : SV_Target0
     case 2u: color = AgXPunchy(AgX(exposed)); break;
     case 3u: color = SrgbOetf(TonyMcMapface(exposed)); break;
     case 4u: color = SrgbOetf(saturate(exposed)); break;
+    case 5u: color = exposed; break;
     default: color = pow(AcesFilm(exposed), 1.0 / 2.2); break;
     }
     return float4(color, 1.0);

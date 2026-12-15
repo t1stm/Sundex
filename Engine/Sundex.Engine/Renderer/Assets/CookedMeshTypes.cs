@@ -82,3 +82,79 @@ public sealed class CookedMaterial
     public string? MetallicRoughnessTexture { get; set; }
     public string? EmissiveTexture { get; set; }
 }
+
+/// <summary>Four 16-bit joint indices per vertex (8 bytes), supporting skeletons up to 65,535 joints.</summary>
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct CookedJoints4
+{
+    public ushort J0, J1, J2, J3;
+}
+
+/// <summary>Four normalized unorm8 bone weights per vertex summing to 255 (4 bytes).</summary>
+[StructLayout(LayoutKind.Sequential, Pack = 1)]
+public struct CookedWeights4
+{
+    public byte W0, W1, W2, W3;
+}
+
+public enum CookedAnimationTarget : byte
+{
+    Translation = 0,
+    Rotation = 1,
+    Scale = 2
+}
+
+public enum CookedAnimationInterpolation : byte
+{
+    Step = 0,
+    Linear = 1,
+    CubicSpline = 2
+}
+
+/// <summary>Cooked skeleton hierarchy, bind-pose local TRS, and inverse bind matrices (format v3).</summary>
+public sealed class CookedSkeleton
+{
+    public string[] JointNames { get; set; } = [];
+    public short[] ParentIndices { get; set; } = [];
+    public Matrix4[] InverseBindMatrices { get; set; } = [];
+    public Vector3[] BindLocalTranslations { get; set; } = [];
+    public Quaternion[] BindLocalRotations { get; set; } = [];
+    public Vector3[] BindLocalScales { get; set; } = [];
+
+    /// <summary>Number of joints referenced by vertex skinning indices (excluding trailing scene-root ancestors if any).</summary>
+    public int SkinJointCount { get; set; }
+
+    public int JointCount => JointNames.Length;
+
+    /// <summary>Finds a joint index by name (case-insensitive), or -1 if absent.</summary>
+    public int FindJoint(string name)
+    {
+        for (var i = 0; i < JointNames.Length; i++)
+            if (string.Equals(JointNames[i], name, StringComparison.OrdinalIgnoreCase))
+                return i;
+        return -1;
+    }
+}
+
+/// <summary>Single joint TRS animation curve inside a <see cref="CookedAnimationClip" />.</summary>
+public sealed class CookedAnimationChannel
+{
+    public int JointIndex { get; set; }
+    public CookedAnimationTarget Target { get; set; }
+    public CookedAnimationInterpolation Interpolation { get; set; }
+    public float[] Times { get; set; } = [];
+
+    /// <summary>
+    ///     Packed float keyframes: 3 floats/key for Translation/Scale (9 for CubicSpline),
+    ///     4 floats/key for Rotation (12 for CubicSpline).
+    /// </summary>
+    public float[] Values { get; set; } = [];
+}
+
+/// <summary>Cooked skeletal animation clip (format v3).</summary>
+public sealed class CookedAnimationClip
+{
+    public string Name { get; set; } = "";
+    public float DurationSeconds { get; set; }
+    public CookedAnimationChannel[] Channels { get; set; } = [];
+}

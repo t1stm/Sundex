@@ -20,10 +20,11 @@ public struct ForwardVertex
 public ForwardVertex BuildForwardVertex(uint vertex, uint instance)
 {
     float3 local = LoadPosition(vertex);
+    float3 prevLocal = LoadPrevPosition(vertex);
     VertexAttributes a = LoadAttributes(vertex);
     float4x4 world = LoadTransform(instance);
     float4 worldPos = mul(float4(local, 1.0), world);
-    float4 prevWorld = mul(float4(local, 1.0), LoadPrevTransform(instance));
+    float4 prevWorld = mul(float4(prevLocal, 1.0), LoadPrevTransform(instance));
 
     ForwardVertex o;
     o.Pos = mul(worldPos, View.ViewProjection);
@@ -45,9 +46,12 @@ public struct ForwardOutput
 
 public ForwardOutput ShadeForward(ForwardVertex i, bool alphaMask)
 {
+    float3 dpdxW = ddx(i.WorldPos);
+    float3 dpdyW = ddy(i.WorldPos);
     MaterialRecord mat = Materials[i.Material];
     Surface s = LoadSurface(mat, i.Uv, i.Normal, i.Tangent);
-    if (alphaMask && s.Alpha < mat.AlphaCutoff) discard;
+    if (alphaMask && (s.Alpha < mat.AlphaCutoff || ShouldDitherDiscard(mat.DitherFade, i.Pos.xy))) discard;
+    ApplyClusteredDecals(s, i.WorldPos, i.Pos, dpdxW, dpdyW);
 
     float2 curr = i.CurrClip.xy / max(i.CurrClip.w, 1e-4);
     float2 prev = i.PrevClip.xy / max(i.PrevClip.w, 1e-4);

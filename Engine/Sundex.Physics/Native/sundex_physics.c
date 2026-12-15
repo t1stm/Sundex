@@ -100,6 +100,75 @@ SUNDEX_API void sundex_body_set_velocity(sundex_id body, b3Vec3 velocity)
 
 SUNDEX_API int32_t sundex_body_is_awake(sundex_id body) { return b3Body_IsAwake(body_of(body)); }
 
+SUNDEX_API void sundex_body_apply_force(sundex_id body, b3Vec3 force, b3Pos point, int32_t wake)
+{
+    b3Body_ApplyForce(body_of(body), force, point, wake != 0);
+}
+
+SUNDEX_API void sundex_body_apply_impulse(sundex_id body, b3Vec3 impulse, b3Pos point, int32_t wake)
+{
+    b3Body_ApplyLinearImpulse(body_of(body), impulse, point, wake != 0);
+}
+
+SUNDEX_API void sundex_body_get_angular_velocity(sundex_id body, b3Vec3* velocity)
+{
+    *velocity = b3Body_GetAngularVelocity(body_of(body));
+}
+
+SUNDEX_API void sundex_body_set_angular_velocity(sundex_id body, b3Vec3 velocity)
+{
+    b3Body_SetAngularVelocity(body_of(body), velocity);
+}
+
+SUNDEX_API float sundex_body_get_mass(sundex_id body)
+{
+    return b3Body_GetMass(body_of(body));
+}
+
+/* The velocity of the body's point that is now at point: zero for static and sleeping bodies. */
+SUNDEX_API void sundex_body_point_velocity(sundex_id body, b3Pos point, b3Vec3* velocity)
+{
+    *velocity = b3Body_GetWorldPointVelocity(body_of(body), point);
+}
+
+/* Scales the body's mass and inertia down to max_mass, until its shapes change. Returns its mass. */
+SUNDEX_API float sundex_body_limit_mass(sundex_id body, float max_mass)
+{
+    b3BodyId id = body_of(body);
+    b3MassData data = b3Body_GetMassData(id);
+    if (data.mass <= max_mass) return data.mass;
+    float scale = max_mass / data.mass;
+    data.mass = max_mass;
+    data.inertia.cx = b3MulSV(scale, data.inertia.cx);
+    data.inertia.cy = b3MulSV(scale, data.inertia.cy);
+    data.inertia.cz = b3MulSV(scale, data.inertia.cz);
+    b3Body_SetMassData(id, data);
+    return max_mass;
+}
+
+/*
+    Wakes the bodies touching this one. A sleeping body stays where it is when the body holding it up
+    is moved away with sundex_body_set_transform.
+*/
+SUNDEX_API void sundex_body_wake_touching(sundex_id body)
+{
+    b3BodyId id = body_of(body);
+    b3ContactData contacts[16];
+    int count = b3Body_GetContactData(id, contacts, 16);
+    for (int i = 0; i < count; ++i)
+    {
+        b3BodyId a = b3Shape_GetBody(contacts[i].shapeIdA);
+        b3Body_SetAwake(B3_ID_EQUALS(a, id) ? b3Shape_GetBody(contacts[i].shapeIdB) : a, true);
+    }
+}
+
+SUNDEX_API void sundex_body_set_damping(sundex_id body, float linear_damping, float angular_damping)
+{
+    b3BodyId id = body_of(body);
+    b3Body_SetLinearDamping(id, linear_damping);
+    b3Body_SetAngularDamping(id, angular_damping);
+}
+
 /* ---- shapes ---- */
 
 enum
@@ -150,21 +219,24 @@ SUNDEX_API sundex_id sundex_shape_capsule(sundex_id body, const sundex_shape_des
 }
 
 SUNDEX_API sundex_id sundex_shape_box(sundex_id body, const sundex_shape_desc* desc, b3Vec3 half_extents,
-                                      b3Vec3 center)
+                                      b3Vec3 center, b3Quat rotation)
 {
     b3ShapeDef def = shape_def(desc);
-    b3BoxHull box = b3MakeOffsetBoxHull(half_extents.x, half_extents.y, half_extents.z, center);
+    b3Transform transform = { center, rotation };
+    b3BoxHull box = b3MakeTransformedBoxHull(half_extents.x, half_extents.y, half_extents.z, transform);
     return pack_shape(b3CreateHullShape(body_of(body), &def, &box.base));
 }
 
-/* The world keeps its own copy of the hull, so the caller may free it afterwards. */
+/*
+    The hull scaled, then turned, then moved to position. The world keeps its own copy of the hull, so
+    the caller may free it afterwards.
+*/
 SUNDEX_API sundex_id sundex_shape_hull(sundex_id body, const sundex_shape_desc* desc, const b3HullData* hull,
-                                       b3Vec3 scale)
+                                       b3Vec3 scale, b3Vec3 position, b3Quat rotation)
 {
     b3ShapeDef def = shape_def(desc);
-    if (scale.x == 1.0f && scale.y == 1.0f && scale.z == 1.0f)
-        return pack_shape(b3CreateHullShape(body_of(body), &def, hull));
-    return pack_shape(b3CreateTransformedHullShape(body_of(body), &def, hull, b3Transform_identity, scale));
+    b3Transform transform = { position, rotation };
+    return pack_shape(b3CreateTransformedHullShape(body_of(body), &def, hull, transform, scale));
 }
 
 /* The shape refers to the mesh, which must outlive it. */
@@ -298,6 +370,8 @@ enum
 typedef struct mover_planes
 {
     b3CollisionPlane planes[SUNDEX_MOVER_PLANES];
+    b3ShapeId shapes[SUNDEX_MOVER_PLANES];
+    b3Vec3 points[SUNDEX_MOVER_PLANES];
     int count;
     float min_ground_y;
 } mover_planes;
@@ -309,7 +383,6 @@ typedef struct mover_planes
 */
 static bool collect_planes(b3ShapeId shape, const b3PlaneResult* results, int count, void* context)
 {
-    (void)shape;
     mover_planes* planes = context;
     for (int i = 0; i < count && planes->count < SUNDEX_MOVER_PLANES; ++i)
     {
@@ -325,21 +398,57 @@ static bool collect_planes(b3ShapeId shape, const b3PlaneResult* results, int co
                 plane.normal = wall;
             }
         }
+        planes->shapes[planes->count] = shape;
+        planes->points[planes->count] = results[i].point;
         planes->planes[planes->count++] = (b3CollisionPlane){ plane, FLT_MAX, 0.0f, true };
     }
     return true;
 }
 
 /*
+    Pushes the dynamic bodies a mover at position walks into at velocity: level, up to the mover's own
+    speed, and by at most max_impulse each. It pushes at the height of the body's centre, so a body
+    slides away rather than tipping over. The body of the shape standing_on gets no push, since the
+    push back through the mover's feet would cancel it. A mover that doesn't move into a body doesn't
+    push it: what runs into the mover is sundex_mover_shove's.
+*/
+static void push_bodies(const mover_planes* planes, b3Pos position, b3Vec3 velocity, float max_impulse,
+                        sundex_id standing_on)
+{
+    b3ShapeId ground = shape_of(standing_on);
+    b3BodyId carrier = b3Shape_IsValid(ground) ? b3Shape_GetBody(ground) : b3_nullBodyId;
+    for (int i = 0; i < planes->count; ++i)
+    {
+        b3Vec3 normal = planes->planes[i].plane.normal;
+        if (normal.y >= planes->min_ground_y) continue;
+        normal.y = 0.0f;
+        float length = b3Length(normal);
+        if (length < 0.5f) continue;
+        normal = b3MulSV(1.0f / length, normal);
+        if (b3Dot(velocity, normal) >= 0.0f) continue;
+
+        b3BodyId body = b3Shape_GetBody(planes->shapes[i]);
+        if (b3Body_GetType(body) != b3_dynamicBody || B3_ID_EQUALS(body, carrier)) continue;
+        b3Pos point = b3OffsetPos(position, planes->points[i]);
+        point.y = b3Body_GetWorldCenter(body).y;
+        float closing = b3Dot(b3Sub(b3Body_GetWorldPointVelocity(body, point), velocity), normal);
+        if (closing <= 0.0f) continue;
+        float impulse = b3MinFloat(closing * b3Body_GetMass(body), max_impulse);
+        b3Body_ApplyLinearImpulse(body, b3MulSV(-impulse, normal), point, true);
+    }
+}
+
+/*
     Moves a capsule mover at *position by delta, sliding along whatever it touches, then clips
     *velocity against the surfaces it ends up touching so speed can't build up against a wall.
     Surfaces whose normal's y is below min_ground_y are walls. The capsule is relative to the
-    position. Returns how many surfaces it touches.
+    position. Dynamic bodies in its way get a push of at most max_push newton-seconds, except the one
+    it's standing on. Returns how many surfaces it touches.
     Follows the solve-then-cast loop of Box3D's geometric mover sample.
 */
 SUNDEX_API int32_t sundex_mover_move(uint32_t world, b3Pos* position, b3Vec3* velocity, b3Vec3 delta,
-                                     const b3Capsule* capsule, float min_ground_y, uint64_t category,
-                                     uint64_t mask)
+                                     const b3Capsule* capsule, float min_ground_y, float max_push,
+                                     sundex_id standing_on, uint64_t category, uint64_t mask)
 {
     const float tolerance = 0.001f;
     b3WorldId id = world_of(world);
@@ -361,9 +470,65 @@ SUNDEX_API int32_t sundex_mover_move(uint32_t world, b3Pos* position, b3Vec3* ve
         if (b3LengthSquared(step) < tolerance * tolerance) break;
     }
 
+    if (max_push > 0.0f) push_bodies(&planes, p, *velocity, max_push, standing_on);
     *position = p;
     *velocity = b3ClipVector(*velocity, planes.planes, planes.count);
     return planes.count;
+}
+
+static bool collect_dynamic_planes(b3ShapeId shape, const b3PlaneResult* results, int count, void* context)
+{
+    if (b3Body_GetType(b3Shape_GetBody(shape)) != b3_dynamicBody) return true;
+    return collect_planes(shape, results, count, context);
+}
+
+/*
+    Lets the dynamic bodies that reach a mover within dt shove it along. Each shares its level momentum
+    with the mover, which weighs mass, as if the two stuck together: *velocity, the mover's, rises and
+    the body slows down. One that has the mover against a wall stops. The body of the shape standing_on
+    is left out.
+*/
+SUNDEX_API void sundex_mover_shove(uint32_t world, b3Pos position, b3Vec3* velocity, const b3Capsule* capsule,
+                                   float min_ground_y, float mass, float dt, sundex_id standing_on,
+                                   uint64_t category, uint64_t mask)
+{
+    /* Looks this far ahead, so a fast body shoves the mover before it's inside it. */
+    const float margin = 0.15f;
+    b3WorldId id = world_of(world);
+    b3QueryFilter filter = { category, mask, 0, NULL };
+    b3Capsule grown = *capsule;
+    grown.radius += margin;
+    mover_planes planes;
+    planes.count = 0;
+    planes.min_ground_y = min_ground_y;
+    b3World_CollideMover(id, position, &grown, filter, collect_dynamic_planes, &planes);
+
+    b3ShapeId ground = shape_of(standing_on);
+    b3BodyId carrier = b3Shape_IsValid(ground) ? b3Shape_GetBody(ground) : b3_nullBodyId;
+    for (int i = 0; i < planes.count; ++i)
+    {
+        b3Plane plane = planes.planes[i].plane;
+        if (plane.normal.y >= min_ground_y) continue;
+        b3Vec3 normal = { plane.normal.x, 0.0f, plane.normal.z };
+        float length = b3Length(normal);
+        if (length < 0.5f) continue;
+        normal = b3MulSV(1.0f / length, normal);
+
+        b3BodyId body = b3Shape_GetBody(planes.shapes[i]);
+        if (B3_ID_EQUALS(body, carrier)) continue;
+        b3Pos point = b3OffsetPos(position, planes.points[i]);
+        float approach = b3Dot(b3Body_GetWorldPointVelocity(body, point), normal);
+        float closing = approach - b3Dot(*velocity, normal);
+        if (approach <= 0.0f || closing * dt <= margin - plane.offset) continue;
+
+        float body_mass = b3Body_GetMass(body);
+        b3Vec3 way = b3MulSV(approach * dt + 0.02f, normal);
+        bool stuck = b3World_CastMover(id, position, capsule, way, filter, NULL, NULL) < 1.0f;
+        float impulse = stuck ? approach * body_mass : closing * mass * body_mass / (mass + body_mass);
+        point.y = b3Body_GetWorldCenter(body).y;
+        b3Body_ApplyLinearImpulse(body, b3MulSV(-impulse, normal), point, true);
+        if (!stuck) *velocity = b3MulAdd(*velocity, impulse / mass, normal);
+    }
 }
 
 /* How far along translation the capsule mover at origin gets before it hits something, from 0 to 1. */

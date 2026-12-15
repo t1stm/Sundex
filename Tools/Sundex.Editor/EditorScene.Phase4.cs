@@ -33,7 +33,7 @@ public sealed partial class EditorScene
     private LiveCameraLink? _cameraLink;
     private PendingExport? _pendingPreviewExport;
 
-    private sealed record PendingExport(string OutPath, bool PackArchive);
+    private sealed record PendingExport(string OutPath, bool PackArchive, bool PreviewFromSpawn);
 
     private void WirePhase4Callbacks()
     {
@@ -847,7 +847,8 @@ public sealed partial class EditorScene
     // Defers export by one frame so RenderOffscreen captures a clean UI-free, gizmo-free preview.png inside the open frame.
     private void QueueCleanExport(string outPath, bool packArchive)
     {
-        _pendingPreviewExport = new PendingExport(outPath, packArchive);
+        Simulate(false);
+        _pendingPreviewExport = new PendingExport(outPath, packArchive, _state.ExportPreviewFromSpawn.Peek);
         _state.StatusMessage.Value = "Capturing clean preview and exporting...";
     }
 

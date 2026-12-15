@@ -7,6 +7,7 @@ using Sundex.Engine.Renderer.Assets;
 using Sundex.Engine.Renderer.Scene;
 using Sundex.Engine.Renderer.Textures;
 using Sundex.Render3D.Landscape.Levels;
+using Sundex.Render3D.Landscape.Water;
 using Sundex.Render3D;
 
 namespace Sundex.Render3D.Landscape;
@@ -314,6 +315,7 @@ public sealed class World
         ChunkProxies?.ResetForLevelSwitch();
         GpuPrecipitation?.ResetForLevelSwitch();
         GpuFallingLeaves?.ResetForLevelSwitch();
+        GpuWater?.ResetForLevelSwitch();
     }
 
     /// <summary>Number of 32×32 m chunks currently resident in the CPU LRU cache.</summary>
@@ -345,6 +347,9 @@ public sealed class World
 
     /// <summary>Stateful GPU autumn falling leaves &amp; ground leaf-piles coupled to <see cref="TurbulenceField" />.</summary>
     public GpuFallingLeaves? GpuFallingLeaves { get; private set; }
+
+    /// <summary>GPU water surface renderer (lakes, polygons, spline rivers, oceans, ripples, underwater post-process).</summary>
+    public GpuWater? GpuWater { get; private set; }
 
     /// <summary>Returns the cached logical chunk at <paramref name="coord" />, generating its trees &amp; bounds on demand.</summary>
     internal Chunk GetChunk(Vector2i coord, VistaFeatures features = VistaFeatures.None)
@@ -460,6 +465,56 @@ public sealed class World
         return new SurfaceSample(id, material.EffectiveFootstepTag, material.Roughness, snow, NormalAt(x, z));
     }
 
+    /// <summary>Zero-allocation hydrology query at world (x, z), supporting lakes, polygons, spline rivers, and oceans.</summary>
+    public WaterSample QueryWater(float x, float z) => QueryWaterWithBody(x, z, out _);
+
+    internal WaterSample QueryWaterWithBody(float x, float z, out LevelWaterBody? body)
+    {
+        body = null;
+        var lvl = Level;
+        if (lvl is null || lvl.WaterBodies.Count == 0)
+            return default;
+        if (lvl.IsOutsideVoid(x, z))
+            return default;
+
+        var index = lvl.GetWaterIndex();
+        if (!index.HasAny || !index.TrySampleSurface(x, z, out var surfaceY, out var flow, out var id, out body))
+            return default;
+
+        var terrainY = HeightAt(x, z);
+        var depth = surfaceY - terrainY;
+        if (depth <= 0f)
+        {
+            body = null;
+            return default;
+        }
+        return new WaterSample(true, surfaceY, depth, flow, id);
+    }
+
+    /// <summary>Returns true and sets <paramref name="waterY" /> when world (x, z) lies inside an active water body above terrain.</summary>
+    public bool TryGetWaterHeight(float x, float z, out float waterY)
+    {
+        var sample = QueryWater(x, z);
+        if (sample.InWater)
+        {
+            waterY = sample.SurfaceY;
+            return true;
+        }
+        waterY = 0f;
+        return false;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private bool IsUnderwaterForVegetation(float x, float z, float terrainHeight)
+    {
+        var lvl = Level;
+        if (lvl is null || lvl.WaterBodies.Count == 0) return false;
+        var index = lvl.GetWaterIndex();
+        return index.HasAny
+               && index.TrySampleSurface(x, z, out var surfaceY, out _, out _, out _)
+               && surfaceY - terrainHeight > 0.05f;
+    }
+
     /// <summary>
     ///     Adds the trunks of every tree standing in the rectangle from <paramref name="minXZ" /> to
     ///     <paramref name="maxXZ" /> to <paramref name="results" />, as the trees currently drawn place them.
@@ -492,6 +547,7 @@ public sealed class World
     public float GrassDensityAt(float x, float z)
     {
         if (Level?.IsVegetationExcluded(x, z) == true) return 0f;
+        if (IsUnderwaterForVegetation(x, z, EvalHeight(x, z))) return 0f;
         const float r = 0.9f;
         var c = RawGrassDensity(x, z, SurfaceAt(x, z));
         var n0 = RawGrassDensity(x - r, z, SurfaceAt(x - r, z));
@@ -505,7 +561,7 @@ public sealed class World
     /// <summary>Full RGBA grass splat sample (R=density, G=height, B=lushness, A=biome tag) matching GPU clipmap.</summary>
     public Vector4 GrassSplatAt(float x, float z, VistaFeatures features = VistaFeatures.None)
     {
-        var excluded = Level?.IsVegetationExcluded(x, z) == true;
+        var excluded = Level?.IsVegetationExcluded(x, z) == true || IsUnderwaterForVegetation(x, z, EvalHeight(x, z));
         var surface = SurfaceAt(x, z);
         var geological = (features & VistaFeatures.GeologicalMaterials) != 0;
         var density = excluded || geological ? 0f : GrassDensityAt(x, z);
@@ -642,6 +698,8 @@ public sealed class World
         ChunkProxies = chunkProxies;
         GpuPrecipitation = gpuPrecipitation;
         GpuFallingLeaves = gpuFallingLeaves;
+        var gpuWater = new GpuWater(this, windField, gpuPrecipitation, shaders);
+        GpuWater = gpuWater;
 
         var scene = new Scene3DData
         {
@@ -672,6 +730,7 @@ public sealed class World
         if (chunkProxies is not null) scene.CustomGeometry.Add(chunkProxies);
         if (gpuPrecipitation is not null) scene.CustomGeometry.Add(gpuPrecipitation);
         if (gpuFallingLeaves is not null) scene.CustomGeometry.Add(gpuFallingLeaves);
+        scene.CustomGeometry.Add(gpuWater);
         return scene;
     }
 
@@ -713,6 +772,7 @@ public sealed class World
             if (spawnHash > TreeDensity) continue;
 
             var h = EvalHeight(x, z);
+            if (IsUnderwaterForVegetation(x, z, h)) continue;
             var ny = EvalNormal(x, z, HeightStep).Y;
             var scale = 0.75f + Hash(gx, gz, 45) * 0.5f;
             float coverage;
@@ -781,6 +841,7 @@ public sealed class World
             var x = ix * 140f + 16f;
             var z = iz * 140f + 16f;
             var h = EvalHeight(x, z);
+            if (IsUnderwaterForVegetation(x, z, h)) continue;
             var ny = EvalNormal(x, z, HeightStep).Y;
             var surf = Classify(x, z, h, ny);
             if (surf != SurfaceType.Grass || ny < 0.92f || h < -10f || h > 70f) continue;
@@ -896,7 +957,7 @@ public sealed class World
     private float StandCoverage(float x, float z, float h, float ny, float tl)
     {
         var lvl = Level;
-        if (lvl is not null && (lvl.IsOutsideVoid(x, z) || lvl.IsVegetationExcluded(x, z)))
+        if (lvl is not null && (lvl.IsOutsideVoid(x, z) || lvl.IsVegetationExcluded(x, z) || IsUnderwaterForVegetation(x, z, h)))
             return 0f;
 
         var baseCov = lvl is { Generator: LevelGenerator.Flat }
@@ -989,7 +1050,7 @@ public sealed class World
             }
         }
 
-        if (lvl is not null && lvl.IsVegetationExcluded(x, z))
+        if (lvl is not null && (lvl.IsVegetationExcluded(x, z) || IsUnderwaterForVegetation(x, z, h)))
             coverage = 0f;
 
         return new Vector4(soil, rock, moisture, coverage);
@@ -998,6 +1059,7 @@ public sealed class World
     public float GrassDensityAt(float x, float z, VistaFeatures features)
     {
         if (Level?.IsVegetationExcluded(x, z) == true) return 0f;
+        if (IsUnderwaterForVegetation(x, z, EvalHeight(x, z))) return 0f;
         if ((features & VistaFeatures.Placement) == 0) return GrassDensityAt(x, z);
         var geological = (features & VistaFeatures.GeologicalMaterials) != 0;
         return VistaGrassDensity(geological ? 0f : GrassDensityAt(x, z), VistaSurfaceAt(x, z, features), geological);

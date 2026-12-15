@@ -35,16 +35,13 @@ public class Render3DGpuTests
     [Fact]
     public void ReferenceRenderer3D_Renders_PBR_Shadows_Sky_Bloom_Velocity_WithZeroValidationErrors()
     {
-        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) &&
-            string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")))
-        {
-            return;
-        }
+        var hasDisplay = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) ||
+                         !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
+        Assert.SkipUnless(hasDisplay, "No display server available for Vulkan GPU test.");
 
         GLFWProvider.CheckForMainThread = false;
         var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
-        if (!backend.Probe(out _))
-            return;
+        Assert.SkipUnless(backend.Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
 
         var prevVal = SundexEnvironment.VulkanValidation;
         SundexEnvironment.VulkanValidation = new HashSet<string> { "sync" };
@@ -108,16 +105,13 @@ public class Render3DGpuTests
     [Fact]
     public void ReferenceRenderer3D_Renders_Night_Sky_With_AutoExposure_WithZeroValidationErrors()
     {
-        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) &&
-            string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")))
-        {
-            return;
-        }
+        var hasDisplay = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) ||
+                         !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
+        Assert.SkipUnless(hasDisplay, "No display server available for Vulkan GPU test.");
 
         GLFWProvider.CheckForMainThread = false;
         var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
-        if (!backend.Probe(out _))
-            return;
+        Assert.SkipUnless(backend.Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
 
         var prevVal = SundexEnvironment.VulkanValidation;
         SundexEnvironment.VulkanValidation = new HashSet<string> { "sync" };
@@ -163,5 +157,86 @@ public class Render3DGpuTests
         {
             SundexEnvironment.VulkanValidation = prevVal;
         }
+    }
+
+    [Fact]
+    public void ReferenceRenderer3D_Renders_CookedSponza_WithLodsAndBcTextures_ZeroValidationErrors()
+    {
+        var hasDisplay = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) ||
+                         !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
+        Assert.SkipUnless(hasDisplay, "No display server available for Vulkan GPU test.");
+
+        var sponzaDir = FindRepoAssetDir("Assets3D", "cooked", "Sponza");
+        var sponzaMeshPath = sponzaDir is not null ? Path.Combine(sponzaDir, "Sponza.snx.mesh") : null;
+        Assert.SkipUnless(sponzaMeshPath is not null && File.Exists(sponzaMeshPath),
+            "Cooked Sponza.snx.mesh not found; run Sundex.Cook on Assets3D/raw/Sponza.");
+
+        GLFWProvider.CheckForMainThread = false;
+        var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
+        Assert.SkipUnless(backend.Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
+
+        var cooked = Sundex.Engine.Renderer.Assets.CookedMesh.Load(sponzaMeshPath!);
+        Assert.True(cooked.Lods.Length >= 4, $"Expected 4 QEM LODs in Sponza.snx.mesh, got {cooked.Lods.Length}.");
+        var lod0SubmeshCount = cooked.Lods[0].SubmeshCount;
+        Assert.True(lod0SubmeshCount > 0);
+        for (var l = 1; l < cooked.Lods.Length; l++)
+            Assert.Equal(lod0SubmeshCount, cooked.Lods[l].SubmeshCount);
+
+        var prevVal = SundexEnvironment.VulkanValidation;
+        SundexEnvironment.VulkanValidation = new HashSet<string> { "sync" };
+        try
+        {
+            var sink = new CaptureSink();
+            var logger = new LoggerConfiguration().MinimumLevel.Debug().WriteTo.Sink(sink).CreateLogger();
+            var nws = new NativeWindowSettings { ClientSize = new Vector2i(256, 256), Title = "SponzaGpuTest", StartVisible = false };
+            backend.ConfigureWindow(nws);
+
+            using var window = new NativeWindow(nws);
+            using var device = backend.CreateDevice(window, logger);
+            using var scene = CookedSceneLoader.Load(device, sponzaDir!);
+            Assert.True(scene.Lods.Count > 0, "Expected CookedSceneLoader to register Sponza LOD links into Scene.Lods.");
+            Assert.True(scene.Textures.Count > 0, "Expected Sponza BC7/BC5 KTX2 textures to upload.");
+
+            using var renderer = new ReferenceRenderer3D(device);
+            var camera = new PerspectiveCamera(new Vector3(-7f, 2.5f, 0f), new Vector2i(256, 256))
+            {
+                FieldOfViewY = MathHelper.DegreesToRadians(60f),
+                NearPlane = 0.1f
+            };
+            camera.LookAt(new Vector3(4f, 2.5f, 0f));
+
+            var pixels = new byte[256 * 256 * 4];
+            for (var f = 0; f < 3; f++)
+            {
+                var cmd = device.BeginFrame();
+                renderer.RenderFrame(cmd, scene, camera, 256, 256);
+                if (f == 2)
+                    device.ReadPixels(new Box2i(0, 0, 256, 256), pixels);
+                device.EndFrame();
+            }
+
+            var uniqueColors = new HashSet<uint>();
+            for (var i = 0; i < pixels.Length; i += 4)
+                uniqueColors.Add((uint)(pixels[i] | (pixels[i + 1] << 8) | (pixels[i + 2] << 16) | (pixels[i + 3] << 24)));
+            Assert.True(uniqueColors.Count > 100, $"Expected rich rendered Sponza frame, got only {uniqueColors.Count} unique colors.");
+            AssertNoValidationErrors(sink);
+        }
+        finally
+        {
+            SundexEnvironment.VulkanValidation = prevVal;
+        }
+    }
+
+    private static string? FindRepoAssetDir(params string[] relativeParts)
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            var candidate = Path.Combine([dir.FullName, .. relativeParts]);
+            if (Directory.Exists(candidate))
+                return candidate;
+            dir = dir.Parent;
+        }
+        return null;
     }
 }

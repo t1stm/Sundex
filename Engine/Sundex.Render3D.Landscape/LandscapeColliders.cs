@@ -11,7 +11,8 @@ public enum ColliderKind : byte
     Terrain,
     Tree,
     LevelObject,
-    LevelVolume
+    LevelVolume,
+    Water
 }
 
 /// <summary>

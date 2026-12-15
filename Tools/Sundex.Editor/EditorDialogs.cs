@@ -5,24 +5,14 @@ using Sundex.Components.FileSelector;
 using Sundex.Components.Inputs;
 using Sundex.Components.Labels;
 using Sundex.Components.Panels;
-using Sundex.Core.Renderer.Planes;
 using Sundex.Render3D.Landscape;
 using Sundex.Render3D.Landscape.Levels;
-using Sundex.Style.DSL.Abstract.Values;
 
 namespace Sundex.Editor;
 
 /// <summary>Modal dialogs hosted over the editor overlay (New Level, Open/Save Folder, Import Model, Confirm Discard).</summary>
 internal static class EditorDialogs
 {
-    private static readonly Vector4 CardFill = new ColorValue("#161b26").Vector;
-    private static readonly Vector4 AccentFill = new ColorValue("#4c6bcc").Vector;
-    private static readonly Vector4 AccentHover = new ColorValue("#6482de").Vector;
-    private static readonly Vector4 NeutralFill = new ColorValue("#252d3d").Vector;
-    private static readonly Vector4 NeutralHover = new ColorValue("#323d52").Vector;
-    private static readonly Vector4 DangerFill = new ColorValue("#b84242").Vector;
-    private static readonly Vector4 DimText = new ColorValue("#98a3ad").Vector;
-
     public static ModalLayer ShowNewLevelDialog(UIContext ui, Panel root, Action<Level> onCreate)
     {
         var modal = new ModalLayer(ui);
@@ -41,7 +31,7 @@ internal static class EditorDialogs
         var depthInput = new NumericInput(ui, 16) { Min = 1, Max = 128, Step = 1, Width = 80, Height = 26 };
 
         var sizeRow = new FlexPanel(ui) { Direction = LayoutDirection.Horizontal, Gap = 8, Visible = false };
-        var outsideBtn = MakeButton(ui, "Outside: Base", NeutralFill, NeutralHover, () => { });
+        var outsideBtn = MakeButton(ui, "Outside: Base", "", () => { });
         outsideBtn.OnClick = _ =>
         {
             isVoid = !isVoid;
@@ -49,13 +39,13 @@ internal static class EditorDialogs
         };
         sizeRow.Children =
         [
-            new Label(ui, "Chunks W×D:") { FontSizePx = 13f, Color = DimText },
+            new Label(ui, "Chunks W×D:") { Classes = ["dialog-text"] },
             widthInput,
             depthInput,
             outsideBtn
         ];
 
-        var modeBtn = MakeButton(ui, "Size: Infinite", NeutralFill, NeutralHover, () => { });
+        var modeBtn = MakeButton(ui, "Size: Infinite", "", () => { });
         modeBtn.OnClick = _ =>
         {
             isFixed = !isFixed;
@@ -63,7 +53,7 @@ internal static class EditorDialogs
             sizeRow.Visible = isFixed;
         };
 
-        var genBtn = MakeButton(ui, "Base: Forest", NeutralFill, NeutralHover, () => { });
+        var genBtn = MakeButton(ui, "Base: Forest", "", () => { });
         genBtn.OnClick = _ =>
         {
             isFlat = !isFlat;
@@ -73,13 +63,10 @@ internal static class EditorDialogs
         var card = new FlexPanel(ui)
         {
             Direction = LayoutDirection.Vertical,
-            Gap = 10,
-            Padding = 18,
-            BorderRadius = 10,
-            Background = new ColoredPlane { Color = CardFill },
+            Classes = ["dialog"],
             Children =
             [
-                new Label(ui, "New Level") { FontSizePx = 18f },
+                new Label(ui, "New Level") { Classes = ["dialog-title"] },
                 Row(ui, "Name:", nameInput),
                 Row(ui, "Seed:", seedInput),
                 new FlexPanel(ui)
@@ -89,9 +76,9 @@ internal static class EditorDialogs
                     Gap = 8,
                     Children =
                     [
-                        new Label(ui, "Height m:") { Width = 70, FontSizePx = 13f, Color = DimText },
+                        new Label(ui, "Height m:") { Classes = ["dialog-label"] },
                         minHInput,
-                        new Label(ui, "to") { FontSizePx = 13f, Color = DimText },
+                        new Label(ui, "to") { Classes = ["dialog-text"] },
                         maxHInput
                     ]
                 },
@@ -104,8 +91,8 @@ internal static class EditorDialogs
                     HorizontalAlign = Align.End,
                     Children =
                     [
-                        MakeButton(ui, "Cancel", NeutralFill, NeutralHover, Close),
-                        MakeButton(ui, "Create", AccentFill, AccentHover, () =>
+                        MakeButton(ui, "Cancel", "", Close),
+                        MakeButton(ui, "Create", "primary", () =>
                         {
                             var seed = (int)Math.Round(seedInput.Value ?? 1337);
                             var gen = isFlat ? LevelGenerator.Flat : LevelGenerator.Forest;
@@ -167,14 +154,11 @@ internal static class EditorDialogs
         var card = new FlexPanel(ui)
         {
             Direction = LayoutDirection.Vertical,
-            Gap = 12,
-            Padding = 18,
-            BorderRadius = 10,
-            Background = new ColoredPlane { Color = CardFill },
+            Classes = ["dialog"],
             Children =
             [
-                new Label(ui, title) { FontSizePx = 18f },
-                new Label(ui, message) { FontSizePx = 13f, Color = DimText },
+                new Label(ui, title) { Classes = ["dialog-title"] },
+                new Label(ui, message) { Classes = ["dialog-text"] },
                 new FlexPanel(ui)
                 {
                     Direction = LayoutDirection.Horizontal,
@@ -182,14 +166,14 @@ internal static class EditorDialogs
                     HorizontalAlign = Align.End,
                     Children =
                     [
-                        MakeButton(ui, cancelLabel, NeutralFill, NeutralHover, () =>
+                        MakeButton(ui, cancelLabel, "", () =>
                         {
                             Close();
                             onCancel?.Invoke();
                         }),
                         danger
-                            ? MakeButton(ui, confirmLabel, DangerFill, DangerFill, () => { Close(); onConfirm(); })
-                            : MakeButton(ui, confirmLabel, AccentFill, AccentHover, () => { Close(); onConfirm(); })
+                            ? MakeButton(ui, confirmLabel, "danger-btn", () => { Close(); onConfirm(); })
+                            : MakeButton(ui, confirmLabel, "primary", () => { Close(); onConfirm(); })
                     ]
                 }
             ]
@@ -209,26 +193,23 @@ internal static class EditorDialogs
 
         var rows = new List<UIElement>();
         foreach (var folder in folders)
-            rows.Add(MakeButton(ui, folder, NeutralFill, NeutralHover, () => { Close(); onPicked(folder); }));
+            rows.Add(MakeButton(ui, folder, "", () => { Close(); onPicked(folder); }));
         if (rows.Count == 0)
-            rows.Add(new Label(ui, "No recent levels yet.") { FontSizePx = 13f, Color = DimText });
+            rows.Add(new Label(ui, "No recent levels yet.") { Classes = ["dialog-text"] });
 
         var card = new FlexPanel(ui)
         {
             Direction = LayoutDirection.Vertical,
-            Gap = 8,
-            Padding = 18,
-            BorderRadius = 10,
-            Background = new ColoredPlane { Color = CardFill },
+            Classes = ["dialog"],
             Children =
             [
-                new Label(ui, "Recent levels") { FontSizePx = 18f },
+                new Label(ui, "Recent levels") { Classes = ["dialog-title"] },
                 .. rows,
                 new FlexPanel(ui)
                 {
                     Direction = LayoutDirection.Horizontal,
                     HorizontalAlign = Align.End,
-                    Children = [MakeButton(ui, "Close", NeutralFill, NeutralHover, Close)]
+                    Children = [MakeButton(ui, "Close", "", Close)]
                 }
             ]
         };
@@ -238,30 +219,33 @@ internal static class EditorDialogs
         return modal;
     }
 
-    public static ModalLayer ShowFolderOpen(UIContext ui, Panel root, string? startDir, Action<string> onPicked)
+    // A file picker in the dialogs' box, recoloured to match them, with its Esc and Enter keys on its buttons.
+    private static ModalLayer ShowPicker(UIContext ui, Panel root, FileSelection picker, Action<string> onPicked)
     {
         var modal = new ModalLayer(ui);
-        var picker = FileSelection.OpenFolder(ui, "Open level", startDir, "Open level folder");
         picker.Width = 620;
         picker.Height = 440;
         picker.CloseWith(modal, onPicked);
+        KeyChip.Add(picker.CancelButton, "Esc");
+        KeyChip.Add(picker.ConfirmButton, "Enter");
+        picker.ConfirmButton.SetClass("primary", true);
+        picker.ThemeFromHost = true;
         modal.OnDismissRequested = _ => root.RemoveChild(modal);
-        modal.Children = [picker];
+        modal.Children = [new FlexPanel(ui) { Classes = ["dialog"], Children = [picker] }];
         root.AddChild(modal);
         return modal;
     }
 
+    public static ModalLayer ShowFolderOpen(UIContext ui, Panel root, string? startDir, Action<string> onPicked)
+    {
+        var picker = FileSelection.OpenFolder(ui, "Open level", startDir, "Open level folder");
+        return ShowPicker(ui, root, picker, onPicked);
+    }
+
     public static ModalLayer ShowFolderSave(UIContext ui, Panel root, string defaultName, string? startDir, Action<string> onPicked)
     {
-        var modal = new ModalLayer(ui);
         var picker = FileSelection.SaveFolder(ui, defaultName, "Save", startDir, "Save level folder");
-        picker.Width = 620;
-        picker.Height = 440;
-        picker.CloseWith(modal, onPicked);
-        modal.OnDismissRequested = _ => root.RemoveChild(modal);
-        modal.Children = [picker];
-        root.AddChild(modal);
-        return modal;
+        return ShowPicker(ui, root, picker, onPicked);
     }
 
     public static ModalLayer ShowModelOpen(UIContext ui, Panel root, string? startDir, Action<string> onPicked) =>
@@ -276,15 +260,8 @@ internal static class EditorDialogs
         string title,
         Action<string> onPicked)
     {
-        var modal = new ModalLayer(ui);
         var picker = FileSelection.Open(ui, extensions, actionLabel, startDir, title);
-        picker.Width = 620;
-        picker.Height = 440;
-        picker.CloseWith(modal, onPicked);
-        modal.OnDismissRequested = _ => root.RemoveChild(modal);
-        modal.Children = [picker];
-        root.AddChild(modal);
-        return modal;
+        return ShowPicker(ui, root, picker, onPicked);
     }
 
     public static ModalLayer ShowFileSave(
@@ -297,15 +274,8 @@ internal static class EditorDialogs
         string title,
         Action<string> onPicked)
     {
-        var modal = new ModalLayer(ui);
         var picker = new FileSelection(ui, defaultName, extensions.Length > 0 ? extensions[0] : null, actionLabel, startDir, title);
-        picker.Width = 620;
-        picker.Height = 440;
-        picker.CloseWith(modal, onPicked);
-        modal.OnDismissRequested = _ => root.RemoveChild(modal);
-        modal.Children = [picker];
-        root.AddChild(modal);
-        return modal;
+        return ShowPicker(ui, root, picker, onPicked);
     }
 
     public static ModalLayer ShowTextPrompt(
@@ -325,13 +295,10 @@ internal static class EditorDialogs
         var card = new FlexPanel(ui)
         {
             Direction = LayoutDirection.Vertical,
-            Gap = 10,
-            Padding = 18,
-            BorderRadius = 10,
-            Background = new ColoredPlane { Color = CardFill },
+            Classes = ["dialog"],
             Children =
             [
-                new Label(ui, title) { FontSizePx = 17f },
+                new Label(ui, title) { Classes = ["dialog-title"] },
                 Row(ui, label, input),
                 new FlexPanel(ui)
                 {
@@ -340,8 +307,8 @@ internal static class EditorDialogs
                     HorizontalAlign = Align.End,
                     Children =
                     [
-                        MakeButton(ui, "Cancel", NeutralFill, NeutralHover, Close),
-                        MakeButton(ui, confirmLabel, AccentFill, AccentHover, () =>
+                        MakeButton(ui, "Cancel", "", Close),
+                        MakeButton(ui, confirmLabel, "primary", () =>
                         {
                             var text = input.Value.Trim();
                             if (text.Length == 0) return;
@@ -375,7 +342,7 @@ internal static class EditorDialogs
             var rows = new List<UIElement>();
             if (level.Imports.Count == 0)
             {
-                rows.Add(new Label(ui, "No shared libraries imported yet.") { FontSizePx = 12f, Color = DimText });
+                rows.Add(new Label(ui, "No shared libraries imported yet.") { Classes = ["dialog-text"] });
             }
             else
             {
@@ -391,8 +358,8 @@ internal static class EditorDialogs
                         Gap = 8,
                         Children =
                         [
-                            new Label(ui, label) { FontSizePx = 12f },
-                            MakeButton(ui, "Remove", DangerFill, DangerFill, () =>
+                            new Label(ui, label),
+                            MakeButton(ui, "Remove", "danger-btn", () =>
                             {
                                 level.Imports.RemoveAt(idx);
                                 RebuildList();
@@ -411,13 +378,10 @@ internal static class EditorDialogs
         var card = new FlexPanel(ui)
         {
             Direction = LayoutDirection.Vertical,
-            Gap = 10,
-            Padding = 18,
-            BorderRadius = 10,
-            Background = new ColoredPlane { Color = CardFill },
+            Classes = ["dialog"],
             Children =
             [
-                new Label(ui, "Shared Asset Library Imports") { FontSizePx = 17f },
+                new Label(ui, "Shared Asset Library Imports") { Classes = ["dialog-title"] },
                 listCol,
                 Row(ui, "Alias:", aliasInput),
                 new FlexPanel(ui)
@@ -426,7 +390,7 @@ internal static class EditorDialogs
                     Gap = 8,
                     Children =
                     [
-                        MakeButton(ui, "+ Folder", AccentFill, AccentHover, () =>
+                        MakeButton(ui, "+ Folder", "primary", () =>
                         {
                             ShowFolderOpen(ui, root, startDir, folder =>
                             {
@@ -437,7 +401,7 @@ internal static class EditorDialogs
                                 onChanged();
                             });
                         }),
-                        MakeButton(ui, "+ .snx.lib", AccentFill, AccentHover, () =>
+                        MakeButton(ui, "+ .snx.lib", "primary", () =>
                         {
                             ShowFileOpen(ui, root, [LevelAssetResolver.PackedLibraryExtension], "Import", startDir,
                                 "Select .snx.lib library", file =>
@@ -449,7 +413,7 @@ internal static class EditorDialogs
                                     onChanged();
                                 });
                         }),
-                        MakeButton(ui, "Done", NeutralFill, NeutralHover, Close)
+                        MakeButton(ui, "Done", "", Close)
                     ]
                 }
             ]
@@ -467,22 +431,15 @@ internal static class EditorDialogs
         Gap = 8,
         Children =
         [
-            new Label(ui, label) { Width = 70, FontSizePx = 13f, Color = DimText },
+            new Label(ui, label) { Classes = ["dialog-label"] },
             control
         ]
     };
 
-    private static Button MakeButton(UIContext ui, string text, Vector4 fill, Vector4 hover, Action onClick)
+    /// <summary>A dialog button. <paramref name="variant" /> is one more style class ("primary", "danger-btn"), or empty.</summary>
+    private static Button MakeButton(UIContext ui, string text, string variant, Action onClick) => new(ui, text)
     {
-        var plane = new ColoredPlane { Color = fill };
-        return new Button(ui, text, plane)
-        {
-            FontSizePx = 13f,
-            Padding = 8,
-            BorderRadius = 6,
-            OnClick = _ => onClick(),
-            OnHoverEnter = _ => plane.Color = hover,
-            OnHoverExit = _ => plane.Color = fill
-        };
-    }
+        Classes = variant.Length == 0 ? ["dialog-btn"] : ["dialog-btn", variant],
+        OnClick = _ => onClick()
+    };
 }

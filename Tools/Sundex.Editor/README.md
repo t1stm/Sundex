@@ -9,27 +9,45 @@ You need the .NET 10 SDK and `slangc`/`spirv-cross` on `PATH`, as [BUILDING.md](
 ```bash
 dotnet run --project Tools/Sundex.Editor/Sundex.Editor.csproj
 dotnet run --project Tools/Sundex.Editor/Sundex.Editor.csproj -- --level path/to/level
+dotnet run --project Tools/Sundex.Editor/Sundex.Editor.csproj -- --game-assembly path/to/Game.dll
 ```
 
-Hold right mouse button to look, `W` `A` `S` `D` `Q` `E` to fly (`Shift` faster, scroll adjusts speed), `Alt+LMB` to orbit, `MMB` to pan, `Ctrl+1`–`9` to save and `1`–`9` to recall camera bookmarks, `Numpad 7` for a top-down view, `Home` to return to spawn and `Tab` to walk the level. Use `T`/`R`/`Y` for move/rotate/scale gizmos, `X` for local/world axes, `Ctrl` to snap, `V` to snap to a vertex, `End` to drop to the ground, `F` to frame the selection, `Shift`/`Ctrl`-click or box-drag to multi-select, `Ctrl+D`/`C`/`V` to duplicate/copy/paste, `Ctrl+G`/`Ctrl+Shift+G` to group/ungroup, `Delete` to remove, `Ctrl+Z`/`Ctrl+Y` to undo/redo, `Ctrl+S` to save and `[` `]` for brush size. Drag `.gltf` or `.glb` files onto the window to import them.
+`--game-assembly` loads a game's components into the Add Component menu and reloads them when the DLL changes. Pass it once per assembly.
 
-Unsaved changes are autosaved to the level's `.autosave/` folder, and the editor offers to recover them after a crash. Recent levels, the recovery marker and the assets of levels not saved yet live in `$LOCAL/SundexEditor`.
+Hold right mouse button to look, `W` `A` `S` `D` `Q` `E` to fly (`Shift` faster, scroll or `-` `=` adjusts speed), `Alt+LMB` to orbit, `MMB` to pan, `Ctrl+1`–`9` to save and `Shift+1`–`9` to recall camera bookmarks, `` ` `` or `Numpad 7` for a top-down view, `Home` to return to spawn, `Tab` to walk the level and `P` to simulate. Use `1`–`9` and `0` to pick a tool, left to right on the tool dock, `T`/`R`/`Y` for move/rotate/scale gizmos, `X` for local/world axes, `Ctrl` to snap, `V` to snap to a vertex, `End` to drop to the ground, `F` to frame the selection, `Shift`/`Ctrl`-click or box-drag to multi-select, `Ctrl+D`/`C`/`V` to duplicate/copy/paste, `Ctrl+G`/`Ctrl+Shift+G` to group/ungroup, `Delete` or `Backspace` to remove, `Ctrl+Z`/`Ctrl+Y` to undo/redo, `Ctrl+S` to save, `[` `]` for brush size and `Ctrl+Space` to hide or show both side panels. The buttons at the ends of the top bar hide and show each panel on its own. Drag `.gltf` or `.glb` files onto the window to import them.
+
+**View > Controls** switches between mouse and trackpad controls and sets scrolling, sensitivity and inversion for each. With trackpad controls, a two-finger scroll looks around, or pans in the top-down view. `Shift` + scroll pans, `Alt` + scroll orbits and `Ctrl` + scroll changes the speed, or the height in the top-down view.
+
+**Simulate** runs the physics while you keep flying the camera. In Simulate and Walk mode, objects with **Static** off and a collider fall, float, carry you and can be pushed, together with the objects parented to them. They go back to their places when you stop. You can start and stop walking while the simulation runs.
+
+**View > Graphics settings** changes how the editor draws: VSync, render scale, upscaling, anti-aliasing, ray-traced lighting and landscape detail. The settings belong to the editor, not to the level.
+
+Unsaved changes are autosaved to the level's `.autosave/` folder, and the editor offers to recover them after a crash. Recent levels, the graphics and control settings, the recovery marker and the assets of levels not saved yet live in `$LOCAL/SundexEditor`.
 
 ## Files
 
-- `Program.cs` parses `--level` and launches the editor window.
-- `EditorScene.cs` owns the 3D view, overlay and level lifecycle; `EditorScene.Viewport.cs` handles viewport input, camera modes and gizmo drags; `EditorScene.Objects.cs` manages selection, the outliner and inspector edits; `EditorScene.Overlay.cs` draws viewport debug overlays; `EditorScene.Terrain.cs` handles terrain brushes, materials, splines and prop scatter; `EditorScene.Phase3.cs` handles lights, volumes, spawns, prefabs and environment authoring; `EditorScene.Phase4.cs` handles the Content Browser, library imports, preflight validation, exporting and Live Camera Link.
+- `Program.cs` parses `--level` and `--game-assembly` and launches the editor window.
+- `EditorScene.cs` owns the 3D view, overlay and level lifecycle; `EditorScene.Viewport.cs` handles viewport input, camera modes and gizmo drags; `EditorScene.Objects.cs` manages selection, the outliner and inspector edits; `EditorScene.Overlay.cs` draws viewport debug overlays; `EditorScene.Terrain.cs` handles terrain brushes, materials, splines and prop scatter; `EditorScene.Phase3.cs` handles lights, volumes, spawns, prefabs and environment authoring; `EditorScene.Phase4.cs` handles the Content Browser, library imports, preflight validation, exporting and Live Camera Link; `EditorScene.Components.cs` builds the component cards and loads game component assemblies.
+- `EditorScene.Chrome.cs` builds the menu bar and the menus that the overlay's buttons open.
+- `EditorScene.Graphics.cs` holds the graphics settings.
+- `EditorScene.Controls.cs` applies and saves the control settings.
+- `EditorControls.cs` defines the mouse and trackpad control settings.
+- `GraphicsOption.cs` defines one setting of the Graphics panel.
 - `EditorState.cs` holds the reactive UI state bound to the overlay.
+- `EditorKeys.cs` holds the keyboard shortcuts that both input handling and the buttons' key chips use.
+- `EditorIcons.cs` holds the Lucide codepoints of the editor's icons.
+- `ToolButton.cs` defines the `tool-button` markup tag: a tool dock or viewport button whose name opens beside its icon when it's picked.
+- `ScrubField.cs` is the inspector's number field: drag to change a value, click to type one.
 - `EditorCamera.cs` handles free-fly, orbit, pan, top-down and bookmarked camera movement and terrain ray picking.
 - `WalkPreview.cs` drives the first-person walk mode through the level's physics world.
 - `TerrainBrush.cs` sculpts heights and paints surface materials onto level chunks.
 - `ObjectManager.cs` cooks imported models in the background and keeps the staging folder of unsaved levels.
 - `ThumbnailRenderer.cs` renders and caches 3D mesh thumbnails for the Content Browser.
 - `UndoStack.cs` holds the undo and redo history and its commands.
-- `EditorSession.cs` keeps the recent levels and the crash-recovery marker.
+- `EditorSession.cs` keeps the recent levels, the graphics and control settings and the crash-recovery marker.
 - `EditorDialogs.cs` builds the modal dialogs for new, open, save, import and unsaved-changes prompts.
 - `OutlinerRowPanel.cs` defines the `outliner-row` markup tag for drag-and-drop reparenting.
 - `Terrain/` holds brush shaping options, alpha stamps, heightmap/splatmap I/O, auto-paint rules, spline authoring and the prop scatter brush.
 - `Gizmos/` holds the 3D move, rotate and scale gizmo, volume face-resize handles and selection transform math.
 - `Picking/` holds per-mesh triangle BVHs and ray picking for placed objects.
-- `Markup/` holds the Markup 2.0 overlay components and stylesheet.
+- `Markup/` holds the Markup 2.0 overlay components and `Editor.snx.ss`, which styles the whole editor, the dialogs and component cards included.

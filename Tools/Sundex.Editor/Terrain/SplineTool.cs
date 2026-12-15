@@ -15,8 +15,8 @@ public enum SplineHandleKind : byte
 }
 
 /// <summary>
-///     Non-destructive spline authoring helpers: 3D overlay drawing, node/tangent/segment picking,
-///     terrain corridor stamping (height grading + material painting + vegetation exclusion), and mesh scattering.
+///     Spline authoring helpers: 3D overlay drawing, node/tangent/segment picking, and the props scattered along a
+///     spline. <see cref="SplineLayers" /> keeps the terrain in step.
 /// </summary>
 public static class SplineTool
 {
@@ -27,172 +27,73 @@ public static class SplineTool
     private static readonly Vector4 TangentColor = new(0.95f, 0.45f, 0.85f, 0.90f);
 
     /// <summary>
-    ///     Stamps <paramref name="spline" /> into terrain height and painted surface chunks: grades elevation
-    ///     smoothly (monotonically between node heights), paints <see cref="LevelSpline.MaterialId" /> across the
-    ///     road width and optional <see cref="LevelSpline.BankMaterialId" /> on shoulders, and optionally adds
-    ///     vegetation exclusion boxes if the material itself grows vegetation.
+    ///     What scattering <paramref name="mesh" /> along a spline adds, changes and removes. The same model already
+    ///     scattered on the same side of the spline takes the new spacing and offset instead of getting a second row.
     /// </summary>
-    public static IUndoCommand? StampToTerrain(World world, Level level, LevelSpline spline)
+    public static List<(LevelObject? Before, LevelObject? After)> Scatter(World world, LevelSpline spline, string mesh,
+        IReadOnlyList<LevelObject> objects)
     {
-        if (spline.Points.Count < 2) return null;
+        var plan = new List<(LevelObject? Before, LevelObject? After)>();
+        var row = new List<LevelObject>();
+        foreach (var obj in objects)
+            if (obj.SplineLink is { } existing && existing.SplineId == spline.Id &&
+                MathF.Sign(existing.Offset) == MathF.Sign(spline.ScatterOffset) &&
+                string.Equals(obj.Mesh, mesh, StringComparison.OrdinalIgnoreCase))
+                row.Add(obj);
+        var link = new SplinePropLink(spline.Id, row.Count > 0 ? row[0].SplineLink!.SetId : Guid.NewGuid(),
+            spline.ScatterSpacing, spline.ScatterOffset, spline.ScatterAlignTangent);
+        PlaceAlong(world, spline, link, row, new LevelObject { Mesh = mesh, Layer = spline.Name, Tags = ["spline"] }, plan);
+        return plan;
+    }
 
-        var polyline = LevelSplineMath.SamplePolyline(spline, stepsPerSegment: 28);
-        if (polyline.Count < 2) return null;
-
-        var halfRoad = MathF.Max(0.25f, spline.Width * 0.5f);
-        var outer = halfRoad + MathF.Max(0f, spline.BlendWidth);
-
-        float minX = float.MaxValue, maxX = float.MinValue, minZ = float.MaxValue, maxZ = float.MinValue;
-        foreach (var s in polyline)
+    /// <summary>What has to change for the props scattered along a spline to stand along it and on the ground again.</summary>
+    public static List<(LevelObject? Before, LevelObject? After)> FollowSpline(World world, LevelSpline spline,
+        IReadOnlyList<LevelObject> objects)
+    {
+        var plan = new List<(LevelObject? Before, LevelObject? After)>();
+        var rows = new Dictionary<Guid, List<LevelObject>>();
+        foreach (var obj in objects)
         {
-            if (s.Position.X < minX) minX = s.Position.X;
-            if (s.Position.X > maxX) maxX = s.Position.X;
-            if (s.Position.Z < minZ) minZ = s.Position.Z;
-            if (s.Position.Z > maxZ) maxZ = s.Position.Z;
+            if (obj.SplineLink is not { } link || link.SplineId != spline.Id) continue;
+            if (!rows.TryGetValue(link.SetId, out var row)) rows[link.SetId] = row = [];
+            row.Add(obj);
         }
+        foreach (var row in rows.Values) PlaceAlong(world, spline, row[0].SplineLink!, row, row[^1], plan);
+        return plan;
+    }
 
-        var gx0 = (int)MathF.Floor(minX - outer - 1f);
-        var gx1 = (int)MathF.Ceiling(maxX + outer + 1f);
-        var gz0 = (int)MathF.Floor(minZ - outer - 1f);
-        var gz1 = (int)MathF.Ceiling(maxZ + outer + 1f);
-
-        var brush = new TerrainBrush();
-        brush.BeginStroke($"Stamp spline '{spline.Name}'", 0f);
-        var range = level.HeightRange;
-        var hasRoadMat = level.Materials[spline.MaterialId] is { Paintable: true };
-        var hasBankMat = spline.BankMaterialId is { } bm && level.Materials[bm] is { Paintable: true };
-
-        for (var gz = gz0; gz <= gz1; gz++)
-        for (var gx = gx0; gx <= gx1; gx++)
+    // Moves a row of props to their places along the spline, copies the template for places past its end, and drops
+    // the props past the spline's end. Everything else about a prop stays as it was edited.
+    private static void PlaceAlong(World world, LevelSpline spline, SplinePropLink link, List<LevelObject> row,
+        LevelObject template, List<(LevelObject? Before, LevelObject? After)> plan)
+    {
+        // Too few points to be a line: the props wait where they are for the next one.
+        if (spline.Points.Count < 2) return;
+        var places = LevelSplineMath.SampleBySpacing(spline, MathF.Max(0.5f, link.Spacing));
+        var name = Path.GetFileNameWithoutExtension(template.Mesh).Split('.')[0];
+        for (var i = 0; i < Math.Max(row.Count, places.Count); i++)
         {
-            if (!LevelSplineMath.ClosestPointXZ(polyline, spline, new Vector2(gx, gz),
-                    out var dist, out var gradedH, out _, out _, out _))
+            if (i >= places.Count)
+            {
+                plan.Add((row[i], null));
                 continue;
-            if (dist >= outer) continue;
-
-            // 1. Height grading: flat across road half-width, smooth shoulder blend out to outer.
-            float hWeight;
-            if (dist <= halfRoad)
-                hWeight = 1f;
-            else
-            {
-                var t = Math.Clamp((dist - halfRoad) / MathF.Max(outer - halfRoad, 1e-4f), 0f, 1f);
-                var inv = 1f - t;
-                hWeight = inv * inv * (3f - 2f * inv);
             }
 
-            var curH = world.EvalHeight(gx, gz);
-            var targetH = Math.Clamp(float.Lerp(curH, gradedH, hWeight), range.Min, range.Max);
-            brush.SetHeightSample(world, level, gx, gz, targetH);
-
-            // 2. Material painting: road material inside halfRoad, optional bank material across shoulder.
-            if (dist <= halfRoad && hasRoadMat)
+            var along = places[i].Tangent.Xz;
+            along = along.LengthSquared < 1e-6f ? Vector2.UnitY : Vector2.Normalize(along);
+            var at = places[i].Position.Xz + new Vector2(-along.Y, along.X) * link.Offset;
+            var before = i < row.Count ? row[i] : null;
+            var prop = before ?? template with { Id = Guid.NewGuid(), Name = $"{name}_{i + 1}", ParentId = null };
+            var after = prop with
             {
-                brush.PaintSample(level, gx, gz, spline.MaterialId, 1f);
-            }
-            else if (dist > halfRoad)
-            {
-                var shoulderT = Math.Clamp((dist - halfRoad) / MathF.Max(outer - halfRoad, 1e-4f), 0f, 1f);
-                var shoulderW = (1f - shoulderT) * (1f - shoulderT) * (3f - 2f * (1f - shoulderT));
-                if (hasBankMat)
-                    brush.PaintSample(level, gx, gz, spline.BankMaterialId!.Value, shoulderW);
-                else if (hasRoadMat)
-                    brush.PaintSample(level, gx, gz, spline.MaterialId, shoulderW * 0.85f);
-            }
+                SplineLink = link,
+                Position = new Vector3(at.X, world.HeightAt(at.X, at.Y), at.Y),
+                Rotation = link.AlignTangent
+                    ? new Vector3(0f, MathHelper.RadiansToDegrees(MathF.Atan2(along.X, along.Y)), 0f)
+                    : prop.Rotation
+            };
+            if (after != before) plan.Add((before, after));
         }
-
-        // Optionally add oriented exclusion rectangles along the corridor when ClearVegetation is requested.
-        ExclusionsEditCommand? exclCmd = null;
-        if (spline.ClearVegetation)
-        {
-            var beforeExcl = level.VegetationExclusions.ToArray();
-            var exclSamples = LevelSplineMath.SampleBySpacing(spline, MathF.Max(2f, halfRoad * 1.5f));
-            for (var i = 0; i < exclSamples.Count - 1; i++)
-            {
-                var a = exclSamples[i].Position.Xz;
-                var b = exclSamples[i + 1].Position.Xz;
-                var seg = b - a;
-                var len = seg.Length;
-                if (len < 0.1f) continue;
-                var center = (a + b) * 0.5f;
-                var yaw = MathF.Atan2(seg.Y, seg.X);
-                var cand = VegetationExclusion.FromCenterHalfExtentsYaw(
-                    center, new Vector2(len * 0.5f + 0.5f, halfRoad + 0.5f), yaw);
-                if (!ContainsSimilarExclusion(level.VegetationExclusions, cand))
-                    level.VegetationExclusions.Add(cand);
-            }
-            if (level.VegetationExclusions.Count != beforeExcl.Length)
-            {
-                level.NotifyExclusionsChanged();
-                exclCmd = new ExclusionsEditCommand(level, $"Clear vegetation along {spline.Name}",
-                    beforeExcl, level.VegetationExclusions.ToArray());
-            }
-        }
-
-        var chunkCmd = brush.EndStroke(level);
-        if (chunkCmd is not null && exclCmd is not null)
-            return new CompositeUndoCommand($"Stamp spline {spline.Name}", [chunkCmd, exclCmd]);
-        return (IUndoCommand?)chunkCmd ?? exclCmd;
-    }
-
-    private static bool ContainsSimilarExclusion(IReadOnlyList<VegetationExclusion> list, in VegetationExclusion cand)
-    {
-        for (var i = 0; i < list.Count; i++)
-        {
-            var e = list[i];
-            if (MathF.Abs(e.CenterX - cand.CenterX) < 1e-2f &&
-                MathF.Abs(e.CenterZ - cand.CenterZ) < 1e-2f &&
-                MathF.Abs(e.HalfExtentX - cand.HalfExtentX) < 1e-2f &&
-                MathF.Abs(e.HalfExtentZ - cand.HalfExtentZ) < 1e-2f &&
-                MathF.Abs(e.CosYaw - cand.CosYaw) < 1e-3f &&
-                MathF.Abs(e.SinYaw - cand.SinYaw) < 1e-3f)
-                return true;
-        }
-        return false;
-    }
-
-    /// <summary>
-    ///     Scatters instances of <see cref="LevelSpline.ScatterMesh" /> along <paramref name="spline" /> at
-    ///     <see cref="LevelSpline.ScatterSpacing" /> metres, grounded on terrain and aligned to the spline tangent.
-    /// </summary>
-    public static List<LevelObject> BuildScatteredObjects(World world, LevelSpline spline)
-    {
-        if (string.IsNullOrWhiteSpace(spline.ScatterMesh) || spline.Points.Count < 2)
-            return [];
-
-        var samples = LevelSplineMath.SampleBySpacing(spline, MathF.Max(0.5f, spline.ScatterSpacing));
-        var meshName = Path.GetFileNameWithoutExtension(spline.ScatterMesh).Split('.')[0];
-        var objects = new List<LevelObject>(samples.Count);
-
-        for (var i = 0; i < samples.Count; i++)
-        {
-            var s = samples[i];
-            var tanXZ = new Vector2(s.Tangent.X, s.Tangent.Z);
-            if (tanXZ.LengthSquared < 1e-6f) tanXZ = Vector2.UnitY;
-            else tanXZ.Normalize();
-            var rightXZ = new Vector2(-tanXZ.Y, tanXZ.X);
-
-            var posXZ = s.Position.Xz + rightXZ * spline.ScatterOffset;
-            var groundY = world.HeightAt(posXZ.X, posXZ.Y);
-            var rot = Vector3.Zero;
-            if (spline.ScatterAlignTangent)
-            {
-                var yawDeg = MathHelper.RadiansToDegrees(MathF.Atan2(tanXZ.X, tanXZ.Y));
-                rot = new Vector3(0f, yawDeg, 0f);
-            }
-
-            objects.Add(new LevelObject
-            {
-                Name = $"{meshName}_{i + 1}",
-                Mesh = spline.ScatterMesh,
-                Position = new Vector3(posXZ.X, groundY, posXZ.Y),
-                Rotation = rot,
-                Layer = spline.Name,
-                Tags = ["spline"]
-            });
-        }
-
-        return objects;
     }
 
     /// <summary>Draws all splines, corridor edges, control points, and tangent handles into <paramref name="debug" />.</summary>
@@ -213,11 +114,19 @@ public static class SplineTool
                 var poly = LevelSplineMath.SamplePolyline(spline, stepsPerSegment: 16);
                 var halfW = MathF.Max(0.25f, spline.Width * 0.5f);
                 var outerW = halfW + MathF.Max(0f, spline.BlendWidth);
+                var stamped = spline.Stamp is not null;
 
                 for (var i = 0; i < poly.Count - 1; i++)
                 {
-                    var a = LiftAboveGround(world, poly[i].Position, 0.25f);
-                    var b = LiftAboveGround(world, poly[i + 1].Position, 0.25f);
+                    var pA = poly[i].Position;
+                    var pB = poly[i + 1].Position;
+                    if (stamped)
+                    {
+                        pA.Y = LevelSplineMath.EvaluateGradedHeight(spline, poly[i].SegmentIndex, poly[i].SegmentT);
+                        pB.Y = LevelSplineMath.EvaluateGradedHeight(spline, poly[i + 1].SegmentIndex, poly[i + 1].SegmentT);
+                    }
+                    var a = LiftAboveGround(world, pA, 0.25f);
+                    var b = LiftAboveGround(world, pB, 0.25f);
                     debug.Line(a, b, mainCol, width: active ? 3f : 2f);
 
                     if (!active) continue;
@@ -225,23 +134,27 @@ public static class SplineTool
                     var tB = HorizontalRight(poly[i + 1].Tangent);
 
                     debug.Line(
-                        LiftAboveGround(world, poly[i].Position + tA * halfW, 0.2f),
-                        LiftAboveGround(world, poly[i + 1].Position + tB * halfW, 0.2f),
+                        LiftAboveGround(world, pA + tA * halfW, 0.2f),
+                        LiftAboveGround(world, pB + tB * halfW, 0.2f),
                         CorridorColor, width: 1.5f);
                     debug.Line(
-                        LiftAboveGround(world, poly[i].Position - tA * halfW, 0.2f),
-                        LiftAboveGround(world, poly[i + 1].Position - tB * halfW, 0.2f),
+                        LiftAboveGround(world, pA - tA * halfW, 0.2f),
+                        LiftAboveGround(world, pB - tB * halfW, 0.2f),
                         CorridorColor, width: 1.5f);
 
                     if (spline.BlendWidth > 0.1f)
                     {
+                        var outerA1 = pA + tA * outerW;
+                        var outerB1 = pB + tB * outerW;
+                        var outerA2 = pA - tA * outerW;
+                        var outerB2 = pB - tB * outerW;
                         debug.Line(
-                            LiftAboveGround(world, poly[i].Position + tA * outerW, 0.15f),
-                            LiftAboveGround(world, poly[i + 1].Position + tB * outerW, 0.15f),
+                            stamped ? OnGround(world, outerA1, 0.15f) : LiftAboveGround(world, outerA1, 0.15f),
+                            stamped ? OnGround(world, outerB1, 0.15f) : LiftAboveGround(world, outerB1, 0.15f),
                             ShoulderColor, width: 1f);
                         debug.Line(
-                            LiftAboveGround(world, poly[i].Position - tA * outerW, 0.15f),
-                            LiftAboveGround(world, poly[i + 1].Position - tB * outerW, 0.15f),
+                            stamped ? OnGround(world, outerA2, 0.15f) : LiftAboveGround(world, outerA2, 0.15f),
+                            stamped ? OnGround(world, outerB2, 0.15f) : LiftAboveGround(world, outerB2, 0.15f),
                             ShoulderColor, width: 1f);
                     }
                 }
@@ -352,6 +265,9 @@ public static class SplineTool
 
     private static Vector3 LiftAboveGround(World world, Vector3 p, float lift) =>
         new(p.X, MathF.Max(p.Y, world.HeightAt(p.X, p.Z)) + lift, p.Z);
+
+    private static Vector3 OnGround(World world, Vector3 p, float lift) =>
+        new(p.X, world.HeightAt(p.X, p.Z) + lift, p.Z);
 
     private static Vector3 HorizontalRight(Vector3 tangent)
     {

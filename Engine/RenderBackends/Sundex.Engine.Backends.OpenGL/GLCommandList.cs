@@ -587,7 +587,7 @@ internal sealed class GLCommandList(GLGraphicsDevice device, ILogger logger) : I
         throw new NotSupportedException("Storage textures require the 3D tier (Vulkan).");
 
     public void BuildBlas(GpuAccelerationStructure blas, ReadOnlySpan<BlasTriangleGeometry> geometries,
-        AccelerationStructureFlags flags = AccelerationStructureFlags.PreferFastTrace) =>
+        AccelerationStructureFlags flags = AccelerationStructureFlags.PreferFastTrace, bool update = false) =>
         throw new NotSupportedException("Acceleration structures require the Vulkan ray tracing tier.");
 
     public void RequestBlasCompaction(GpuAccelerationStructure blas) =>

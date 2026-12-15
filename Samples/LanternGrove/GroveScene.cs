@@ -23,7 +23,6 @@ internal sealed class GroveScene(GameRuntime runtime) : Scene(runtime)
 
     private Grove _grove = null!;
     private GPUTexture? _frame;
-    private KeyboardInput _keys;
     private float _yaw = -MathHelper.PiOver2;
     private float _pitch = -0.06f;
     private float _time;
@@ -36,13 +35,36 @@ internal sealed class GroveScene(GameRuntime runtime) : Scene(runtime)
         _grove = new Grove(Runtime.Device);
         _grove.Animate(_time);
         _renderer.Logger = Logger;
+
+        var map = new InputActionMap()
+            .AddVector2("Move",
+                InputBinding.Composite2D(Keys.W, Keys.S, Keys.A, Keys.D),
+                InputBinding.FromGamepadStick(rightStick: false))
+            .AddVector2("Look",
+                InputBinding.Composite2D(Keys.Up, Keys.Down, Keys.Left, Keys.Right),
+                InputBinding.FromGamepadStick(rightStick: true))
+            .AddDigital("Ascend",
+                InputBinding.FromKey(Keys.E),
+                InputBinding.FromKey(Keys.Space),
+                InputBinding.FromGamepadButton(GamepadButton.RightBumper))
+            .AddDigital("Descend",
+                InputBinding.FromKey(Keys.Q),
+                InputBinding.FromKey(Keys.C),
+                InputBinding.FromGamepadButton(GamepadButton.LeftBumper))
+            .AddDigital("Sprint",
+                InputBinding.FromKey(Keys.LeftShift),
+                InputBinding.FromGamepadButton(GamepadButton.LeftThumb))
+            .AddDigital("Pause",
+                InputBinding.FromKey(Keys.P),
+                InputBinding.FromGamepadButton(GamepadButton.Start));
+        Runtime.Input.PushContext("Gameplay", priority: 0, map);
     }
 
     public override void Update(UpdateArguments updateArgs)
     {
         var dt = (float)updateArgs.Delta;
+        if (Runtime.Input.IsPressed("Pause")) _paused = !_paused;
         MoveCamera(dt);
-        _keys = default;
 
         if (!_paused)
         {
@@ -87,7 +109,7 @@ internal sealed class GroveScene(GameRuntime runtime) : Scene(runtime)
         if (_frame is not null) renderArgs.Commands.CopyToTarget(_frame);
     }
 
-    public override void Keyboard(KeyboardInput state) => _keys = state;
+    public override void Keyboard(KeyboardInput state) { }
 
     public override void Mouse(PointerInput mouseState, KeyboardInput keyboardState)
     {
@@ -95,35 +117,24 @@ internal sealed class GroveScene(GameRuntime runtime) : Scene(runtime)
         Look(mouseState.Delta.X * LookSpeed, -mouseState.Delta.Y * LookSpeed);
     }
 
-    public override void KeyDown(KeyboardKeyEventArgs args)
-    {
-        if (args is { Key: Keys.P, IsRepeat: false }) _paused = !_paused;
-    }
-
     private void MoveCamera(float dt)
     {
-        var look = Vector2.Zero;
-        if (_keys.IsKeyDown(Keys.Left)) look.X -= 1f;
-        if (_keys.IsKeyDown(Keys.Right)) look.X += 1f;
-        if (_keys.IsKeyDown(Keys.Up)) look.Y += 1f;
-        if (_keys.IsKeyDown(Keys.Down)) look.Y -= 1f;
+        var look = Runtime.Input.GetVector2("Look");
         Look(look.X * KeyLookSpeed * dt, look.Y * KeyLookSpeed * dt);
 
         var forward = new Vector3(MathF.Cos(_yaw), 0f, MathF.Sin(_yaw));
         var right = Vector3.Cross(forward, Vector3.UnitY);
-        var move = Vector3.Zero;
-        if (_keys.IsKeyDown(Keys.W)) move += forward;
-        if (_keys.IsKeyDown(Keys.S)) move -= forward;
-        if (_keys.IsKeyDown(Keys.D)) move += right;
-        if (_keys.IsKeyDown(Keys.A)) move -= right;
-        if (_keys.IsKeyDown(Keys.E) || _keys.IsKeyDown(Keys.Space)) move += Vector3.UnitY;
-        if (_keys.IsKeyDown(Keys.Q) || _keys.IsKeyDown(Keys.C)) move -= Vector3.UnitY;
+        var move2d = Runtime.Input.GetVector2("Move");
+        var move = forward * move2d.Y + right * move2d.X;
+        if (Runtime.Input.IsHeld("Ascend")) move += Vector3.UnitY;
+        if (Runtime.Input.IsHeld("Descend")) move -= Vector3.UnitY;
 
         var position = _camera.Position;
         if (move != Vector3.Zero)
         {
-            var speed = _keys.IsKeyDown(Keys.LeftShift) ? MoveSpeed * 3f : MoveSpeed;
-            position += Vector3.Normalize(move) * speed * dt;
+            var speed = Runtime.Input.IsHeld("Sprint") ? MoveSpeed * 3f : MoveSpeed;
+            var dir = move.LengthSquared > 1f ? Vector3.Normalize(move) : move;
+            position += dir * speed * dt;
             position.Y = MathF.Max(position.Y, 0.3f);
         }
 

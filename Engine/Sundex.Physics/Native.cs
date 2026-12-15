@@ -98,6 +98,41 @@ internal static unsafe partial class Native
     [SuppressGCTransition]
     public static partial int BodyIsAwake(ulong body);
 
+    [LibraryImport(Library, EntryPoint = "sundex_body_apply_force")]
+    [SuppressGCTransition]
+    public static partial void BodyApplyForce(ulong body, Vector3 force, Vector3d point, int wake);
+
+    [LibraryImport(Library, EntryPoint = "sundex_body_apply_impulse")]
+    [SuppressGCTransition]
+    public static partial void BodyApplyImpulse(ulong body, Vector3 impulse, Vector3d point, int wake);
+
+    [LibraryImport(Library, EntryPoint = "sundex_body_get_angular_velocity")]
+    [SuppressGCTransition]
+    public static partial void BodyGetAngularVelocity(ulong body, Vector3* velocity);
+
+    [LibraryImport(Library, EntryPoint = "sundex_body_set_angular_velocity")]
+    [SuppressGCTransition]
+    public static partial void BodySetAngularVelocity(ulong body, Vector3 velocity);
+
+    [LibraryImport(Library, EntryPoint = "sundex_body_get_mass")]
+    [SuppressGCTransition]
+    public static partial float BodyGetMass(ulong body);
+
+    [LibraryImport(Library, EntryPoint = "sundex_body_limit_mass")]
+    [SuppressGCTransition]
+    public static partial float BodyLimitMass(ulong body, float maxMass);
+
+    [LibraryImport(Library, EntryPoint = "sundex_body_point_velocity")]
+    [SuppressGCTransition]
+    public static partial void BodyPointVelocity(ulong body, Vector3d point, Vector3* velocity);
+
+    [LibraryImport(Library, EntryPoint = "sundex_body_wake_touching")]
+    public static partial void BodyWakeTouching(ulong body);
+
+    [LibraryImport(Library, EntryPoint = "sundex_body_set_damping")]
+    [SuppressGCTransition]
+    public static partial void BodySetDamping(ulong body, float linearDamping, float angularDamping);
+
     [LibraryImport(Library, EntryPoint = "sundex_shape_sphere")]
     public static partial ulong ShapeSphere(ulong body, ShapeDesc* desc, Vector3 center, float radius);
 
@@ -105,10 +140,12 @@ internal static unsafe partial class Native
     public static partial ulong ShapeCapsule(ulong body, ShapeDesc* desc, Vector3 center1, Vector3 center2, float radius);
 
     [LibraryImport(Library, EntryPoint = "sundex_shape_box")]
-    public static partial ulong ShapeBox(ulong body, ShapeDesc* desc, Vector3 halfExtents, Vector3 center);
+    public static partial ulong ShapeBox(ulong body, ShapeDesc* desc, Vector3 halfExtents, Vector3 center,
+        Quaternion rotation);
 
     [LibraryImport(Library, EntryPoint = "sundex_shape_hull")]
-    public static partial ulong ShapeHull(ulong body, ShapeDesc* desc, nint hull, Vector3 scale);
+    public static partial ulong ShapeHull(ulong body, ShapeDesc* desc, nint hull, Vector3 scale, Vector3 position,
+        Quaternion rotation);
 
     [LibraryImport(Library, EntryPoint = "sundex_shape_mesh")]
     public static partial ulong ShapeMesh(ulong body, ShapeDesc* desc, nint mesh, Vector3 scale);
@@ -156,7 +193,11 @@ internal static unsafe partial class Native
 
     [LibraryImport(Library, EntryPoint = "sundex_mover_move")]
     public static partial int MoverMove(uint world, Vector3d* position, Vector3* velocity, Vector3 delta,
-        Capsule* capsule, float minGroundY, ulong category, ulong mask);
+        Capsule* capsule, float minGroundY, float maxPush, ulong standingOn, ulong category, ulong mask);
+
+    [LibraryImport(Library, EntryPoint = "sundex_mover_shove")]
+    public static partial void MoverShove(uint world, Vector3d position, Vector3* velocity, Capsule* capsule,
+        float minGroundY, float mass, float dt, ulong standingOn, ulong category, ulong mask);
 
     [LibraryImport(Library, EntryPoint = "sundex_mover_cast")]
     public static partial float MoverCast(uint world, Vector3d origin, Capsule* capsule, Vector3 translation,

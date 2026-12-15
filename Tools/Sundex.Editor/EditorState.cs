@@ -1,5 +1,7 @@
 using System.Globalization;
 using OpenTK.Mathematics;
+using Sundex.Audio;
+using Sundex.Components.Panels;
 using Sundex.Editor.Gizmos;
 using Sundex.Editor.Terrain;
 using Sundex.Render3D;
@@ -9,16 +11,19 @@ using Sundex.Reactive;
 
 namespace Sundex.Editor;
 
+/// <summary>The tools in the tool dock's order, which is also the order of their digit keys.</summary>
 public enum EditorTool
 {
     Select,
+    Place,
     Sculpt,
     Paint,
     Spline,
     Scatter,
-    Place,
     Light,
-    Volume
+    Volume,
+    Audio,
+    Water
 }
 
 public sealed record MaterialItemView(byte Id, string Name, string SwatchHex, string VariantName, bool IsBark = false);
@@ -26,6 +31,8 @@ public sealed record SplineRow(Guid Id, string Name, string Kind, int PointCount
 public sealed record ScatterEntryRow(string Mesh, string DisplayName, float Weight);
 public sealed record LightRow(Guid Id, string Name, string TypeLabel, bool Active, bool Enabled);
 public sealed record VolumeRow(Guid Id, string Name, string KindLabel, bool Active);
+public sealed record AudioEmitterRow(Guid Id, string Name, string ClipLabel, bool Active, bool Enabled);
+public sealed record WaterBodyRow(Guid Id, string Name, string KindLabel, bool Active, bool Enabled);
 public sealed record ContentAssetRow(
     string AssetPath,
     string DisplayName,
@@ -47,6 +54,7 @@ public enum EditorViewMode
     Wireframe,
     Chunks,
     Collision,
+    NavMesh,
     RtNormals
 }
 
@@ -62,6 +70,9 @@ public sealed record PropertyRow(string Key, string Value);
 public sealed class EditorState
 {
     public State<EditorTool> Tool { get; } = Rx.State(EditorTool.Sculpt);
+
+    /// <summary>Bumped on every tool pick, so the tool dock shows the picked tool's name even when it was already on.</summary>
+    public State<int> ToolPicks { get; } = Rx.State(0);
     public State<SculptMode> SculptMode { get; } = Rx.State(Editor.SculptMode.Raise);
 
     public State<double> BrushRadius { get; } = Rx.State(8.0);
@@ -144,7 +155,9 @@ public sealed class EditorState
     public State<bool> ActiveSplineClosed { get; } = Rx.State(false);
     public State<double> ActiveSplineWidth { get; } = Rx.State(3.5);
     public State<double> ActiveSplineBlend { get; } = Rx.State(2.0);
+    public State<double> ActiveSplineChannelDepth { get; } = Rx.State(1.6);
     public State<bool> ActiveSplineClearVeg { get; } = Rx.State(true);
+    public State<bool> ActiveSplineStamped { get; } = Rx.State(false);
     public State<string> ActiveSplineMatName { get; } = Rx.State("Dirt");
     public State<string> ActiveSplineBankMatName { get; } = Rx.State("None");
     public State<double> ActiveSplineScatterSpacing { get; } = Rx.State(4.0);
@@ -166,6 +179,8 @@ public sealed class EditorState
     public State<double> ScatterMaxTilt { get; } = Rx.State(6.0);
     public State<bool> ScatterAlignNormal { get; } = Rx.State(true);
     public State<bool> ScatterFilterMaterial { get; } = Rx.State(false);
+    public State<byte?> ScatterFilterMaterialId { get; } = Rx.State<byte?>(null);
+    public State<string> ScatterFilterMaterialName { get; } = Rx.State("Any");
 
     // Environment live sliders (Phase 3 expanded)
     public State<double> TimeOfDay { get; } = Rx.State(16.83);
@@ -173,13 +188,29 @@ public sealed class EditorState
     public State<double> DayLengthMinutes { get; } = Rx.State(12.0);
     public State<double> Season { get; } = Rx.State((double)Seasons.Summer);
     public State<double?> EnvYear { get; } = Rx.State<double?>(2027);
+    public State<double> MoonAge { get; } = Rx.State(0.0);
+    public State<bool> MoonAgeAuto { get; } = Rx.State(true);
+    public State<string> MoonPhaseLabel { get; } = Rx.State("Auto");
+    public State<bool> FollowCalendar { get; } = Rx.State(true);
+    public State<double> NightSkyBrightness { get; } = Rx.State(1.0);
     public State<string> WeatherLabel { get; } = Rx.State("Auto");
+    public State<double> PrecipitationAmount { get; } = Rx.State(1.0);
+    public State<double> FallingLeafAmount { get; } = Rx.State(1.0);
     public State<double> WindDirectionDeg { get; } = Rx.State(35.0);
     public State<double> WindStrength { get; } = Rx.State(1.0);
     public State<double> HazeDensity { get; } = Rx.State(0.00050);
     public State<double> HazeHeightFalloff { get; } = Rx.State(0.016);
     public State<double> CloudCoverage { get; } = Rx.State(0.54);
+    public State<double> CloudDensity { get; } = Rx.State(0.90);
+    public State<double> CloudShadowStrength { get; } = Rx.State(0.55);
+    public State<double> SkyIntensity { get; } = Rx.State(1.0);
+    public State<double> MieAnisotropy { get; } = Rx.State(0.78);
     public State<string> TonemapperLabel { get; } = Rx.State("TonyMcMapface");
+    public State<bool> AutoExposure { get; } = Rx.State(true);
+    public State<double> ExposureEv { get; } = Rx.State(0.0);
+    public State<bool> NightVision { get; } = Rx.State(true);
+    public State<double> BloomIntensity { get; } = Rx.State(0.5);
+    public State<double> BloomThreshold { get; } = Rx.State(1.5);
 
     // Lights authoring state (Phase 3)
     public State<IReadOnlyList<LightRow>> LightRows { get; } = Rx.State<IReadOnlyList<LightRow>>([]);
@@ -193,7 +224,7 @@ public sealed class EditorState
     public State<double?> LightRotY { get; } = Rx.State<double?>(0.0);
     public State<double?> LightRotZ { get; } = Rx.State<double?>(0.0);
     public State<Vector3> LightColor { get; } = Rx.State(LevelLight.KelvinToLinearRgb(LevelLight.LanternKelvin));
-    public State<double> LightIntensity { get; } = Rx.State(14.0);
+    public State<double> LightIntensity { get; } = Rx.State((double)LevelLight.DefaultIntensityCandela);
     public State<double> LightRadius { get; } = Rx.State(16.0);
     public State<double> LightInnerCone { get; } = Rx.State(22.0);
     public State<double> LightOuterCone { get; } = Rx.State(38.0);
@@ -222,6 +253,57 @@ public sealed class EditorState
     public State<double?> VolumeExtZ { get; } = Rx.State<double?>(4.0);
     public State<string> VolumeTags { get; } = Rx.State("");
     public State<IReadOnlyList<PropertyRow>> VolumeProperties { get; } = Rx.State<IReadOnlyList<PropertyRow>>([]);
+    public State<string> VolumeAudioReverbPreset { get; } = Rx.State("wood_room");
+    public State<bool> VolumeAudioMuffleRain { get; } = Rx.State(false);
+    public State<bool> VolumeAudioMuffleWind { get; } = Rx.State(false);
+    public State<string> VolumeAudioAmbientClip { get; } = Rx.State("");
+    public State<double?> VolumeAudioPriority { get; } = Rx.State<double?>(0.0);
+    public State<double> VolumeAudioBlendSeconds { get; } = Rx.State(0.6);
+
+    // Spatial Audio Emitter authoring state
+    public State<IReadOnlyList<AudioEmitterRow>> AudioEmitterRows { get; } = Rx.State<IReadOnlyList<AudioEmitterRow>>([]);
+    public State<bool> HasSelectedAudioEmitter { get; } = Rx.State(false);
+    public State<string> AudioEmitterName { get; } = Rx.State("");
+    public State<string> AudioEmitterClip { get; } = Rx.State("");
+    public State<double?> AudioEmitterPosX { get; } = Rx.State<double?>(0.0);
+    public State<double?> AudioEmitterPosY { get; } = Rx.State<double?>(0.0);
+    public State<double?> AudioEmitterPosZ { get; } = Rx.State<double?>(0.0);
+    public State<double> AudioEmitterVolume { get; } = Rx.State(0.85);
+    public State<double> AudioEmitterPitch { get; } = Rx.State(1.0);
+    public State<double?> AudioEmitterMinDist { get; } = Rx.State<double?>(2.0);
+    public State<double?> AudioEmitterMaxDist { get; } = Rx.State<double?>(28.0);
+    public State<double> AudioEmitterRolloff { get; } = Rx.State(1.2);
+    public State<AudioAttenuationModel> AudioEmitterAttenuation { get; } = Rx.State(AudioAttenuationModel.Inverse);
+    public State<bool> AudioEmitterLooping { get; } = Rx.State(true);
+    public State<bool> AudioEmitterOcclude { get; } = Rx.State(true);
+    public State<bool> AudioEmitterNightOnly { get; } = Rx.State(false);
+    public State<bool> AudioEmitterEnabled { get; } = Rx.State(true);
+    public State<string> AudioEmitterTags { get; } = Rx.State("");
+
+    // Water & Hydrology authoring state
+    public State<IReadOnlyList<WaterBodyRow>> WaterBodyRows { get; } = Rx.State<IReadOnlyList<WaterBodyRow>>([]);
+    public State<bool> HasSelectedWaterBody { get; } = Rx.State(false);
+    public State<string> WaterName { get; } = Rx.State("");
+    public State<WaterBodyKind> WaterKind { get; } = Rx.State(WaterBodyKind.Lake);
+    public State<double?> WaterElevation { get; } = Rx.State<double?>(10.0);
+    public State<double?> WaterCenterX { get; } = Rx.State<double?>(0.0);
+    public State<double?> WaterCenterZ { get; } = Rx.State<double?>(0.0);
+    public State<double?> WaterHalfExtentX { get; } = Rx.State<double?>(25.0);
+    public State<double?> WaterHalfExtentZ { get; } = Rx.State<double?>(25.0);
+    public State<bool> WaterIsPolygon { get; } = Rx.State(false);
+    public State<string> WaterLinkedSplineName { get; } = Rx.State("None");
+    public State<double> WaterClarity { get; } = Rx.State(6.0);
+    public State<double> WaterWaveScale { get; } = Rx.State(1.0);
+    public State<double> WaterFlowSpeed { get; } = Rx.State(0.0);
+    public State<double> WaterFoamThreshold { get; } = Rx.State(0.45);
+    public State<double> WaterRefractionStrength { get; } = Rx.State(0.035);
+    public State<double> WaterRoughness { get; } = Rx.State(0.04);
+    public State<string> WaterColorSlot { get; } = Rx.State("shallow");
+    public State<Vector3> WaterActiveColor { get; } = Rx.State(new Vector3(0.14f, 0.42f, 0.38f));
+    public State<Vector3> WaterShallowColor { get; } = Rx.State(new Vector3(0.14f, 0.42f, 0.38f));
+    public State<Vector3> WaterDeepColor { get; } = Rx.State(new Vector3(0.02f, 0.08f, 0.14f));
+    public State<bool> WaterEnabled { get; } = Rx.State(true);
+    public State<string> WaterTags { get; } = Rx.State("swimmable");
 
     // Spawns authoring state (Phase 3)
     public State<bool> HasSelectedSpawn { get; } = Rx.State(false);
@@ -242,7 +324,6 @@ public sealed class EditorState
     public State<string> SelectedPrefabInfo { get; } = Rx.State("");
 
     // Content Browser, Validator, Exporter & Live Camera Link state (Phase 4)
-    public State<bool> ShowContentBrowser { get; } = Rx.State(true);
     public State<string> ContentSourceFilter { get; } = Rx.State("all"); // all | local | imports | prefabs
     public State<string> ContentSearch { get; } = Rx.State("");
     public State<IReadOnlyList<ContentAssetRow>> ContentAssets { get; } = Rx.State<IReadOnlyList<ContentAssetRow>>([]);
@@ -279,22 +360,41 @@ public sealed class EditorState
     public State<bool> ObjStatic { get; } = Rx.State(true);
     public State<bool> ObjCastShadows { get; } = Rx.State(true);
     public State<ColliderMode> ObjCollider { get; } = Rx.State(ColliderMode.None);
+
+    /// <summary>What an object that isn't static does in Simulate and Walk mode with <paramref name="collider" />.</summary>
+    public static string MovesHint(ColliderMode collider) => collider switch
+    {
+        ColliderMode.None => "Pick a collider to let it fall in Simulate and Walk mode.",
+        ColliderMode.TriMesh => "Falls in Simulate and Walk mode, with its convex shape. It goes back when you stop.",
+        _ => "Falls in Simulate and Walk mode. It goes back when you stop."
+    };
     public State<double?> ObjClearVegPadding { get; } = Rx.State<double?>(0.0);
     public State<string> ObjMesh { get; } = Rx.State("");
+
+    /// <summary>The spline the selected prop follows, or empty.</summary>
+    public State<string> ObjSplineName { get; } = Rx.State("");
     public State<IReadOnlyList<PropertyRow>> ObjProperties { get; } = Rx.State<IReadOnlyList<PropertyRow>>([]);
     public State<string> SelectionText { get; } = Rx.State("");
 
     // Gizmo and viewport
     public State<GizmoMode> GizmoMode { get; } = Rx.State(Gizmos.GizmoMode.Translate);
+
+    /// <summary>Bumped on every gizmo pick, as <see cref="ToolPicks" /> is for tools.</summary>
+    public State<int> GizmoPicks { get; } = Rx.State(0);
     public State<bool> LocalSpace { get; } = Rx.State(false);
     public State<bool> PivotActive { get; } = Rx.State(false);
     public State<bool> AlignToNormal { get; } = Rx.State(false);
     public State<EditorViewMode> ViewMode { get; } = Rx.State(EditorViewMode.Lit);
     public State<bool> RayTracingAvailable { get; } = Rx.State(false);
     public State<bool> ShowGpuTimings { get; } = Rx.State(false);
-    public State<IReadOnlyList<string>> GpuTimings { get; } = Rx.State<IReadOnlyList<string>>([]);
+    public State<FrameProfilerSnapshot?> ProfilerSnapshot { get; } = Rx.State<FrameProfilerSnapshot?>(null);
     public State<string> HudText { get; } = Rx.State("");
     public State<bool> Walking { get; } = Rx.State(false);
+    public State<bool> Simulating { get; } = Rx.State(false);
+
+    // Floating side panels: the top bar's buttons show and hide each one, Ctrl+Space hides both.
+    public State<bool> ShowScenePanel { get; } = Rx.State(true);
+    public State<bool> ShowInspector { get; } = Rx.State(true);
 
     // Outliner
     public State<string> LeftTab { get; } = Rx.State("scene");
@@ -309,9 +409,48 @@ public sealed class EditorState
     public State<string> CursorCoordsText { get; } = Rx.State("x 0.0   z 0.0   h 0.0 m   Grass");
     public State<string> ChunksText { get; } = Rx.State("0 of 16,384 chunks");
     public State<string> StatusMessage { get; } = Rx.State("");
+    /// <summary>Whether the level has changes that aren't saved: Save's key chip lights up.</summary>
+    public State<bool> Dirty { get; } = Rx.State(false);
     public State<bool> CanUndo { get; } = Rx.State(false);
     public State<bool> CanRedo { get; } = Rx.State(false);
     public State<bool> CanBake { get; } = Rx.State(false);
+
+    // NavMesh inspector state & bake callbacks
+    public State<double> NavAgentRadius { get; } = Rx.State(0.40);
+    public State<double> NavAgentHeight { get; } = Rx.State(1.80);
+    public State<double> NavMaxSlope { get; } = Rx.State(45.0);
+    public State<double> NavMaxClimb { get; } = Rx.State(0.50);
+    public State<bool> NavBaking { get; } = Rx.State(false);
+    public State<string> NavStatusText { get; } = Rx.State("No navmesh tiles baked");
+    public Action? OnBakeNavDirty { get; set; }
+    public Action? OnBakeNavAll { get; set; }
+    public Action? OnBakeProbes { get; set; }
+    public Action? OnBuildHlods { get; set; }
+
+    // Graphics panel
+    public State<string> GraphicsPreset { get; } = Rx.State("Custom");
+    public State<IReadOnlyList<GraphicsOption>> GraphicsOptions { get; } = Rx.State<IReadOnlyList<GraphicsOption>>([]);
+    public Action<string>? OnPickGraphicsPreset { get; set; }
+    public Action<GraphicsOption, string>? OnPickGraphics { get; set; }
+    public Action? OnResetGraphics { get; set; }
+
+    // Camera & Controls panel (Mouse / Trackpad profiles)
+    public State<bool> TopDownView { get; } = Rx.State(false);
+    public Action? OnToggleTopDown { get; set; }
+    public State<InputDeviceMode> InputDevice { get; } = Rx.State(InputDeviceMode.Mouse);
+    public State<ViewportScrollAction> MouseScrollAction { get; } = Rx.State(ViewportScrollAction.MoveSpeed);
+    public State<double> MouseLookSensitivity { get; } = Rx.State(1.0);
+    public State<bool> MouseInvertX { get; } = Rx.State(false);
+    public State<bool> MouseInvertY { get; } = Rx.State(false);
+    public State<ViewportScrollAction> TrackpadScrollAction { get; } = Rx.State(ViewportScrollAction.Look);
+    public State<double> TrackpadScrollSensitivity { get; } = Rx.State(1.0);
+    public State<double> TrackpadLookSensitivity { get; } = Rx.State(1.0);
+    public State<bool> TrackpadInvertScrollX { get; } = Rx.State(false);
+    public State<bool> TrackpadInvertScrollY { get; } = Rx.State(false);
+    public State<bool> TrackpadInvertLookX { get; } = Rx.State(false);
+    public State<bool> TrackpadInvertLookY { get; } = Rx.State(false);
+    public Action? OnControlsChanged { get; set; }
+    public Action? OnResetControls { get; set; }
 
     // Callbacks wired by EditorScene
     public Action? OnNewLevel { get; set; }
@@ -329,6 +468,10 @@ public sealed class EditorState
     public Action? OnMaterialSlidersChanged { get; set; }
     public Action<string>? OnPickMaterialTexture { get; set; } // "albedo" | "normal" | "orm"
     public Action<int>? OnCycleTreeBark { get; set; } // 0=Oak, 1=Birch, 2=Spruce
+    public Action<int, object>? OnTreeBarkMenu { get; set; }
+    public Action<object>? OnScatterFilterMatMenu { get; set; }
+    public Action<object>? OnWeatherMenu { get; set; }
+    public Action<object>? OnTonemapperMenu { get; set; }
     public Action? OnHeightRangeChanged { get; set; }
     public Action<string>? OnSelectStampPreset { get; set; }
     public Action? OnLoadStampFile { get; set; }
@@ -344,7 +487,10 @@ public sealed class EditorState
     public Action? OnSplinePropertiesChanged { get; set; }
     public Action? OnSplineUseSelectedRoadMat { get; set; }
     public Action<bool>? OnSplineSetBankMat { get; set; } // true = use selected, false = clear
+    public Action<object>? OnSplineRoadMatMenu { get; set; }
+    public Action<object>? OnSplineBankMatMenu { get; set; }
     public Action? OnStampSpline { get; set; }
+    public Action? OnUnstampSpline { get; set; }
     public Action? OnScatterSpline { get; set; }
     public Action? OnScatterAddActiveMesh { get; set; }
     public Action<string>? OnScatterRemoveMesh { get; set; }
@@ -354,6 +500,8 @@ public sealed class EditorState
     public Action? OnToggleDayPlay { get; set; }
     public Action<double>? OnSetTimePreset { get; set; }
     public Action<double>? OnSetSeasonPreset { get; set; }
+    public Action<string>? OnSetSkyPreset { get; set; }
+    public Action? OnResetMoonPhaseAuto { get; set; }
     public Action? OnEnvironmentChanged { get; set; }
 
     // Phase 3 callbacks: Lights, Volumes, Spawns, Prefabs
@@ -368,6 +516,20 @@ public sealed class EditorState
     public Action? OnVolumeChanged { get; set; }
     public Action? OnDeleteSelectedVolume { get; set; }
     public Action<string?, string?, string>? OnVolumePropertyEdit { get; set; }
+    public Action<string>? OnVolumeAudioPreset { get; set; }
+
+    public Action? OnAddAudioEmitter { get; set; }
+    public Action<Guid>? OnSelectAudioEmitter { get; set; }
+    public Action? OnAudioEmitterChanged { get; set; }
+    public Action? OnDeleteSelectedAudioEmitter { get; set; }
+    public Action? OnAuditionSelectedAudioEmitter { get; set; }
+
+    public Action<WaterBodyKind>? OnAddWaterBody { get; set; }
+    public Action<Guid>? OnSelectWaterBody { get; set; }
+    public Action? OnWaterBodyChanged { get; set; }
+    public Action? OnDeleteSelectedWaterBody { get; set; }
+    public Action? OnAttachWaterToActiveSpline { get; set; }
+    public Action? OnToggleWaterPolygon { get; set; }
 
     public Action? OnDropSpawnAtCamera { get; set; }
     public Action? OnAddSpawnAtCamera { get; set; }
@@ -407,6 +569,7 @@ public sealed class EditorState
     public Action? OnOutlinerFilterChanged { get; set; }
     public Action? OnViewModeChanged { get; set; }
     public Action? OnToggleWalk { get; set; }
+    public Action? OnToggleSimulate { get; set; }
     public Action? OnFrameSelection { get; set; }
     public Action? OnDropToGround { get; set; }
     public Action? OnDuplicate { get; set; }
@@ -415,18 +578,98 @@ public sealed class EditorState
 
     /// <summary>Sets, renames or removes a custom property: old key (null to add), new key (null to remove), JSON value.</summary>
     public Action<string?, string?, string>? OnPropertyEdit { get; set; }
+    public Action<object>? OnAddComponentMenu { get; set; }
+
+    /// <summary>The Object inspector's component list, set by the markup each time that part of the inspector is built.</summary>
+    public Panel? ComponentsHost { get; set; }
+
+    /// <summary>Opens the view-mode menu under the viewport header's button.</summary>
+    public Action<object>? OnViewModeMenu { get; set; }
+
+    /// <summary>Opens a Scene panel group's add menu: objects, lights, volumes, audio, water, splines or spawns.</summary>
+    public Action<string, object>? OnAddMenu { get; set; }
+
+    /// <summary>Opens an outliner row's right-click menu.</summary>
+    public Action<Guid, object>? OnObjectMenu { get; set; }
+
+    public static string ViewModeName(EditorViewMode mode) => mode switch
+    {
+        EditorViewMode.Lit => "Lit",
+        EditorViewMode.Albedo => "Albedo",
+        EditorViewMode.Normals => "Normals",
+        EditorViewMode.Roughness => "Roughness",
+        EditorViewMode.Cascades => "Shadow cascades",
+        EditorViewMode.Wireframe => "Wireframe",
+        EditorViewMode.Chunks => "Chunks",
+        EditorViewMode.Collision => "Collision",
+        EditorViewMode.NavMesh => "Nav mesh",
+        EditorViewMode.RtNormals => "Ray-traced normals",
+        _ => mode.ToString()
+    };
+
+    /// <summary>The inspector's heading for what it shows: <see cref="RightTab" />'s value.</summary>
+    public static string InspectorTitle(string tab) => tab switch
+    {
+        "object" => "Object",
+        "light" => "Light",
+        "volume" => "Volume",
+        "audio" => "Audio emitter",
+        "spawn" => "Spawn",
+        "environment" => "Environment",
+        "graphics" => "Graphics",
+        "controls" => "Controls",
+        "terrain" => "Sculpt",
+        "material" => "Paint",
+        "spline" => "Spline",
+        "scatter" => "Scatter",
+        "water" => "Water",
+        "validate" => "Validate",
+        "place" => "Place",
+        _ => tab
+    };
+
+    public static string InspectorIcon(string tab) => tab switch
+    {
+        "light" => EditorIcons.Light,
+        "volume" => EditorIcons.Volume,
+        "audio" => EditorIcons.Audio,
+        "spawn" => EditorIcons.Spawn,
+        "terrain" => EditorIcons.Sculpt,
+        "material" => EditorIcons.Paint,
+        "spline" => EditorIcons.Spline,
+        "scatter" => EditorIcons.Scatter,
+        "water" => EditorIcons.Water,
+        "place" => EditorIcons.Place,
+        "environment" or "validate" => EditorIcons.Level,
+        "graphics" => EditorIcons.Graphics,
+        "controls" => EditorIcons.Trackpad,
+        _ => EditorIcons.Object
+    };
 
     private bool _suppressCallbacks;
+
+    /// <summary>Hides both side panels, or shows both when both are already hidden.</summary>
+    public void ToggleAllPanels()
+    {
+        var show = !ShowScenePanel.Peek && !ShowInspector.Peek;
+        ShowScenePanel.Value = show;
+        ShowInspector.Value = show;
+    }
 
     public void SelectTool(EditorTool tool)
     {
         Tool.Value = tool;
-        if (tool == EditorTool.Spline) RightTab.Value = "spline";
+        ToolPicks.Value = ToolPicks.Peek + 1;
+        if (tool == EditorTool.Select) RightTab.Value = "object";
+        else if (tool == EditorTool.Place) RightTab.Value = "place";
+        else if (tool == EditorTool.Spline) RightTab.Value = "spline";
         else if (tool == EditorTool.Scatter) RightTab.Value = "scatter";
         else if (tool == EditorTool.Paint) RightTab.Value = "material";
         else if (tool == EditorTool.Sculpt) RightTab.Value = "terrain";
         else if (tool == EditorTool.Light) RightTab.Value = "light";
         else if (tool == EditorTool.Volume) RightTab.Value = "volume";
+        else if (tool == EditorTool.Audio) RightTab.Value = "audio";
+        else if (tool == EditorTool.Water) RightTab.Value = "water";
     }
 
     public void AddVolumeProperty()
@@ -444,6 +687,11 @@ public sealed class EditorState
     public void NotifyVolumeChanged()
     {
         if (!_suppressCallbacks) OnVolumeChanged?.Invoke();
+    }
+
+    public void NotifyAudioEmitterChanged()
+    {
+        if (!_suppressCallbacks) OnAudioEmitterChanged?.Invoke();
     }
 
     public void NotifySpawnChanged()
@@ -479,6 +727,7 @@ public sealed class EditorState
     public void SelectGizmo(GizmoMode mode)
     {
         GizmoMode.Value = mode;
+        GizmoPicks.Value = GizmoPicks.Peek + 1;
         Tool.Value = EditorTool.Select;
     }
 
@@ -514,6 +763,17 @@ public sealed class EditorState
         Materials.Value = items;
         if (!level.Materials.Contains(SelectedMaterialId.Peek))
             SelectedMaterialId.Value = SurfaceMaterialTable.BuiltInDirt;
+        if (ScatterFilterMaterialId.Peek is { } fid)
+        {
+            if (level.Materials[fid] is { Paintable: true } fm)
+                ScatterFilterMaterialName.Value = fm.Name;
+            else
+            {
+                ScatterFilterMaterialId.Value = null;
+                ScatterFilterMaterial.Value = false;
+                ScatterFilterMaterialName.Value = "Any";
+            }
+        }
         OakBarkName.Value = level.Materials[level.TreeBark[0]]?.Name ?? $"ID {level.TreeBark[0]}";
         BirchBarkName.Value = level.Materials[level.TreeBark[1]]?.Name ?? $"ID {level.TreeBark[1]}";
         SpruceBarkName.Value = level.Materials[level.TreeBark[2]]?.Name ?? $"ID {level.TreeBark[2]}";
@@ -586,7 +846,7 @@ public sealed class EditorState
         finally { _suppressCallbacks = false; }
     }
 
-    public void SyncEnvironmentFromLevel(Level level)
+    public void SyncEnvironmentFromLevel(Level level, DayNight? dayNight = null)
     {
         _suppressCallbacks = true;
         try
@@ -597,18 +857,48 @@ public sealed class EditorState
             if (env.DayLengthMinutes > 0f) DayLengthMinutes.Value = env.DayLengthMinutes;
             Season.Value = env.Season;
             EnvYear.Value = env.Year;
+            var moonAge = env.MoonAge ?? dayNight?.MoonAge ?? Ephemeris.MoonAgeOn(Ephemeris.Day(env.Year, env.Season, env.Time));
+            MoonAge.Value = Math.Round(moonAge, 1);
+            MoonAgeAuto.Value = env.MoonAge is null;
+            MoonPhaseLabel.Value = FormatMoonPhase(moonAge, env.MoonAge is null);
+            FollowCalendar.Value = env.FollowCalendar;
+            NightSkyBrightness.Value = env.NightSkyBrightness;
             WeatherLabel.Value = env.Weather.ToString();
+            PrecipitationAmount.Value = env.PrecipitationAmount;
+            FallingLeafAmount.Value = env.FallingLeafAmount;
             WindDirectionDeg.Value = env.WindDirectionDeg;
             WindStrength.Value = env.WindStrength;
             HazeDensity.Value = env.HazeDensity;
             HazeHeightFalloff.Value = env.HazeHeightFalloff;
             CloudCoverage.Value = env.CloudCoverage;
+            CloudDensity.Value = env.CloudDensity;
+            CloudShadowStrength.Value = env.CloudShadowStrength;
+            SkyIntensity.Value = env.SkyIntensity;
+            MieAnisotropy.Value = env.MieAnisotropy;
             TonemapperLabel.Value = env.Tonemapper.ToString();
+            AutoExposure.Value = env.AutoExposure;
+            ExposureEv.Value = env.ExposureEv;
+            NightVision.Value = env.NightVision;
+            BloomIntensity.Value = env.BloomIntensity;
+            BloomThreshold.Value = env.BloomThreshold;
         }
         finally
         {
             _suppressCallbacks = false;
         }
+    }
+
+    private static string FormatMoonPhase(double age, bool auto)
+    {
+        var phase = age switch
+        {
+            < 1.85 or >= 27.7 => $"New ({age:F1} d)",
+            >= 5.5 and < 9.25 => $"First quarter ({age:F1} d)",
+            >= 12.9 and < 16.6 => $"Full ({age:F1} d)",
+            >= 20.3 and < 24 => $"Last quarter ({age:F1} d)",
+            _ => $"{age:F1} d"
+        };
+        return auto ? $"{phase} · auto" : phase;
     }
 
     public void SyncSelectedLight(LevelLight? light)
@@ -680,11 +970,108 @@ public sealed class EditorState
             foreach (var (key, value) in volume.Properties) properties.Add(new PropertyRow(key, value.GetRawText()));
             properties.Sort((a, b) => string.CompareOrdinal(a.Key, b.Key));
             VolumeProperties.Value = properties;
+            VolumeAudioReverbPreset.Value = volume.TryGetString("reverbPreset", out var preset) ? preset : "none";
+            VolumeAudioMuffleRain.Value = volume.TryGetBool("muffleRain", out var mr) && mr;
+            VolumeAudioMuffleWind.Value = volume.TryGetBool("muffleWind", out var mw) && mw;
+            VolumeAudioAmbientClip.Value = volume.TryGetString("ambientClip", out var clip) ? clip : "";
+            VolumeAudioPriority.Value = volume.TryGetFloat("priority", out var pri) ? Math.Round(pri, 0) : 0.0;
+            VolumeAudioBlendSeconds.Value = volume.TryGetFloat("blendSeconds", out var bs) ? bs : 0.6;
         }
         finally
         {
             _suppressCallbacks = false;
         }
+    }
+
+    public void SyncSelectedAudioEmitter(LevelAudioEmitter? emitter)
+    {
+        _suppressCallbacks = true;
+        try
+        {
+            HasSelectedAudioEmitter.Value = emitter is not null;
+            if (emitter is null)
+            {
+                AudioEmitterName.Value = "";
+                return;
+            }
+            AudioEmitterName.Value = emitter.Name;
+            AudioEmitterClip.Value = emitter.Clip;
+            AudioEmitterPosX.Value = Math.Round(emitter.Position.X, 2);
+            AudioEmitterPosY.Value = Math.Round(emitter.Position.Y, 2);
+            AudioEmitterPosZ.Value = Math.Round(emitter.Position.Z, 2);
+            AudioEmitterVolume.Value = emitter.Volume;
+            AudioEmitterPitch.Value = emitter.Pitch;
+            AudioEmitterMinDist.Value = Math.Round(emitter.MinDistance, 2);
+            AudioEmitterMaxDist.Value = Math.Round(emitter.MaxDistance, 2);
+            AudioEmitterRolloff.Value = emitter.Rolloff;
+            AudioEmitterAttenuation.Value = emitter.Attenuation;
+            AudioEmitterLooping.Value = emitter.Looping;
+            AudioEmitterOcclude.Value = emitter.Occlude;
+            AudioEmitterNightOnly.Value = emitter.NightOnly;
+            AudioEmitterEnabled.Value = emitter.Enabled;
+            AudioEmitterTags.Value = string.Join(", ", emitter.Tags);
+        }
+        finally
+        {
+            _suppressCallbacks = false;
+        }
+    }
+
+    public void SyncSelectedWaterBody(LevelWaterBody? body, string linkedSplineName = "None")
+    {
+        _suppressCallbacks = true;
+        try
+        {
+            HasSelectedWaterBody.Value = body is not null;
+            if (body is null)
+            {
+                WaterName.Value = "";
+                return;
+            }
+            WaterName.Value = body.Name;
+            WaterKind.Value = body.Kind;
+            WaterElevation.Value = Math.Round(body.Elevation, 2);
+            WaterCenterX.Value = Math.Round(body.Center.X, 2);
+            WaterCenterZ.Value = Math.Round(body.Center.Y, 2);
+            WaterHalfExtentX.Value = Math.Round(body.HalfExtents.X, 2);
+            WaterHalfExtentZ.Value = Math.Round(body.HalfExtents.Y, 2);
+            WaterIsPolygon.Value = body.Polygon.Count >= 3;
+            WaterLinkedSplineName.Value = linkedSplineName;
+            WaterClarity.Value = body.Clarity;
+            WaterWaveScale.Value = body.WaveScale;
+            WaterFlowSpeed.Value = body.FlowSpeed;
+            WaterFoamThreshold.Value = body.FoamThreshold;
+            WaterRefractionStrength.Value = body.RefractionStrength;
+            WaterRoughness.Value = body.Roughness;
+            WaterShallowColor.Value = body.ShallowColor;
+            WaterDeepColor.Value = body.DeepColor;
+            WaterActiveColor.Value = WaterColorSlot.Peek == "deep" ? body.DeepColor : body.ShallowColor;
+            WaterEnabled.Value = body.Enabled;
+            WaterTags.Value = string.Join(", ", body.Tags);
+        }
+        finally
+        {
+            _suppressCallbacks = false;
+        }
+    }
+
+    public void SelectWaterColorSlot(string slot)
+    {
+        WaterColorSlot.Value = slot;
+        WaterActiveColor.Value = slot == "deep" ? WaterDeepColor.Peek : WaterShallowColor.Peek;
+    }
+
+    public void UpdateWaterActiveColor(Vector3 rgb)
+    {
+        WaterActiveColor.Value = rgb;
+        if (WaterColorSlot.Peek == "deep") WaterDeepColor.Value = rgb;
+        else WaterShallowColor.Value = rgb;
+        NotifyWaterBodyChanged();
+    }
+
+    public void NotifyWaterBodyChanged()
+    {
+        if (!_suppressCallbacks) OnWaterBodyChanged?.Invoke();
     }
 
     public void SyncSelectedSpawn(LevelSpawn? spawn, SpawnValidation? validation)
@@ -761,6 +1148,46 @@ public sealed class EditorState
     public void NotifyEnvironmentChanged()
     {
         if (!_suppressCallbacks) OnEnvironmentChanged?.Invoke();
+    }
+
+    public void SyncControls(EditorControlsSettings controls)
+    {
+        _suppressCallbacks = true;
+        try
+        {
+            var m = controls.EffectiveMouse;
+            var t = controls.EffectiveTrackpad;
+            InputDevice.Value = controls.Device;
+            MouseScrollAction.Value = m.ScrollAction;
+            MouseLookSensitivity.Value = Math.Round(m.LookSensitivity, 2);
+            MouseInvertX.Value = m.InvertX;
+            MouseInvertY.Value = m.InvertY;
+            TrackpadScrollAction.Value = t.ScrollAction;
+            TrackpadScrollSensitivity.Value = Math.Round(t.ScrollSensitivity, 2);
+            TrackpadLookSensitivity.Value = Math.Round(t.LookSensitivity, 2);
+            TrackpadInvertScrollX.Value = t.InvertScrollX;
+            TrackpadInvertScrollY.Value = t.InvertScrollY;
+            TrackpadInvertLookX.Value = t.InvertLookX;
+            TrackpadInvertLookY.Value = t.InvertLookY;
+        }
+        finally
+        {
+            _suppressCallbacks = false;
+        }
+    }
+
+    /// <summary>The settings as the Controls panel shows them.</summary>
+    public EditorControlsSettings ReadControls() => new(InputDevice.Peek,
+        new MouseControlSettings(MouseScrollAction.Peek, (float)MouseLookSensitivity.Peek, MouseInvertX.Peek, MouseInvertY.Peek),
+        new TrackpadControlSettings(TrackpadScrollAction.Peek, (float)TrackpadScrollSensitivity.Peek,
+            (float)TrackpadLookSensitivity.Peek, TrackpadInvertScrollX.Peek, TrackpadInvertScrollY.Peek,
+            TrackpadInvertLookX.Peek, TrackpadInvertLookY.Peek));
+
+    /// <summary>Sets <paramref name="state" /> from the Controls panel and reports the change.</summary>
+    public void SetControl<T>(State<T> state, T value)
+    {
+        state.Value = value;
+        if (!_suppressCallbacks) OnControlsChanged?.Invoke();
     }
 
     public void NotifyObjectTransformChanged()

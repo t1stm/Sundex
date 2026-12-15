@@ -1,0 +1,452 @@
+using System.Text.Json.Nodes;
+using OpenTK.Mathematics;
+using Sundex.Editor;
+using Sundex.Editor.Terrain;
+using Sundex.Render3D.Landscape.Levels;
+
+namespace Sundex.Render3D.Landscape.Tests;
+
+/// <summary>Stamped splines as layers: crossing ones stay right, sculpting on top stays, and props and undo follow.</summary>
+public class SplineLayersTests
+{
+    private const int Reach = 60;
+
+    private static LevelSpline Road(string name, byte material, params Vector3[] points) => new()
+    {
+        Name = name,
+        Width = 6f,
+        BlendWidth = 3f,
+        MaterialId = material,
+        Points = [.. points.Select(p => new LevelSplinePoint(p))]
+    };
+
+    private static LevelSpline EastWest(float z = 0f, float y = 6f) =>
+        Road("A", SurfaceMaterialTable.BuiltInStone, new(-40f, y, z), new(40f, y, z));
+
+    private static LevelSpline NorthSouth(float y = 9f) =>
+        Road("B", SurfaceMaterialTable.BuiltInDirt, new(0f, y, -40f), new(0f, y, 40f));
+
+    private static (World World, Level Level) Stamped(params LevelSpline[] splines)
+    {
+        var level = new Level { Name = "Layers", Generator = LevelGenerator.Flat };
+        var world = new World(level);
+        foreach (var spline in splines)
+        {
+            level.Splines.Add(spline);
+            SplineLayers.Stamp(world, level, spline);
+        }
+        return (world, level);
+    }
+
+    private static List<IUndoCommand> Change(World world, Level level, string name, Func<LevelSpline, LevelSpline> edit,
+        SplineStampPlace place = SplineStampPlace.Keep)
+    {
+        var steps = new List<IUndoCommand>();
+        var before = level.Splines.Single(s => s.Name == name);
+        SplineLayers.Change(world, level, before, edit(before), place, steps);
+        return steps;
+    }
+
+    private static void Sculpt(Level level, int x, int z, float by)
+    {
+        var brush = new TerrainBrush();
+        brush.BeginStroke("Raise", 0f);
+        Assert.True(brush.AddHeightSample(level, x, z, by));
+        brush.EndStroke(level);
+    }
+
+    private static void AssertSameTerrain(Level expected, Level actual)
+    {
+        for (var z = -Reach; z <= Reach; z++)
+        for (var x = -Reach; x <= Reach; x++)
+        {
+            var (wantHeight, wantSurface) = TerrainBrush.ReadSample(expected, x, z);
+            var (height, surface) = TerrainBrush.ReadSample(actual, x, z);
+            Assert.True(MathF.Abs(wantHeight - height) < 1e-4f && wantSurface == surface,
+                $"({x}, {z}): height {height}, expected {wantHeight}; surface {surface:X8}, expected {wantSurface:X8}");
+        }
+    }
+
+    [Fact]
+    public void ReshapingOrRemovingACrossedRoad_LeavesTheOtherAsIfStampedOnWhatIsLeft()
+    {
+        var (world, level) = Stamped(EastWest(), NorthSouth());
+
+        Change(world, level, "A", a => a with { Points = EastWest(z: 20f, y: 3f).Points });
+        AssertSameTerrain(Stamped(EastWest(z: 20f, y: 3f), NorthSouth()).Level, level);
+
+        Change(world, level, "A", a => a, SplineStampPlace.Remove);
+        AssertSameTerrain(Stamped(NorthSouth()).Level, level);
+        Assert.Equal(Stamped(NorthSouth()).Level.VegetationExclusions, level.VegetationExclusions);
+
+        Change(world, level, "B", b => b, SplineStampPlace.Remove);
+        AssertSameTerrain(Stamped().Level, level);
+        Assert.Empty(level.VegetationExclusions);
+    }
+
+    [Fact]
+    public void StampingAgain_PutsTheRoadOverTheOneItCrosses()
+    {
+        var (world, level) = Stamped(EastWest(), NorthSouth());
+        Assert.Equal(9f, world.EvalHeight(0f, 0f), 3);
+        Change(world, level, "A", a => a, SplineStampPlace.Top);
+        Assert.Equal(6f, world.EvalHeight(0f, 0f), 3);
+        AssertSameTerrain(Stamped(NorthSouth(), EastWest()).Level, level);
+    }
+
+    [Fact]
+    public void SculptingAndPaintingOnARoad_StayWhenItIsReshaped()
+    {
+        var (world, level) = Stamped(EastWest(), NorthSouth());
+        Sculpt(level, 15, 0, 1f);
+        Sculpt(level, 0, 0, 0.5f); // on the crossing, over both
+        var brush = new TerrainBrush();
+        brush.BeginStroke("Paint", 0f);
+        brush.PaintSample(level, 20, 1, SurfaceMaterialTable.BuiltInGrass, 1f);
+        brush.EndStroke(level);
+        var painted = TerrainBrush.ReadSample(level, 20, 1).Surface;
+
+        Change(world, level, "A", a => a with { Points = EastWest(y: 4f).Points, Width = 8f });
+        Assert.Equal(5f, world.EvalHeight(15f, 0f), 3);
+        Assert.Equal(4f, world.EvalHeight(16f, 0f), 3);
+        Assert.Equal(9.5f, world.EvalHeight(0f, 0f), 3);
+        Assert.Equal(painted, TerrainBrush.ReadSample(level, 20, 1).Surface);
+
+        // Away and back again: nothing is lost on the way.
+        Change(world, level, "A", a => a with { Points = EastWest(z: 30f, y: 4f).Points });
+        Assert.Equal(1f, world.EvalHeight(15f, 0f), 3);
+        Change(world, level, "A", a => a, SplineStampPlace.Remove);
+        Change(world, level, "B", b => b, SplineStampPlace.Remove);
+        Assert.Equal(1f, world.EvalHeight(15f, 0f), 3);
+        Assert.Equal(0.5f, world.EvalHeight(0f, 0f), 3);
+        Assert.Equal(0f, world.EvalHeight(16f, 0f), 3);
+    }
+
+    [Fact]
+    public void ADragIsOneUndoStep_AndStartsOverFromWhereItBegan()
+    {
+        var (world, level) = Stamped(EastWest(), NorthSouth());
+        Sculpt(level, 15, 0, 1f);
+        var chunks = level.Chunks.ToDictionary(c => c.Coord, c => (c.HeightDelta.ToArray(), c.Surface.ToArray()));
+        var found = level.Splines.ToArray();
+        var undo = new UndoStack();
+
+        for (var z = 0f; z <= 30f; z += 3f)
+        {
+            Step(30f - z);
+            // Grass and trees clear the way as the road comes, and grow back where it was.
+            Assert.True(level.IsVegetationExcluded(-12f, 30f - z));
+            if (z < 24f) Assert.False(level.IsVegetationExcluded(-12f, 0f));
+        }
+        undo.EndGesture();
+        Assert.Equal(1, undo.Count);
+        // Back where it began, the sculpting it passed off and on again is still there.
+        Assert.Equal(7f, world.EvalHeight(15f, 0f), 3);
+
+        undo.Undo();
+        Assert.Equal(found, level.Splines);
+        Assert.Equal(chunks.Count, level.Chunks.Count());
+        foreach (var chunk in level.Chunks)
+        {
+            Assert.Equal(chunks[chunk.Coord].Item1, chunk.HeightDelta.ToArray());
+            Assert.Equal(chunks[chunk.Coord].Item2, chunk.Surface.ToArray());
+        }
+        undo.Redo();
+        Assert.Equal(7f, world.EvalHeight(15f, 0f), 3);
+
+        void Step(float z)
+        {
+            if (undo.OpenCommand is SplineChangeCommand open) open.TakeBack();
+            var start = level.Splines.Single(s => s.Name == "A");
+            var steps = new List<IUndoCommand>();
+            SplineLayers.Change(world, level, start, start with { Points = EastWest(z).Points }, SplineStampPlace.Keep, steps);
+            undo.Push(new SplineChangeCommand(start.Id, "Drag", steps, () => { }));
+        }
+    }
+
+    /// <summary>Elsewhere, grass and trees would be rebuilt at every step of a drag.</summary>
+    [Fact]
+    public void MovingAClearingOrARiver_ChangesOnlyTheGroundItLeavesAndReaches()
+    {
+        var level = new Level { Generator = LevelGenerator.Flat };
+        var far = new Vector2i(20, 20);
+        var old = new Vector2i(0, 0);
+        var reached = new Vector2i(0, 6);
+        var river = EastWest(y: 1f) with { Kind = SplineKind.River };
+        level.Splines.Add(river);
+        level.WaterBodies.Add(new LevelWaterBody { Kind = WaterBodyKind.River, SplineId = river.Id });
+        level.NotifyWaterBodiesChanged();
+        level.VegetationExclusions.Add(VegetationExclusion.FromCenterHalfExtentsYaw(new Vector2(10f, 10f), new Vector2(4f, 2f), 0.3f));
+        level.NotifyExclusionsChanged();
+
+        AssertLocal(() =>
+        {
+            level.VegetationExclusions[0] = VegetationExclusion.FromCenterHalfExtentsYaw(new Vector2(10f, 200f), new Vector2(4f, 2f), 0.3f);
+            level.NotifyExclusionsChanged();
+        });
+        AssertLocal(() =>
+        {
+            level.Splines[0] = river with { Points = EastWest(200f, 1f).Points };
+            level.NotifyWaterBodiesChanged();
+        });
+
+        void AssertLocal(Action change)
+        {
+            var before = (Far: level.GetNeighborhoodRevision(far), Old: level.GetNeighborhoodRevision(old), Reached: level.GetNeighborhoodRevision(reached));
+            change();
+            Assert.Equal(before.Far, level.GetNeighborhoodRevision(far));
+            Assert.True(level.GetNeighborhoodRevision(old) > before.Old);
+            Assert.True(level.GetNeighborhoodRevision(reached) > before.Reached);
+        }
+    }
+
+    [Fact]
+    public void RiverDepth_CarvesItsChannelAgain()
+    {
+        var river = EastWest(y: 0f) with { Kind = SplineKind.River, ChannelDepth = 2f };
+        var (world, level) = Stamped(river);
+        Assert.Equal(-2f, world.EvalHeight(10f, 0f), 3);
+        Change(world, level, "A", a => a with { ChannelDepth = 3.5f });
+        Assert.Equal(-3.5f, world.EvalHeight(10f, 0f), 3);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Stamps_SurviveSaving_AndStampsInTheFirstFormatStillComeOut(bool firstFormat)
+    {
+        var (_, level) = Stamped(EastWest() with { Kind = SplineKind.River, ChannelDepth = 2.5f }, NorthSouth());
+        var folder = Path.Combine(Path.GetTempPath(), "sundex-layers-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            LevelFile.Save(level, folder);
+            if (firstFormat) WriteFirstFormat(Path.Combine(folder, LevelFile.ManifestFileName), level);
+
+            var loaded = LevelFile.Load(folder);
+            var world = new World(loaded);
+            Assert.Equal(2.5f, loaded.Splines[0].ChannelDepth);
+            AssertSameTerrain(level, loaded);
+            for (var i = 0; i < 2; i++)
+            {
+                var samples = loaded.Splines[i].Stamp!.Samples;
+                Assert.Equal(level.Splines[i].Stamp!.Samples.Count, samples.Count);
+                for (var n = 0; n < samples.Count; n++)
+                    Assert.Equal(level.Splines[i].Stamp!.Samples[n].HeightBefore, samples[n].HeightBefore, 3);
+            }
+
+            Change(world, loaded, "A", a => a, SplineStampPlace.Remove);
+            AssertSameTerrain(Stamped(NorthSouth()).Level, loaded);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    // The manifest as the first format had it: the height each stamp added, and the river's depth in the stamp.
+    private static void WriteFirstFormat(string manifest, Level level)
+    {
+        var json = JsonNode.Parse(File.ReadAllText(manifest))!;
+        for (var i = 0; i < level.Splines.Count; i++)
+        {
+            var stamp = level.Splines[i].Stamp!;
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream);
+            writer.Write(stamp.Samples.Count);
+            writer.Write(0);
+            writer.Write(level.Splines[i].Kind == SplineKind.River ? level.Splines[i].ChannelDepth : 0f);
+            foreach (var sample in stamp.Samples)
+            {
+                writer.Write(sample.X);
+                writer.Write(sample.Z);
+                writer.Write(sample.HeightAfter - sample.HeightBefore);
+                writer.Write(sample.SurfaceBefore);
+                writer.Write(sample.SurfaceAfter);
+            }
+            var spline = json["splines"]![i]!.AsObject();
+            spline["stamp"] = Convert.ToBase64String(stream.ToArray());
+            spline.Remove("channelDepth");
+        }
+        File.WriteAllText(manifest, json.ToJsonString());
+    }
+
+    [Fact]
+    public void DeletingARoadsMaterial_LeavesNoTraceOfIt()
+    {
+        var level = new Level { Name = "Material", Generator = LevelGenerator.Flat };
+        var world = new World(level);
+        var custom = level.Materials.AddVariant(level.Materials[SurfaceMaterialTable.BuiltInStone]!, "Cobble");
+        level.Materials.Set(custom);
+        level.Splines.Add(EastWest() with { MaterialId = custom.Id });
+        SplineLayers.Stamp(world, level, level.Splines[0]);
+
+        level.RemapMaterialInChunks(custom.Id, SurfaceMaterialTable.BuiltInDirt);
+        SplineLayers.RemapMaterial(level, custom.Id, SurfaceMaterialTable.BuiltInDirt, []);
+        level.Materials.RemoveCustom(custom.Id);
+
+        Assert.Equal(SurfaceMaterialTable.BuiltInDirt, level.Splines[0].MaterialId);
+        Change(world, level, "A", a => a with { Points = EastWest(z: 20f).Points });
+        AssertSameTerrain(Stamped(EastWest(z: 20f) with { MaterialId = SurfaceMaterialTable.BuiltInDirt }).Level, level);
+    }
+
+    [Fact]
+    public void Baking_KeepsStampsMovable()
+    {
+        var bounds = new LevelBounds(new Vector2i(-2, -2), new Vector2i(2, 2));
+        var level = new Level { Name = "Bake", Generator = LevelGenerator.Forest, Bounds = bounds };
+        var world = new World(level);
+        var ground = world.EvalHeight(15f, 0f);
+        level.Splines.Add(EastWest(y: ground + 5f));
+        SplineLayers.Stamp(world, level, level.Splines[0]);
+
+        var baked = Level.BakeFixedToFlat(world, bounds);
+        baked.Splines.AddRange(level.Splines);
+        SplineLayers.Rebase(world, level, bounds, baked);
+        var bakedWorld = new World(baked);
+        Assert.Equal(ground + 5f, bakedWorld.EvalHeight(15f, 0f), 3);
+
+        Change(bakedWorld, baked, "A", a => a with { Points = EastWest(z: 30f, y: ground).Points });
+        Assert.Equal(ground, bakedWorld.EvalHeight(15f, 0f), 2);
+        Assert.Equal(ground, bakedWorld.EvalHeight(15f, 30f), 3);
+        var natural = Level.BakeFixedToFlat(new World(new Level { Generator = LevelGenerator.Forest }), bounds);
+        Assert.Equal(TerrainBrush.ReadSample(natural, 15, 0).Surface, TerrainBrush.ReadSample(baked, 15, 0).Surface);
+    }
+
+    [Fact]
+    public void Props_FollowTheirSpline_AndScatteringAgainReplacesTheirRow()
+    {
+        var (world, level) = Stamped(EastWest());
+        var road = level.Splines[0] with { ScatterSpacing = 10f, ScatterOffset = 5f };
+        Apply(SplineTool.Scatter(world, road, "Assets/post.snx.mesh", level.Objects));
+        Assert.Equal(9, level.Objects.Count);
+        level.Objects[2] = level.Objects[2] with { Scale = new Vector3(2f) };
+        var ids = level.Objects.ConvertAll(o => o.Id);
+
+        // Moved and half as long: the first five move along, each on the ground, and the rest go.
+        road = road with { Points = Road("A", 0, new(-40f, 6f, 20f), new(0f, 6f, 20f)).Points };
+        Apply(SplineTool.FollowSpline(world, road, level.Objects));
+        Assert.Equal(ids[..5], level.Objects.ConvertAll(o => o.Id));
+        Assert.Equal(new Vector3(2f), level.Objects[2].Scale);
+        Assert.All(level.Objects, o => Assert.Equal(world.HeightAt(o.Position.X, o.Position.Z), o.Position.Y));
+        Assert.All(level.Objects, o => Assert.Equal(5f, MathF.Abs(o.Position.Z - 20f), 3));
+        Assert.Empty(SplineTool.FollowSpline(world, road, level.Objects));
+
+        // Longer again: new ones fill the rest.
+        road = road with { Points = EastWest(20f).Points };
+        Apply(SplineTool.FollowSpline(world, road, level.Objects));
+        Assert.Equal(9, level.Objects.Count);
+
+        // The same side again is the same row; the other side is another one, and so is another model.
+        Apply(SplineTool.Scatter(world, road with { ScatterSpacing = 20f, ScatterOffset = 6f }, "Assets/post.snx.mesh", level.Objects));
+        Assert.Equal(5, level.Objects.Count);
+        Apply(SplineTool.Scatter(world, road with { ScatterSpacing = 20f, ScatterOffset = -6f }, "Assets/post.snx.mesh", level.Objects));
+        Assert.Equal(10, level.Objects.Count);
+        Apply(SplineTool.Scatter(world, road with { ScatterSpacing = 40f, ScatterOffset = 6f }, "Assets/lamp.snx.mesh", level.Objects));
+        Assert.Equal(13, level.Objects.Count);
+        Assert.Equal(3, level.Objects.Select(o => o.SplineLink!.SetId).Distinct().Count());
+
+        void Apply(List<(LevelObject? Before, LevelObject? After)> plan)
+        {
+            foreach (var (before, after) in plan)
+            {
+                if (before is null) level.Objects.Add(after!);
+                else if (after is null) level.Objects.RemoveAll(o => o.Id == before.Id);
+                else level.Objects[level.Objects.FindIndex(o => o.Id == before.Id)] = after;
+            }
+        }
+    }
+
+    [Fact]
+    public void PropLinks_SurviveSaving_AndALinkToAMissingSplineIsDropped()
+    {
+        var (_, level) = Stamped(EastWest());
+        var link = new SplinePropLink(level.Splines[0].Id, Guid.NewGuid(), 7.5f, -2f, false);
+        level.Objects.Add(new LevelObject { Name = "Kept", SplineLink = link });
+        level.Objects.Add(new LevelObject { Name = "Loose", SplineLink = link with { SplineId = Guid.NewGuid() } });
+        var folder = Path.Combine(Path.GetTempPath(), "sundex-links-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            LevelFile.Save(level, folder);
+            var loaded = LevelFile.Load(folder);
+            Assert.Equal(link, loaded.Objects[0].SplineLink);
+            Assert.Null(loaded.Objects[1].SplineLink);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SculptingOverStampedRoadOrRiver_UpdatesControlPointsRegradesCorridorAndUnstampsCleanly()
+    {
+        // 1. 3-point stamped road on flat ground (Y = 0), sculpted up over its middle control point (0, 0).
+        var road = Road("HillRoad", SurfaceMaterialTable.BuiltInStone, new(-40f, 0f, 0f), new(0f, 0f, 0f), new(40f, 0f, 0f));
+        var (world, level) = Stamped(road);
+
+        var brush = new TerrainBrush();
+        brush.BeginStroke("Raise", 0f);
+        var originals = new Dictionary<Guid, LevelSpline>();
+        for (var dab = 0; dab < 5; dab++)
+        {
+            var touched = SplineLayers.SculptUnderStamps(
+                brush, world, level,
+                new Vector2(-10f, -10f), new Vector2(10f, 10f),
+                () => brush.ApplySculpt(world, level, Vector2.Zero, 10f, 1f, SculptMode.Raise, 0.05f),
+                originals);
+            Assert.Contains(road.Id, touched);
+            brush.FlushFrame(level);
+        }
+        var chunkCmd = brush.EndStroke(level);
+        Assert.NotNull(chunkCmd);
+
+        var updatedRoad = level.Splines[0];
+        var raisedY = updatedRoad.Points[1].Position.Y;
+        Assert.True(raisedY > 1.0f, $"Expected middle control point to rise with sculpt, got Y={raisedY:F3}");
+        Assert.Equal(0f, updatedRoad.Points[0].Position.Y, 3);
+        Assert.Equal(0f, updatedRoad.Points[2].Position.Y, 3);
+        // Road cross-section at X=0 stays flat across its half-width (-2..+2 m) at the new control point height.
+        Assert.Equal(raisedY, world.EvalHeight(0f, 0f), 2);
+        Assert.Equal(raisedY, world.EvalHeight(0f, 2f), 2);
+        Assert.Equal(raisedY, world.EvalHeight(0f, -2f), 2);
+
+        // Unstamping removes the road cleanly and leaves the sculpted hill underneath (not doubled!).
+        Change(world, level, "HillRoad", s => s, SplineStampPlace.Remove);
+        Assert.Equal(raisedY, world.EvalHeight(0f, 0f), 2);
+        Assert.Equal(0f, world.EvalHeight(-20f, 0f), 2);
+
+        // 2. Stamped river (ChannelDepth = 2) sculpted up over its middle control point keeps its 2 m channel carved cleanly.
+        var river = Road("ValleyRiver", SurfaceMaterialTable.BuiltInDirt, new(-40f, 4f, 0f), new(0f, 4f, 0f), new(40f, 4f, 0f)) with
+        {
+            Kind = SplineKind.River,
+            ChannelDepth = 2f
+        };
+        var (rWorld, rLevel) = Stamped(river);
+        Assert.Equal(2f, rWorld.EvalHeight(0f, 0f), 2);
+
+        var rBrush = new TerrainBrush();
+        rBrush.BeginStroke("Raise river", 2f);
+        SplineLayers.SculptUnderStamps(
+            rBrush, rWorld, rLevel,
+            new Vector2(-10f, -10f), new Vector2(10f, 10f),
+            () => rBrush.ApplySculpt(rWorld, rLevel, Vector2.Zero, 10f, 1f, SculptMode.Raise, 0.05f));
+        rBrush.EndStroke(rLevel);
+
+        var riverY = rLevel.Splines[0].Points[1].Position.Y;
+        Assert.True(riverY > 4.2f, $"Expected river node Y to rise above 4, got {riverY:F3}");
+        Assert.Equal(riverY - 2f, rWorld.EvalHeight(0f, 0f), 2);
+
+        // 3. Lowering over a stamped road lowers both the control point and corridor (no floating preview/spline).
+        var lBrush = new TerrainBrush();
+        lBrush.BeginStroke("Lower", 0f);
+        var lowerOriginals = new Dictionary<Guid, LevelSpline>();
+        SplineLayers.SculptUnderStamps(
+            lBrush, rWorld, rLevel,
+            new Vector2(-10f, -10f), new Vector2(10f, 10f),
+            () => lBrush.ApplySculpt(rWorld, rLevel, Vector2.Zero, 10f, 1f, SculptMode.Lower, 0.05f),
+            lowerOriginals);
+        lBrush.EndStroke(rLevel);
+        Assert.True(rLevel.Splines[0].Points[1].Position.Y < riverY - 0.1f);
+        Assert.Equal(rLevel.Splines[0].Points[1].Position.Y - 2f, rWorld.EvalHeight(0f, 0f), 2);
+    }
+}

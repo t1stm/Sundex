@@ -35,16 +35,13 @@ public class VkCore3DGpuTests
     [Fact]
     public void DepthTested_BackFaceCulled_MSAA_HdrResolve_And_Tonemap()
     {
-        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) &&
-            string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")))
-        {
-            return;
-        }
+        var hasDisplay = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) ||
+                         !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
+        Assert.SkipUnless(hasDisplay, "No display server available for Vulkan GPU test.");
 
         GLFWProvider.CheckForMainThread = false;
         var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
-        if (!backend.Probe(out _))
-            return;
+        Assert.SkipUnless(backend.Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
 
         var tempDir = Directory.CreateTempSubdirectory("sundex-d1-shaders-");
         var prevVal = SundexEnvironment.VulkanValidation;

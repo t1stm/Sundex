@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.InteropServices;
 using Serilog;
 
@@ -72,6 +73,34 @@ internal sealed class MiniaudioDevice : AudioDevice
         }
     }
 
+    protected override AudioBus CreateBusCore(AudioBus? parent)
+    {
+        var parentHandle = parent is Bus mb ? mb.Handle : 0;
+        var result = Native.BusCreate(_handle, parentHandle, out var busHandle);
+        if (result != 0) throw new InvalidOperationException($"miniaudio could not create the bus (result {result}).");
+        return new Bus(this, parent, busHandle);
+    }
+
+    protected override void SetListenerCore(uint index, in AudioListener3D listener)
+    {
+        Native.DeviceSetListener(
+            _handle, index,
+            listener.Position.X, listener.Position.Y, listener.Position.Z,
+            listener.Forward.X, listener.Forward.Y, listener.Forward.Z,
+            listener.Up.X, listener.Up.Y, listener.Up.Z,
+            listener.Velocity.X, listener.Velocity.Y, listener.Velocity.Z);
+    }
+
+    protected override void SetListenerConeCore(uint index, float innerRadians, float outerRadians, float outerGain)
+    {
+        Native.DeviceSetListenerCone(_handle, index, innerRadians, outerRadians, outerGain);
+    }
+
+    protected override void SetReverbCore(in ReverbPreset preset)
+    {
+        Native.DeviceSetReverb(_handle, preset.RoomSize, preset.Damping, preset.WetLevel, preset.PreDelayMs);
+    }
+
     protected override unsafe AudioBuffer CreateBufferCore(ReadOnlySpan<byte> samples, SampleFormat format,
         int channels, int sampleRate, long frames)
     {
@@ -98,6 +127,16 @@ internal sealed class MiniaudioDevice : AudioDevice
         Native.DeviceClose(_handle);
     }
 
+    private sealed class Bus(AudioDevice device, AudioBus? parent, nint handle) : AudioBus(device, parent)
+    {
+        public nint Handle { get; } = handle;
+
+        protected override void SetVolume(float volume) => Native.BusSetVolume(Handle, volume);
+        protected override void SetLowPass(float cutoffHz) => Native.BusSetLowpass(Handle, cutoffHz);
+        protected override void SetReverbSend(float wetGain) => Native.BusSetReverbSend(Handle, wetGain);
+        protected override void Free() => Native.BusFree(Handle);
+    }
+
     private sealed class Buffer(AudioDevice device, nint handle, int channels, int sampleRate, long frames)
         : AudioBuffer(device, channels, sampleRate, frames)
     {
@@ -107,10 +146,31 @@ internal sealed class MiniaudioDevice : AudioDevice
             if (result != 0) throw new InvalidOperationException($"miniaudio could not play the buffer (result {result}).");
         }
 
-        protected override AudioVoice CreateVoiceCore()
+        protected override void PlayOnce3DCore(
+            AudioBus? bus,
+            float volume,
+            float pitch,
+            Vector3 position,
+            float minDistance,
+            float maxDistance,
+            float rolloff,
+            float lowPassCutoffHz)
         {
-            var result = Native.VoiceCreate(handle, out var voice);
-            return result != 0 ? throw new InvalidOperationException($"miniaudio could not make the voice (result {result}).") : new Voice(this, voice);
+            var busHandle = bus is Bus mb ? mb.Handle : 0;
+            var result = Native.BufferPlayOnce3D(
+                handle, busHandle, volume, pitch,
+                position.X, position.Y, position.Z,
+                minDistance, maxDistance, rolloff, lowPassCutoffHz);
+            if (result != 0) throw new InvalidOperationException($"miniaudio could not play the 3D buffer (result {result}).");
+        }
+
+        protected override AudioVoice CreateVoiceCore(AudioBus? bus, bool spatial)
+        {
+            var busHandle = bus is Bus mb ? mb.Handle : 0;
+            var result = Native.VoiceCreateEx(handle, busHandle, spatial ? 1 : 0, out var voice);
+            return result != 0
+                ? throw new InvalidOperationException($"miniaudio could not make the voice (result {result}).")
+                : new Voice(this, bus, spatial, voice);
         }
 
         protected override void Free()
@@ -119,13 +179,31 @@ internal sealed class MiniaudioDevice : AudioDevice
         }
     }
 
-    private sealed class Voice(AudioBuffer buffer, nint handle) : AudioVoice(buffer)
+    private sealed class Voice(AudioBuffer buffer, AudioBus? bus, bool spatial, nint handle)
+        : AudioVoice(buffer, bus, spatial)
     {
         protected override long GetPosition() => Native.VoicePosition(handle);
         protected override void SeekTo(long frame) => Native.VoiceSeek(handle, frame);
         protected override void SetPaused(bool paused) => Native.VoiceSetPaused(handle, paused ? 1 : 0);
         protected override void SetVolume(float volume) => Native.VoiceSetVolume(handle, volume);
         protected override void SetPan(float pan) => Native.VoiceSetPan(handle, pan);
+        protected override void SetLooping(bool looping) => Native.VoiceSetLooping(handle, looping ? 1 : 0);
+        protected override void SetPitch(float pitch) => Native.VoiceSetPitch(handle, pitch);
+        protected override bool GetIsPlaying() => Native.VoiceIsPlaying(handle) != 0;
+        protected override bool GetAtEnd() => Native.VoiceAtEnd(handle) != 0;
+        protected override void SetSpatial(bool enabled) => Native.VoiceSetSpatial(handle, enabled ? 1 : 0);
+        protected override void SetWorldPosition(Vector3 position) =>
+            Native.VoiceSetPosition(handle, position.X, position.Y, position.Z);
+        protected override void SetVelocity(Vector3 velocity) =>
+            Native.VoiceSetVelocity(handle, velocity.X, velocity.Y, velocity.Z);
+        protected override void SetDirection(Vector3 direction) =>
+            Native.VoiceSetDirection(handle, direction.X, direction.Y, direction.Z);
+        protected override void SetAttenuationCore(AudioAttenuationModel model, float minDistance, float maxDistance,
+            float rolloff, float dopplerFactor) =>
+            Native.VoiceSetAttenuation(handle, (int)model, minDistance, maxDistance, rolloff, dopplerFactor);
+        protected override void SetConeCore(float innerRadians, float outerRadians, float outerGain) =>
+            Native.VoiceSetCone(handle, innerRadians, outerRadians, outerGain);
+        protected override void SetLowPass(float cutoffHz) => Native.VoiceSetLowpass(handle, cutoffHz);
         protected override void Free() => Native.VoiceFree(handle);
     }
 

@@ -50,8 +50,8 @@ public sealed class RecordingCommandList : ICommandList
     public void SetStorageBuffer(int binding, GpuBuffer buffer, bool writable) => Calls.Add((nameof(SetStorageBuffer), (binding, buffer, writable)));
     public void SetStorageTexture(int binding, GPUTexture texture, int mip = 0) => Calls.Add((nameof(SetStorageTexture), (binding, texture, mip)));
     public void BuildBlas(GpuAccelerationStructure blas, ReadOnlySpan<BlasTriangleGeometry> geometries,
-        AccelerationStructureFlags flags = AccelerationStructureFlags.PreferFastTrace) =>
-        Calls.Add((nameof(BuildBlas), (blas, geometries.ToArray(), flags)));
+        AccelerationStructureFlags flags = AccelerationStructureFlags.PreferFastTrace, bool update = false) =>
+        Calls.Add((nameof(BuildBlas), (blas, geometries.ToArray(), flags, update)));
     public void RequestBlasCompaction(GpuAccelerationStructure blas) => Calls.Add((nameof(RequestBlasCompaction), blas));
     public void CompactPendingBlases() => Calls.Add((nameof(CompactPendingBlases), null));
     public void BuildTlas(GpuAccelerationStructure tlas, GpuBuffer instanceBuffer, int instanceCount,

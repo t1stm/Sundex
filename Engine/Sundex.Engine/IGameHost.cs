@@ -30,7 +30,7 @@ public interface IGameHost
     bool CursorCaptured { get; set; }
 
     /// <summary>Whether frames wait for the display.</summary>
-    VSyncMode VSync { get; }
+    VSyncMode VSync { get; set; }
 
     string Title { get; set; }
     MouseCursor Cursor { get; set; }

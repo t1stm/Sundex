@@ -14,6 +14,10 @@ namespace Sundex.Components.Panels;
 /// </summary>
 public partial class Panel
 {
+    // Never ended. A fill changes inside a style binding's effect, whose scope ends when the binding next changes and
+    // would stop the transition part-way.
+    private static readonly Scope TransitionScope = Scope.Root();
+
     private BoxPlane? _box;
     private Vector4 _fill, _fillShown, _borderColor, _glowColor;
     private Vector4 _glow = new(0.5f, 0.5f, 1, 1);
@@ -219,8 +223,9 @@ public partial class Panel
         var start = Frame.Now;
         if (_fillTicking) return;
         _fillTicking = true;
-        Frame.Tick(() =>
+        TransitionScope.Run(() => Frame.Tick(() =>
         {
+            if (IsDisposed) return false;
             if (to != _fill)
             {
                 from = _fillShown;
@@ -234,6 +239,6 @@ public partial class Panel
             if (progress < 1) return true;
             _fillTicking = false;
             return false;
-        });
+        }));
     }
 }

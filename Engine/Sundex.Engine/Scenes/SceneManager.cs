@@ -203,17 +203,18 @@ public class SceneManager(ILogger logger)
     }
 
     /// <summary>
-    ///     Hands the update's input to the active scenes: the keys while any is down or was
-    ///     pressed (a browser can see a tap start and end between updates), the pointer always.
+    ///     Hands the update's input to the active scenes: the keys while any is down, pressed, or
+    ///     released (a browser can see a tap start and end between updates), the pointer, and gamepads.
     /// </summary>
-    public void Input(PointerInput pointer, KeyboardInput keyboard)
+    public void Input(PointerInput pointer, KeyboardInput keyboard, GamepadInput gamepad = default)
     {
         lock (ActiveScenes)
         {
-            if (keyboard.IsAnyKeyDown || keyboard.IsAnyKeyPressed)
+            if (keyboard.IsAnyKeyDown || keyboard.IsAnyKeyPressed || keyboard.IsAnyKeyReleased)
                 foreach (var scene in ActiveScenes) scene.Keyboard(keyboard);
 
             foreach (var scene in ActiveScenes) scene.Mouse(pointer, keyboard);
+            foreach (var scene in ActiveScenes) scene.Gamepad(gamepad);
         }
     }
 

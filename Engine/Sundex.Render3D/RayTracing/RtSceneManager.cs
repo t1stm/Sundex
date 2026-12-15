@@ -139,13 +139,8 @@ public sealed class RtSceneManager : IDisposable
         {
             var mesh = meshes[i];
             if (mesh.IndexCount < 3 || mesh.VertexCount == 0) continue;
-            if (_meshBlases.ContainsKey(mesh.Id)) continue;
 
             var primCount = (int)(mesh.IndexCount / 3);
-            var estimatedScratch = Math.Max(MinEstimatedBlasScratchBytes, (ulong)primCount * EstimatedScratchBytesPerTriangle);
-            if (!budget.CanBuild(estimatedScratch)) break;
-
-            var blas = new GpuAccelerationStructure(topLevel: false);
             var geom = new BlasTriangleGeometry(
                 VertexBuffer: pool.PositionBuffer,
                 VertexByteOffset: mesh.FirstVertex * (ulong)MeshPositionStride,
@@ -157,9 +152,33 @@ public sealed class RtSceneManager : IDisposable
                 Index16: false,
                 Opaque: true);
 
-            commands.BuildBlas(blas, [geom],
-                AccelerationStructureFlags.PreferFastTrace | AccelerationStructureFlags.AllowCompaction);
-            commands.RequestBlasCompaction(blas);
+            if (_meshBlases.TryGetValue(mesh.Id, out var existing))
+            {
+                if (!mesh.IsSkinned) continue;
+                // Fast in-place BLAS refit for animated skinned meshes right after compute skinning completes.
+                commands.BuildBlas(existing, [geom],
+                    AccelerationStructureFlags.PreferFastTrace | AccelerationStructureFlags.AllowUpdate,
+                    update: true);
+                continue;
+            }
+
+            var estimatedScratch = Math.Max(MinEstimatedBlasScratchBytes, (ulong)primCount * EstimatedScratchBytesPerTriangle);
+            if (!budget.CanBuild(estimatedScratch)) break;
+
+            var blas = new GpuAccelerationStructure(topLevel: false);
+            if (mesh.IsSkinned)
+            {
+                commands.BuildBlas(blas, [geom],
+                    AccelerationStructureFlags.PreferFastTrace | AccelerationStructureFlags.AllowUpdate,
+                    update: false);
+            }
+            else
+            {
+                commands.BuildBlas(blas, [geom],
+                    AccelerationStructureFlags.PreferFastTrace | AccelerationStructureFlags.AllowCompaction,
+                    update: false);
+                commands.RequestBlasCompaction(blas);
+            }
 
             _meshBlases[mesh.Id] = blas;
             budget.RecordBuild(estimatedScratch);

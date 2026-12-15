@@ -24,6 +24,7 @@
       Assets/Shaders/tree_occlusion.slang;
       Assets/Shaders/tree_twigs.slang;
       Assets/Shaders/turbulence_field.slang;
+      Assets/Shaders/water_common.slang;
       Assets/Shaders/wind_field.slang;
       Assets/Shaders/world_terrain.slang
     </LandscapeShaderModules>
@@ -34,6 +35,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="../Sundex.Audio/Sundex.Audio.csproj"/>
     <ProjectReference Include="../Sundex.Render3D/Sundex.Render3D.csproj"/>
     <ProjectReference Include="../Sundex.Physics/Sundex.Physics.csproj"/>
     <SundexShaderInclude Include="../Sundex.Render3D/Assets/Shaders"/>

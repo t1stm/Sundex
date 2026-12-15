@@ -9,6 +9,7 @@ using Serilog.Events;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
 using Sundex.Engine.Backends.Vulkan;
+using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.Buffers;
 using Sundex.Engine.Renderer.Textures;
 using Sundex.Reactive;
@@ -35,11 +36,9 @@ public unsafe class VkMemoryGpuTests
             .WriteTo.Sink(sink)
             .CreateLogger();
 
-        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) &&
-            string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")))
-        {
-            return false;
-        }
+        var hasDisplay = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) ||
+                         !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
+        Assert.SkipUnless(hasDisplay, "No display server available for Vulkan GPU test.");
 
         GLFWProvider.CheckForMainThread = false;
         var nws = new NativeWindowSettings
@@ -49,8 +48,7 @@ public unsafe class VkMemoryGpuTests
             StartVisible = false
         };
         var backend = new VulkanBackend();
-        if (!backend.Probe(out _))
-            return false;
+        Assert.SkipUnless(backend.Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
 
         backend.ConfigureWindow(nws);
         window = new NativeWindow(nws);
@@ -273,14 +271,43 @@ public unsafe class VkMemoryGpuTests
         }
     }
 
+    /// <summary>
+    ///     A static that outlives the device, such as a UI blur's pooled targets, lets go of its textures when the next
+    ///     device is set up. Destroying them on the device that's gone would take the process down.
+    /// </summary>
+    [Fact]
+    public void ResourcesDisposed_AfterTheirDevice_DestroyNothing()
+    {
+        if (!TryOpenVulkan(out var window, out var device, out _, out _))
+            return;
+
+        using (window)
+        {
+            var commands = device!.BeginFrame();
+            var texture = new GPUTexture
+            {
+                Width = 16, Height = 16, Usage = TextureUsage.Sampled | TextureUsage.RenderTarget, MipmapMode = MipmapMode.Disabled
+            };
+            commands.BeginPass(new PassDescription(texture, Vector4.Zero));
+            commands.EndPass();
+            device.EndFrame();
+            Assert.NotNull(texture.Backing.Get<VkTextureResource>(device));
+
+            device.Dispose();
+            texture.Dispose();
+
+            var ran = false;
+            device.Retire(() => ran = true);
+            Assert.False(ran);
+        }
+    }
+
     [Fact]
     public void DisableRebar_FallsBack_DeviceMapped_To_Host()
     {
-        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) &&
-            string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")))
-        {
-            return;
-        }
+        var hasDisplay = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) ||
+                         !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
+        Assert.SkipUnless(hasDisplay, "No display server available for Vulkan GPU test.");
 
         var prev = SundexEnvironment.DisabledFeatures;
         SundexEnvironment.DisabledFeatures = new HashSet<string> { "rebar" };

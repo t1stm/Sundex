@@ -222,15 +222,13 @@ public class AssetCookTests
             Assert.Equal(5, loaded.MipLevels.Length);
             Assert.Equal(TextureFormat.Bc7Unorm, loaded.Format);
 
-            if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) &&
-                string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")))
-            {
-                return;
-            }
+            var hasDisplay = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) ||
+                             !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
+            Assert.SkipUnless(hasDisplay, "No display server available for Vulkan GPU test.");
 
             GLFWProvider.CheckForMainThread = false;
             var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
-            if (!backend.Probe(out _)) return;
+            Assert.SkipUnless(backend.Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
 
             var prevVal = SundexEnvironment.VulkanValidation;
             SundexEnvironment.VulkanValidation = new HashSet<string> { "sync" };

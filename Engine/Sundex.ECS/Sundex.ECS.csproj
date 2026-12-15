@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Sundex.ECS</RootNamespace>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Arch" Version="3.2.0"/>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Sundex.Engine\Sundex.Engine.csproj"/>
+    <ProjectReference Include="..\Sundex.Physics\Sundex.Physics.csproj"/>
+    <ProjectReference Include="..\Sundex.Audio\Sundex.Audio.csproj"/>
+    <ProjectReference Include="..\Sundex.Render3D.Landscape\Sundex.Render3D.Landscape.csproj"/>
+    <ProjectReference Include="..\Sundex.ECS.Generator\Sundex.ECS.Generator.csproj" PrivateAssets="none"/>
+  </ItemGroup>
+
+</Project>

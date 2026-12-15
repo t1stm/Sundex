@@ -29,5 +29,5 @@ void fragmentMain(DepthVertex i)
 {
     if (!AlphaMask) return;
     MaterialRecord mat = Materials[i.Material];
-    if (MaterialAlpha(mat, i.Uv) < mat.AlphaCutoff) discard;
+    if (MaterialAlpha(mat, i.Uv) < mat.AlphaCutoff || ShouldDitherDiscard(mat.DitherFade, i.Pos.xy)) discard;
 }

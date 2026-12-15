@@ -54,6 +54,36 @@ internal static partial class Native
     [LibraryImport(Library, EntryPoint = "sundex_device_set_volume")]
     public static partial void DeviceSetVolume(nint device, float volume);
 
+    [LibraryImport(Library, EntryPoint = "sundex_device_set_listener")]
+    public static partial void DeviceSetListener(nint device, uint index,
+        float px, float py, float pz,
+        float fx, float fy, float fz,
+        float ux, float uy, float uz,
+        float vx, float vy, float vz);
+
+    [LibraryImport(Library, EntryPoint = "sundex_device_set_listener_cone")]
+    public static partial void DeviceSetListenerCone(nint device, uint index,
+        float innerRad, float outerRad, float outerGain);
+
+    [LibraryImport(Library, EntryPoint = "sundex_device_set_reverb")]
+    public static partial void DeviceSetReverb(nint device, float roomSize, float damping,
+        float wetLevel, float predelayMs);
+
+    [LibraryImport(Library, EntryPoint = "sundex_bus_create")]
+    public static partial int BusCreate(nint device, nint parent, out nint bus);
+
+    [LibraryImport(Library, EntryPoint = "sundex_bus_free")]
+    public static partial void BusFree(nint bus);
+
+    [LibraryImport(Library, EntryPoint = "sundex_bus_set_volume")]
+    public static partial void BusSetVolume(nint bus, float volume);
+
+    [LibraryImport(Library, EntryPoint = "sundex_bus_set_lowpass")]
+    public static partial void BusSetLowpass(nint bus, float cutoffHz);
+
+    [LibraryImport(Library, EntryPoint = "sundex_bus_set_reverb_send")]
+    public static partial void BusSetReverbSend(nint bus, float wetGain);
+
     [LibraryImport(Library, EntryPoint = "sundex_buffer_create")]
     public static unsafe partial int BufferCreate(nint device, byte* samples, int format, int channels, int sampleRate,
         long frames, out nint buffer);
@@ -64,8 +94,15 @@ internal static partial class Native
     [LibraryImport(Library, EntryPoint = "sundex_buffer_play_once")]
     public static partial int BufferPlayOnce(nint buffer, float volume, float pan);
 
+    [LibraryImport(Library, EntryPoint = "sundex_buffer_play_once_3d")]
+    public static partial int BufferPlayOnce3D(nint buffer, nint bus, float volume, float pitch,
+        float px, float py, float pz, float minDist, float maxDist, float rolloff, float lpfCutoffHz);
+
     [LibraryImport(Library, EntryPoint = "sundex_voice_create")]
     public static partial int VoiceCreate(nint buffer, out nint voice);
+
+    [LibraryImport(Library, EntryPoint = "sundex_voice_create_ex")]
+    public static partial int VoiceCreateEx(nint buffer, nint bus, int spatial, out nint voice);
 
     [LibraryImport(Library, EntryPoint = "sundex_voice_free")]
     public static partial void VoiceFree(nint voice);
@@ -84,6 +121,47 @@ internal static partial class Native
 
     [LibraryImport(Library, EntryPoint = "sundex_voice_set_pan")]
     public static partial void VoiceSetPan(nint voice, float pan);
+
+    [LibraryImport(Library, EntryPoint = "sundex_voice_set_looping")]
+    public static partial void VoiceSetLooping(nint voice, int looping);
+
+    [LibraryImport(Library, EntryPoint = "sundex_voice_set_pitch")]
+    public static partial void VoiceSetPitch(nint voice, float pitch);
+
+    [LibraryImport(Library, EntryPoint = "sundex_voice_is_playing")]
+    public static partial int VoiceIsPlaying(nint voice);
+
+    [LibraryImport(Library, EntryPoint = "sundex_voice_at_end")]
+    public static partial int VoiceAtEnd(nint voice);
+
+    [LibraryImport(Library, EntryPoint = "sundex_voice_set_spatial")]
+    public static partial void VoiceSetSpatial(nint voice, int enabled);
+
+    [LibraryImport(Library, EntryPoint = "sundex_voice_set_position")]
+    public static partial void VoiceSetPosition(nint voice, float x, float y, float z);
+
+    [LibraryImport(Library, EntryPoint = "sundex_voice_set_velocity")]
+    public static partial void VoiceSetVelocity(nint voice, float x, float y, float z);
+
+    [LibraryImport(Library, EntryPoint = "sundex_voice_set_direction")]
+    public static partial void VoiceSetDirection(nint voice, float x, float y, float z);
+
+    [LibraryImport(Library, EntryPoint = "sundex_voice_set_attenuation")]
+    public static partial void VoiceSetAttenuation(nint voice, int model, float minDist, float maxDist,
+        float rolloff, float dopplerFactor);
+
+    [LibraryImport(Library, EntryPoint = "sundex_voice_set_cone")]
+    public static partial void VoiceSetCone(nint voice, float innerRad, float outerRad, float outerGain);
+
+    [LibraryImport(Library, EntryPoint = "sundex_voice_set_lowpass")]
+    public static partial void VoiceSetLowpass(nint voice, float cutoffHz);
+
+    [LibraryImport(Library, EntryPoint = "sundex_decode_memory")]
+    public static unsafe partial int DecodeMemory(byte* data, long size, int targetChannels, int targetSampleRate,
+        out int outChannels, out int outSampleRate, out long outFrames, out float* outSamples);
+
+    [LibraryImport(Library, EntryPoint = "sundex_decode_free")]
+    public static unsafe partial void DecodeFree(float* samples);
 
     [LibraryImport(Library, EntryPoint = "sundex_stream_create")]
     public static partial int StreamCreate(nint device, int sampleRate, int channels, long capacity, out nint stream);

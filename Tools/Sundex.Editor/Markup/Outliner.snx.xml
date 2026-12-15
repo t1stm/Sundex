@@ -2,175 +2,164 @@
   <style language="sundex" src="Markup/Editor.snx.ss"/>
 
   <layout>
-    <flex class="side-panel">
-      <flex class="mode-row">
-        <button class="mode-btn" class.active="{Context.LeftTab.Value == &quot;scene&quot;}"
-                on.click="{() => Context.LeftTab.Value = &quot;scene&quot;}"><label class="btn-small" value="Scene"/></button>
-        <button class="mode-btn" class.active="{Context.LeftTab.Value == &quot;materials&quot;}"
-                on.click="{() => Context.LeftTab.Value = &quot;materials&quot;}"><label class="btn-small" value="Materials"/></button>
-        <button class="mode-btn" class.active="{Context.LeftTab.Value == &quot;models&quot;}"
-                on.click="{() => Context.LeftTab.Value = &quot;models&quot;}"><label class="btn-small" value="Models"/></button>
+    <flex class="scene-column">
+      <flex id="scene-panel" class="scene-panel glass" visible="{Context.ShowScenePanel.Value}">
+        <flex class="mode-row">
+          <button class="mode-btn" class.active="{Context.LeftTab.Value == &quot;scene&quot;}"
+                  on.click="{() => Context.LeftTab.Value = &quot;scene&quot;}">
+            <label class="icon" value="{EditorIcons.SceneTab}"/><label class="btn-small" value="Scene"/>
+          </button>
+          <button class="mode-btn" class.active="{Context.LeftTab.Value == &quot;assets&quot;}"
+                  on.click="{() => Context.LeftTab.Value = &quot;assets&quot;}">
+            <label class="icon" value="{EditorIcons.AssetsTab}"/><label class="btn-small" value="Assets"/>
+          </button>
+        </flex>
+
+        <if condition="{Context.LeftTab.Value != &quot;assets&quot;}">
+          <text-input class="search" placeholder="Search objects" value="{Context.OutlinerFilter.Value}"
+                      on.value-changed="{t => { Context.OutlinerFilter.Value = ((Sundex.Components.Inputs.TextInput)t).Value; Context.OnOutlinerFilterChanged?.Invoke(); }}"/>
+          <scroll-view class="list-scroll">
+            <flex class="list-col tight">
+              <details class="group" open="{true}">
+                <outliner-row class="group-head" row-key="unparent">
+                  <label class="group-title" value="Objects"/>
+                  <label class="group-count" value="{Context.OutlinerRows.Value.Count.ToString()}"/>
+                  <panel class="spacer"/>
+                  <tooltip text="Add">
+                    <button class="add-btn" on.click="{b => Context.OnAddMenu?.Invoke(&quot;objects&quot;, b)}"><label class="icon" value="{EditorIcons.Plus}"/></button>
+                  </tooltip>
+                </outliner-row>
+                <each items="{Context.OutlinerRows.Value}" as="row" key="{row.Id}">
+                  <outliner-row class="tree-row" class.active="{row.Selected}" class.lead="{row.Active}" row-key="{row.Id.ToString()}"
+                                on.right-click="{b => Context.OnObjectMenu?.Invoke(row.Id, b)}">
+                    <panel class="tree-indent" width="{row.Depth * 14f}"/>
+                    <button class="tree-name" on.click="{() => Context.OnOutlinerClick?.Invoke(row.Id)}">
+                      <label class="icon" value="{row.IsGroup ? EditorIcons.Group : EditorIcons.Object}"/>
+                      <clipped-label class="mat-name grow" value="{row.Name}"/>
+                    </button>
+                    <tooltip text="{row.Hidden ? &quot;Show&quot; : &quot;Hide&quot;}">
+                      <button class="tree-flag" class.active="{row.Hidden}" on.click="{() => Context.OnToggleHidden?.Invoke(row.Id)}">
+                        <label class="icon" value="{row.Hidden ? EditorIcons.EyeOff : EditorIcons.Eye}"/>
+                      </button>
+                    </tooltip>
+                    <tooltip text="{row.Locked ? &quot;Unlock&quot; : &quot;Lock&quot;}">
+                      <button class="tree-flag" class.active="{row.Locked}" on.click="{() => Context.OnToggleLocked?.Invoke(row.Id)}">
+                        <label class="icon" value="{row.Locked ? EditorIcons.Lock : EditorIcons.LockOpen}"/>
+                      </button>
+                    </tooltip>
+                  </outliner-row>
+                </each>
+              </details>
+              <details class="group" open="{true}">
+                <flex class="group-head">
+                  <label class="group-title" value="Lights"/>
+                  <label class="group-count" value="{Context.LightRows.Value.Count.ToString()}"/>
+                  <panel class="spacer"/>
+                  <tooltip text="Add">
+                    <button class="add-btn" on.click="{b => Context.OnAddMenu?.Invoke(&quot;lights&quot;, b)}"><label class="icon" value="{EditorIcons.Plus}"/></button>
+                  </tooltip>
+                </flex>
+                <each items="{Context.LightRows.Value}" as="light" key="{light.Id}">
+                  <button class="mat-row" class.active="{light.Active}" on.click="{() => Context.OnSelectLight?.Invoke(light.Id)}">
+                    <label class="icon" value="{EditorIcons.Light}"/>
+                    <label class="mat-name grow" value="{light.Name}"/>
+                    <label class="hint" value="{light.Enabled ? light.TypeLabel : &quot;off&quot;}"/>
+                  </button>
+                </each>
+              </details>
+              <details class="group" open="{true}">
+                <flex class="group-head">
+                  <label class="group-title" value="Volumes"/>
+                  <label class="group-count" value="{Context.VolumeRows.Value.Count.ToString()}"/>
+                  <panel class="spacer"/>
+                  <tooltip text="Add">
+                    <button class="add-btn" on.click="{b => Context.OnAddMenu?.Invoke(&quot;volumes&quot;, b)}"><label class="icon" value="{EditorIcons.Plus}"/></button>
+                  </tooltip>
+                </flex>
+                <each items="{Context.VolumeRows.Value}" as="vol" key="{vol.Id}">
+                  <button class="mat-row" class.active="{vol.Active}" on.click="{() => Context.OnSelectVolume?.Invoke(vol.Id)}">
+                    <label class="icon" value="{EditorIcons.Volume}"/>
+                    <label class="mat-name grow" value="{vol.Name}"/>
+                    <label class="hint" value="{vol.KindLabel}"/>
+                  </button>
+                </each>
+              </details>
+              <details class="group" open="{true}">
+                <flex class="group-head">
+                  <label class="group-title" value="Audio emitters"/>
+                  <label class="group-count" value="{Context.AudioEmitterRows.Value.Count.ToString()}"/>
+                  <panel class="spacer"/>
+                  <tooltip text="Add">
+                    <button class="add-btn" on.click="{b => Context.OnAddMenu?.Invoke(&quot;audio&quot;, b)}"><label class="icon" value="{EditorIcons.Plus}"/></button>
+                  </tooltip>
+                </flex>
+                <each items="{Context.AudioEmitterRows.Value}" as="em" key="{em.Id}">
+                  <button class="mat-row" class.active="{em.Active}" on.click="{() => Context.OnSelectAudioEmitter?.Invoke(em.Id)}">
+                    <label class="icon" value="{EditorIcons.Audio}"/>
+                    <label class="mat-name grow" value="{em.Name}"/>
+                    <label class="hint" value="{em.Enabled ? em.ClipLabel : &quot;off&quot;}"/>
+                  </button>
+                </each>
+              </details>
+              <details class="group" open="{true}">
+                <flex class="group-head">
+                  <label class="group-title" value="Water"/>
+                  <label class="group-count" value="{Context.WaterBodyRows.Value.Count.ToString()}"/>
+                  <panel class="spacer"/>
+                  <tooltip text="Add">
+                    <button class="add-btn" on.click="{b => Context.OnAddMenu?.Invoke(&quot;water&quot;, b)}"><label class="icon" value="{EditorIcons.Plus}"/></button>
+                  </tooltip>
+                </flex>
+                <each items="{Context.WaterBodyRows.Value}" as="wb" key="{wb.Id}">
+                  <button class="mat-row" class.active="{wb.Active}" on.click="{() => Context.OnSelectWaterBody?.Invoke(wb.Id)}">
+                    <label class="icon" value="{EditorIcons.Water}"/>
+                    <label class="mat-name grow" value="{wb.Name}"/>
+                    <label class="hint" value="{wb.Enabled ? wb.KindLabel : &quot;off&quot;}"/>
+                  </button>
+                </each>
+              </details>
+              <details class="group" open="{true}">
+                <flex class="group-head">
+                  <label class="group-title" value="Splines"/>
+                  <label class="group-count" value="{Context.SplineRows.Value.Count.ToString()}"/>
+                  <panel class="spacer"/>
+                  <tooltip text="Add">
+                    <button class="add-btn" on.click="{b => Context.OnAddMenu?.Invoke(&quot;splines&quot;, b)}"><label class="icon" value="{EditorIcons.Plus}"/></button>
+                  </tooltip>
+                </flex>
+                <each items="{Context.SplineRows.Value}" as="sp" key="{sp.Id}">
+                  <button class="mat-row" class.active="{sp.Active}" on.click="{() => Context.OnSelectSpline?.Invoke(sp.Id)}">
+                    <label class="icon" value="{EditorIcons.Spline}"/>
+                    <label class="mat-name grow" value="{sp.Name}"/>
+                    <label class="hint" value="{sp.PointCount + &quot; pts&quot;}"/>
+                  </button>
+                </each>
+              </details>
+              <details class="group" open="{true}">
+                <flex class="group-head">
+                  <label class="group-title" value="Spawns"/>
+                  <label class="group-count" value="{Context.SpawnRows.Value.Count.ToString()}"/>
+                  <panel class="spacer"/>
+                  <tooltip text="Add">
+                    <button class="add-btn" on.click="{b => Context.OnAddMenu?.Invoke(&quot;spawns&quot;, b)}"><label class="icon" value="{EditorIcons.Plus}"/></button>
+                  </tooltip>
+                </flex>
+                <each items="{Context.SpawnRows.Value}" as="spawn" key="{spawn.Id}">
+                  <button class="mat-row" class.active="{spawn.Active}" on.click="{() => Context.OnSpawnClick?.Invoke(spawn.Index)}">
+                    <label class="icon" value="{EditorIcons.Spawn}"/>
+                    <label class="mat-name grow" value="{(spawn.Valid ? &quot;&quot; : &quot;! &quot;) + spawn.Name}"/>
+                    <label class="hint" value="{spawn.Valid ? spawn.Tags : &quot;invalid&quot;}"/>
+                  </button>
+                </each>
+              </details>
+            </flex>
+          </scroll-view>
+        </if>
+
+        <if condition="{Context.LeftTab.Value == &quot;assets&quot;}">
+          <editor-content-browser/>
+        </if>
       </flex>
-
-      <if condition="{Context.LeftTab.Value == &quot;scene&quot;}">
-        <text-input class="search" placeholder="Search objects" value="{Context.OutlinerFilter.Value}"
-                    on.value-changed="{t => { Context.OutlinerFilter.Value = ((Sundex.Components.Inputs.TextInput)t).Value; Context.OnOutlinerFilterChanged?.Invoke(); }}"/>
-        <outliner-row class="tree-header" row-key="unparent">
-          <label class="section-title" value="OBJECTS"/>
-          <panel class="spacer"/>
-          <label class="hint" value="drop here to unparent"/>
-        </outliner-row>
-        <scroll-view class="list-scroll">
-          <flex class="list-col tight">
-            <each items="{Context.OutlinerRows.Value}" as="row" key="{row.Id}">
-              <outliner-row class="tree-row" class.active="{row.Selected}" class.lead="{row.Active}" row-key="{row.Id.ToString()}">
-                <panel class="tree-indent" width="{row.Depth * 14f}"/>
-                <button class="tree-name" on.click="{() => Context.OnOutlinerClick?.Invoke(row.Id)}">
-                  <if condition="{row.IsGroup}">
-                    <label class="icon" value="{global::Sundex.Components.Icons.Folder}"/>
-                  </if>
-                  <label class="mat-name" value="{row.Name}"/>
-                </button>
-                <button class="tree-flag" class.active="{row.Hidden}" on.click="{() => Context.OnToggleHidden?.Invoke(row.Id)}">
-                  <label class="btn-small" value="{row.Hidden ? &quot;hidden&quot; : &quot;hide&quot;}"/>
-                </button>
-                <button class="tree-flag" class.active="{row.Locked}" on.click="{() => Context.OnToggleLocked?.Invoke(row.Id)}">
-                  <label class="btn-small" value="lock"/>
-                </button>
-              </outliner-row>
-            </each>
-          </flex>
-        </scroll-view>
-        <flex class="mode-row">
-          <button class="mode-btn" on.click="{() => Context.OnGroup?.Invoke()}"><label class="btn-small" value="Group"/></button>
-          <button class="mode-btn" on.click="{() => Context.OnUngroup?.Invoke()}"><label class="btn-small" value="Ungroup"/></button>
-          <button class="mode-btn" on.click="{() => Context.OnDuplicate?.Invoke()}"><label class="btn-small" value="Duplicate"/></button>
-        </flex>
-        <flex class="mode-row">
-          <button class="mode-btn" on.click="{() => Context.OnFrameSelection?.Invoke()}"><label class="btn-small" value="Frame F"/></button>
-          <button class="mode-btn" on.click="{() => Context.OnDropToGround?.Invoke()}"><label class="btn-small" value="Drop End"/></button>
-          <button class="mode-btn" on.click="{() => Context.OnCreatePrefab?.Invoke()}"><label class="btn-small" value="+ Prefab"/></button>
-        </flex>
-        <label class="section-title" value="LIGHTS"/>
-        <flex class="list-col tight">
-          <each items="{Context.LightRows.Value}" as="light" key="{light.Id}">
-            <button class="mat-row" class.active="{light.Active}" on.click="{() => Context.OnSelectLight?.Invoke(light.Id)}">
-              <label class="mat-name" value="{light.Name}"/>
-              <panel class="spacer"/>
-              <label class="hint" value="{light.Enabled ? light.TypeLabel : &quot;off&quot;}"/>
-            </button>
-          </each>
-        </flex>
-        <flex class="mode-row">
-          <button class="mode-btn" on.click="{() => Context.OnAddLight?.Invoke(global::Sundex.Render3D.Landscape.Levels.LevelLightType.Point)}">
-            <label class="btn-small" value="+ Point"/>
-          </button>
-          <button class="mode-btn" on.click="{() => Context.OnAddLight?.Invoke(global::Sundex.Render3D.Landscape.Levels.LevelLightType.Spot)}">
-            <label class="btn-small" value="+ Spot"/>
-          </button>
-        </flex>
-        <label class="section-title" value="VOLUMES"/>
-        <flex class="list-col tight">
-          <each items="{Context.VolumeRows.Value}" as="vol" key="{vol.Id}">
-            <button class="mat-row" class.active="{vol.Active}" on.click="{() => Context.OnSelectVolume?.Invoke(vol.Id)}">
-              <label class="mat-name" value="{vol.Name}"/>
-              <panel class="spacer"/>
-              <label class="hint" value="{vol.KindLabel}"/>
-            </button>
-          </each>
-        </flex>
-        <flex class="mode-row">
-          <button class="mode-btn" on.click="{() => Context.OnAddVolume?.Invoke(global::Sundex.Render3D.Landscape.Levels.LevelVolumeKind.Trigger)}">
-            <label class="btn-small" value="+ Trig"/>
-          </button>
-          <button class="mode-btn" on.click="{() => Context.OnAddVolume?.Invoke(global::Sundex.Render3D.Landscape.Levels.LevelVolumeKind.Audio)}">
-            <label class="btn-small" value="+ Audio"/>
-          </button>
-          <button class="mode-btn" on.click="{() => Context.OnAddVolume?.Invoke(global::Sundex.Render3D.Landscape.Levels.LevelVolumeKind.Fog)}">
-            <label class="btn-small" value="+ Fog"/>
-          </button>
-          <button class="mode-btn" on.click="{() => Context.OnAddVolume?.Invoke(global::Sundex.Render3D.Landscape.Levels.LevelVolumeKind.Blocker)}">
-            <label class="btn-small" value="+ Block"/>
-          </button>
-        </flex>
-        <label class="section-title" value="SPLINES"/>
-        <flex class="list-col tight">
-          <each items="{Context.SplineRows.Value}" as="sp" key="{sp.Id}">
-            <button class="mat-row" class.active="{sp.Active}" on.click="{() => Context.OnSelectSpline?.Invoke(sp.Id)}">
-              <label class="mat-name" value="{sp.Name}"/>
-              <panel class="spacer"/>
-              <label class="hint" value="{sp.PointCount + &quot; pts&quot;}"/>
-            </button>
-          </each>
-        </flex>
-        <button class="full-btn" on.click="{() => Context.OnNewSpline?.Invoke()}">
-          <label class="btn-small" value="+ New spline"/>
-        </button>
-        <label class="section-title" value="SPAWNS"/>
-        <flex class="list-col tight">
-          <each items="{Context.SpawnRows.Value}" as="spawn" key="{spawn.Id}">
-            <button class="mat-row" class.active="{spawn.Active}" on.click="{() => Context.OnSpawnClick?.Invoke(spawn.Index)}">
-              <label class="mat-name" value="{(spawn.Valid ? &quot;&quot; : &quot;! &quot;) + spawn.Name}"/>
-              <panel class="spacer"/>
-              <label class="hint" value="{spawn.Valid ? spawn.Tags : &quot;invalid&quot;}"/>
-            </button>
-          </each>
-        </flex>
-        <button class="full-btn" on.click="{() => Context.OnAddSpawnAtCamera?.Invoke()}">
-          <label class="btn-small" value="+ Spawn at Camera"/>
-        </button>
-      </if>
-
-      <if condition="{Context.LeftTab.Value == &quot;materials&quot;}">
-        <scroll-view class="list-scroll">
-          <flex class="list-col">
-            <each items="{Context.Materials.Value}" as="mat" key="{mat.Id}">
-              <button class="mat-row" class.active="{Context.SelectedMaterialId.Value == mat.Id}"
-                      on.click="{() => Context.OnSelectMaterial?.Invoke(mat.Id)}">
-                <label class="mat-name" value="{mat.Name}"/>
-                <panel class="spacer"/>
-                <label class="hint" value="{mat.VariantName}"/>
-              </button>
-            </each>
-          </flex>
-        </scroll-view>
-        <flex class="mode-row">
-          <button class="mode-btn" on.click="{() => Context.OnAddMaterialVariant?.Invoke()}">
-            <label class="btn-small" value="+ Ground"/>
-          </button>
-          <button class="mode-btn" on.click="{() => Context.OnAddBarkVariant?.Invoke()}">
-            <label class="btn-small" value="+ Bark"/>
-          </button>
-        </flex>
-      </if>
-
-      <if condition="{Context.LeftTab.Value == &quot;models&quot;}">
-        <button class="full-btn" on.click="{() => Context.OnImportModel?.Invoke()}">
-          <label class="btn-text" value="Import glTF / GLB"/>
-        </button>
-        <label class="section-title" value="PREFABS"/>
-        <flex class="list-col tight">
-          <each items="{Context.PrefabPaths.Value}" as="prefab" key="{prefab}">
-            <button class="mat-row" class.active="{Context.ActivePlacePrefab.Value == prefab}"
-                    on.click="{() => Context.OnSelectPlacePrefab?.Invoke(prefab)}">
-              <label class="mat-name" value="{System.IO.Path.GetFileNameWithoutExtension(prefab).Split('.')[0]}"/>
-              <panel class="spacer"/>
-              <label class="hint" value="prefab"/>
-            </button>
-          </each>
-        </flex>
-        <label class="section-title" value="MODELS"/>
-        <scroll-view class="list-scroll">
-          <flex class="list-col">
-            <each items="{Context.LevelMeshes.Value}" as="mesh" key="{mesh}">
-              <button class="mat-row" class.active="{Context.ActivePlaceMesh.Value == mesh}"
-                      on.click="{() => Context.OnSelectPlaceMesh?.Invoke(mesh)}">
-                <label class="mat-name" value="{System.IO.Path.GetFileNameWithoutExtension(mesh)}"/>
-              </button>
-            </each>
-          </flex>
-        </scroll-view>
-      </if>
     </flex>
   </layout>
 </sundex>

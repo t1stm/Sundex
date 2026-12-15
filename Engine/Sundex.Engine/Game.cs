@@ -56,6 +56,8 @@ public class Game : GameWindow, IGameHost
     private StreamWriter? _gpuTimings;
 
     private readonly Dictionary<string, List<double>> _passSamples = [];
+    private KeySet _previousKeys;
+    private readonly uint[] _previousGamepadButtons = new uint[GamepadInput.MaxGamepads];
 
     /// <summary>
     ///     Opens the window with the first of <paramref name="backends" /> this machine runs, or the one
@@ -299,7 +301,7 @@ public class Game : GameWindow, IGameHost
         Context?.MakeCurrent();
 
         CursorState = CursorCaptured ? CursorState.Grabbed : CursorState.Normal;
-        Runtime.Update(SundexEnvironment.FixedDelta ?? args.Time, ReadPointer(), ReadKeyboard());
+        Runtime.Update(SundexEnvironment.FixedDelta ?? args.Time, ReadPointer(), ReadKeyboard(), ReadGamepads());
 
         if (QuitShortcut && KeyboardState.IsKeyDown(Keys.LeftControl) && KeyboardState.IsKeyDown(Keys.Q))
             Close();
@@ -321,16 +323,72 @@ public class Game : GameWindow, IGameHost
     private KeyboardInput ReadKeyboard()
     {
         var keyboard = KeyboardState;
-        KeySet held = default, pressed = default;
-        if (!keyboard.IsAnyKeyDown) return new KeyboardInput(held, pressed);
+        KeySet held = default, pressed = default, released = default;
+        if (!keyboard.IsAnyKeyDown && _previousKeys.IsEmpty)
+            return new KeyboardInput(held, pressed, released);
+
         foreach (var key in TracedKeys)
         {
-            if (!keyboard.IsKeyDown(key)) continue;
-            held.Add(key);
-            if (!keyboard.WasKeyDown(key)) pressed.Add(key);
+            var isDown = keyboard.IsKeyDown(key);
+            var wasDown = _previousKeys.Contains(key);
+            if (isDown)
+            {
+                held.Add(key);
+                if (!wasDown || !keyboard.WasKeyDown(key)) pressed.Add(key);
+            }
+            else if (wasDown || keyboard.IsKeyReleased(key))
+            {
+                released.Add(key);
+            }
         }
 
-        return new KeyboardInput(held, pressed);
+        _previousKeys = held;
+        return new KeyboardInput(held, pressed, released);
+    }
+
+    private unsafe GamepadInput ReadGamepads()
+    {
+        GamepadSlot pad0 = default, pad1 = default, pad2 = default, pad3 = default;
+        for (var i = 0; i < GamepadInput.MaxGamepads; i++)
+        {
+            var slot = PollGamepadSlot(i);
+            switch (i)
+            {
+                case 0: pad0 = slot; break;
+                case 1: pad1 = slot; break;
+                case 2: pad2 = slot; break;
+                case 3: pad3 = slot; break;
+            }
+        }
+
+        return new GamepadInput(pad0, pad1, pad2, pad3);
+    }
+
+    private unsafe GamepadSlot PollGamepadSlot(int index)
+    {
+        if (!GLFW.JoystickPresent(index) || !GLFW.GetGamepadState(index, out var state))
+        {
+            _previousGamepadButtons[index] = 0;
+            return default;
+        }
+
+        uint buttons = 0;
+        for (var b = 0; b < 15; b++)
+        {
+            if (state.Buttons[b] != 0)
+                buttons |= 1u << b;
+        }
+
+        var previous = _previousGamepadButtons[index];
+        _previousGamepadButtons[index] = buttons;
+
+        // GLFW stick Y is +1 downward; invert to +1 upward so it matches 2D composite input.
+        var leftStick = new Vector2(state.Axes[0], -state.Axes[1]);
+        var rightStick = new Vector2(state.Axes[2], -state.Axes[3]);
+        var leftTrigger = Math.Clamp((state.Axes[4] + 1f) * 0.5f, 0f, 1f);
+        var rightTrigger = Math.Clamp((state.Axes[5] + 1f) * 0.5f, 0f, 1f);
+
+        return new GamepadSlot(true, buttons, previous, leftStick, rightStick, leftTrigger, rightTrigger);
     }
 
     protected override void OnMouseEnter()

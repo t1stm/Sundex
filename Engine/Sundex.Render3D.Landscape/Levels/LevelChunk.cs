@@ -86,6 +86,17 @@ public sealed class LevelChunk
         (byte)((packed >> 16) & 0xFFu),
         (byte)((packed >> 24) & 0xFFu));
 
+    /// <summary>The packed surface with one material replaced by another.</summary>
+    public static uint RemapSurface(uint packed, byte oldId, byte newId)
+    {
+        var (matA, matB, blendB, cover) = UnpackSurface(packed);
+        if (cover == 0) return packed;
+        if (matA == oldId) matA = newId;
+        if (matB == oldId) matB = newId;
+        if (matA == matB) blendB = 0;
+        return PackSurface(matA, matB, blendB, cover);
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int FloorDiv32(int v) => v >> 5;
 

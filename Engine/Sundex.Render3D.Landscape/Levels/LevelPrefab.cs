@@ -23,6 +23,7 @@ public sealed record PrefabObjectEntry
     public ColliderMode Collider { get; init; } = ColliderMode.None;
     public float ClearVegetationPadding { get; init; }
     public IReadOnlyDictionary<string, JsonElement> Properties { get; init; } = EmptyProperties;
+    public IReadOnlyList<LevelComponentData> Components { get; init; } = [];
 }
 
 /// <summary>One light entry stored inside a <see cref="LevelPrefab" />, with transforms relative to the prefab pivot.</summary>
@@ -37,7 +38,7 @@ public sealed record PrefabLightEntry
     public Vector3 Position { get; init; }
     public Vector3 Rotation { get; init; }
     public Vector3 Color { get; init; } = LevelLight.KelvinToLinearRgb(LevelLight.LanternKelvin);
-    public float Intensity { get; init; } = 14f;
+    public float Intensity { get; init; } = LevelLight.DefaultIntensityCandela;
     public float Radius { get; init; } = 16f;
     public float InnerConeDegrees { get; init; } = 22f;
     public float OuterConeDegrees { get; init; } = 38f;
@@ -101,6 +102,10 @@ public sealed record PrefabMemberOverride
     public IReadOnlyDictionary<string, JsonElement>? Properties { get; init; }
     public IReadOnlyList<string>? RemovedProperties { get; init; }
 
+    // Per-type component overrides (merged over prefab defaults by Type key) and removed component type IDs.
+    public IReadOnlyList<LevelComponentData>? Components { get; init; }
+    public IReadOnlyList<string>? RemovedComponents { get; init; }
+
     public bool IsEmpty =>
         Name is null && Mesh is null && Position is null && Rotation is null && Scale is null
         && Layer is null && Tags is null && Static is null && CastShadows is null && Collider is null && ClearVegetationPadding is null
@@ -108,7 +113,9 @@ public sealed record PrefabMemberOverride
         && InnerConeDegrees is null && OuterConeDegrees is null && NightOnly is null && TimeCurve is null && Enabled is null
         && VolumeKind is null && VolumeShape is null && Extents is null
         && (Properties is null || Properties.Count == 0)
-        && (RemovedProperties is null || RemovedProperties.Count == 0);
+        && (RemovedProperties is null || RemovedProperties.Count == 0)
+        && (Components is null || Components.Count == 0)
+        && (RemovedComponents is null || RemovedComponents.Count == 0);
 }
 
 /// <summary>A placed prefab instance tracked in <see cref="Level.PrefabInstances" />.</summary>
@@ -191,7 +198,8 @@ public sealed class LevelPrefab
                 CastShadows = o.CastShadows,
                 Collider = o.Collider,
                 ClearVegetationPadding = o.ClearVegetationPadding,
-                Properties = new Dictionary<string, JsonElement>(o.Properties)
+                Properties = new Dictionary<string, JsonElement>(o.Properties),
+                Components = CloneComponents(o.Components)
             });
         }
 
@@ -301,7 +309,8 @@ public sealed class LevelPrefab
                 CastShadows = ov?.CastShadows ?? entry.CastShadows,
                 Collider = ov?.Collider ?? entry.Collider,
                 ClearVegetationPadding = ov?.ClearVegetationPadding ?? entry.ClearVegetationPadding,
-                Properties = MergeProperties(entry.Properties, ov)
+                Properties = MergeProperties(entry.Properties, ov),
+                Components = MergeComponents(entry.Components, ov)
             });
         }
 
@@ -402,6 +411,7 @@ public sealed class LevelPrefab
             current.Position, current.Rotation, current.Scale,
             out var localPos, out var localRot, out var localScale);
         DiffProperties(entry.Properties, current.Properties, out var addedOrChanged, out var removed);
+        DiffComponents(entry.Components, current.Components, out var addedOrChangedComponents, out var removedComponents);
 
         var ov = new PrefabMemberOverride
         {
@@ -419,7 +429,9 @@ public sealed class LevelPrefab
                 ? current.ClearVegetationPadding
                 : null,
             Properties = addedOrChanged,
-            RemovedProperties = removed
+            RemovedProperties = removed,
+            Components = addedOrChangedComponents,
+            RemovedComponents = removedComponents
         };
         if (ov.IsEmpty) instance.Overrides.Remove(memberId);
         else instance.Overrides[memberId] = ov;
@@ -750,6 +762,73 @@ public sealed class LevelPrefab
         }
     }
 
+    private static LevelComponentData[] CloneComponents(IReadOnlyList<LevelComponentData> source)
+    {
+        if (source.Count == 0) return [];
+        var copy = new LevelComponentData[source.Count];
+        for (var i = 0; i < source.Count; i++)
+            copy[i] = new LevelComponentData(source[i].Type, source[i].Data.Clone());
+        return copy;
+    }
+
+    private static LevelComponentData[] MergeComponents(
+        IReadOnlyList<LevelComponentData> defaults,
+        PrefabMemberOverride? ov)
+    {
+        var result = new List<LevelComponentData>(defaults.Count + (ov?.Components?.Count ?? 0));
+        var removedSet = ov?.RemovedComponents is { Count: > 0 } rem
+            ? new HashSet<string>(rem, StringComparer.Ordinal)
+            : null;
+        foreach (var comp in defaults)
+        {
+            if (removedSet is not null && removedSet.Contains(comp.Type)) continue;
+            result.Add(new LevelComponentData(comp.Type, comp.Data.Clone()));
+        }
+        if (ov?.Components is { Count: > 0 } overrides)
+        {
+            foreach (var comp in overrides)
+            {
+                var cloned = new LevelComponentData(comp.Type, comp.Data.Clone());
+                var idx = result.FindIndex(c => string.Equals(c.Type, comp.Type, StringComparison.Ordinal));
+                if (idx >= 0) result[idx] = cloned;
+                else result.Add(cloned);
+            }
+        }
+        return [.. result];
+    }
+
+    private static void DiffComponents(
+        IReadOnlyList<LevelComponentData> defaults,
+        IReadOnlyList<LevelComponentData> current,
+        out List<LevelComponentData>? addedOrChanged,
+        out List<string>? removed)
+    {
+        addedOrChanged = null;
+        removed = null;
+        var defaultByType = new Dictionary<string, LevelComponentData>(defaults.Count, StringComparer.Ordinal);
+        foreach (var d in defaults) defaultByType[d.Type] = d;
+
+        var currentTypes = new HashSet<string>(current.Count, StringComparer.Ordinal);
+        foreach (var c in current)
+        {
+            currentTypes.Add(c.Type);
+            if (!defaultByType.TryGetValue(c.Type, out var def) || !def.Equals(c))
+            {
+                addedOrChanged ??= [];
+                addedOrChanged.Add(new LevelComponentData(c.Type, c.Data.Clone()));
+            }
+        }
+
+        foreach (var d in defaults)
+        {
+            if (!currentTypes.Contains(d.Type))
+            {
+                removed ??= [];
+                removed.Add(d.Type);
+            }
+        }
+    }
+
     private static bool ApproxEqual(Vector3 a, Vector3 b) => (a - b).LengthSquared < 1e-6f;
 
     private static PrefabDto ToDto(LevelPrefab prefab)
@@ -773,7 +852,8 @@ public sealed class LevelPrefab
                     CastShadows = o.CastShadows,
                     Collider = LevelFile.ColliderToJson(o.Collider),
                     ClearVegetationPadding = o.ClearVegetationPadding > 0f ? o.ClearVegetationPadding : null,
-                    Properties = o.Properties.Count > 0 ? new Dictionary<string, JsonElement>(o.Properties) : null
+                    Properties = o.Properties.Count > 0 ? new Dictionary<string, JsonElement>(o.Properties) : null,
+                    Components = o.Components.Count > 0 ? LevelFile.ToComponentDtos(o.Components) : null
                 });
         }
         if (prefab.Lights.Count > 0)
@@ -855,7 +935,8 @@ public sealed class LevelPrefab
                     CastShadows = o.CastShadows ?? true,
                     Collider = LevelFile.ParseCollider(o.Collider),
                     ClearVegetationPadding = o.ClearVegetationPadding ?? 0f,
-                    Properties = o.Properties is null ? new Dictionary<string, JsonElement>() : new Dictionary<string, JsonElement>(o.Properties)
+                    Properties = o.Properties is null ? new Dictionary<string, JsonElement>() : new Dictionary<string, JsonElement>(o.Properties),
+                    Components = LevelFile.ReadComponents(o.Components, $"prefab object '{o.Name}'")
                 });
             }
         }
@@ -873,7 +954,7 @@ public sealed class LevelPrefab
                     Position = ReadVec3(l.Position, Vector3.Zero),
                     Rotation = ReadVec3(l.Rotation, Vector3.Zero),
                     Color = ReadVec3(l.Color, LevelLight.KelvinToLinearRgb(LevelLight.LanternKelvin)),
-                    Intensity = l.Intensity ?? 14f,
+                    Intensity = l.Intensity ?? LevelLight.DefaultIntensityCandela,
                     Radius = l.Radius ?? 16f,
                     InnerConeDegrees = l.InnerConeDegrees ?? 22f,
                     OuterConeDegrees = l.OuterConeDegrees ?? 38f,
@@ -954,6 +1035,7 @@ public sealed class LevelPrefab
         public string? Collider { get; set; }
         public float? ClearVegetationPadding { get; set; }
         public Dictionary<string, JsonElement>? Properties { get; set; }
+        public List<LevelFile.ComponentDataDto>? Components { get; set; }
     }
 
     private sealed class PrefabLightDto

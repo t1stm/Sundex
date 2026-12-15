@@ -518,8 +518,10 @@ public class TextInput : Panel
         _label.Value = Display;
         RefreshPlaceholder();
         AfterCaretMove();
-        if (changed) OnValueChanged?.Invoke(this);
+        if (changed) OnTextChanged();
     }
+
+    protected virtual void OnTextChanged() => OnValueChanged?.Invoke(this);
 
     /// <summary>The placeholder stays in the tree and goes blank while there is text, so nothing re-queues.</summary>
     private void RefreshPlaceholder()

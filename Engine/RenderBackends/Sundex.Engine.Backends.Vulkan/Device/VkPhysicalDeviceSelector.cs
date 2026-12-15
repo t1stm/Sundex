@@ -111,7 +111,8 @@ internal static unsafe class VkPhysicalDeviceSelector
             return false;
         }
 
-        FindQueueFamilies(instance, gpu, surface, out var graphicsFamily, out var computeFamily, out var transferFamily);
+        FindQueueFamilies(instance, gpu, surface, out var graphicsFamily, out var computeFamily, out var transferFamily,
+            out var graphicsTimestamps, out var computeTimestamps);
 
         if (graphicsFamily is null)
         {
@@ -268,6 +269,8 @@ internal static unsafe class VkPhysicalDeviceSelector
             graphicsFamily.Value,
             computeFamily,
             transferFamily,
+            graphicsTimestamps,
+            computeFamily.HasValue && computeTimestamps,
             extensions,
             is14,
             features2.features.shaderInt64 != 0,
@@ -304,7 +307,9 @@ internal static unsafe class VkPhysicalDeviceSelector
         VkSurfaceKHR? surface,
         out uint? graphicsFamily,
         out uint? computeFamily,
-        out uint? transferFamily)
+        out uint? transferFamily,
+        out bool graphicsSupportsTimestamps,
+        out bool computeSupportsTimestamps)
     {
         uint qCount = 0;
         Vk.GetPhysicalDeviceQueueFamilyProperties(gpu, &qCount, null);
@@ -315,6 +320,8 @@ internal static unsafe class VkPhysicalDeviceSelector
         graphicsFamily = null;
         computeFamily = null;
         transferFamily = null;
+        graphicsSupportsTimestamps = false;
+        computeSupportsTimestamps = false;
 
         for (uint i = 0; i < qCount; i++)
         {
@@ -329,10 +336,17 @@ internal static unsafe class VkPhysicalDeviceSelector
                     Vk.GetPhysicalDeviceSurfaceSupportKHR(gpu, i, surf, &surfSupport);
                     presentOk = surfSupport != 0;
                 }
-                if (presentOk) graphicsFamily = i;
+                if (presentOk)
+                {
+                    graphicsFamily = i;
+                    graphicsSupportsTimestamps = qProps[i].timestampValidBits > 0;
+                }
             }
             if (!flags.HasFlag(VkQueueFlagBits.QueueGraphicsBit) && flags.HasFlag(VkQueueFlagBits.QueueComputeBit) && computeFamily is null)
+            {
                 computeFamily = i;
+                computeSupportsTimestamps = qProps[i].timestampValidBits > 0;
+            }
             if (!flags.HasFlag(VkQueueFlagBits.QueueGraphicsBit) && !flags.HasFlag(VkQueueFlagBits.QueueComputeBit) &&
                 flags.HasFlag(VkQueueFlagBits.QueueTransferBit) && transferFamily is null)
                 transferFamily = i;

@@ -100,7 +100,7 @@ public sealed class LevelGpuParityTests(ITestOutputHelper output)
     [Fact]
     public void CSharpAndSlang_AgreeOnHeightAndVistaSurface_WithAndWithoutEdits()
     {
-        if (!HasDisplay()) return;
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
 
         var (window, device, sink, logger) = CreateVulkanDevice("LevelParityProbe");
         try
@@ -238,7 +238,7 @@ public sealed class LevelGpuParityTests(ITestOutputHelper output)
     [Fact]
     public void TerrainEdit_ReachesHeightAtlas_InNextRenderedFrame()
     {
-        if (!HasDisplay()) return;
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
 
         var (window, device, sink, logger) = CreateVulkanDevice("HeightAtlasEditTest");
         try

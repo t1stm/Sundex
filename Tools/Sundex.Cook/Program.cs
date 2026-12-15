@@ -7,6 +7,17 @@ if (args.Length >= 3 && args[0] == "pack-lib")
     return 0;
 }
 
+if (args.Length >= 2 && args[0] == "bake-hlod")
+{
+    var maxTris = 2500;
+    var maxIdx = Array.IndexOf(args, "--max-tris");
+    if (maxIdx >= 0 && maxIdx + 1 < args.Length && int.TryParse(args[maxIdx + 1], out var parsed))
+        maxTris = parsed;
+    var summary = HlodBaker.BakeLevel(args[1], new HlodBakeOptions { MaxTrianglesPerCell = maxTris }, Console.WriteLine);
+    Console.WriteLine($"Baked {summary.CellsBaked} HLOD cells ({summary.TotalSourceTriangles} -> {summary.TotalHlodTriangles} tris, {summary.AtlasFilesWritten} atlases).");
+    return 0;
+}
+
 if (args.Length < 4 || args[0] != "cook")
 {
     Console.Error.WriteLine("Usage:");
@@ -14,6 +25,7 @@ if (args.Length < 4 || args[0] != "cook")
     Console.Error.WriteLine("  sundex-cook cook texture <input.png|jpg> <output.ktx2> [--linear] [--normal] [--uncompressed]");
     Console.Error.WriteLine("  sundex-cook cook scene <inputDir> <outputDir> [--float3]");
     Console.Error.WriteLine("  sundex-cook pack-lib <dir> <out.snx.lib> [--float3]");
+    Console.Error.WriteLine("  sundex-cook bake-hlod <levelDir> [--max-tris 2500]");
     return 1;
 }
 

@@ -47,6 +47,10 @@ struct StemForwardVertex
 
 groupshared StemPayload sPayload;
 groupshared uint sCount;
+#ifdef NO_TASK
+groupshared uint sStem;
+groupshared bool sStemDrawn;
+#endif
 groupshared uint sTested;
 groupshared uint sKept;
 
@@ -57,6 +61,27 @@ uint RingSides(float3 pos, float radius, uint maxSides)
     return clamp(uint(ceil(f)), 3u, min(maxSides, 10u));
 }
 
+// Whether this pass draws the record at a place in the dispatch; idx is the record, and tested says whether its
+// occlusion was checked.
+bool KeepStem(uint linear, uint perGroup, out uint idx, out bool tested)
+{
+    tested = false;
+    uint total = min(Counters[CntSegments], TreeDraw.MaxSegments);
+    idx = linear;
+    if (linear >= total) return false;
+    uint visMask = UnpackVisMask(Segments[idx].Meta);
+    bool keep = (visMask & 1u) != 0u;
+    if (keep && TreeDraw.OcclusionPhase != TreeOcclusionOff)
+    {
+        float3 boxMin, boxMax;
+        TreeStemBox(Segments[idx], TreeDraw.WindAxisAmp, boxMin, boxMax);
+        keep = TreeOcclusionKeep(TreeKindStem, TreeDraw, idx, boxMin, boxMax, perGroup);
+        tested = true;
+    }
+    return keep;
+}
+
+#ifndef NO_TASK
 [shader("amplification")]
 [numthreads(32, 1, 1)]
 void taskMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex)
@@ -69,45 +94,61 @@ void taskMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex)
     }
     GroupMemoryBarrierWithGroupSync();
 
-    uint total = min(Counters[CntSegments], TreeDraw.MaxSegments);
-    uint idx = (groupId.x + groupId.y * MaxGroupsPerDimension) * StemTaskGroupSize + lane;
-    if (idx < total)
+    uint idx;
+    bool tested;
+    bool keep = KeepStem((groupId.x + groupId.y * MaxGroupsPerDimension) * StemTaskGroupSize + lane, StemTaskGroupSize, idx, tested);
+    if (tested)
     {
-        uint visMask = UnpackVisMask(Segments[idx].Meta);
-        bool keep = (visMask & 1u) != 0u;
-        if (keep && TreeDraw.OcclusionPhase != TreeOcclusionOff)
-        {
-            float3 boxMin, boxMax;
-            TreeStemBox(Segments[idx], TreeDraw.WindAxisAmp, boxMin, boxMax);
-            keep = TreeOcclusionKeep(TreeKindStem, TreeDraw, idx, boxMin, boxMax);
-            InterlockedAdd(sTested, 1u);
-            if (keep) InterlockedAdd(sKept, 1u);
-        }
-        if (keep)
-        {
-            uint slot;
-            InterlockedAdd(sCount, 1u, slot);
-            sPayload.Indices[slot] = idx;
-        }
+        InterlockedAdd(sTested, 1u);
+        if (keep) InterlockedAdd(sKept, 1u);
+    }
+    if (keep)
+    {
+        uint slot;
+        InterlockedAdd(sCount, 1u, slot);
+        sPayload.Indices[slot] = idx;
     }
 
     GroupMemoryBarrierWithGroupSync();
     if (lane == 0u) TreeOcclusionCount(TreeKindStem, TreeDraw.OcclusionPhase, sTested, sKept);
     DispatchMesh(sCount, 1, 1, sPayload);
 }
+#endif
 
 [shader("mesh")]
 [outputtopology("triangle")]
 [numthreads(64, 1, 1)]
-void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, in payload StemPayload payload,
+void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex,
+#ifndef NO_TASK
+    in payload StemPayload payload,
+#endif
     OutputVertices<StemForwardVertex, 64> verts, OutputIndices<uint3, 124> tris)
 {
+#ifdef NO_TASK
+    // One segment per group; one lane tests it, so a hidden one goes on the late list once.
+    if (lane == 0u)
+    {
+        uint idx;
+        bool tested;
+        sStemDrawn = KeepStem(groupId.x + groupId.y * MaxGroupsPerDimension, 1u, idx, tested);
+        sStem = idx;
+        if (tested) TreeOcclusionCount(TreeKindStem, TreeDraw.OcclusionPhase, 1u, sStemDrawn ? 1u : 0u);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (!sStemDrawn)
+    {
+        SetMeshOutputCounts(0u, 0u);
+        return;
+    }
+    uint segIdx = sStem;
+#else
     if (groupId.x >= 32u)
     {
         SetMeshOutputCounts(0u, 0u);
         return;
     }
     uint segIdx = min(payload.Indices[groupId.x], max(TreeDraw.MaxSegments, 1u) - 1u);
+#endif
     StemSegmentRecord seg = Segments[segIdx];
     uint maxSides = SegmentMaxSides(seg.Meta);
 

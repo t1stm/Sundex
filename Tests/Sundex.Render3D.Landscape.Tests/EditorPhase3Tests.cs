@@ -268,7 +268,21 @@ public sealed class EditorPhase3Tests
                     HazeDensity: 0.0012f,
                     HazeHeightFalloff: 0.025f,
                     CloudCoverage: 0.72f,
-                    Tonemapper: Tonemapper.AgXPunchy)
+                    Tonemapper: Tonemapper.AgXPunchy,
+                    MoonAge: 14.5f,
+                    FollowCalendar: false,
+                    NightSkyBrightness: 1.45f,
+                    CloudDensity: 1.15f,
+                    CloudShadowStrength: 0.65f,
+                    PrecipitationAmount: 0.75f,
+                    FallingLeafAmount: 0.4f,
+                    SkyIntensity: 1.25f,
+                    MieAnisotropy: 0.84f,
+                    AutoExposure: false,
+                    ExposureEv: 0.6f,
+                    NightVision: false,
+                    BloomIntensity: 0.85f,
+                    BloomThreshold: 2.1f)
             };
             level.Spawns.Add(new LevelSpawn(new Vector2(42f, -15f), 90f, -5f)
             {

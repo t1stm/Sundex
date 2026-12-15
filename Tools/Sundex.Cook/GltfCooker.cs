@@ -59,19 +59,29 @@ public static class GltfCooker
         var normals = new List<Vector3>();
         var tangents = new List<Vector4>();
         var uvs = new List<Vector2>();
+        var joints = new List<CookedJoints4>();
+        var weights = new List<CookedWeights4>();
         var indices = new List<uint>();
         var meshlets = new List<MeshletDescriptor>();
         var meshletVerts = new List<uint>();
         var meshletTris = new List<byte>();
         var submeshes = new List<SubmeshDescriptor>();
+        int? primarySkinIndex = null;
+        var hasAnySkinning = false;
 
-        void ProcessMesh(int meshIdx, Matrix4 worldTransform)
+        void ProcessMesh(int meshIdx, Matrix4 worldTransform, int? skinIdx)
         {
             if (!root.TryGetProperty("meshes", out var meshesEl) || meshIdx >= meshesEl.GetArrayLength())
                 return;
             var meshEl = meshesEl[meshIdx];
             if (!meshEl.TryGetProperty("primitives", out var primsEl))
                 return;
+
+            var isSkinnedNode = skinIdx.HasValue;
+            if (isSkinnedNode && primarySkinIndex is null)
+                primarySkinIndex = skinIdx;
+            // Per glTF 2.0 §3.7.3.1, skinned mesh vertices stay in mesh-local space; joint matrices drive world pose.
+            var vertexTransform = isSkinnedNode ? Matrix4.Identity : worldTransform;
 
             foreach (var prim in primsEl.EnumerateArray())
             {
@@ -95,6 +105,15 @@ public static class GltfCooker
                 var rawUv = attrs.TryGetProperty("TEXCOORD_0", out var uvAccEl)
                     ? ReadVec2Accessor(uvAccEl.GetInt32(), accessors, bufferViews, buffers)
                     : null;
+                var rawJoints = isSkinnedNode && attrs.TryGetProperty("JOINTS_0", out var jointsAccEl)
+                    ? ReadJoints4Accessor(jointsAccEl.GetInt32(), accessors, bufferViews, buffers)
+                    : null;
+                var rawWeights = isSkinnedNode && attrs.TryGetProperty("WEIGHTS_0", out var weightsAccEl)
+                    ? ReadWeights4Accessor(weightsAccEl.GetInt32(), accessors, bufferViews, buffers)
+                    : null;
+
+                if (rawJoints is not null && rawWeights is not null)
+                    hasAnySkinning = true;
 
                 var baseVertex = (uint)positions.Count;
                 var subMin = new Vector3(float.MaxValue);
@@ -102,19 +121,19 @@ public static class GltfCooker
 
                 for (var i = 0; i < vertCount; i++)
                 {
-                    var p = Vector3.TransformPosition(rawPos[i], worldTransform);
+                    var p = Vector3.TransformPosition(rawPos[i], vertexTransform);
                     positions.Add(p);
                     subMin = Vector3.ComponentMin(subMin, p);
                     subMax = Vector3.ComponentMax(subMax, p);
 
                     var n = rawNorm is not null && i < rawNorm.Length
-                        ? Vector3.Normalize(Vector3.TransformNormal(rawNorm[i], worldTransform))
+                        ? Vector3.Normalize(Vector3.TransformNormal(rawNorm[i], vertexTransform))
                         : Vector3.UnitY;
                     normals.Add(float.IsNaN(n.X) ? Vector3.UnitY : n);
 
                     if (rawTan is not null && i < rawTan.Length)
                     {
-                        var t = Vector3.Normalize(Vector3.TransformNormal(rawTan[i].Xyz, worldTransform));
+                        var t = Vector3.Normalize(Vector3.TransformNormal(rawTan[i].Xyz, vertexTransform));
                         tangents.Add(new Vector4(float.IsNaN(t.X) ? Vector3.UnitX : t, rawTan[i].W >= 0 ? 1f : -1f));
                     }
                     else
@@ -125,6 +144,8 @@ public static class GltfCooker
                     }
 
                     uvs.Add(rawUv is not null && i < rawUv.Length ? rawUv[i] : Vector2.Zero);
+                    joints.Add(rawJoints is not null && i < rawJoints.Length ? rawJoints[i] : default);
+                    weights.Add(rawWeights is not null && i < rawWeights.Length ? rawWeights[i] : new CookedWeights4 { W0 = 255 });
                 }
 
                 uint[] primIndices;
@@ -198,7 +219,10 @@ public static class GltfCooker
             var world = local * parentTransform;
 
             if (nodeEl.TryGetProperty("mesh", out var meshIdxEl))
-                ProcessMesh(meshIdxEl.GetInt32(), world);
+            {
+                int? skinIdx = nodeEl.TryGetProperty("skin", out var skinEl) ? skinEl.GetInt32() : null;
+                ProcessMesh(meshIdxEl.GetInt32(), world, skinIdx);
+            }
 
             if (nodeEl.TryGetProperty("children", out var childrenEl))
             {
@@ -220,7 +244,7 @@ public static class GltfCooker
         else if (root.TryGetProperty("meshes", out var meshesEl))
         {
             for (var m = 0; m < meshesEl.GetArrayLength(); m++)
-                ProcessMesh(m, Matrix4.Identity);
+                ProcessMesh(m, Matrix4.Identity, skinIdx: null);
         }
 
         var posSpan = CollectionsMarshal.AsSpan(positions);
@@ -289,6 +313,16 @@ public static class GltfCooker
         result.Submeshes = submeshes.ToArray();
         result.Lods = [new LodDescriptor { SubmeshOffset = 0, SubmeshCount = (uint)submeshes.Count, ScreenError = 0f }];
         result.Materials = materials.Length > 0 ? materials : [new CookedMaterial()];
+
+        if (hasAnySkinning && primarySkinIndex is { } sIdx)
+        {
+            result.Joints = joints.ToArray();
+            result.Weights = weights.ToArray();
+            var (skeleton, nodeToJoint) = LoadSkeleton(root, sIdx, accessors, bufferViews, buffers);
+            result.Skeleton = skeleton;
+            if (skeleton is not null)
+                result.AnimationClips = LoadAnimations(root, nodeToJoint, accessors, bufferViews, buffers);
+        }
 
         MeshOptimizer.Optimize(result);
         MeshOptimizer.CookCollider(result);
@@ -596,5 +630,375 @@ public static class GltfCooker
             };
         }
         return arr;
+    }
+
+    private static float[] ReadScalarFloatAccessor(int accIdx, JsonElement accessors, JsonElement bufferViews, byte[][] buffers)
+    {
+        var data = GetAccessorSpan(accIdx, accessors, bufferViews, buffers, 1, out var stride, out var count, out var compType);
+        var arr = new float[count];
+        for (var i = 0; i < count; i++)
+        {
+            var s = data.Slice(i * stride);
+            arr[i] = compType switch
+            {
+                5126 => MemoryMarshal.Read<float>(s),
+                5123 => MemoryMarshal.Read<ushort>(s) / 65535f,
+                5121 => s[0] / 255f,
+                _ => 0f
+            };
+        }
+        return arr;
+    }
+
+    private static float[] ReadFloatComponentsAccessor(int accIdx, int components, JsonElement accessors, JsonElement bufferViews, byte[][] buffers)
+    {
+        var data = GetAccessorSpan(accIdx, accessors, bufferViews, buffers, components, out var stride, out var count, out var compType);
+        var arr = new float[count * components];
+        for (var i = 0; i < count; i++)
+        {
+            var s = data.Slice(i * stride);
+            var dst = i * components;
+            for (var c = 0; c < components; c++)
+            {
+                arr[dst + c] = compType switch
+                {
+                    5126 => MemoryMarshal.Read<float>(s.Slice(c * 4, 4)),
+                    5122 => Math.Max(MemoryMarshal.Read<short>(s.Slice(c * 2, 2)) / 32767f, -1f),
+                    5123 => MemoryMarshal.Read<ushort>(s.Slice(c * 2, 2)) / 65535f,
+                    5120 => Math.Max((sbyte)s[c] / 127f, -1f),
+                    5121 => s[c] / 255f,
+                    _ => 0f
+                };
+            }
+        }
+        return arr;
+    }
+
+    private static Matrix4[] ReadMat4Accessor(int accIdx, JsonElement accessors, JsonElement bufferViews, byte[][] buffers)
+    {
+        var data = GetAccessorSpan(accIdx, accessors, bufferViews, buffers, 16, out var stride, out var count, out _);
+        var arr = new Matrix4[count];
+        for (var i = 0; i < count; i++)
+        {
+            var f = MemoryMarshal.Cast<byte, float>(data.Slice(i * stride, 64));
+            arr[i] = new Matrix4(
+                f[0], f[1], f[2], f[3],
+                f[4], f[5], f[6], f[7],
+                f[8], f[9], f[10], f[11],
+                f[12], f[13], f[14], f[15]);
+        }
+        return arr;
+    }
+
+    private static CookedJoints4[] ReadJoints4Accessor(int accIdx, JsonElement accessors, JsonElement bufferViews, byte[][] buffers)
+    {
+        var data = GetAccessorSpan(accIdx, accessors, bufferViews, buffers, 4, out var stride, out var count, out var compType);
+        var arr = new CookedJoints4[count];
+        for (var i = 0; i < count; i++)
+        {
+            var s = data.Slice(i * stride);
+            arr[i] = compType switch
+            {
+                5121 => new CookedJoints4 { J0 = s[0], J1 = s[1], J2 = s[2], J3 = s[3] },
+                5123 => new CookedJoints4
+                {
+                    J0 = MemoryMarshal.Read<ushort>(s.Slice(0, 2)),
+                    J1 = MemoryMarshal.Read<ushort>(s.Slice(2, 2)),
+                    J2 = MemoryMarshal.Read<ushort>(s.Slice(4, 2)),
+                    J3 = MemoryMarshal.Read<ushort>(s.Slice(6, 2))
+                },
+                _ => default
+            };
+        }
+        return arr;
+    }
+
+    private static CookedWeights4[] ReadWeights4Accessor(int accIdx, JsonElement accessors, JsonElement bufferViews, byte[][] buffers)
+    {
+        var data = GetAccessorSpan(accIdx, accessors, bufferViews, buffers, 4, out var stride, out var count, out var compType);
+        var arr = new CookedWeights4[count];
+        Span<float> w = stackalloc float[4];
+        Span<int> q = stackalloc int[4];
+        Span<float> frac = stackalloc float[4];
+
+        for (var i = 0; i < count; i++)
+        {
+            var s = data.Slice(i * stride);
+            switch (compType)
+            {
+                case 5126:
+                    w[0] = MathF.Max(0f, MemoryMarshal.Read<float>(s.Slice(0, 4)));
+                    w[1] = MathF.Max(0f, MemoryMarshal.Read<float>(s.Slice(4, 4)));
+                    w[2] = MathF.Max(0f, MemoryMarshal.Read<float>(s.Slice(8, 4)));
+                    w[3] = MathF.Max(0f, MemoryMarshal.Read<float>(s.Slice(12, 4)));
+                    break;
+                case 5123:
+                    w[0] = MemoryMarshal.Read<ushort>(s.Slice(0, 2)) / 65535f;
+                    w[1] = MemoryMarshal.Read<ushort>(s.Slice(2, 2)) / 65535f;
+                    w[2] = MemoryMarshal.Read<ushort>(s.Slice(4, 2)) / 65535f;
+                    w[3] = MemoryMarshal.Read<ushort>(s.Slice(6, 2)) / 65535f;
+                    break;
+                case 5121:
+                    w[0] = s[0] / 255f;
+                    w[1] = s[1] / 255f;
+                    w[2] = s[2] / 255f;
+                    w[3] = s[3] / 255f;
+                    break;
+                default:
+                    w.Clear();
+                    break;
+            }
+
+            var sum = w[0] + w[1] + w[2] + w[3];
+            if (sum <= 1e-6f)
+            {
+                arr[i] = new CookedWeights4 { W0 = 255 };
+                continue;
+            }
+
+            var scale = 255f / sum;
+            var qSum = 0;
+            for (var c = 0; c < 4; c++)
+            {
+                var scaled = w[c] * scale;
+                q[c] = (int)MathF.Floor(scaled);
+                frac[c] = scaled - q[c];
+                qSum += q[c];
+            }
+
+            var rem = 255 - qSum;
+            for (var r = 0; r < rem; r++)
+            {
+                var best = 0;
+                for (var c = 1; c < 4; c++)
+                    if (frac[c] > frac[best]) best = c;
+                q[best]++;
+                frac[best] = -1f;
+            }
+
+            arr[i] = new CookedWeights4
+            {
+                W0 = (byte)q[0],
+                W1 = (byte)q[1],
+                W2 = (byte)q[2],
+                W3 = (byte)q[3]
+            };
+        }
+        return arr;
+    }
+
+    private static (Vector3 Translation, Quaternion Rotation, Vector3 Scale) ReadNodeTrs(JsonElement node)
+    {
+        if (node.TryGetProperty("matrix", out var m) && m.GetArrayLength() == 16)
+        {
+            var mat = ReadNodeTransform(node);
+            var t = mat.ExtractTranslation();
+            var s = mat.ExtractScale();
+            // Handle negative determinant reflection if present.
+            var det3 = Vector3.Dot(mat.Row0.Xyz, Vector3.Cross(mat.Row1.Xyz, mat.Row2.Xyz));
+            if (det3 < 0f) s.X = -s.X;
+            var r0 = MathF.Abs(s.X) > 1e-6f ? mat.Row0.Xyz / s.X : Vector3.UnitX;
+            var r1 = MathF.Abs(s.Y) > 1e-6f ? mat.Row1.Xyz / s.Y : Vector3.UnitY;
+            var r2 = MathF.Abs(s.Z) > 1e-6f ? mat.Row2.Xyz / s.Z : Vector3.UnitZ;
+            var rotMat = new Matrix3(r0, r1, r2);
+            var q = Quaternion.FromMatrix(rotMat);
+            if (q.LengthSquared > 1e-12f) q.Normalize();
+            else q = Quaternion.Identity;
+            return (t, q, s);
+        }
+
+        var trans = Vector3.Zero;
+        if (node.TryGetProperty("translation", out var tr) && tr.GetArrayLength() == 3)
+            trans = new Vector3(tr[0].GetSingle(), tr[1].GetSingle(), tr[2].GetSingle());
+
+        var rot = Quaternion.Identity;
+        if (node.TryGetProperty("rotation", out var ro) && ro.GetArrayLength() == 4)
+        {
+            rot = new Quaternion(ro[0].GetSingle(), ro[1].GetSingle(), ro[2].GetSingle(), ro[3].GetSingle());
+            if (rot.LengthSquared > 1e-12f) rot.Normalize();
+            else rot = Quaternion.Identity;
+        }
+
+        var scl = Vector3.One;
+        if (node.TryGetProperty("scale", out var sc) && sc.GetArrayLength() == 3)
+            scl = new Vector3(sc[0].GetSingle(), sc[1].GetSingle(), sc[2].GetSingle());
+
+        return (trans, rot, scl);
+    }
+
+    private static (CookedSkeleton? Skeleton, Dictionary<int, int> NodeToJoint) LoadSkeleton(
+        JsonElement root, int skinIdx, JsonElement accessors, JsonElement bufferViews, byte[][] buffers)
+    {
+        var nodeToJoint = new Dictionary<int, int>();
+        if (!root.TryGetProperty("skins", out var skinsEl) || skinIdx < 0 || skinIdx >= skinsEl.GetArrayLength())
+            return (null, nodeToJoint);
+        if (!root.TryGetProperty("nodes", out var nodesEl))
+            return (null, nodeToJoint);
+
+        var nodeCount = nodesEl.GetArrayLength();
+        var nodeParent = new int[nodeCount];
+        Array.Fill(nodeParent, -1);
+        for (var n = 0; n < nodeCount; n++)
+        {
+            if (!nodesEl[n].TryGetProperty("children", out var chEl)) continue;
+            foreach (var ch in chEl.EnumerateArray())
+            {
+                var childIdx = ch.GetInt32();
+                if ((uint)childIdx < (uint)nodeCount) nodeParent[childIdx] = n;
+            }
+        }
+
+        var skinEl = skinsEl[skinIdx];
+        if (!skinEl.TryGetProperty("joints", out var jointsEl) || jointsEl.GetArrayLength() == 0)
+            return (null, nodeToJoint);
+
+        var orderedNodes = new List<int>(jointsEl.GetArrayLength() + 4);
+        foreach (var jEl in jointsEl.EnumerateArray())
+        {
+            var nodeIdx = jEl.GetInt32();
+            nodeToJoint[nodeIdx] = orderedNodes.Count;
+            orderedNodes.Add(nodeIdx);
+        }
+        var skinJointCount = orderedNodes.Count;
+
+        // Include any non-joint ancestor nodes (e.g. glTF Z_UP / root scale nodes) after the skin joints
+        // so JOINTS_0 indices stay 0..skinJointCount-1 while forward kinematics preserves full hierarchy transforms.
+        for (var i = 0; i < orderedNodes.Count; i++)
+        {
+            var p = nodeParent[orderedNodes[i]];
+            while (p >= 0 && !nodeToJoint.ContainsKey(p))
+            {
+                nodeToJoint[p] = orderedNodes.Count;
+                orderedNodes.Add(p);
+                p = nodeParent[p];
+            }
+        }
+
+        var totalJoints = orderedNodes.Count;
+        var names = new string[totalJoints];
+        var parents = new short[totalJoints];
+        var ibms = new Matrix4[totalJoints];
+        var bindT = new Vector3[totalJoints];
+        var bindR = new Quaternion[totalJoints];
+        var bindS = new Vector3[totalJoints];
+
+        Matrix4[]? rawIbms = null;
+        if (skinEl.TryGetProperty("inverseBindMatrices", out var ibmAccEl))
+            rawIbms = ReadMat4Accessor(ibmAccEl.GetInt32(), accessors, bufferViews, buffers);
+
+        for (var j = 0; j < totalJoints; j++)
+        {
+            var nodeIdx = orderedNodes[j];
+            var nodeEl = nodesEl[nodeIdx];
+            names[j] = nodeEl.TryGetProperty("name", out var nameEl) && !string.IsNullOrEmpty(nameEl.GetString())
+                ? nameEl.GetString()!
+                : $"Joint_{j}";
+            var pNode = nodeParent[nodeIdx];
+            parents[j] = pNode >= 0 && nodeToJoint.TryGetValue(pNode, out var pJoint) ? (short)pJoint : (short)-1;
+            ibms[j] = rawIbms is not null && j < rawIbms.Length ? rawIbms[j] : Matrix4.Identity;
+            var (t, r, s) = ReadNodeTrs(nodeEl);
+            bindT[j] = t;
+            bindR[j] = r;
+            bindS[j] = s;
+        }
+
+        var skeleton = new CookedSkeleton
+        {
+            JointNames = names,
+            ParentIndices = parents,
+            InverseBindMatrices = ibms,
+            BindLocalTranslations = bindT,
+            BindLocalRotations = bindR,
+            BindLocalScales = bindS,
+            SkinJointCount = skinJointCount
+        };
+        return (skeleton, nodeToJoint);
+    }
+
+    private static CookedAnimationClip[] LoadAnimations(
+        JsonElement root,
+        Dictionary<int, int> nodeToJoint,
+        JsonElement accessors,
+        JsonElement bufferViews,
+        byte[][] buffers)
+    {
+        if (!root.TryGetProperty("animations", out var animsEl) || animsEl.GetArrayLength() == 0)
+            return [];
+
+        var clips = new List<CookedAnimationClip>(animsEl.GetArrayLength());
+        for (var a = 0; a < animsEl.GetArrayLength(); a++)
+        {
+            var animEl = animsEl[a];
+            if (!animEl.TryGetProperty("samplers", out var samplersEl) ||
+                !animEl.TryGetProperty("channels", out var channelsEl))
+                continue;
+
+            var name = animEl.TryGetProperty("name", out var nEl) && !string.IsNullOrEmpty(nEl.GetString())
+                ? nEl.GetString()!
+                : $"Clip_{a}";
+
+            var channels = new List<CookedAnimationChannel>();
+            var duration = 0f;
+
+            foreach (var chEl in channelsEl.EnumerateArray())
+            {
+                if (!chEl.TryGetProperty("target", out var targetEl) ||
+                    !targetEl.TryGetProperty("node", out var nodeIdxEl) ||
+                    !targetEl.TryGetProperty("path", out var pathEl))
+                    continue;
+
+                var nodeIdx = nodeIdxEl.GetInt32();
+                if (!nodeToJoint.TryGetValue(nodeIdx, out var jointIdx))
+                    continue;
+
+                var path = pathEl.GetString();
+                CookedAnimationTarget target;
+                int components;
+                switch (path)
+                {
+                    case "translation": target = CookedAnimationTarget.Translation; components = 3; break;
+                    case "rotation": target = CookedAnimationTarget.Rotation; components = 4; break;
+                    case "scale": target = CookedAnimationTarget.Scale; components = 3; break;
+                    default: continue;
+                }
+
+                var samplerIdx = chEl.GetProperty("sampler").GetInt32();
+                var samplerEl = samplersEl[samplerIdx];
+                var interpStr = samplerEl.TryGetProperty("interpolation", out var iEl) ? iEl.GetString() : "LINEAR";
+                var interp = interpStr switch
+                {
+                    "STEP" => CookedAnimationInterpolation.Step,
+                    "CUBICSPLINE" => CookedAnimationInterpolation.CubicSpline,
+                    _ => CookedAnimationInterpolation.Linear
+                };
+
+                var times = ReadScalarFloatAccessor(samplerEl.GetProperty("input").GetInt32(), accessors, bufferViews, buffers);
+                var values = ReadFloatComponentsAccessor(samplerEl.GetProperty("output").GetInt32(), components, accessors, bufferViews, buffers);
+                if (times.Length == 0 || values.Length == 0) continue;
+
+                var lastTime = times[^1];
+                if (lastTime > duration) duration = lastTime;
+
+                channels.Add(new CookedAnimationChannel
+                {
+                    JointIndex = jointIdx,
+                    Target = target,
+                    Interpolation = interp,
+                    Times = times,
+                    Values = values
+                });
+            }
+
+            if (channels.Count > 0)
+            {
+                clips.Add(new CookedAnimationClip
+                {
+                    Name = name,
+                    DurationSeconds = duration,
+                    Channels = [.. channels]
+                });
+            }
+        }
+        return [.. clips];
     }
 }

@@ -41,7 +41,8 @@ float4 fragmentMain(VertexOut input) : SV_Target0
 {
     float4 color = Draw.u_Color;
 
-    float borderRadius = Draw.u_ScaleAndBorderPx.z;
+    // As CSS does, and box.slang: a radius past half the shorter side would flatten the ends.
+    float borderRadius = min(Draw.u_ScaleAndBorderPx.z, min(Draw.u_ScaleAndBorderPx.x, Draw.u_ScaleAndBorderPx.y) * 0.5);
     if (borderRadius > 0.0)
     {
         float dist = roundedBoxSDF(input.vLocalPos, Draw.u_ScaleAndBorderPx.xy * 0.5, borderRadius);

@@ -46,6 +46,7 @@ internal sealed unsafe class VkBlasCompactor : IDisposable
 
         VkAccelerationStructureResource res;
         VkAccelerationStructureKHR handle;
+        int build;
         lock (blas.Backing)
         {
             res = blas.Backing.Get<VkAccelerationStructureResource>(_vk)
@@ -60,17 +61,18 @@ internal sealed unsafe class VkBlasCompactor : IDisposable
 
             res.CompactionRequested = true;
             handle = res.Handle;
+            build = res.BuildCount;
         }
 
         var slot = _slots[_vk.CurrentFrameIndex];
         if (slot.Pending.Count >= QueryPoolCapacity)
         {
-            _deferredRequests.Enqueue(new DeferredRequest(blas, res, handle));
+            _deferredRequests.Enqueue(new DeferredRequest(blas, res, handle, build));
             return;
         }
 
         EmitAsBuildToAsBuildBarrier(cmdList.MainCommandBuffer);
-        WriteCompactionQuery(cmdList.MainCommandBuffer, slot, blas, res, handle);
+        WriteCompactionQuery(cmdList.MainCommandBuffer, slot, blas, res, handle, build);
     }
 
     /// <summary>
@@ -101,9 +103,9 @@ internal sealed unsafe class VkBlasCompactor : IDisposable
             var entry = slot.Pending[i];
             var compactedSize = results[i];
             if (compactedSize == 0 || entry.Blas.IsDisposed || entry.Resource.IsDisposed) continue;
-            if (entry.Resource.Handle != entry.ExpectedHandle) continue;
+            if (entry.Resource.Handle != entry.ExpectedHandle || entry.Resource.BuildCount != entry.Build) continue;
 
-            _readyToCompact.Enqueue(new ReadyCompaction(entry.Blas, entry.Resource, entry.ExpectedHandle, compactedSize));
+            _readyToCompact.Enqueue(new ReadyCompaction(entry.Blas, entry.Resource, entry.ExpectedHandle, entry.Build, compactedSize));
         }
 
         slot.Pending.Clear();
@@ -122,7 +124,8 @@ internal sealed unsafe class VkBlasCompactor : IDisposable
             lock (item.Blas.Backing)
             {
                 if (item.Blas.IsDisposed || item.Resource.IsDisposed) continue;
-                if (item.Resource.Handle != item.ExpectedHandle) continue;
+                // Rebuilt since it was measured: its size no longer fits, and the rebuild asks again.
+                if (item.Resource.Handle != item.ExpectedHandle || item.Resource.BuildCount != item.Build) continue;
 
                 var oldHandle = item.Resource.Handle;
                 var (newHandle, newBuf, newAlloc, newAddr) =
@@ -158,14 +161,15 @@ internal sealed unsafe class VkBlasCompactor : IDisposable
         while (_deferredRequests.Count > 0 && slot.Pending.Count < QueryPoolCapacity)
         {
             var req = _deferredRequests.Dequeue();
-            if (req.Blas.IsDisposed || req.Resource.IsDisposed || req.Resource.Handle != req.ExpectedHandle)
+            if (req.Blas.IsDisposed || req.Resource.IsDisposed || req.Resource.Handle != req.ExpectedHandle
+                || req.Resource.BuildCount != req.Build)
                 continue;
             if (!emittedDeferredBarrier)
             {
                 EmitAsBuildToAsBuildBarrier(cmd);
                 emittedDeferredBarrier = true;
             }
-            WriteCompactionQuery(cmd, slot, req.Blas, req.Resource, req.ExpectedHandle);
+            WriteCompactionQuery(cmd, slot, req.Blas, req.Resource, req.ExpectedHandle, req.Build);
         }
     }
 
@@ -174,7 +178,8 @@ internal sealed unsafe class VkBlasCompactor : IDisposable
         SlotState slot,
         GpuAccelerationStructure blas,
         VkAccelerationStructureResource res,
-        VkAccelerationStructureKHR handle)
+        VkAccelerationStructureKHR handle,
+        int build)
     {
         var queryIndex = (uint)slot.Pending.Count;
         var h = handle;
@@ -185,7 +190,7 @@ internal sealed unsafe class VkBlasCompactor : IDisposable
             VkQueryType.QueryTypeAccelerationStructureCompactedSizeKhr,
             slot.QueryPool,
             queryIndex);
-        slot.Pending.Add(new PendingQuery(blas, res, handle));
+        slot.Pending.Add(new PendingQuery(blas, res, handle, build));
     }
 
     private static void EmitAsBuildToAsBuildBarrier(VkCommandBuffer cmd)
@@ -234,16 +239,19 @@ internal sealed unsafe class VkBlasCompactor : IDisposable
     private readonly record struct PendingQuery(
         GpuAccelerationStructure Blas,
         VkAccelerationStructureResource Resource,
-        VkAccelerationStructureKHR ExpectedHandle);
+        VkAccelerationStructureKHR ExpectedHandle,
+        int Build);
 
     private readonly record struct DeferredRequest(
         GpuAccelerationStructure Blas,
         VkAccelerationStructureResource Resource,
-        VkAccelerationStructureKHR ExpectedHandle);
+        VkAccelerationStructureKHR ExpectedHandle,
+        int Build);
 
     private readonly record struct ReadyCompaction(
         GpuAccelerationStructure Blas,
         VkAccelerationStructureResource Resource,
         VkAccelerationStructureKHR ExpectedHandle,
+        int Build,
         ulong CompactedSize);
 }

@@ -754,7 +754,7 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
             cmd.SetTexture(14, _wind.Cascade1Texture, Sampler.LinearMipmapRepeat);
             cmd.SetTexture(17, SplatAtlas, Sampler.LinearMipmapRepeat);
             cmd.SetTexture(19, VistaAtlas, Sampler.LinearMipmapRepeat);
-            cmd.SetStorageBuffer(LevelGpu.MaterialTableBinding, LevelGpu.MaterialBuffer, writable: false);
+            LevelGpu.Bind(cmd);
             cmd.SetTexture(23, MaterialAtlas, Sampler.NearestClamp);
             var material = GroundMaterial;
             cmd.PushUniforms(18, in material);

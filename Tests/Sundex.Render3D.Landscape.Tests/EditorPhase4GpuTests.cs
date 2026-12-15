@@ -18,6 +18,7 @@ using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.Assets;
 using Sundex.Engine.Renderer.Cameras;
 using Sundex.Engine.Renderer.Scene;
+using Sundex.Physics;
 using Sundex.Reactive;
 using Sundex.Render3D.Landscape.Levels;
 
@@ -39,7 +40,7 @@ public sealed class EditorPhase4GpuTests(ITestOutputHelper output)
     [Fact]
     public void EndToEnd_Author_Validate_ExportThinAndStandaloneSnxLvl_LoadInLevelRuntime_MatchesIdentically()
     {
-        if (!HasDisplay()) return;
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
 
         var root = Path.Combine(Path.GetTempPath(), "sundex-phase4-e2e-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -70,7 +71,7 @@ public sealed class EditorPhase4GpuTests(ITestOutputHelper output)
                     Name = "PorchLantern",
                     Type = LevelLightType.Point,
                     Position = new Vector3(0f, 3.5f, 3f),
-                    Intensity = 18f,
+                    Intensity = 180f,
                     Radius = 16f,
                     NightOnly = true
                 }],
@@ -164,7 +165,7 @@ public sealed class EditorPhase4GpuTests(ITestOutputHelper output)
                 ]
             };
             level.Splines.Add(road);
-            SplineTool.StampToTerrain(authorWorld, level, road);
+            SplineLayers.Stamp(authorWorld, level, road);
 
             // Instantiate house prefab from shared .snx.lib at (0, 0, -4).
             using (var tmpRes = new LevelAssetResolver(authorDir, level.Imports))
@@ -302,7 +303,7 @@ public sealed class EditorPhase4GpuTests(ITestOutputHelper output)
     [Fact]
     public void HotReload_LevelWatcher_UpdatesTerrainAndObjectInPlace_Within500ms_ZeroValidationWarnings()
     {
-        if (!HasDisplay()) return;
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
 
         var root = Path.Combine(Path.GetTempPath(), "sundex-phase4-hotreload-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -417,7 +418,7 @@ public sealed class EditorPhase4GpuTests(ITestOutputHelper output)
     [Fact]
     public void PolishHooks_Lods_CastShadows_And_ChunkStreaming_SyncValidationClean()
     {
-        if (!HasDisplay()) return;
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
         var previous = SundexEnvironment.VulkanValidation;
         SundexEnvironment.VulkanValidation = new HashSet<string> { "sync" };
         var root = Path.Combine(Path.GetTempPath(), "sundex-polish-gpu-" + Guid.NewGuid().ToString("N"));
@@ -535,6 +536,378 @@ public sealed class EditorPhase4GpuTests(ITestOutputHelper output)
             var cmd1 = device.BeginFrame();
             renderer.RenderFrame(cmd1, rt.Scene, cam, 128, 128, 1f / 60f);
             device.EndFrame();
+
+            var validationErrors = sink.Events
+                .Where(e => e.Level >= LogEventLevel.Warning && e.RenderMessage().Contains("Vulkan", StringComparison.OrdinalIgnoreCase))
+                .Select(e => e.RenderMessage())
+                .ToList();
+            foreach (var err in validationErrors) output.WriteLine("VALIDATION: " + err);
+            Assert.Empty(validationErrors);
+        }
+        finally
+        {
+            SundexEnvironment.VulkanValidation = previous;
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void SmokeVillage_FullAuthorExportHotReloadPhysicsTriggersSurfaceAndVolumes_SyncValidationClean()
+    {
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
+
+        var root = Path.Combine(Path.GetTempPath(), "sundex-smoke-village-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var previous = SundexEnvironment.VulkanValidation;
+        SundexEnvironment.VulkanValidation = new HashSet<string> { "sync" };
+        var sink = new CaptureSink();
+
+        try
+        {
+            var levelDir = Path.Combine(root, "SmokeVillage");
+            var assetsDir = Path.Combine(levelDir, LevelFile.AssetsDirName);
+            Directory.CreateDirectory(assetsDir);
+
+            // Cook house mesh + cobblestone albedo PNG (BC7 .ktx2) into level Assets/.
+            var rawHouseGlb = Path.Combine(root, "house.glb");
+            TestModels.WriteBoxGlb(rawHouseGlb);
+            var cookedHousePath = SceneCooker.CookModel(rawHouseGlb, assetsDir);
+            var relHouseMesh = Path.GetRelativePath(levelDir, cookedHousePath).Replace('\\', '/');
+
+            var rawCobblePng = Path.Combine(root, "cobble.png");
+            WriteTestPng(rawCobblePng, 32, 32);
+            var cookedCobblePath = SceneCooker.CookTexture(rawCobblePng, assetsDir, srgb: true, isNormalMap: false);
+            Assert.Equal(Sundex.Engine.Renderer.Textures.TextureFormat.Bc7Srgb, Ktx2Image.Load(cookedCobblePath).Format);
+            var relCobbleTex = Path.GetRelativePath(levelDir, cookedCobblePath).Replace('\\', '/');
+
+            // 1. Author SmokeVillage: 512x512m fixed bounds (-4..3 chunks), custom HeightRange(-100..420m).
+            var level = new Level
+            {
+                Name = "SmokeVillage",
+                Author = "Roadmap1",
+                Generator = LevelGenerator.Flat,
+                Bounds = new LevelBounds(new Vector2i(-4, -4), new Vector2i(3, 3)),
+                Outside = LevelOutside.Void,
+                HeightRange = new LevelHeightRange(-100f, 420f),
+                Environment = new LevelEnvironment(
+                    Season: Seasons.Summer,
+                    Time: 23.0f, // night -> nightOnly lantern active
+                    Year: 2027,
+                    Weather: WeatherMode.Clear,
+                    WindDirectionDeg: 45f,
+                    WindStrength: 1.0f,
+                    HazeDensity: 0.0005f,
+                    HazeHeightFalloff: 0.016f,
+                    CloudCoverage: 0.45f,
+                    Tonemapper: Tonemapper.TonyMcMapface)
+            };
+            level.Spawns.Clear();
+            level.Spawns.Add(new LevelSpawn(new Vector2(-14f, 14f), Yaw: -45f, Pitch: 0f)
+            {
+                Id = "spawn_village",
+                Name = "Village Gate",
+                Tags = ["player"]
+            });
+
+            // Textured cobblestone material with custom footstep tag.
+            var cobble = level.Materials.AddVariant(level.Materials[SurfaceMaterialTable.BuiltInStone]!, "Cobblestone") with
+            {
+                Variant = SurfaceMaterialVariant.Textured,
+                AlbedoTexture = relCobbleTex,
+                TileMeters = 2.0f,
+                FootstepTag = "cobblestone",
+                Grass = 0f,
+                Trees = 0f
+            };
+            level.Materials.Set(cobble);
+
+            // Sculpt hillside + ramp + paint cobblestone courtyard + stamp road spline (ClearVegetation = true).
+            var authorWorld = new World(level, VistaFeatures.None);
+            var brush = new TerrainBrush();
+            brush.BeginStroke("Hillside", 0f);
+            for (var s = 0; s < 10; s++)
+                brush.ApplySculpt(authorWorld, level, new Vector2(24f, -18f), 12f, 1.0f, SculptMode.Raise, 0.06f);
+            brush.EndStroke(level);
+            var hillPeak = authorWorld.HeightAt(24f, -18f);
+            Assert.True(hillPeak > 2.5f);
+
+            var rampCmd = TerrainBrush.ApplyRamp(authorWorld, level,
+                new Vector3(12f, authorWorld.HeightAt(12f, -18f), -18f),
+                new Vector3(24f, hillPeak, -18f),
+                halfWidth: 4f);
+            Assert.NotNull(rampCmd);
+
+            var road = new LevelSpline
+            {
+                Name = "VillageRoad",
+                Kind = SplineKind.Road,
+                Width = 3.5f,
+                BlendWidth = 1.5f,
+                ClearVegetation = true,
+                MaterialId = SurfaceMaterialTable.BuiltInDirt,
+                Points =
+                [
+                    new LevelSplinePoint(new Vector3(-14f, 0f, 14f), Vector3.Zero, new Vector3(4f, 0f, -2f)),
+                    new LevelSplinePoint(new Vector3(0f, 0f, 6f), new Vector3(-4f, 0f, 2f), Vector3.Zero)
+                ]
+            };
+            level.Splines.Add(road);
+            Assert.NotNull(SplineLayers.Stamp(authorWorld, level, road));
+            Assert.NotEmpty(level.VegetationExclusions);
+
+            brush.BeginStroke("Courtyard", 0f);
+            for (var s = 0; s < 6; s++)
+                brush.ApplyPaint(level, new Vector2(0f, 6f), 6f, 1.0f, cobble.Id, 0.25f);
+            brush.EndStroke(level);
+
+            // Place Convex house + TriMesh house + night-only Point lantern + Spot light + mixed prefab.
+            var convexHouseId = Guid.NewGuid();
+            var triMeshHouseId = Guid.NewGuid();
+            level.Objects.Add(new LevelObject
+            {
+                Id = convexHouseId,
+                Name = "HouseConvex",
+                Mesh = relHouseMesh,
+                Position = new Vector3(-6f, 0f, -6f),
+                Scale = new Vector3(3f, 3f, 3f),
+                Collider = ColliderMode.Convex,
+                ClearVegetationPadding = 1.5f
+            });
+            level.Objects.Add(new LevelObject
+            {
+                Id = triMeshHouseId,
+                Name = "HouseTriMesh",
+                Mesh = relHouseMesh,
+                Position = new Vector3(8f, 0f, -6f),
+                Scale = new Vector3(3f, 3f, 3f),
+                Collider = ColliderMode.TriMesh,
+                ClearVegetationPadding = 1.5f
+            });
+
+            var (lanternPrefab, _) = LevelPrefab.CreateFromSelection("LanternPost",
+                [new LevelObject
+                {
+                    Name = "Post",
+                    Mesh = relHouseMesh,
+                    Position = Vector3.Zero,
+                    Scale = new Vector3(0.4f, 2.5f, 0.4f),
+                    Collider = ColliderMode.Box
+                }],
+                [new LevelLight
+                {
+                    Name = "NightLantern",
+                    Type = LevelLightType.Point,
+                    Position = new Vector3(0f, 3.2f, 0f),
+                    Intensity = 160f,
+                    Radius = 18f,
+                    NightOnly = true
+                }],
+                []);
+            var prefabRel = Path.Combine(LevelPrefab.PrefabsDirName, "lantern_post" + LevelPrefab.FileExtension).Replace('\\', '/');
+            LevelPrefab.Save(lanternPrefab, Path.Combine(levelDir, prefabRel));
+            var inst = lanternPrefab.Instantiate(prefabRel, new Vector3(0f, 0f, 0f));
+            level.PrefabInstances.Add(inst.Instance);
+            level.Objects.AddRange(inst.Objects);
+            level.Lights.AddRange(inst.Lights);
+
+            var spotId = Guid.NewGuid();
+            level.Lights.Add(new LevelLight
+            {
+                Id = spotId,
+                Name = "GateSpot",
+                Type = LevelLightType.Spot,
+                Position = new Vector3(-6f, 4f, 2f),
+                Rotation = new Vector3(-35f, 0f, 0f),
+                Intensity = 220f,
+                Radius = 20f,
+                InnerConeDegrees = 20f,
+                OuterConeDegrees = 40f,
+                NightOnly = false
+            });
+
+            // Polygon Trigger + Fog + PostProcess volumes.
+            var polyTrigger = new LevelVolume
+            {
+                Name = "CourtyardTrigger",
+                Kind = LevelVolumeKind.Trigger,
+                Shape = LevelVolumeShape.Polygon,
+                Position = new Vector3(0f, 1.5f, 6f),
+                Extents = new Vector3(4f, 2.5f, 4f),
+                Polygon = [new(-3.5f, -3.5f), new(3.5f, -3.5f), new(3.5f, 3.5f), new(-3.5f, 3.5f)]
+            };
+            var fogVol = new LevelVolume
+            {
+                Name = "ValleyFog",
+                Kind = LevelVolumeKind.Fog,
+                Shape = LevelVolumeShape.Box,
+                Position = new Vector3(0f, 2f, 6f),
+                Extents = new Vector3(5f, 4f, 5f),
+                Properties = new Dictionary<string, JsonElement>
+                {
+                    ["density"] = JsonSerializer.SerializeToElement(0.025f)
+                }
+            };
+            var postVol = new LevelVolume
+            {
+                Name = "CourtyardGrade",
+                Kind = LevelVolumeKind.PostProcess,
+                Shape = LevelVolumeShape.Box,
+                Position = new Vector3(0f, 2f, 6f),
+                Extents = new Vector3(5f, 4f, 5f),
+                Properties = new Dictionary<string, JsonElement>
+                {
+                    ["exposureEv"] = JsonSerializer.SerializeToElement(-0.5f)
+                }
+            };
+            level.Volumes.AddRange([polyTrigger, fogVol, postVol]);
+
+            LevelFile.Save(level, levelDir);
+
+            // 2. Preflight validation -> 0 errors.
+            var report = LevelValidator.Validate(level, levelDir);
+            Assert.False(report.HasErrors, $"Expected 0 preflight errors, got {report.ErrorCount}.");
+
+            // 3. Export Thin + Standalone .snx.lvl bundles with preview.png.
+            byte[] previewPng;
+            using (var img = new Image<Rgba32>(64, 36, new Rgba32(60, 140, 210, 255)))
+            using (var ms = new MemoryStream())
+            {
+                img.SaveAsPng(ms);
+                previewPng = ms.ToArray();
+            }
+            var thinPath = Path.Combine(root, "Exports", "SmokeVillage_thin.snx.lvl");
+            var standalonePath = Path.Combine(root, "Exports", "SmokeVillage_standalone.snx.lvl");
+            LevelExporter.Export(level, levelDir, thinPath, new LevelExportOptions
+            {
+                Mode = LevelExportMode.Thin,
+                PackSingleArchive = true,
+                PruneOrphanedAssets = true,
+                PreviewPngBytes = previewPng
+            });
+            LevelExporter.Export(level, levelDir, standalonePath, new LevelExportOptions
+            {
+                Mode = LevelExportMode.Standalone,
+                PackSingleArchive = true,
+                PruneOrphanedAssets = true,
+                PreviewPngBytes = previewPng
+            });
+            Assert.Equal("SmokeVillage", LevelFile.ReadMetadata(thinPath).Name);
+            Assert.Equal("SmokeVillage", LevelFile.ReadMetadata(standalonePath).Name);
+            Assert.Equal(previewPng, LevelFile.ReadPreviewPng(standalonePath));
+
+            // 4. Open saved level folder in LevelRuntime with EnablePhysics=true & EnableHotReload=true.
+            GLFWProvider.CheckForMainThread = false;
+            var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
+            Assert.SkipUnless(backend.Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
+            var logger = new LoggerConfiguration().MinimumLevel.Debug().WriteTo.Sink(sink).CreateLogger();
+            var nws = new NativeWindowSettings { ClientSize = new Vector2i(160, 160), Title = "SmokeVillageGpu", StartVisible = false };
+            backend.ConfigureWindow(nws);
+            using var window = new NativeWindow(nws);
+            using var device = backend.CreateDevice(window, logger);
+            var assets = new AssetProvider(logger, [typeof(World).Assembly, typeof(ReferenceRenderer3D).Assembly, Assembly.GetExecutingAssembly()]);
+            using var renderer = LandscapeRenderer.Create(device);
+            renderer.Logger = logger;
+
+            using (var rt = LevelRuntime.Open(device, assets.ShaderPool, renderer, levelDir,
+                       new LevelRuntimeOptions { EnableGrass = false, EnablePhysics = true, EnableHotReload = true }))
+            {
+                // ValidateSpawn, HeightRange, QuerySurface.
+                Assert.Equal(new LevelHeightRange(-100f, 420f), rt.Level.HeightRange);
+                Assert.True(rt.ValidateSpawn(rt.Level.Spawn).IsValid);
+                Assert.Equal("cobblestone", rt.QuerySurface(0f, 6f).FootstepTag);
+                Assert.Equal("dirt", rt.QuerySurface(-14f, 14f).FootstepTag);
+                Assert.Equal("grass", rt.QuerySurface(24f, -18f).FootstepTag);
+
+                // Night lights: both NightLantern + GateSpot active at 23:00.
+                Assert.Equal(2, rt.Scene.Lights.Count);
+
+                // Fog & PostProcess volumes queried at courtyard.
+                var foundVols = new List<LevelVolume>();
+                rt.QueryVolumesContaining(new Vector3(0f, 1.5f, 6f), foundVols, LevelVolumeKind.Fog);
+                Assert.Single(foundVols);
+                foundVols.Clear();
+                rt.QueryVolumesContaining(new Vector3(0f, 1.5f, 6f), foundVols, LevelVolumeKind.PostProcess);
+                Assert.Single(foundVols);
+
+                // Physics: raycast hits both Convex house and TriMesh house.
+                Assert.NotNull(rt.Physics);
+                rt.Physics!.Update(1f / 60f, [new Vector3(-6f, 1f, -6f), new Vector3(8f, 1f, -6f)]);
+                Assert.True(rt.Physics.Physics.CastRay(new Vector3d(-6, 1.5, 4), new Vector3(0, 0, -20), out var convexHit));
+                Assert.Equal(convexHouseId, rt.Physics.FindObject(convexHit.Shape));
+                Assert.True(rt.Physics.Physics.CastRay(new Vector3d(8, 1.5, 4), new Vector3(0, 0, -20), out var triHit));
+                Assert.Equal(triMeshHouseId, rt.Physics.FindObject(triHit.Shape));
+
+                // Physics: character with EnableSensorVisitor enters & exits Polygon trigger volume.
+                var character = new KinematicCharacterController(rt.Physics.Physics, new Vector3d(-14, 0.5, 14));
+                character.EnableSensorVisitor();
+                rt.Physics.Update(0.05f, [new Vector3(-14, 0.5f, 14)]);
+                character.Teleport(new Vector3d(0, 1.0, 6));
+                rt.Physics.Update(0.05f, [new Vector3(0, 1.0f, 6)]);
+                Assert.Contains(rt.Physics.TriggerEvents, e => e.VolumeId == polyTrigger.Id && e.Entered);
+
+                character.Teleport(new Vector3d(-14, 0.5, 14));
+                rt.Physics.Update(0.05f, [new Vector3(-14, 0.5f, 14)]);
+                Assert.Contains(rt.Physics.TriggerEvents, e => e.VolumeId == polyTrigger.Id && !e.Entered);
+
+                // Render pre-reload frames.
+                var cam = new PerspectiveCamera(new Vector3(-14f, 6f, 14f), new Vector2i(160, 160));
+                cam.LookAt(new Vector3(0f, 1.5f, -4f));
+                cam.UpdateMatrix();
+                for (var f = 0; f < 2; f++)
+                {
+                    rt.Update(1f / 60f);
+                    rt.PrepareFrame(cam.Position);
+                    var cmd = device.BeginFrame();
+                    renderer.RenderFrame(cmd, rt.Scene, cam, 160, 160, 1f / 60f);
+                    device.EndFrame();
+                }
+
+                // Live hot-reload: switch time to midday (nightOnly lantern turns off) + add a prop + save.
+                var edited = LevelFile.Load(levelDir);
+                edited.Environment = edited.Environment with { Time = 12.0f };
+                var addedPropId = Guid.NewGuid();
+                edited.Objects.Add(new LevelObject
+                {
+                    Id = addedPropId,
+                    Name = "HotReloadBarrel",
+                    Mesh = relHouseMesh,
+                    Position = new Vector3(2f, 0f, 2f),
+                    Collider = ColliderMode.Box
+                });
+                var sw = Stopwatch.StartNew();
+                LevelFile.Save(edited, levelDir);
+                while (rt.HotReloadCount == 0 && sw.ElapsedMilliseconds < 1000)
+                {
+                    Thread.Sleep(15);
+                    rt.Update(1f / 60f);
+                }
+                Assert.True(rt.HotReloadCount >= 1, "Expected SmokeVillage hot-reload to fire.");
+                Assert.NotNull(rt.FindObject(addedPropId));
+                Assert.Equal(1, rt.Scene.Lights.Count); // only GateSpot active at midday
+
+                // Render post-reload frame.
+                rt.PrepareFrame(cam.Position);
+                var cmdReload = device.BeginFrame();
+                renderer.RenderFrame(cmdReload, rt.Scene, cam, 160, 160, 1f / 60f);
+                device.EndFrame();
+            }
+
+            // 5. Also load exported Standalone .snx.lvl bundle cleanly and render under sync validation.
+            using (var rtBundle = LevelRuntime.Open(device, assets.ShaderPool, renderer, standalonePath,
+                       new LevelRuntimeOptions { EnableGrass = false, EnablePhysics = true }))
+            {
+                Assert.Equal("SmokeVillage", rtBundle.Level.Name);
+                Assert.Equal("cobblestone", rtBundle.QuerySurface(0f, 6f).FootstepTag);
+                Assert.True(rtBundle.ValidateSpawn(rtBundle.Level.Spawn).IsValid);
+                var cam = new PerspectiveCamera(new Vector3(-14f, 6f, 14f), new Vector2i(160, 160));
+                cam.LookAt(new Vector3(0f, 1.5f, -4f));
+                cam.UpdateMatrix();
+                rtBundle.Update(1f / 60f);
+                rtBundle.PrepareFrame(cam.Position);
+                var cmd = device.BeginFrame();
+                renderer.RenderFrame(cmd, rtBundle.Scene, cam, 160, 160, 1f / 60f);
+                device.EndFrame();
+            }
 
             var validationErrors = sink.Events
                 .Where(e => e.Level >= LogEventLevel.Warning && e.RenderMessage().Contains("Vulkan", StringComparison.OrdinalIgnoreCase))

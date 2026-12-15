@@ -13,6 +13,8 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="../../Engine/Sundex.ECS/Sundex.ECS.csproj"/>
+    <ProjectReference Include="../../Engine/Sundex.Navigation/Sundex.Navigation.csproj"/>
     <ProjectReference Include="../../Engine/Sundex.Render3D.Landscape/Sundex.Render3D.Landscape.csproj"/>
     <ProjectReference Include="../../Engine/Sundex.Render3D/Sundex.Render3D.csproj"/>
     <ProjectReference Include="../../Engine/Sundex.Engine/Sundex.Engine.csproj"/>
@@ -25,6 +27,10 @@
     <ProjectReference Include="../../UI/Sundex.Style.DSL/Sundex.Style.DSL.csproj"/>
     <ProjectReference Include="../../UI/Sundex.Reactive/Sundex.Reactive.csproj"/>
     <ProjectReference Include="../Sundex.Cook/Sundex.Cook.csproj"/>
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Sundex.Render3D.Landscape.Tests"/>
   </ItemGroup>
 
 </Project>

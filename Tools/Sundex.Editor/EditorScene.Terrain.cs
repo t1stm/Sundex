@@ -1,5 +1,6 @@
 using System.Globalization;
 using OpenTK.Mathematics;
+using OpenTK.Windowing.GraphicsLibraryFramework;
 using Sundex.Components.Panels;
 using Sundex.Editor.Terrain;
 using Sundex.Render3D.Landscape;
@@ -22,8 +23,9 @@ public sealed partial class EditorScene
     private Guid? _activeSplineId;
     private int _selectedSplinePoint = -1;
     private SplineHandleKind _dragSplineHandle;
-    private LevelSpline? _splineDragBefore;
     private bool _draggingSpline;
+    private bool _splineHandleMoved;
+    private Vector3 _splineDragRay;
 
     private bool _scatterStrokeActive;
 
@@ -187,6 +189,7 @@ public sealed partial class EditorScene
             CommitSplineEdit(sp, sp with { BankMaterialId = next });
         };
         _state.OnStampSpline = StampActiveSpline;
+        _state.OnUnstampSpline = UnstampActiveSpline;
         _state.OnScatterSpline = ScatterAlongActiveSpline;
 
         _state.OnScatterAddActiveMesh = AddActiveMeshToScatterPalette;
@@ -242,7 +245,7 @@ public sealed partial class EditorScene
             Density = (float)_state.ScatterDensity.Peek,
             MinSlopeDeg = (float)_state.ScatterMinSlope.Peek,
             MaxSlopeDeg = (float)_state.ScatterMaxSlope.Peek,
-            MaterialFilter = _state.ScatterFilterMaterial.Peek ? _state.SelectedMaterialId.Peek : null,
+            MaterialFilter = _state.ScatterFilterMaterialId.Peek,
             EraseMode = _state.ScatterEraseMode.Peek
         };
     }
@@ -349,6 +352,8 @@ public sealed partial class EditorScene
                     commands.Add(new TreeBarkEditCommand(level, s, id, fallback, SyncMaterialsUi));
                 }
             }
+            SplineLayers.RemapMaterial(level, id, SurfaceMaterialTable.BuiltInDirt, commands);
+            SyncSplineUi();
             level.Materials.RemoveCustom(id);
             level.NotifyMaterialChanged(affectsVegetation: usage > 0, affectsBark: mat.IsBark || usedByBark);
             commands.Add(new MaterialEditCommand(level, mat, null, SyncMaterialsUi));
@@ -415,6 +420,14 @@ public sealed partial class EditorScene
         var before = level.TreeBark[speciesIndex];
         var pos = barkIds.IndexOf(before);
         var after = barkIds[(pos + 1) % barkIds.Count];
+        SetTreeBark(speciesIndex, after);
+    }
+
+    private void SetTreeBark(int speciesIndex, byte after)
+    {
+        if (speciesIndex < 0 || speciesIndex > 2) return;
+        var level = ActiveLevel;
+        var before = level.TreeBark[speciesIndex];
         if (after == before) return;
 
         level.SetTreeBark(speciesIndex, after);
@@ -524,27 +537,235 @@ public sealed partial class EditorScene
     private void DeleteActiveSpline()
     {
         if (ActiveSpline() is not { } sp) return;
+        var steps = new List<IUndoCommand>();
+        var touched = new List<Guid>();
+        // A stamped spline takes its stamp with it: the terrain goes back to how it was, keeping later edits.
+        if (sp.Stamp is not null)
+            SplineLayers.Change(_runtime.World, ActiveLevel, sp, sp, SplineStampPlace.Remove, steps, touched: touched);
+        // River water and props along the spline have nothing left to follow, so they go too.
+        foreach (var water in ActiveLevel.WaterBodies.Where(w => w.SplineId == sp.Id).ToArray())
+            if (_runtime.RemoveWaterBody(water.Id, out var waterIdx) is not null)
+                steps.Add(new WaterBodyEditCommand(_runtime, water, null, waterIdx, () => { SyncPhase3Ui(); SyncUndoAndChunksUi(); }));
+        var props = ActiveLevel.Objects.FindAll(o => o.SplineLink?.SplineId == sp.Id);
+        ApplyProps(props.ConvertAll(o => ((LevelObject?)o, (LevelObject?)null)), steps);
+
         var idx = ActiveLevel.Splines.FindIndex(s => s.Id == sp.Id);
-        if (idx < 0) return;
+        steps.Add(new SplineEditCommand(ActiveLevel, ActiveLevel.Splines[idx], null, idx, SyncSplineUi));
         ActiveLevel.Splines.RemoveAt(idx);
+        FollowSplines(touched, steps);
         _activeSplineId = ActiveLevel.Splines.Count > 0 ? ActiveLevel.Splines[0].Id : null;
         _selectedSplinePoint = -1;
-        _undo.Push(new SplineEditCommand(ActiveLevel, sp, null, idx, SyncSplineUi));
+        _undo.Push(new CompositeUndoCommand($"Delete spline {sp.Name}", steps));
+        SyncPhase3Ui();
         SyncSplineUi();
+        SyncSelectionUi();
         SyncUndoAndChunksUi();
-        _state.StatusMessage.Value = $"Deleted spline '{sp.Name}'";
+        var restored = sp.Stamp is not null ? " and restored the terrain under it" : "";
+        _state.StatusMessage.Value = props.Count > 0
+            ? $"Deleted spline '{sp.Name}' with its {props.Count} props{restored}"
+            : $"Deleted spline '{sp.Name}'{restored}";
     }
 
     private void CommitSplineEdit(LevelSpline before, LevelSpline after)
     {
         if (before == after) return;
-        var idx = ActiveLevel.Splines.FindIndex(s => s.Id == before.Id);
-        if (idx < 0) return;
-        ActiveLevel.Splines[idx] = after;
-        _undo.Push(new SplineEditCommand(ActiveLevel, before, after, idx, SyncSplineUi));
+        PushSplineEdit(TakeBackSplineEdit(before), after);
+        if (!_lastPointer.IsButtonDown(MouseButton.Left)) RefreshOutliner();
+    }
+
+    /// <summary>
+    ///     Takes back the last step of the drag or scrub that's changing the spline, if one is, so the next step
+    ///     starts from what the gesture found: what a road passes over on the way isn't left changed.
+    /// </summary>
+    private LevelSpline TakeBackSplineEdit(LevelSpline spline)
+    {
+        if (_undo.OpenCommand is not SplineChangeCommand change || change.SplineId != spline.Id) return spline;
+        change.TakeBack();
+        return ActiveLevel.FindSpline(spline.Id) ?? spline;
+    }
+
+    /// <summary>Puts the edited spline in the level with the terrain, props and water that follow it, as one undo step.</summary>
+    private void PushSplineEdit(LevelSpline before, LevelSpline after)
+    {
+        var steps = new List<IUndoCommand>();
+        var touched = new List<Guid>();
+        after = after with { Stamp = before.Stamp };
+        if (before.Stamp is not null && ChangesStamp(before, after))
+        {
+            SplineLayers.Change(_runtime.World, ActiveLevel, before, after, SplineStampPlace.Keep, steps, touched);
+        }
+        else
+        {
+            var idx = ActiveLevel.Splines.FindIndex(s => s.Id == before.Id);
+            if (idx < 0) return;
+            ActiveLevel.Splines[idx] = after;
+            steps.Add(new SplineEditCommand(ActiveLevel, before, after, idx, () => { }));
+            touched.Add(after.Id);
+        }
+        if (before.Closed != after.Closed || before.Stamp is not null || !before.Points.SequenceEqual(after.Points))
+            FollowSplines(touched, steps);
+
+        var id = after.Id;
+        NotifyRiverMoved(id);
+        _undo.Push(new SplineChangeCommand(id, $"Edit spline {before.Name}", steps, () =>
+        {
+            NotifyRiverMoved(id);
+            SyncSplineUi();
+        }));
         SyncSplineUi();
         SyncUndoAndChunksUi();
     }
+
+    private readonly Dictionary<Guid, LevelSpline> _sculptSplineOriginals = [];
+    private readonly Dictionary<Guid, LevelObject> _sculptPropOriginals = [];
+
+    private void SyncSculptedSplinesLive(List<Guid> splineIds)
+    {
+        foreach (var id in splineIds)
+        {
+            NotifyRiverMoved(id);
+            if (ActiveLevel.FindSpline(id) is not { } spline) continue;
+            var plan = SplineTool.FollowSpline(_runtime.World, spline, ActiveLevel.Objects);
+            foreach (var (before, after) in plan)
+            {
+                if (before is null || after is null) continue;
+                _sculptPropOriginals.TryAdd(before.Id, before);
+                _runtime.UpdateObject(after);
+            }
+        }
+    }
+
+    private void CommitBrushStroke()
+    {
+        var chunkCmd = _brush.EndStroke(ActiveLevel);
+        var steps = new List<IUndoCommand>();
+        if (chunkCmd is not null) steps.Add(chunkCmd);
+
+        foreach (var (id, before) in _sculptSplineOriginals)
+        {
+            var idx = ActiveLevel.Splines.FindIndex(s => s.Id == id);
+            if (idx < 0 || ActiveLevel.Splines[idx] == before) continue;
+            var after = ActiveLevel.Splines[idx];
+            steps.Add(new SplineEditCommand(ActiveLevel, before, after, idx, () =>
+            {
+                NotifyRiverMoved(id);
+                SyncSplineUi();
+            }));
+        }
+
+        if (_sculptPropOriginals.Count > 0)
+        {
+            var propChanges = new List<ObjectChange>(_sculptPropOriginals.Count);
+            foreach (var (id, before) in _sculptPropOriginals)
+            {
+                var idx = _runtime.IndexOf(id);
+                if (idx < 0) continue;
+                var after = ActiveLevel.Objects[idx];
+                if (after != before) propChanges.Add(new ObjectChange(id, before, after, idx));
+            }
+            if (propChanges.Count > 0)
+                steps.Add(new ObjectsEditCommand(_runtime, "Move spline props", propChanges));
+        }
+
+        _sculptSplineOriginals.Clear();
+        _sculptPropOriginals.Clear();
+
+        if (steps.Count > 0)
+        {
+            _undo.Push(steps.Count == 1
+                ? steps[0]
+                : new CompositeUndoCommand(chunkCmd?.Description ?? "Sculpt terrain", steps));
+            SyncUndoAndChunksUi();
+        }
+    }
+
+    private IUndoCommand? ApplyRampWithSplines(Vector3 start, Vector3 end, float halfWidth, float strength, BrushFalloff falloff, float hardness)
+    {
+        var ab = end.Xz - start.Xz;
+        if (ab.LengthSquared < 0.04f || halfWidth <= 0.1f) return null;
+
+        var pad = halfWidth + 1f;
+        var minXZ = Vector2.ComponentMin(start.Xz, end.Xz) - new Vector2(pad);
+        var maxXZ = Vector2.ComponentMax(start.Xz, end.Xz) + new Vector2(pad);
+
+        var brush = new TerrainBrush();
+        brush.BeginStroke("Sculpt ramp", start.Y);
+        var splineOriginals = new Dictionary<Guid, LevelSpline>();
+        var touchedSplines = SplineLayers.SculptUnderStamps(
+            brush, _runtime.World, ActiveLevel, minXZ, maxXZ,
+            () => brush.ApplyRampInStroke(_runtime.World, ActiveLevel, start, end, halfWidth, strength, falloff, hardness),
+            splineOriginals);
+        var chunkCmd = brush.EndStroke(ActiveLevel);
+        if (chunkCmd is null && splineOriginals.Count == 0) return null;
+
+        var steps = new List<IUndoCommand>();
+        if (chunkCmd is not null) steps.Add(chunkCmd);
+        foreach (var (id, before) in splineOriginals)
+        {
+            var idx = ActiveLevel.Splines.FindIndex(s => s.Id == id);
+            if (idx < 0 || ActiveLevel.Splines[idx] == before) continue;
+            var after = ActiveLevel.Splines[idx];
+            steps.Add(new SplineEditCommand(ActiveLevel, before, after, idx, () =>
+            {
+                NotifyRiverMoved(id);
+                SyncSplineUi();
+            }));
+            NotifyRiverMoved(id);
+        }
+        if (touchedSplines.Count > 0)
+            FollowSplines(touchedSplines, steps);
+
+        return steps.Count == 0 ? null
+            : steps.Count == 1 ? steps[0]
+            : new CompositeUndoCommand("Sculpt ramp", steps);
+    }
+
+    private void NotifyRiverMoved(Guid splineId)
+    {
+        if (ActiveLevel.WaterBodies.Any(w => w.SplineId == splineId)) ActiveLevel.NotifyWaterBodiesChanged();
+    }
+
+    /// <summary>Moves the props of splines that were reshaped, or whose ground changed, to where they belong now.</summary>
+    private void FollowSplines(List<Guid> splineIds, List<IUndoCommand> steps)
+    {
+        foreach (var id in splineIds)
+            if (ActiveLevel.FindSpline(id) is { } spline)
+                ApplyProps(SplineTool.FollowSpline(_runtime.World, spline, ActiveLevel.Objects), steps);
+    }
+
+    private void ApplyProps(List<(LevelObject? Before, LevelObject? After)> plan, List<IUndoCommand> steps)
+    {
+        if (plan.Count == 0) return;
+        var changes = new List<ObjectChange>(plan.Count);
+        foreach (var (before, after) in plan)
+        {
+            if (after is null)
+            {
+                // What hangs on a removed prop stays, on its own.
+                foreach (var child in ActiveLevel.Objects.FindAll(o => o.ParentId == before!.Id))
+                {
+                    var freed = child with { ParentId = null };
+                    _runtime.UpdateObject(freed);
+                    changes.Add(new ObjectChange(child.Id, child, freed, _runtime.IndexOf(child.Id)));
+                }
+                if (_runtime.RemoveObject(before!.Id, out var index) is { } removed)
+                    changes.Add(new ObjectChange(removed.Id, removed, null, index));
+                continue;
+            }
+            if (before is null) _runtime.AddObject(after);
+            else _runtime.UpdateObject(after);
+            changes.Add(new ObjectChange(after.Id, before, after, _runtime.IndexOf(after.Id)));
+        }
+        steps.Add(new ObjectsEditCommand(_runtime, "Move spline props", changes));
+    }
+
+    // Whether the edit changes what stamping the spline does to the terrain.
+    private static bool ChangesStamp(LevelSpline before, LevelSpline after) =>
+        before.Kind != after.Kind || before.Closed != after.Closed || before.Width != after.Width ||
+        before.BlendWidth != after.BlendWidth || before.MaterialId != after.MaterialId ||
+        before.BankMaterialId != after.BankMaterialId || before.ClearVegetation != after.ClearVegetation ||
+        after.Kind == SplineKind.River && before.ChannelDepth != after.ChannelDepth ||
+        !before.Points.SequenceEqual(after.Points);
 
     private void ApplySplineProperties()
     {
@@ -558,6 +779,7 @@ public sealed partial class EditorScene
             Width = (float)_state.ActiveSplineWidth.Peek,
             BlendWidth = (float)_state.ActiveSplineBlend.Peek,
             ClearVegetation = _state.ActiveSplineClearVeg.Peek,
+            ChannelDepth = MathF.Max(0f, (float)_state.ActiveSplineChannelDepth.Peek),
             ScatterSpacing = (float)_state.ActiveSplineScatterSpacing.Peek,
             ScatterOffset = (float)_state.ActiveSplineScatterOffset.Peek,
             ScatterAlignTangent = _state.ActiveSplineAlignTangent.Peek
@@ -572,12 +794,29 @@ public sealed partial class EditorScene
             _state.StatusMessage.Value = "Spline needs at least 2 points to stamp";
             return;
         }
-        if (SplineTool.StampToTerrain(_runtime.World, ActiveLevel, sp) is { } cmd)
-        {
-            _undo.Push(cmd);
-            SyncUndoAndChunksUi();
-            _state.StatusMessage.Value = $"Stamped '{sp.Name}' to terrain";
-        }
+        ChangeStamp(sp, SplineStampPlace.Top, $"Stamp spline {sp.Name}");
+        _state.StatusMessage.Value = sp.Kind == SplineKind.River && sp.ChannelDepth > 0f
+            ? $"Carved river channel '{sp.Name}' ({sp.ChannelDepth:F1}m deep)"
+            : $"Stamped '{sp.Name}' to terrain";
+    }
+
+    /// <summary>Takes the active spline's stamp back out of the terrain and keeps the spline.</summary>
+    private void UnstampActiveSpline()
+    {
+        if (ActiveSpline() is not { Stamp: not null } sp) return;
+        ChangeStamp(sp, SplineStampPlace.Remove, $"Unstamp spline {sp.Name}");
+        _state.StatusMessage.Value = $"Took '{sp.Name}' out of the terrain";
+    }
+
+    private void ChangeStamp(LevelSpline spline, SplineStampPlace place, string description)
+    {
+        var steps = new List<IUndoCommand>();
+        var touched = new List<Guid>();
+        SplineLayers.Change(_runtime.World, ActiveLevel, spline, spline, place, steps, touched: touched);
+        FollowSplines(touched, steps);
+        _undo.Push(new CompositeUndoCommand(description, steps));
+        SyncSplineUi();
+        SyncUndoAndChunksUi();
     }
 
     private void ScatterAlongActiveSpline()
@@ -593,24 +832,13 @@ public sealed partial class EditorScene
             _state.StatusMessage.Value = "Select a model in the Models tab first";
             return;
         }
-        var effective = sp with
-        {
-            ScatterMesh = mesh,
-            ScatterSpacing = (float)_state.ActiveSplineScatterSpacing.Peek,
-            ScatterOffset = (float)_state.ActiveSplineScatterOffset.Peek,
-            ScatterAlignTangent = _state.ActiveSplineAlignTangent.Peek
-        };
-        var objects = SplineTool.BuildScatteredObjects(_runtime.World, effective);
-        if (objects.Count == 0) return;
-
-        var changes = new List<ObjectChange>(objects.Count);
-        foreach (var obj in objects)
-        {
-            _runtime.AddObject(obj);
-            changes.Add(new ObjectChange(obj.Id, null, obj, _runtime.IndexOf(obj.Id)));
-        }
-        PushObjectChanges($"Scatter {objects.Count} along '{sp.Name}'", changes);
-        _state.StatusMessage.Value = $"Scattered {objects.Count} props along '{sp.Name}'";
+        var steps = new List<IUndoCommand>();
+        ApplyProps(SplineTool.Scatter(_runtime.World, sp, mesh, ActiveLevel.Objects), steps);
+        if (steps.Count > 0) _undo.Push(new CompositeUndoCommand($"Scatter along '{sp.Name}'", steps));
+        SyncSelectionUi();
+        SyncUndoAndChunksUi();
+        var count = ActiveLevel.Objects.Count(o => o.SplineLink?.SplineId == sp.Id);
+        _state.StatusMessage.Value = $"'{sp.Name}' has {count} props, which follow it";
     }
 
     private void SyncSplineUi()
@@ -634,6 +862,8 @@ public sealed partial class EditorScene
         _state.ActiveSplineWidth.Value = active.Width;
         _state.ActiveSplineBlend.Value = active.BlendWidth;
         _state.ActiveSplineClearVeg.Value = active.ClearVegetation;
+        _state.ActiveSplineChannelDepth.Value = Math.Round(active.ChannelDepth, 2);
+        _state.ActiveSplineStamped.Value = active.Stamp is not null;
         _state.ActiveSplineMatName.Value = ActiveLevel.Materials[active.MaterialId]?.Name ?? $"ID {active.MaterialId}";
         _state.ActiveSplineBankMatName.Value = active.BankMaterialId is { } bm
             ? (ActiveLevel.Materials[bm]?.Name ?? $"ID {bm}")
@@ -651,8 +881,9 @@ public sealed partial class EditorScene
             _activeSplineId = hitSpline;
             _selectedSplinePoint = hitPoint;
             _dragSplineHandle = kind;
-            _splineDragBefore = ActiveSpline();
             _draggingSpline = true;
+            _splineHandleMoved = false;
+            _splineDragRay = rayDir;
             SyncSplineUi();
             return;
         }
@@ -691,38 +922,30 @@ public sealed partial class EditorScene
         CommitSplineEdit(sp, sp with { Points = pts });
     }
 
-    private void HandleSplineDrag()
+    private void HandleSplineDrag(Vector2 pointer, Vector3 rayOrigin, Vector3 rayDir)
     {
-        if (!_draggingSpline || !_hasCursorHit || ActiveSpline() is not { } sp) return;
+        // A click only picks the handle.
+        if (!_splineHandleMoved && (pointer - _pressPosition).Length <= ClickSlopPixels) return;
+        if (!_hasCursorHit || rayDir == _splineDragRay || ActiveSpline() is not { } sp) return;
         if (_selectedSplinePoint < 0 || _selectedSplinePoint >= sp.Points.Count) return;
+        _splineHandleMoved = true;
+        _splineDragRay = rayDir;
 
-        var pts = new List<LevelSplinePoint>(sp.Points);
-        var cur = pts[_selectedSplinePoint];
-        pts[_selectedSplinePoint] = _dragSplineHandle switch
+        // The ground as the drag found it: a road being dragged would lift the point that shapes it, a bit every step.
+        var start = TakeBackSplineEdit(sp);
+        if (EditorCamera.RayMarchTerrain(_runtime.World, rayOrigin, rayDir, 600f, out var hit))
         {
-            SplineHandleKind.TangentIn => cur with { TangentIn = _cursorHit - cur.Position },
-            SplineHandleKind.TangentOut => cur with { TangentOut = _cursorHit - cur.Position },
-            _ => cur with { Position = _cursorHit }
-        };
-        var idx = ActiveLevel.Splines.FindIndex(s => s.Id == sp.Id);
-        if (idx >= 0) ActiveLevel.Splines[idx] = sp with { Points = pts };
-    }
-
-    private void HandleSplineRelease()
-    {
-        if (!_draggingSpline) return;
-        _draggingSpline = false;
-        if (_splineDragBefore is { } before && ActiveSpline() is { } after && after != before)
-        {
-            var idx = ActiveLevel.Splines.FindIndex(s => s.Id == before.Id);
-            if (idx >= 0)
+            var pts = new List<LevelSplinePoint>(sp.Points);
+            var cur = pts[_selectedSplinePoint];
+            pts[_selectedSplinePoint] = _dragSplineHandle switch
             {
-                _undo.Push(new SplineEditCommand(ActiveLevel, before, after, idx, SyncSplineUi));
-                SyncUndoAndChunksUi();
-            }
+                SplineHandleKind.TangentIn => cur with { TangentIn = hit - cur.Position },
+                SplineHandleKind.TangentOut => cur with { TangentOut = hit - cur.Position },
+                _ => cur with { Position = hit }
+            };
+            sp = sp with { Points = pts };
         }
-        _splineDragBefore = null;
-        SyncSplineUi();
+        PushSplineEdit(start, sp);
     }
 
     private bool DeleteSelectedSplinePoint()

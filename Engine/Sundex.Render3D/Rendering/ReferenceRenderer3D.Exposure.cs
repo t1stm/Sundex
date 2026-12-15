@@ -102,7 +102,7 @@ public sealed partial class ReferenceRenderer3D
         _graph.AddPass("ExposureHistogram", state,
             static (ref b, in s) =>
             {
-                b.Read(s.Renderer._hHdrResolved);
+                b.Read(s.Renderer._hHdrShaded);
                 b.Write(s.Renderer._hExposureHistogram);
                 b.SideEffects();
             },
@@ -116,7 +116,7 @@ public sealed partial class ReferenceRenderer3D
         var histogram = res.GetBuffer(_hExposureHistogram);
         cmd.FillBuffer(histogram, 0, HistogramBins * sizeof(uint), 0);
         cmd.SetComputePipeline(_exposureHistogramPipeline ??= new ComputePipeline(_shaders.ExposureHistogram));
-        cmd.SetTexture(2, res.GetTexture(_hHdrResolved), Sampler.NearestClamp);
+        cmd.SetTexture(2, res.GetTexture(_hHdrShaded), Sampler.NearestClamp);
         cmd.SetStorageBuffer(3, histogram, writable: true);
         cmd.PushConstants(new HistogramPush { Width = (uint)size.X, Height = (uint)size.Y, MinEv = HistogramMinEv, RangeEv = HistogramRangeEv });
         cmd.Dispatch((size.X + 15) / 16, (size.Y + 15) / 16);

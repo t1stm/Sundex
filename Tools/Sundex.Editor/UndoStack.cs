@@ -236,6 +236,44 @@ public sealed class SplineEditCommand(Level level, LevelSpline? before, LevelSpl
     }
 }
 
+/// <summary>
+///     One edit of a spline with the terrain, props and water that follow it. While a drag or a scrub goes on, each
+///     step first takes the last one back, so it starts from what the gesture found, and then replaces it here.
+/// </summary>
+public sealed class SplineChangeCommand(Guid splineId, string description, IReadOnlyList<IUndoCommand> steps, Action onApplied)
+    : IMergeableUndoCommand
+{
+    private IReadOnlyList<IUndoCommand> _steps = steps;
+
+    public string Description { get; } = description;
+    public Guid SplineId { get; } = splineId;
+
+    public void Undo()
+    {
+        TakeBack();
+        onApplied();
+    }
+
+    public void Redo()
+    {
+        foreach (var step in _steps) step.Redo();
+        onApplied();
+    }
+
+    /// <summary>Undoes the edit for the gesture's next step, which refreshes the UI itself.</summary>
+    public void TakeBack()
+    {
+        for (var i = _steps.Count - 1; i >= 0; i--) _steps[i].Undo();
+    }
+
+    public bool TryMerge(IUndoCommand next)
+    {
+        if (next is not SplineChangeCommand change || change.SplineId != SplineId) return false;
+        _steps = change._steps;
+        return true;
+    }
+}
+
 /// <summary>Changes <see cref="Level.HeightRange" />.</summary>
 public sealed class HeightRangeEditCommand(Level level, LevelHeightRange before, LevelHeightRange after, Action onApplied)
     : IMergeableUndoCommand
@@ -332,6 +370,78 @@ public sealed class VolumeEditCommand(
         if (state is null) runtime.RemoveVolume(id, out _);
         else if (runtime.Level.FindVolume(id) is not null) runtime.UpdateVolume(state);
         else runtime.AddVolume(state, index);
+        onApplied();
+    }
+}
+
+/// <summary>Adds, edits, or removes one <see cref="LevelAudioEmitter" /> by ID.</summary>
+public sealed class AudioEmitterEditCommand(
+    LevelRuntime runtime,
+    LevelAudioEmitter? before,
+    LevelAudioEmitter? after,
+    int index,
+    Action onApplied) : IMergeableUndoCommand
+{
+    private readonly LevelAudioEmitter? _before = before;
+    private LevelAudioEmitter? _after = after;
+
+    public string Description => _before is null ? $"Add audio emitter {_after?.Name}"
+        : _after is null ? $"Delete audio emitter {_before.Name}" : $"Edit audio emitter {_before.Name}";
+
+    public void Undo() => Apply(_before);
+    public void Redo() => Apply(_after);
+
+    public bool TryMerge(IUndoCommand next)
+    {
+        if (next is not AudioEmitterEditCommand { _before: { } nb, _after: { } na } || _before is null || _after is null
+            || nb.Id != _after.Id)
+            return false;
+        _after = na;
+        return true;
+    }
+
+    private void Apply(LevelAudioEmitter? state)
+    {
+        var id = (_after ?? _before)!.Id;
+        if (state is null) runtime.RemoveAudioEmitter(id, out _);
+        else if (runtime.Level.FindAudioEmitter(id) is not null) runtime.UpdateAudioEmitter(state);
+        else runtime.AddAudioEmitter(state, index);
+        onApplied();
+    }
+}
+
+/// <summary>Adds, edits, or removes one <see cref="LevelWaterBody" /> by ID.</summary>
+public sealed class WaterBodyEditCommand(
+    LevelRuntime runtime,
+    LevelWaterBody? before,
+    LevelWaterBody? after,
+    int index,
+    Action onApplied) : IMergeableUndoCommand
+{
+    private readonly LevelWaterBody? _before = before;
+    private LevelWaterBody? _after = after;
+
+    public string Description => _before is null ? $"Add water {_after?.Name}"
+        : _after is null ? $"Delete water {_before.Name}" : $"Edit water {_before.Name}";
+
+    public void Undo() => Apply(_before);
+    public void Redo() => Apply(_after);
+
+    public bool TryMerge(IUndoCommand next)
+    {
+        if (next is not WaterBodyEditCommand { _before: { } nb, _after: { } na } || _before is null || _after is null
+            || nb.Id != _after.Id)
+            return false;
+        _after = na;
+        return true;
+    }
+
+    private void Apply(LevelWaterBody? state)
+    {
+        var id = (_after ?? _before)!.Id;
+        if (state is null) runtime.RemoveWaterBody(id, out _);
+        else if (runtime.Level.FindWaterBody(id) is not null) runtime.UpdateWaterBody(state);
+        else runtime.AddWaterBody(state, index);
         onApplied();
     }
 }
@@ -574,6 +684,9 @@ public sealed class UndoStack(int maxDepth = 128)
     public bool CanRedo => _redo.Count > 0;
     public bool IsDirty => _undo.Count != _savedIndex;
     public int Count => _undo.Count;
+
+    /// <summary>The last command while a later one could still fold into it, or null.</summary>
+    public IUndoCommand? OpenCommand => _gestureOpen && _undo.Count > 0 ? _undo[^1] : null;
 
     /// <summary>Records an edit that has already been applied.</summary>
     public void Push(IUndoCommand command)

@@ -31,7 +31,24 @@ public interface IGraphicsDevice : IDisposable
     float MipLodBias { get => 0f; set { } }
     void Preload(Textures.GPUTexture texture) { }
     bool IsResident(Textures.GPUTexture texture) => true;
-    IReadOnlyList<(string Name, double GpuMs)> LastPassTimings => [];
+    IReadOnlyList<GpuPassTiming> LastPassTimings => [];
+    double LastFrameGpuMs => 0.0;
+}
+
+public enum GpuPassQueue
+{
+    Graphics = 0,
+    AsyncCompute = 1,
+    ParallelBatch = 2
+}
+
+public readonly record struct GpuPassTiming(string Name, double GpuMs, GpuPassQueue Queue = GpuPassQueue.Graphics)
+{
+    public void Deconstruct(out string name, out double gpuMs)
+    {
+        name = Name;
+        gpuMs = GpuMs;
+    }
 }
 
 public readonly record struct AttachmentSignature(
@@ -53,6 +70,9 @@ public sealed record DeviceCapabilities
     public bool SupportsDebug { get; init; }
     public bool Supports3D { get; init; }
     public bool SupportsMeshShaders { get; init; }
+
+    /// <summary>Whether mesh shaders get their work from a task stage; without one they cull it themselves.</summary>
+    public bool SupportsTaskShaders { get; init; }
     public bool SupportsRayQuery { get; init; }
     public bool SupportsAsyncCompute { get; init; }
     public bool SupportsAccelerationStructure { get; init; }

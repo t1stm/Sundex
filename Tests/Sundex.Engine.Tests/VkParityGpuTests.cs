@@ -233,16 +233,13 @@ public class VkParityGpuTests
     [Fact]
     public void Vulkan_Matches_OpenGL_Pixels_And_SyncValidation()
     {
-        if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) &&
-            string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")))
-        {
-            return;
-        }
+        var hasDisplay = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) ||
+                         !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
+        Assert.SkipUnless(hasDisplay, "No display server available for Vulkan GPU test.");
 
         GLFWProvider.CheckForMainThread = false;
         var vkBackend = new VulkanBackend();
-        if (!vkBackend.Probe(out _))
-            return;
+        Assert.SkipUnless(vkBackend.Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
 
         var glPixels = RenderParityScene(new OpenGLBackend(), out _, out _);
 

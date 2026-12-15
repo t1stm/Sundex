@@ -47,7 +47,8 @@ float roundedBoxSDF(float2 p, float2 b, float r)
 float4 fragmentMain(VertexOut input) : SV_Target0
 {
     float4 color = uTexture.Sample(input.vUV) * Draw.u_Color;
-    float borderRadius = Draw.u_ScaleAndBorderPx.z;
+    // As CSS does, and box.slang: a radius past half the shorter side would flatten the ends.
+    float borderRadius = min(Draw.u_ScaleAndBorderPx.z, min(Draw.u_ScaleAndBorderPx.x, Draw.u_ScaleAndBorderPx.y) * 0.5);
 
     if (borderRadius > 0.0)
     {

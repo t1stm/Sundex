@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using OpenTK.Mathematics;
+using Sundex.Audio;
 using Sundex.Engine.Renderer.Assets;
 
 namespace Sundex.Render3D.Landscape.Levels;
@@ -210,6 +211,7 @@ public static class LevelFile
                 var chunks = LevelChunkStore.ReadAllFromStream(fs, level, Path.GetFileName(chunksPath));
                 level.LoadChunks(chunks);
             }
+            SplineStamp.UpgradeFirstFormat(level);
         }
 
         return level;
@@ -272,6 +274,7 @@ public static class LevelFile
             var chunks = LevelChunkStore.ReadAllFromStream(chunksStream, level, ChunksFileName);
             level.LoadChunks(chunks);
         }
+        if (loadChunks) SplineStamp.UpgradeFirstFormat(level);
 
         return level;
     }
@@ -319,6 +322,17 @@ public static class LevelFile
                 throw new InvalidDataException($"Object '{obj.Name}' has non-finite transform values.");
             if (!float.IsFinite(obj.ClearVegetationPadding) || obj.ClearVegetationPadding < 0f)
                 throw new InvalidDataException($"Object '{obj.Name}' has invalid clearVegetationPadding.");
+            if (obj.Components.Count > 0)
+            {
+                var seenTypes = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var comp in obj.Components)
+                {
+                    if (string.IsNullOrWhiteSpace(comp.Type))
+                        throw new InvalidDataException($"Object '{obj.Name}' has a component with an empty type ID.");
+                    if (!seenTypes.Add(comp.Type))
+                        throw new InvalidDataException($"Object '{obj.Name}' has duplicate component type '{comp.Type}'.");
+                }
+            }
         }
         foreach (var spline in level.Splines)
         {
@@ -339,6 +353,39 @@ public static class LevelFile
             if (!IsFinite(vol.Position) || !IsFinite(vol.Rotation) || !IsFinite(vol.Extents)
                 || vol.Extents.X <= 0f || vol.Extents.Y <= 0f || vol.Extents.Z <= 0f)
                 throw new InvalidDataException($"Volume '{vol.Name}' has invalid geometry.");
+            if (vol.Kind == LevelVolumeKind.Audio && vol.TryGetString("ambientClip", out var ambClip) && !string.IsNullOrWhiteSpace(ambClip))
+                LevelAssetResolver.ValidateReference(ambClip, level.Imports);
+        }
+        foreach (var em in level.AudioEmitters)
+        {
+            if (!string.IsNullOrWhiteSpace(em.Clip))
+                LevelAssetResolver.ValidateReference(em.Clip, level.Imports);
+            if (!IsFinite(em.Position)
+                || !float.IsFinite(em.Volume) || em.Volume < 0f
+                || !float.IsFinite(em.Pitch) || em.Pitch <= 0f
+                || !float.IsFinite(em.MinDistance) || em.MinDistance <= 0f
+                || !float.IsFinite(em.MaxDistance) || em.MaxDistance < em.MinDistance
+                || !float.IsFinite(em.Rolloff) || em.Rolloff < 0f)
+                throw new InvalidDataException($"Audio emitter '{em.Name}' has invalid parameters.");
+        }
+        foreach (var wb in level.WaterBodies)
+        {
+            if (!float.IsFinite(wb.Elevation)
+                || !float.IsFinite(wb.Center.X) || !float.IsFinite(wb.Center.Y)
+                || !float.IsFinite(wb.HalfExtents.X) || !float.IsFinite(wb.HalfExtents.Y)
+                || !float.IsFinite(wb.WaveScale) || wb.WaveScale < 0f
+                || !float.IsFinite(wb.Clarity) || wb.Clarity <= 0f
+                || !IsFinite(wb.ShallowColor) || !IsFinite(wb.DeepColor)
+                || !float.IsFinite(wb.FoamThreshold) || wb.FoamThreshold < 0f
+                || !float.IsFinite(wb.FlowSpeed)
+                || !float.IsFinite(wb.RefractionStrength) || wb.RefractionStrength < 0f
+                || !float.IsFinite(wb.Roughness) || wb.Roughness < 0f || wb.Roughness > 1f)
+                throw new InvalidDataException($"Water body '{wb.Name}' has invalid parameters.");
+            if (wb.Kind == WaterBodyKind.Lake && wb.Polygon.Count < 3 && (wb.HalfExtents.X <= 0f || wb.HalfExtents.Y <= 0f))
+                throw new InvalidDataException($"Lake '{wb.Name}' requires positive halfExtents or at least 3 polygon vertices.");
+            foreach (var pt in wb.Polygon)
+                if (!float.IsFinite(pt.X) || !float.IsFinite(pt.Y))
+                    throw new InvalidDataException($"Water body '{wb.Name}' has non-finite polygon vertex.");
         }
         foreach (var inst in level.PrefabInstances)
         {
@@ -414,6 +461,16 @@ public static class LevelFile
                 ParentId = o.ParentId,
                 PrefabInstanceId = o.PrefabInstanceId,
                 PrefabMemberId = o.PrefabMemberId,
+                Spline = o.SplineLink is { } link
+                    ? new SplinePropDto
+                    {
+                        Id = link.SplineId,
+                        Set = link.SetId,
+                        Spacing = link.Spacing,
+                        Offset = link.Offset != 0f ? link.Offset : null,
+                        AlignTangent = link.AlignTangent ? null : false
+                    }
+                    : null,
                 Name = o.Name,
                 Mesh = o.Mesh,
                 Position = [o.Position.X, o.Position.Y, o.Position.Z],
@@ -423,9 +480,11 @@ public static class LevelFile
                 Tags = o.Tags.Count > 0 ? [.. o.Tags] : null,
                 Static = o.Static ? null : false,
                 CastShadows = o.CastShadows,
+                AlwaysLoaded = o.AlwaysLoaded ? true : null,
                 Collider = ColliderToJson(o.Collider),
                 ClearVegetationPadding = o.ClearVegetationPadding > 0f ? o.ClearVegetationPadding : null,
-                Properties = o.Properties.Count > 0 ? new Dictionary<string, JsonElement>(o.Properties) : null
+                Properties = o.Properties.Count > 0 ? new Dictionary<string, JsonElement>(o.Properties) : null,
+                Components = o.Components.Count > 0 ? ToComponentDtos(o.Components) : null
             });
         }
 
@@ -484,6 +543,136 @@ public static class LevelFile
             }
         }
 
+        List<AudioEmitterDto>? audioEmitters = null;
+        if (level.AudioEmitters.Count > 0)
+        {
+            audioEmitters = new List<AudioEmitterDto>(level.AudioEmitters.Count);
+            foreach (var e in level.AudioEmitters)
+            {
+                audioEmitters.Add(new AudioEmitterDto
+                {
+                    Id = e.Id,
+                    ParentId = e.ParentId,
+                    PrefabInstanceId = e.PrefabInstanceId,
+                    PrefabMemberId = e.PrefabMemberId,
+                    Name = e.Name,
+                    Clip = e.Clip.Replace('\\', '/'),
+                    Position = [e.Position.X, e.Position.Y, e.Position.Z],
+                    Volume = e.Volume,
+                    Pitch = e.Pitch,
+                    MinDistance = e.MinDistance,
+                    MaxDistance = e.MaxDistance,
+                    Rolloff = e.Rolloff,
+                    Attenuation = AttenuationToJson(e.Attenuation),
+                    Looping = e.Looping,
+                    Occlude = e.Occlude,
+                    NightOnly = e.NightOnly ? true : null,
+                    Enabled = e.Enabled ? null : false,
+                    Tags = e.Tags.Count > 0 ? [.. e.Tags] : null,
+                    Properties = e.Properties.Count > 0 ? new Dictionary<string, JsonElement>(e.Properties) : null
+                });
+            }
+        }
+
+        List<WaterBodyDto>? waterBodies = null;
+        if (level.WaterBodies.Count > 0)
+        {
+            waterBodies = new List<WaterBodyDto>(level.WaterBodies.Count);
+            foreach (var w in level.WaterBodies)
+            {
+                waterBodies.Add(new WaterBodyDto
+                {
+                    Id = w.Id,
+                    Name = w.Name,
+                    Kind = WaterKindToJson(w.Kind),
+                    Elevation = w.Elevation,
+                    Center = [w.Center.X, w.Center.Y],
+                    HalfExtents = [w.HalfExtents.X, w.HalfExtents.Y],
+                    Polygon = w.Polygon.Count > 0 ? w.Polygon.Select(p => new[] { p.X, p.Y }).ToList() : null,
+                    SplineId = w.SplineId,
+                    WaveScale = w.WaveScale,
+                    Clarity = w.Clarity,
+                    ShallowColor = [w.ShallowColor.X, w.ShallowColor.Y, w.ShallowColor.Z],
+                    DeepColor = [w.DeepColor.X, w.DeepColor.Y, w.DeepColor.Z],
+                    FoamThreshold = w.FoamThreshold,
+                    FlowSpeed = w.FlowSpeed,
+                    RefractionStrength = w.RefractionStrength,
+                    Roughness = w.Roughness,
+                    Tags = w.Tags.Count > 0 ? [.. w.Tags] : null,
+                    Enabled = w.Enabled ? null : false
+                });
+            }
+        }
+
+        List<DecalDto>? decals = null;
+        if (level.Decals.Count > 0)
+        {
+            decals = new List<DecalDto>(level.Decals.Count);
+            foreach (var d in level.Decals)
+            {
+                decals.Add(new DecalDto
+                {
+                    Id = d.Id,
+                    Name = d.Name,
+                    Position = [d.Position.X, d.Position.Y, d.Position.Z],
+                    Rotation = [d.Rotation.X, d.Rotation.Y, d.Rotation.Z],
+                    Scale = [d.Scale.X, d.Scale.Y, d.Scale.Z],
+                    AlbedoTexture = string.IsNullOrEmpty(d.AlbedoTexture) ? null : d.AlbedoTexture,
+                    NormalTexture = string.IsNullOrEmpty(d.NormalTexture) ? null : d.NormalTexture,
+                    OrmTexture = string.IsNullOrEmpty(d.OrmTexture) ? null : d.OrmTexture,
+                    TintAndOpacity = [d.TintAndOpacity.X, d.TintAndOpacity.Y, d.TintAndOpacity.Z, d.TintAndOpacity.W],
+                    Priority = d.Priority,
+                    FadeAngleCos = d.FadeAngleCos,
+                    Channels = (uint)d.Channels,
+                    Enabled = d.Enabled ? null : false
+                });
+            }
+        }
+
+        List<ProbeDto>? probes = null;
+        if (level.Probes.Count > 0)
+        {
+            probes = new List<ProbeDto>(level.Probes.Count);
+            foreach (var p in level.Probes)
+            {
+                probes.Add(new ProbeDto
+                {
+                    Id = p.Id,
+                    Name = p.Name,
+                    Position = [p.Position.X, p.Position.Y, p.Position.Z],
+                    Rotation = [p.Rotation.X, p.Rotation.Y, p.Rotation.Z],
+                    HalfExtents = [p.HalfExtents.X, p.HalfExtents.Y, p.HalfExtents.Z],
+                    BlendDistance = p.BlendDistance,
+                    Priority = p.Priority,
+                    Intensity = p.Intensity,
+                    IsSphere = p.IsSphere ? true : null,
+                    Enabled = p.Enabled ? null : false,
+                    CubemapPath = string.IsNullOrEmpty(p.CubemapPath) ? null : p.CubemapPath,
+                    ShCoefficients = p.ShCoefficients is { Length: 27 } ? [.. p.ShCoefficients] : null
+                });
+            }
+        }
+
+        List<OffMeshLinkDto>? offMeshLinks = null;
+        if (level.OffMeshLinks.Count > 0)
+        {
+            offMeshLinks = new List<OffMeshLinkDto>(level.OffMeshLinks.Count);
+            foreach (var link in level.OffMeshLinks)
+            {
+                offMeshLinks.Add(new OffMeshLinkDto
+                {
+                    Id = link.Id,
+                    Name = link.Name,
+                    Start = [link.Start.X, link.Start.Y, link.Start.Z],
+                    End = [link.End.X, link.End.Y, link.End.Z],
+                    Radius = link.Radius,
+                    Bidirectional = link.Bidirectional,
+                    Area = link.Area,
+                    Flags = link.Flags
+                });
+            }
+        }
+
         List<PrefabInstanceDto>? prefabInstances = null;
         if (level.PrefabInstances.Count > 0)
         {
@@ -538,11 +727,13 @@ public static class LevelFile
                     MaterialId = sp.MaterialId,
                     BankMaterialId = sp.BankMaterialId,
                     ClearVegetation = sp.ClearVegetation,
+                    ChannelDepth = sp.Kind == SplineKind.River ? sp.ChannelDepth : null,
                     ScatterMesh = sp.ScatterMesh.Length > 0 ? sp.ScatterMesh.Replace('\\', '/') : null,
                     ScatterSpacing = sp.ScatterMesh.Length > 0 ? sp.ScatterSpacing : null,
                     ScatterOffset = sp.ScatterMesh.Length > 0 && sp.ScatterOffset != 0f ? sp.ScatterOffset : null,
                     ScatterAlignTangent = sp.ScatterMesh.Length > 0 ? sp.ScatterAlignTangent : null,
-                    Points = pts
+                    Points = pts,
+                    Stamp = sp.Stamp?.Encode()
                 });
             }
         }
@@ -595,6 +786,15 @@ public static class LevelFile
             Size = level.Bounds is { } b
                 ? new SizeDto { Min = [b.MinChunk.X, b.MinChunk.Y], Max = [b.MaxChunk.X, b.MaxChunk.Y] }
                 : null,
+            WorldPartition = level.WorldPartition is { } wp
+                ? new WorldPartitionDto
+                {
+                    CellSize = wp.CellSize,
+                    LoadRadius = wp.LoadRadius,
+                    HlodRadius = wp.HlodRadius,
+                    CrossFadeWidth = wp.CrossFadeWidth
+                }
+                : null,
             Outside = level.Outside == LevelOutside.Void ? "void" : "base",
             HeightRange = new HeightRangeDto { Min = level.HeightRange.Min, Max = level.HeightRange.Max },
             Base = new BaseDto
@@ -614,7 +814,21 @@ public static class LevelFile
                 HazeDensity = level.Environment.HazeDensity,
                 HazeHeightFalloff = level.Environment.HazeHeightFalloff,
                 CloudCoverage = level.Environment.CloudCoverage,
-                Tonemapper = TonemapperToJson(level.Environment.Tonemapper)
+                Tonemapper = TonemapperToJson(level.Environment.Tonemapper),
+                MoonAge = level.Environment.MoonAge,
+                FollowCalendar = level.Environment.FollowCalendar,
+                NightSkyBrightness = level.Environment.NightSkyBrightness,
+                CloudDensity = level.Environment.CloudDensity,
+                CloudShadowStrength = level.Environment.CloudShadowStrength,
+                PrecipitationAmount = level.Environment.PrecipitationAmount,
+                FallingLeafAmount = level.Environment.FallingLeafAmount,
+                SkyIntensity = level.Environment.SkyIntensity,
+                MieAnisotropy = level.Environment.MieAnisotropy,
+                AutoExposure = level.Environment.AutoExposure,
+                ExposureEv = level.Environment.ExposureEv,
+                NightVision = level.Environment.NightVision,
+                BloomIntensity = level.Environment.BloomIntensity,
+                BloomThreshold = level.Environment.BloomThreshold
             },
             Spawns = spawns,
             TreeBark = [level.TreeBark[0], level.TreeBark[1], level.TreeBark[2]],
@@ -622,7 +836,12 @@ public static class LevelFile
             Objects = objects,
             Lights = lights,
             Volumes = volumes,
+            AudioEmitters = audioEmitters,
+            WaterBodies = waterBodies,
             Splines = splines,
+            Decals = decals,
+            Probes = probes,
+            OffMeshLinks = offMeshLinks,
             PrefabInstances = prefabInstances,
             VegetationExclusions = exclusions
         };
@@ -668,6 +887,15 @@ public static class LevelFile
             Author = dto.Metadata?.Author ?? "",
             Description = dto.Metadata?.Description ?? "",
             Bounds = bounds,
+            WorldPartition = dto.WorldPartition is { } wp
+                ? new WorldPartitionConfig
+                {
+                    CellSize = MathF.Max(16f, wp.CellSize ?? 128f),
+                    LoadRadius = MathF.Max(32f, wp.LoadRadius ?? 384f),
+                    HlodRadius = MathF.Max(64f, wp.HlodRadius ?? 1500f),
+                    CrossFadeWidth = Math.Clamp(wp.CrossFadeWidth ?? 20f, 1f, 200f)
+                }
+                : null,
             Outside = outside,
             Generator = generator,
             Seed = dto.Base?.Seed ?? 1337
@@ -723,6 +951,20 @@ public static class LevelFile
             var hazeDens = env.HazeDensity is { } hd && float.IsFinite(hd) ? Math.Clamp(hd, 0f, 0.05f) : defaults.HazeDensity;
             var hazeFalloff = env.HazeHeightFalloff is { } hf && float.IsFinite(hf) ? Math.Clamp(hf, 0.001f, 1f) : defaults.HazeHeightFalloff;
             var clouds = env.CloudCoverage is { } cc && float.IsFinite(cc) ? Math.Clamp(cc, 0f, 1f) : defaults.CloudCoverage;
+            float? moonAge = env.MoonAge is { } ma && float.IsFinite(ma) ? Math.Clamp(ma, 0f, Ephemeris.SynodicMonth - 0.01f) : defaults.MoonAge;
+            var followCal = env.FollowCalendar ?? defaults.FollowCalendar;
+            var nightSky = env.NightSkyBrightness is { } ns && float.IsFinite(ns) ? Math.Clamp(ns, 0f, 2f) : defaults.NightSkyBrightness;
+            var cloudDens = env.CloudDensity is { } cd && float.IsFinite(cd) ? Math.Clamp(cd, 0f, 2f) : defaults.CloudDensity;
+            var cloudShad = env.CloudShadowStrength is { } cs && float.IsFinite(cs) ? Math.Clamp(cs, 0f, 1f) : defaults.CloudShadowStrength;
+            var precip = env.PrecipitationAmount is { } pa && float.IsFinite(pa) ? Math.Clamp(pa, 0f, 1f) : defaults.PrecipitationAmount;
+            var leaves = env.FallingLeafAmount is { } fa && float.IsFinite(fa) ? Math.Clamp(fa, 0f, 1f) : defaults.FallingLeafAmount;
+            var skyInt = env.SkyIntensity is { } si && float.IsFinite(si) ? Math.Clamp(si, 0.25f, 2f) : defaults.SkyIntensity;
+            var mie = env.MieAnisotropy is { } mieVal && float.IsFinite(mieVal) ? Math.Clamp(mieVal, 0.6f, 0.9f) : defaults.MieAnisotropy;
+            var autoExp = env.AutoExposure ?? defaults.AutoExposure;
+            var expEv = env.ExposureEv is { } ev && float.IsFinite(ev) ? Math.Clamp(ev, -8f, 8f) : defaults.ExposureEv;
+            var nightVis = env.NightVision ?? defaults.NightVision;
+            var bloomInt = env.BloomIntensity is { } bi && float.IsFinite(bi) ? Math.Clamp(bi, 0f, 2f) : defaults.BloomIntensity;
+            var bloomThr = env.BloomThreshold is { } bt && float.IsFinite(bt) ? Math.Clamp(bt, 0.5f, 4f) : defaults.BloomThreshold;
             level.Environment = new LevelEnvironment(
                 Seasons.Wrap(env.Season),
                 Math.Clamp(env.Time, 0f, 23.999f),
@@ -734,7 +976,21 @@ public static class LevelFile
                 hazeDens,
                 hazeFalloff,
                 clouds,
-                ParseTonemapper(env.Tonemapper));
+                ParseTonemapper(env.Tonemapper),
+                moonAge,
+                followCal,
+                nightSky,
+                cloudDens,
+                cloudShad,
+                precip,
+                leaves,
+                skyInt,
+                mie,
+                autoExp,
+                expEv,
+                nightVis,
+                bloomInt,
+                bloomThr);
         }
 
         if (dto.Materials is not null)
@@ -842,6 +1098,7 @@ public static class LevelFile
                     ParentId = o.ParentId,
                     PrefabInstanceId = o.PrefabInstanceId,
                     PrefabMemberId = o.PrefabMemberId,
+                    SplineLink = ReadSplineLink(o.Spline, dto.Splines),
                     Name = string.IsNullOrWhiteSpace(o.Name)
                         ? o.Mesh.Length > 0 ? Path.GetFileNameWithoutExtension(o.Mesh) : "Group"
                         : o.Name,
@@ -853,9 +1110,11 @@ public static class LevelFile
                     Tags = o.Tags is null ? [] : ReadTags(o.Tags, $"object '{o.Name}' tags"),
                     Static = o.Static ?? true,
                     CastShadows = o.CastShadows ?? true,
+                    AlwaysLoaded = o.AlwaysLoaded ?? false,
                     Collider = ParseCollider(o.Collider),
                     ClearVegetationPadding = o.ClearVegetationPadding is { } pad && float.IsFinite(pad) && pad >= 0f ? pad : 0f,
-                    Properties = o.Properties is null ? new Dictionary<string, JsonElement>() : new Dictionary<string, JsonElement>(o.Properties)
+                    Properties = o.Properties is null ? new Dictionary<string, JsonElement>() : new Dictionary<string, JsonElement>(o.Properties),
+                    Components = ReadComponents(o.Components, $"object '{o.Name}'")
                 });
             }
 
@@ -910,6 +1169,9 @@ public static class LevelFile
                     }
                 }
 
+                float? stampedDepth = null;
+                var stamp = sp.Stamp is { Length: > 0 } text ? SplineStamp.Decode(text, out stampedDepth) : null;
+                var channelDepth = sp.ChannelDepth ?? stampedDepth;
                 level.Splines.Add(new LevelSpline
                 {
                     Id = id,
@@ -921,11 +1183,13 @@ public static class LevelFile
                     MaterialId = (byte)matId,
                     BankMaterialId = bankMatId,
                     ClearVegetation = sp.ClearVegetation ?? true,
+                    ChannelDepth = channelDepth is { } depth && float.IsFinite(depth) ? Math.Clamp(depth, 0f, 64f) : 1.6f,
                     ScatterMesh = scatterMesh,
                     ScatterSpacing = Math.Clamp(sp.ScatterSpacing ?? 4.0f, 0.5f, 100f),
                     ScatterOffset = sp.ScatterOffset is { } off && float.IsFinite(off) ? off : 0f,
                     ScatterAlignTangent = sp.ScatterAlignTangent ?? true,
-                    Points = pts
+                    Points = pts,
+                    Stamp = stamp
                 });
             }
         }
@@ -944,7 +1208,7 @@ public static class LevelFile
                     ? new Vector3(l.Rotation[0], l.Rotation[1], l.Rotation[2])
                     : Vector3.Zero;
                 var color = ReadColor(l.Color, "light.color", LevelLight.KelvinToLinearRgb(LevelLight.LanternKelvin));
-                var intensity = l.Intensity ?? 14f;
+                var intensity = l.Intensity ?? LevelLight.DefaultIntensityCandela;
                 var radius = l.Radius ?? 16f;
                 if (!float.IsFinite(intensity) || intensity < 0f || !float.IsFinite(radius) || radius <= 0f)
                     throw new InvalidDataException($"Light '{l.Name}' has invalid intensity/radius.");
@@ -1027,6 +1291,207 @@ public static class LevelFile
             }
         }
 
+        if (dto.AudioEmitters is not null)
+        {
+            var emitterIds = new HashSet<Guid>();
+            foreach (var e in dto.AudioEmitters)
+            {
+                var id = e.Id ?? Guid.NewGuid();
+                if (!emitterIds.Add(id))
+                    throw new InvalidDataException($"Duplicate audio emitter ID {id}.");
+                if (e.Position is not { Length: 3 } || !Array.TrueForAll(e.Position, float.IsFinite))
+                    throw new InvalidDataException($"Audio emitter '{e.Name}' position must have 3 finite floats.");
+                var clip = (e.Clip ?? "").Replace('\\', '/');
+                if (clip.Length > 0) LevelAssetResolver.ValidateReference(clip, level.Imports);
+                var volume = e.Volume ?? 0.85f;
+                var pitch = e.Pitch ?? 1.0f;
+                var minDist = e.MinDistance ?? 2.0f;
+                var maxDist = e.MaxDistance ?? 28.0f;
+                var rolloff = e.Rolloff ?? 1.2f;
+                if (!float.IsFinite(volume) || volume < 0f
+                    || !float.IsFinite(pitch) || pitch <= 0f
+                    || !float.IsFinite(minDist) || minDist <= 0f
+                    || !float.IsFinite(maxDist) || maxDist < minDist
+                    || !float.IsFinite(rolloff) || rolloff < 0f)
+                    throw new InvalidDataException($"Audio emitter '{e.Name}' has invalid parameters.");
+
+                level.AudioEmitters.Add(new LevelAudioEmitter
+                {
+                    Id = id,
+                    ParentId = e.ParentId,
+                    PrefabInstanceId = e.PrefabInstanceId,
+                    PrefabMemberId = e.PrefabMemberId,
+                    Name = string.IsNullOrWhiteSpace(e.Name) ? "Audio Emitter" : e.Name,
+                    Clip = clip,
+                    Position = new Vector3(e.Position[0], e.Position[1], e.Position[2]),
+                    Volume = volume,
+                    Pitch = pitch,
+                    MinDistance = minDist,
+                    MaxDistance = maxDist,
+                    Rolloff = rolloff,
+                    Attenuation = ParseAttenuation(e.Attenuation),
+                    Looping = e.Looping ?? true,
+                    Occlude = e.Occlude ?? true,
+                    NightOnly = e.NightOnly ?? false,
+                    Enabled = e.Enabled ?? true,
+                    Tags = e.Tags is null ? [] : ReadTags(e.Tags, $"audio emitter '{e.Name}' tags"),
+                    Properties = e.Properties is null ? new Dictionary<string, JsonElement>() : new Dictionary<string, JsonElement>(e.Properties)
+                });
+            }
+        }
+
+        if (dto.WaterBodies is not null)
+        {
+            var waterIds = new HashSet<Guid>();
+            foreach (var w in dto.WaterBodies)
+            {
+                var id = w.Id ?? Guid.NewGuid();
+                if (!waterIds.Add(id))
+                    throw new InvalidDataException($"Duplicate water body ID {id}.");
+                var kind = ParseWaterKind(w.Kind);
+                var elevation = w.Elevation ?? 10f;
+                var center = w.Center is { Length: 2 } && Array.TrueForAll(w.Center, float.IsFinite)
+                    ? new Vector2(w.Center[0], w.Center[1])
+                    : Vector2.Zero;
+                var halfExtents = w.HalfExtents is { Length: 2 } && Array.TrueForAll(w.HalfExtents, float.IsFinite)
+                    ? new Vector2(w.HalfExtents[0], w.HalfExtents[1])
+                    : new Vector2(25f, 25f);
+                var poly = new List<Vector2>();
+                if (w.Polygon is not null)
+                {
+                    foreach (var p in w.Polygon)
+                    {
+                        if (p is not { Length: 2 } || !float.IsFinite(p[0]) || !float.IsFinite(p[1]))
+                            throw new InvalidDataException($"Water body '{w.Name}' has invalid polygon vertex.");
+                        poly.Add(new Vector2(p[0], p[1]));
+                    }
+                }
+                var waveScale = w.WaveScale ?? 1.0f;
+                var clarity = w.Clarity ?? 6.0f;
+                var shallowColor = w.ShallowColor is { Length: 3 } && Array.TrueForAll(w.ShallowColor, float.IsFinite)
+                    ? new Vector3(w.ShallowColor[0], w.ShallowColor[1], w.ShallowColor[2])
+                    : new Vector3(0.14f, 0.42f, 0.38f);
+                var deepColor = w.DeepColor is { Length: 3 } && Array.TrueForAll(w.DeepColor, float.IsFinite)
+                    ? new Vector3(w.DeepColor[0], w.DeepColor[1], w.DeepColor[2])
+                    : new Vector3(0.02f, 0.08f, 0.14f);
+                var foamThreshold = w.FoamThreshold ?? 0.45f;
+                var flowSpeed = w.FlowSpeed ?? 0.0f;
+                var refractionStrength = w.RefractionStrength ?? 0.035f;
+                var roughness = w.Roughness ?? 0.04f;
+                if (!float.IsFinite(elevation)
+                    || !float.IsFinite(waveScale) || waveScale < 0f
+                    || !float.IsFinite(clarity) || clarity <= 0f
+                    || !float.IsFinite(foamThreshold) || foamThreshold < 0f
+                    || !float.IsFinite(flowSpeed)
+                    || !float.IsFinite(refractionStrength) || refractionStrength < 0f
+                    || !float.IsFinite(roughness) || roughness < 0f || roughness > 1f)
+                    throw new InvalidDataException($"Water body '{w.Name}' has invalid parameters.");
+                if (kind == WaterBodyKind.Lake && poly.Count < 3 && (halfExtents.X <= 0f || halfExtents.Y <= 0f))
+                    throw new InvalidDataException($"Lake '{w.Name}' requires positive halfExtents or at least 3 polygon vertices.");
+
+                level.WaterBodies.Add(new LevelWaterBody
+                {
+                    Id = id,
+                    Name = string.IsNullOrWhiteSpace(w.Name) ? "Water Body" : w.Name,
+                    Kind = kind,
+                    Elevation = elevation,
+                    Center = center,
+                    HalfExtents = halfExtents,
+                    Polygon = poly,
+                    SplineId = w.SplineId,
+                    WaveScale = waveScale,
+                    Clarity = clarity,
+                    ShallowColor = shallowColor,
+                    DeepColor = deepColor,
+                    FoamThreshold = foamThreshold,
+                    FlowSpeed = flowSpeed,
+                    RefractionStrength = refractionStrength,
+                    Roughness = roughness,
+                    Tags = w.Tags is null ? ["swimmable"] : ReadTags(w.Tags, $"water body '{w.Name}' tags"),
+                    Enabled = w.Enabled ?? true
+                });
+            }
+            if (level.WaterBodies.Count > 0)
+                level.NotifyWaterBodiesChanged();
+        }
+
+        if (dto.Decals is not null)
+        {
+            var decalIds = new HashSet<Guid>();
+            foreach (var d in dto.Decals)
+            {
+                var id = d.Id ?? Guid.NewGuid();
+                if (!decalIds.Add(id))
+                    throw new InvalidDataException($"Duplicate decal ID {id}.");
+                level.Decals.Add(new LevelDecal
+                {
+                    Id = id,
+                    Name = string.IsNullOrWhiteSpace(d.Name) ? "Decal" : d.Name,
+                    Position = d.Position is { Length: 3 } ? new Vector3(d.Position[0], d.Position[1], d.Position[2]) : Vector3.Zero,
+                    Rotation = d.Rotation is { Length: 3 } ? new Vector3(d.Rotation[0], d.Rotation[1], d.Rotation[2]) : Vector3.Zero,
+                    Scale = d.Scale is { Length: 3 } ? new Vector3(d.Scale[0], d.Scale[1], d.Scale[2]) : new Vector3(2f, 1f, 2f),
+                    AlbedoTexture = d.AlbedoTexture ?? "",
+                    NormalTexture = d.NormalTexture ?? "",
+                    OrmTexture = d.OrmTexture ?? "",
+                    TintAndOpacity = d.TintAndOpacity is { Length: 4 }
+                        ? new Vector4(d.TintAndOpacity[0], d.TintAndOpacity[1], d.TintAndOpacity[2], d.TintAndOpacity[3])
+                        : Vector4.One,
+                    Priority = (byte)Math.Clamp(d.Priority ?? 0, 0, 255),
+                    FadeAngleCos = d.FadeAngleCos ?? 0.25f,
+                    Channels = d.Channels.HasValue ? (DecalChannelMask)d.Channels.Value : DecalChannelMask.All,
+                    Enabled = d.Enabled ?? true
+                });
+            }
+        }
+
+        if (dto.Probes is not null)
+        {
+            var probeIds = new HashSet<Guid>();
+            foreach (var p in dto.Probes)
+            {
+                var id = p.Id ?? Guid.NewGuid();
+                if (!probeIds.Add(id))
+                    throw new InvalidDataException($"Duplicate probe ID {id}.");
+                level.Probes.Add(new LevelProbe
+                {
+                    Id = id,
+                    Name = string.IsNullOrWhiteSpace(p.Name) ? "Reflection Probe" : p.Name,
+                    Position = p.Position is { Length: 3 } ? new Vector3(p.Position[0], p.Position[1], p.Position[2]) : Vector3.Zero,
+                    Rotation = p.Rotation is { Length: 3 } ? new Vector3(p.Rotation[0], p.Rotation[1], p.Rotation[2]) : Vector3.Zero,
+                    HalfExtents = p.HalfExtents is { Length: 3 } ? new Vector3(p.HalfExtents[0], p.HalfExtents[1], p.HalfExtents[2]) : new Vector3(6f, 4f, 6f),
+                    BlendDistance = p.BlendDistance ?? 1.0f,
+                    Priority = p.Priority ?? 0u,
+                    Intensity = p.Intensity ?? 1.0f,
+                    IsSphere = p.IsSphere ?? false,
+                    Enabled = p.Enabled ?? true,
+                    CubemapPath = p.CubemapPath ?? "",
+                    ShCoefficients = p.ShCoefficients is { Length: 27 } ? [.. p.ShCoefficients] : null
+                });
+            }
+        }
+
+        if (dto.OffMeshLinks is not null)
+        {
+            var linkIds = new HashSet<Guid>();
+            foreach (var l in dto.OffMeshLinks)
+            {
+                var id = l.Id ?? Guid.NewGuid();
+                if (!linkIds.Add(id))
+                    throw new InvalidDataException($"Duplicate off-mesh link ID {id}.");
+                level.OffMeshLinks.Add(new LevelOffMeshLink
+                {
+                    Id = id,
+                    Name = string.IsNullOrWhiteSpace(l.Name) ? "Off-Mesh Link" : l.Name,
+                    Start = l.Start is { Length: 3 } ? new Vector3(l.Start[0], l.Start[1], l.Start[2]) : Vector3.Zero,
+                    End = l.End is { Length: 3 } ? new Vector3(l.End[0], l.End[1], l.End[2]) : Vector3.Zero,
+                    Radius = l.Radius ?? 0.6f,
+                    Bidirectional = l.Bidirectional ?? true,
+                    Area = (byte)Math.Clamp(l.Area ?? 5, 0, 63),
+                    Flags = (ushort)Math.Clamp(l.Flags ?? 1, 0, ushort.MaxValue)
+                });
+            }
+        }
+
         if (dto.PrefabInstances is not null)
         {
             var instIds = new HashSet<Guid>();
@@ -1082,6 +1547,15 @@ public static class LevelFile
 
         return level;
     }
+
+    // A link to a spline that's gone is dropped, which leaves the prop where it stands.
+    private static SplinePropLink? ReadSplineLink(SplinePropDto? link, List<SplineDto>? splines) =>
+        link is { Id: { } id, Set: { } set } && splines is not null && splines.Exists(s => s.Id == id)
+            ? new SplinePropLink(id, set,
+                Math.Clamp(link.Spacing ?? 4f, 0.5f, 100f),
+                link.Offset is { } offset && float.IsFinite(offset) ? offset : 0f,
+                link.AlignTangent ?? true)
+            : null;
 
     private static Vector3 ReadColor(float[]? arr, string field, Vector3 fallback)
     {
@@ -1174,6 +1648,23 @@ public static class LevelFile
         var other => throw new InvalidDataException($"Unknown volume shape '{other}'.")
     };
 
+    internal static string AttenuationToJson(AudioAttenuationModel model) => model switch
+    {
+        AudioAttenuationModel.None => "none",
+        AudioAttenuationModel.Linear => "linear",
+        AudioAttenuationModel.Exponential => "exponential",
+        _ => "inverse"
+    };
+
+    internal static AudioAttenuationModel ParseAttenuation(string? value) => (value ?? "inverse").Trim().ToLowerInvariant() switch
+    {
+        "none" => AudioAttenuationModel.None,
+        "inverse" => AudioAttenuationModel.Inverse,
+        "linear" => AudioAttenuationModel.Linear,
+        "exponential" => AudioAttenuationModel.Exponential,
+        var other => throw new InvalidDataException($"Unknown audio attenuation model '{other}'.")
+    };
+
     private static string TonemapperToJson(Tonemapper tm) => tm switch
     {
         Tonemapper.Aces => "aces",
@@ -1217,7 +1708,9 @@ public static class LevelFile
         VolumeShape = ov.VolumeShape is { } vs ? VolumeShapeToJson(vs) : null,
         Extents = ov.Extents is { } ex ? [ex.X, ex.Y, ex.Z] : null,
         Properties = ov.Properties is { Count: > 0 } props ? new Dictionary<string, JsonElement>(props) : null,
-        RemovedProperties = ov.RemovedProperties is { Count: > 0 } rem ? [.. rem] : null
+        RemovedProperties = ov.RemovedProperties is { Count: > 0 } rem ? [.. rem] : null,
+        Components = ov.Components is { Count: > 0 } comps ? ToComponentDtos(comps) : null,
+        RemovedComponents = ov.RemovedComponents is { Count: > 0 } remComps ? [.. remComps] : null
     };
 
     private static PrefabMemberOverride FromOverrideDto(PrefabMemberOverrideDto d) => new()
@@ -1246,8 +1739,50 @@ public static class LevelFile
         VolumeShape = d.VolumeShape is not null ? ParseVolumeShape(d.VolumeShape) : null,
         Extents = d.Extents is { Length: 3 } ? new Vector3(d.Extents[0], d.Extents[1], d.Extents[2]) : null,
         Properties = d.Properties is null ? null : new Dictionary<string, JsonElement>(d.Properties),
-        RemovedProperties = d.RemovedProperties is null ? null : d.RemovedProperties.Where(k => !string.IsNullOrWhiteSpace(k)).Select(k => k!).ToArray()
+        RemovedProperties = d.RemovedProperties is null ? null : d.RemovedProperties.Where(k => !string.IsNullOrWhiteSpace(k)).Select(k => k!).ToArray(),
+        Components = d.Components is null ? null : ReadComponents(d.Components, "prefab override"),
+        RemovedComponents = d.RemovedComponents is null ? null : d.RemovedComponents.Where(k => !string.IsNullOrWhiteSpace(k)).Select(k => k!).ToArray()
     };
+
+    internal static List<ComponentDataDto> ToComponentDtos(IReadOnlyList<LevelComponentData> components)
+    {
+        var list = new List<ComponentDataDto>(components.Count);
+        foreach (var comp in components)
+        {
+            var data = comp.Data.ValueKind == JsonValueKind.Undefined ? EmptyJsonObject : comp.Data.Clone();
+            list.Add(new ComponentDataDto { Type = comp.Type, Data = data });
+        }
+        return list;
+    }
+
+    internal static LevelComponentData[] ReadComponents(List<ComponentDataDto>? dtos, string ownerDesc)
+    {
+        if (dtos is null || dtos.Count == 0) return [];
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var result = new LevelComponentData[dtos.Count];
+        for (var i = 0; i < dtos.Count; i++)
+        {
+            var dto = dtos[i];
+            var type = dto.Type?.Trim() ?? "";
+            if (string.IsNullOrWhiteSpace(type))
+                throw new InvalidDataException($"Empty component type on {ownerDesc}.");
+            if (!seen.Add(type))
+                throw new InvalidDataException($"Duplicate component type '{type}' on {ownerDesc}.");
+            var data = dto.Data is { ValueKind: not JsonValueKind.Undefined and not JsonValueKind.Null } el
+                ? el.Clone()
+                : EmptyJsonObject;
+            result[i] = new LevelComponentData(type, data);
+        }
+        return result;
+    }
+
+    private static readonly JsonElement EmptyJsonObject = CreateEmptyJsonObject();
+
+    private static JsonElement CreateEmptyJsonObject()
+    {
+        using var doc = JsonDocument.Parse("{}");
+        return doc.RootElement.Clone();
+    }
 
     private static string SplineKindToJson(SplineKind kind) => kind switch
     {
@@ -1299,6 +1834,7 @@ public static class LevelFile
         public string? Name { get; set; }
 
         public SizeDto? Size { get; set; }
+        public WorldPartitionDto? WorldPartition { get; set; }
         public string? Outside { get; set; }
         public HeightRangeDto? HeightRange { get; set; }
         public BaseDto? Base { get; set; }
@@ -1313,7 +1849,12 @@ public static class LevelFile
         public List<ObjectDto>? Objects { get; set; }
         public List<LightDto>? Lights { get; set; }
         public List<VolumeDto>? Volumes { get; set; }
+        public List<AudioEmitterDto>? AudioEmitters { get; set; }
+        public List<WaterBodyDto>? WaterBodies { get; set; }
         public List<SplineDto>? Splines { get; set; }
+        public List<DecalDto>? Decals { get; set; }
+        public List<ProbeDto>? Probes { get; set; }
+        public List<OffMeshLinkDto>? OffMeshLinks { get; set; }
         public List<PrefabInstanceDto>? PrefabInstances { get; set; }
         public List<ExclusionDto>? VegetationExclusions { get; set; }
     }
@@ -1374,6 +1915,20 @@ public static class LevelFile
         public float? HazeHeightFalloff { get; set; }
         public float? CloudCoverage { get; set; }
         public string? Tonemapper { get; set; }
+        public float? MoonAge { get; set; }
+        public bool? FollowCalendar { get; set; }
+        public float? NightSkyBrightness { get; set; }
+        public float? CloudDensity { get; set; }
+        public float? CloudShadowStrength { get; set; }
+        public float? PrecipitationAmount { get; set; }
+        public float? FallingLeafAmount { get; set; }
+        public float? SkyIntensity { get; set; }
+        public float? MieAnisotropy { get; set; }
+        public bool? AutoExposure { get; set; }
+        public float? ExposureEv { get; set; }
+        public bool? NightVision { get; set; }
+        public float? BloomIntensity { get; set; }
+        public float? BloomThreshold { get; set; }
     }
 
     internal sealed class MaterialDto
@@ -1410,6 +1965,7 @@ public static class LevelFile
         public Guid? ParentId { get; set; }
         public Guid? PrefabInstanceId { get; set; }
         public string? PrefabMemberId { get; set; }
+        public SplinePropDto? Spline { get; set; }
         public string? Name { get; set; }
         public string? Mesh { get; set; }
         public float[]? Position { get; set; }
@@ -1419,9 +1975,27 @@ public static class LevelFile
         public string?[]? Tags { get; set; }
         public bool? Static { get; set; }
         public bool? CastShadows { get; set; }
+        public bool? AlwaysLoaded { get; set; }
         public string? Collider { get; set; }
         public float? ClearVegetationPadding { get; set; }
         public Dictionary<string, JsonElement>? Properties { get; set; }
+        public List<ComponentDataDto>? Components { get; set; }
+    }
+
+    /// <summary>The spline an object follows; see <see cref="SplinePropLink" />.</summary>
+    internal sealed class SplinePropDto
+    {
+        public Guid? Id { get; set; }
+        public Guid? Set { get; set; }
+        public float? Spacing { get; set; }
+        public float? Offset { get; set; }
+        public bool? AlignTangent { get; set; }
+    }
+
+    internal sealed class ComponentDataDto
+    {
+        public string? Type { get; set; }
+        public JsonElement? Data { get; set; }
     }
 
     internal sealed class SplineDto
@@ -1435,11 +2009,17 @@ public static class LevelFile
         public int? MaterialId { get; set; }
         public int? BankMaterialId { get; set; }
         public bool? ClearVegetation { get; set; }
+        public float? ChannelDepth { get; set; }
         public string? ScatterMesh { get; set; }
         public float? ScatterSpacing { get; set; }
         public float? ScatterOffset { get; set; }
         public bool? ScatterAlignTangent { get; set; }
         public List<SplinePointDto>? Points { get; set; }
+
+        /// <summary><see cref="SplineStamp.Encode" />'s base64, while the spline is stamped into the terrain.</summary>
+        // ponytail: about 32 bytes of JSON per square metre a stamp touched (a 1 km road is ~0.4 MB); move stamps to
+        // a binary file beside chunks.snx.bin if levels with many long roads get slow to save or load.
+        public string? Stamp { get; set; }
     }
 
     internal sealed class SplinePointDto
@@ -1495,6 +2075,66 @@ public static class LevelFile
         public Dictionary<string, JsonElement>? Properties { get; set; }
     }
 
+    internal sealed class AudioEmitterDto
+    {
+        public Guid? Id { get; set; }
+        public Guid? ParentId { get; set; }
+        public Guid? PrefabInstanceId { get; set; }
+        public string? PrefabMemberId { get; set; }
+        public string? Name { get; set; }
+        public string? Clip { get; set; }
+        public float[]? Position { get; set; }
+        public float? Volume { get; set; }
+        public float? Pitch { get; set; }
+        public float? MinDistance { get; set; }
+        public float? MaxDistance { get; set; }
+        public float? Rolloff { get; set; }
+        public string? Attenuation { get; set; }
+        public bool? Looping { get; set; }
+        public bool? Occlude { get; set; }
+        public bool? NightOnly { get; set; }
+        public bool? Enabled { get; set; }
+        public string?[]? Tags { get; set; }
+        public Dictionary<string, JsonElement>? Properties { get; set; }
+    }
+
+    internal sealed class WaterBodyDto
+    {
+        public Guid? Id { get; set; }
+        public string? Name { get; set; }
+        public string? Kind { get; set; }
+        public float? Elevation { get; set; }
+        public float[]? Center { get; set; }
+        public float[]? HalfExtents { get; set; }
+        public List<float[]>? Polygon { get; set; }
+        public Guid? SplineId { get; set; }
+        public float? WaveScale { get; set; }
+        public float? Clarity { get; set; }
+        public float[]? ShallowColor { get; set; }
+        public float[]? DeepColor { get; set; }
+        public float? FoamThreshold { get; set; }
+        public float? FlowSpeed { get; set; }
+        public float? RefractionStrength { get; set; }
+        public float? Roughness { get; set; }
+        public string?[]? Tags { get; set; }
+        public bool? Enabled { get; set; }
+    }
+
+    private static string WaterKindToJson(WaterBodyKind kind) => kind switch
+    {
+        WaterBodyKind.River => "river",
+        WaterBodyKind.Ocean => "ocean",
+        _ => "lake"
+    };
+
+    private static WaterBodyKind ParseWaterKind(string? raw) => (raw ?? "lake").Trim().ToLowerInvariant() switch
+    {
+        "river" => WaterBodyKind.River,
+        "ocean" or "sea" => WaterBodyKind.Ocean,
+        "lake" or "pond" or "" => WaterBodyKind.Lake,
+        _ => throw new InvalidDataException($"Unknown water body kind '{raw}'.")
+    };
+
     internal sealed class PrefabInstanceDto
     {
         public Guid? Id { get; set; }
@@ -1533,6 +2173,61 @@ public static class LevelFile
         public float[]? Extents { get; set; }
         public Dictionary<string, JsonElement>? Properties { get; set; }
         public string?[]? RemovedProperties { get; set; }
+        public List<ComponentDataDto>? Components { get; set; }
+        public string?[]? RemovedComponents { get; set; }
+    }
+
+    internal sealed class DecalDto
+    {
+        public Guid? Id { get; set; }
+        public string? Name { get; set; }
+        public float[]? Position { get; set; }
+        public float[]? Rotation { get; set; }
+        public float[]? Scale { get; set; }
+        public string? AlbedoTexture { get; set; }
+        public string? NormalTexture { get; set; }
+        public string? OrmTexture { get; set; }
+        public float[]? TintAndOpacity { get; set; }
+        public int? Priority { get; set; }
+        public float? FadeAngleCos { get; set; }
+        public uint? Channels { get; set; }
+        public bool? Enabled { get; set; }
+    }
+
+    internal sealed class ProbeDto
+    {
+        public Guid? Id { get; set; }
+        public string? Name { get; set; }
+        public float[]? Position { get; set; }
+        public float[]? Rotation { get; set; }
+        public float[]? HalfExtents { get; set; }
+        public float? BlendDistance { get; set; }
+        public uint? Priority { get; set; }
+        public float? Intensity { get; set; }
+        public bool? IsSphere { get; set; }
+        public bool? Enabled { get; set; }
+        public string? CubemapPath { get; set; }
+        public float[]? ShCoefficients { get; set; }
+    }
+
+    internal sealed class OffMeshLinkDto
+    {
+        public Guid? Id { get; set; }
+        public string? Name { get; set; }
+        public float[]? Start { get; set; }
+        public float[]? End { get; set; }
+        public float? Radius { get; set; }
+        public bool? Bidirectional { get; set; }
+        public int? Area { get; set; }
+        public int? Flags { get; set; }
+    }
+
+    internal sealed class WorldPartitionDto
+    {
+        public float? CellSize { get; set; }
+        public float? LoadRadius { get; set; }
+        public float? HlodRadius { get; set; }
+        public float? CrossFadeWidth { get; set; }
     }
 
     internal sealed class ExclusionDto

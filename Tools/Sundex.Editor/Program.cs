@@ -15,10 +15,15 @@ internal static class Program
     private static void Main(string[] args)
     {
         string? levelPath = null;
+        var gameAssemblies = new List<string>();
         for (var i = 0; i < args.Length; i++)
         {
             if (args[i] == "--level" && i + 1 < args.Length)
                 levelPath = args[++i];
+            else if (args[i] == "--game-assembly" && i + 1 < args.Length)
+                gameAssemblies.Add(args[++i]);
+            else if (args[i].StartsWith("--game-assembly=", StringComparison.Ordinal))
+                gameAssemblies.Add(args[i]["--game-assembly=".Length..]);
         }
 
         using var logger = new LoggerConfiguration()
@@ -35,13 +40,14 @@ internal static class Program
             new NativeWindowSettings
             {
                 ClientSize = (1280, 720),
+                MinimumClientSize = (1080, 720),
                 Title = "Sundex Editor",
                 Vsync = vsyncOff ? VSyncMode.Off : VSyncMode.On
             },
             "SundexEditor",
             [new VulkanBackend(DeviceRequirements.Renderer3D)]);
 
-        game.Runtime.Enqueue(runtime => runtime.SceneManager.LoadScene("editor", _ => new EditorScene(runtime, levelPath)));
+        game.Runtime.Enqueue(runtime => runtime.SceneManager.LoadScene("editor", _ => new EditorScene(runtime, levelPath, gameAssemblies)));
         game.Runtime.Enqueue(runtime => runtime.SceneManager.TransitionTo("editor"));
         game.Run();
     }

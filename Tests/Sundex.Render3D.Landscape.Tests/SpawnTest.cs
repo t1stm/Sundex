@@ -189,7 +189,7 @@ public sealed class SpawnTest(ITestOutputHelper output)
     [Fact]
     public void SpawnHouse_ImportMoveDelete_FlattenPaintDirt_SaveAndReopen_SameProcess()
     {
-        if (!HasDisplay()) return;
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
 
         var repoRoot = FindRepoRoot();
         var kaykitGltf = Path.Combine(repoRoot, "Assets3D", "raw", "KayKit", "building_home_B_red.gltf");

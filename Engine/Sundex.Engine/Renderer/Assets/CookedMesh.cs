@@ -11,7 +11,8 @@ public sealed partial class CookedMesh
 
     /// <summary>The extension v1 levels saved cooked meshes with, still read.</summary>
     public const string LegacyFileExtension = ".sxms";
-    public const uint FormatVersion = 2;
+    public const uint FormatVersion = 3;
+    public const uint V2FormatVersion = 2;
     public const uint LegacyFormatVersion = 1;
     public const int MaxMeshletVertices = 64;
     public const int MaxMeshletTriangles = 124;
@@ -49,6 +50,20 @@ public sealed partial class CookedMesh
     public uint[] ColliderIndices { get; set; } = [];
 
     public bool HasCookedCollider => ColliderHullVertices.Length > 0 || ColliderIndices.Length >= 3;
+
+    /// <summary>Per-vertex bone indices embedded in format v3 (empty for unskinned meshes).</summary>
+    public CookedJoints4[] Joints { get; set; } = [];
+
+    /// <summary>Per-vertex normalized bone weights embedded in format v3 (empty for unskinned meshes).</summary>
+    public CookedWeights4[] Weights { get; set; } = [];
+
+    /// <summary>Skeleton hierarchy and bind pose embedded in format v3 (null for unskinned meshes).</summary>
+    public CookedSkeleton? Skeleton { get; set; }
+
+    /// <summary>Skeletal animation clips embedded in format v3.</summary>
+    public CookedAnimationClip[] AnimationClips { get; set; } = [];
+
+    public bool IsSkinned => Skeleton is { JointCount: > 0 } && Joints.Length == VertexCount && Weights.Length == VertexCount && VertexCount > 0;
 
     public int VertexCount => PositionMode == MeshPositionMode.Float3
         ? FloatPositions.Length

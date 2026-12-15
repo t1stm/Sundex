@@ -152,7 +152,25 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
         }
     }
 
-    if (append) Append(i, ChooseLod(InstanceBatch[i], Bounds[i]));
+    if (append)
+    {
+        if (Push.Mode == 3u)
+        {
+            // Back-to-front sort key: descending positive view depth maps to ascending uint order.
+            float viewDepth = -mul(float4(Bounds[i].xyz, 1.0), Cull.View).z;
+            uint bits = asuint(viewDepth);
+            uint ordered = (bits & 0x80000000u) != 0u ? ~bits : (bits | 0x80000000u);
+            uint sortKey = ~ordered;
+            uint slot;
+            InterlockedAdd(Counters[0], 1u, slot);
+            InstanceIds[slot * 2u + 0u] = sortKey;
+            InstanceIds[slot * 2u + 1u] = i;
+        }
+        else
+        {
+            Append(i, ChooseLod(InstanceBatch[i], Bounds[i]));
+        }
+    }
 
     if (Push.Mode == 0u) AddStat(3u, append);
     if (Push.Mode == 1u)

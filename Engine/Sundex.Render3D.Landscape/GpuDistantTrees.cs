@@ -171,7 +171,10 @@ public sealed class GpuDistantTrees : ICustomGeometry3D, IDisposable
             MaxSurvivors = MaxSurvivors
         };
 
-        cmd.FillBuffer(_indirectBuffer, 0, IndirectBytes, 0);
+        // One group in each dimension and no survivors: a zero-group indirect dispatch can hang RADV, and the mesh
+        // shader's survivor check leaves the spare group empty.
+        cmd.FillBuffer(_indirectBuffer, 0, 3 * sizeof(uint), 1);
+        cmd.FillBuffer(_indirectBuffer, 3 * sizeof(uint), sizeof(uint), 0);
         cmd.SetComputePipeline(_scatterPipeline);
         _terrain.LevelGpu.Bind(cmd);
         cmd.SetStorageBuffer(10, _tileBuffer, writable: false);

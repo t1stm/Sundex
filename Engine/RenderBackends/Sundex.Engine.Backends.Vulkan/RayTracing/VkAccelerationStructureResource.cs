@@ -24,9 +24,20 @@ internal sealed unsafe class VkAccelerationStructureResource : IDisposable
     public AccelerationStructureFlags BuildFlags { get; set; }
     public int LastInstanceCount { get; set; } = -1;
     public bool HasBeenBuilt { get; set; }
+
+    /// <summary>How many times it's been built. A compacted size only fits the build it was measured on.</summary>
+    public int BuildCount { get; private set; }
     public bool IsCompacted { get; private set; }
     public bool CompactionRequested { get; set; }
     public bool IsDisposed { get; private set; }
+
+    /// <summary>Notes a new build, which makes a pending compaction's size stale, so it can be asked for again.</summary>
+    public void MarkBuilt()
+    {
+        HasBeenBuilt = true;
+        BuildCount++;
+        CompactionRequested = false;
+    }
 
     public void EnsureAllocated(ulong requiredSize, bool forceReallocateIfCompacted = false)
     {

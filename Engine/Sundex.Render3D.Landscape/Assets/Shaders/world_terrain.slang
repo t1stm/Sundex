@@ -524,7 +524,9 @@ public float4 evalLevelVistaSurface(
         }
     }
 
-    if (excluded)
+    float waterY;
+    bool underwater = levelSampleWaterSurface(levelData, p, waterY) && (waterY - h) > 0.05;
+    if (excluded || underwater)
         coverage = 0.0;
 
     return float4(soil, rock, moisture, coverage);

@@ -103,6 +103,13 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     private const uint RtFlagOpaqueLeaves = 1u << 2;
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct TreeFinalizePush
+    {
+        public uint Mode;
+        public uint NoTask;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct TreeRtEmitPush
     {
         public uint Species;
@@ -315,6 +322,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     private int _rtSnagInstancesLastFrame;
 
     private readonly ShaderPool _shaders;
+    private readonly bool _taskShaders;
     private readonly ComputePipeline _level0;
     private readonly ComputePipeline _levelN;
     private readonly ComputePipeline _finalize;
@@ -419,14 +427,17 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         _twigBake = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/tree_twig_bake"));
         _twigMips = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/tree_twig_mips"));
 
-        var stemDepthShader = _shaders.GetOrLoad("Assets/Shaders/tree_stem_depth");
-        var stemDepthOnlyShader = _shaders.GetOrLoad("Assets/Shaders/tree_stem_depth_only");
-        var stemShadowShader = _shaders.GetOrLoad("Assets/Shaders/tree_stem_shadow");
-        var stemForwardShader = _shaders.GetOrLoad("Assets/Shaders/tree_stem_forward");
-        var leafDepthShader = _shaders.GetOrLoad("Assets/Shaders/tree_leaf_depth");
-        var leafDepthOnlyShader = _shaders.GetOrLoad("Assets/Shaders/tree_leaf_depth_only");
-        var leafShadowShader = _shaders.GetOrLoad("Assets/Shaders/tree_leaf_shadow");
-        var leafForwardShader = _shaders.GetOrLoad("Assets/Shaders/tree_leaf_forward");
+        // Without a task stage the mesh groups cull the records themselves.
+        _taskShaders = device.Capabilities.SupportsTaskShaders;
+        var noTask = _taskShaders ? "" : "_notask";
+        var stemDepthShader = _shaders.GetOrLoad("Assets/Shaders/tree_stem_depth" + noTask);
+        var stemDepthOnlyShader = _shaders.GetOrLoad("Assets/Shaders/tree_stem_depth_only" + noTask);
+        var stemShadowShader = _shaders.GetOrLoad("Assets/Shaders/tree_stem_shadow" + noTask);
+        var stemForwardShader = _shaders.GetOrLoad("Assets/Shaders/tree_stem_forward" + noTask);
+        var leafDepthShader = _shaders.GetOrLoad("Assets/Shaders/tree_leaf_depth" + noTask);
+        var leafDepthOnlyShader = _shaders.GetOrLoad("Assets/Shaders/tree_leaf_depth_only" + noTask);
+        var leafShadowShader = _shaders.GetOrLoad("Assets/Shaders/tree_leaf_shadow" + noTask);
+        var leafForwardShader = _shaders.GetOrLoad("Assets/Shaders/tree_leaf_forward" + noTask);
 
         _stemDepth = new Pipeline(new PipelineDescription(stemDepthShader, [], BlendMode.Opaque)
         {
@@ -1204,7 +1215,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         cmd.SetComputePipeline(_finalize);
         cmd.PushUniforms(1, in gen);
         cmd.SetStorageBuffer(7, _counters, writable: true);
-        cmd.PushConstants(1u);
+        cmd.PushConstants(new TreeFinalizePush { Mode = 1u, NoTask = _taskShaders ? 0u : 1u });
         cmd.Dispatch(1);
 
         cmd.SetComputePipeline(_levelN);
@@ -1221,7 +1232,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         cmd.SetComputePipeline(_finalize);
         cmd.PushUniforms(1, in gen);
         cmd.SetStorageBuffer(7, _counters, writable: true);
-        cmd.PushConstants(2u);
+        cmd.PushConstants(new TreeFinalizePush { Mode = 2u, NoTask = _taskShaders ? 0u : 1u });
         cmd.Dispatch(1);
 
         cmd.SetComputePipeline(_levelN);
@@ -1238,7 +1249,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         cmd.SetComputePipeline(_finalize);
         cmd.PushUniforms(1, in gen);
         cmd.SetStorageBuffer(7, _counters, writable: true);
-        cmd.PushConstants(3u);
+        cmd.PushConstants(new TreeFinalizePush { Mode = 3u, NoTask = _taskShaders ? 0u : 1u });
         cmd.Dispatch(1);
 
         var readbackSlot = _statsWriteSlot % _statsReadback.Length;
@@ -1534,10 +1545,11 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         _occlusionStatsFrame++;
         cmd.FillBuffer(_occlusionStats[_occlusionStatsFrame & 1], 0, OcclusionStatsBytes, 0);
 
-        // An empty late list: no groups in x, one in y and z.
+        // An empty late list: zero records, but one group in each dimension. An indirect task dispatch of zero
+        // groups hangs the GPU on RADV, and the task shader's own count check leaves the extra group idle.
         cmd.FillBuffer(_lateList, 0, LateListHeader * sizeof(uint), 0);
-        cmd.FillBuffer(_lateList, LateStemArgsOffset + sizeof(uint), 2 * sizeof(uint), 1);
-        cmd.FillBuffer(_lateList, LateLeafArgsOffset + sizeof(uint), 2 * sizeof(uint), 1);
+        cmd.FillBuffer(_lateList, LateStemArgsOffset, 3 * sizeof(uint), 1);
+        cmd.FillBuffer(_lateList, LateLeafArgsOffset, 3 * sizeof(uint), 1);
     }
 
     private void DrawShrubs(ICommandList cmd, bool forward, bool writesNormalRoughness)

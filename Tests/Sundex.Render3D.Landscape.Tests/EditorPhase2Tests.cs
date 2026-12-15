@@ -165,7 +165,7 @@ public sealed class EditorPhase2Tests
         }
 
         // Stamp to terrain and verify centerline elevations climb monotonically and surface is painted.
-        var stampCmd = SplineTool.StampToTerrain(world, level, spline);
+        var stampCmd = SplineLayers.Stamp(world, level, spline);
         Assert.NotNull(stampCmd);
         Assert.True(level.VegetationExclusions.Count > 0);
         Assert.True(level.IsVegetationExcluded(0f, 10f));
@@ -182,7 +182,7 @@ public sealed class EditorPhase2Tests
         Assert.Equal(SurfaceMaterialTable.BuiltInDirt, world.QuerySurface(0f, 10f).MaterialId);
 
         // Scatter meshes along spline and verify spacing.
-        var scattered = SplineTool.BuildScatteredObjects(world, spline);
+        var scattered = SplineTool.Scatter(world, spline, spline.ScatterMesh, []).ConvertAll(change => change.After!);
         Assert.True(scattered.Count >= 9, $"Expected >= 9 scattered posts along ~45m spline, got {scattered.Count}");
         for (var i = 1; i < scattered.Count; i++)
         {

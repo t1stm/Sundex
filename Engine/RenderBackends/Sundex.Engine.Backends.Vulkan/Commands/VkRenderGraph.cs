@@ -7,18 +7,35 @@ namespace Sundex.Engine.Backends.Vulkan;
 internal sealed unsafe class VkRenderGraph : IDisposable
 {
     private const int MaxTimedPasses = 128;
+    private const uint FrameStartQuery = MaxTimedPasses * 2;
+    private const uint FrameEndQuery = MaxTimedPasses * 2 + 1;
+    private const uint MainQueryPoolCount = (MaxTimedPasses + 1) * 2;
+    private const uint ComputeQueryPoolCount = MaxTimedPasses * 2;
+
     private readonly VkGraphicsDevice _vk;
     private readonly ILogger _logger;
     private readonly List<VkCommandList> _workerCommandLists = [];
-    private readonly List<(string Name, double GpuMs)> _lastTimings = [];
+    private readonly List<GpuPassTiming> _lastTimings = [];
+    private readonly List<(int Order, GpuPassTiming Timing)> _collectedScratch = [];
     private readonly List<int> _parallelBatch = [];
+
     private readonly string?[,] _timedNames = new string?[VkGraphicsDevice.FramesInFlight, MaxTimedPasses];
+    private readonly GpuPassQueue[,] _timedQueues = new GpuPassQueue[VkGraphicsDevice.FramesInFlight, MaxTimedPasses];
+    private readonly int[,] _timedOrders = new int[VkGraphicsDevice.FramesInFlight, MaxTimedPasses];
     private readonly VkQueryPool[] _queryPools = new VkQueryPool[VkGraphicsDevice.FramesInFlight];
     private readonly int[] _timedCounts = new int[VkGraphicsDevice.FramesInFlight];
     private readonly bool[] _hasQueriesPending = new bool[VkGraphicsDevice.FramesInFlight];
+
+    private readonly string?[,] _computeTimedNames = new string?[VkGraphicsDevice.FramesInFlight, MaxTimedPasses];
+    private readonly int[,] _computeTimedOrders = new int[VkGraphicsDevice.FramesInFlight, MaxTimedPasses];
+    private readonly VkQueryPool[] _computeQueryPools = new VkQueryPool[VkGraphicsDevice.FramesInFlight];
+    private readonly int[] _computeTimedCounts = new int[VkGraphicsDevice.FramesInFlight];
+    private readonly bool[] _computePoolResetThisFrame = new bool[VkGraphicsDevice.FramesInFlight];
+
     private bool _disposed;
 
-    public IReadOnlyList<(string Name, double GpuMs)> LastPassTimings => _lastTimings;
+    public IReadOnlyList<GpuPassTiming> LastPassTimings => _lastTimings;
+    public double LastFrameGpuMs { get; private set; }
 
     public VkRenderGraph(VkGraphicsDevice vk, ILogger logger)
     {
@@ -28,12 +45,27 @@ internal sealed unsafe class VkRenderGraph : IDisposable
         {
             sType = VkStructureType.StructureTypeQueryPoolCreateInfo,
             queryType = VkQueryType.QueryTypeTimestamp,
-            queryCount = MaxTimedPasses * 2
+            queryCount = MainQueryPoolCount
         };
         for (var i = 0; i < VkGraphicsDevice.FramesInFlight; i++)
         {
             fixed (VkQueryPool* pPool = &_queryPools[i])
                 VkGraphicsDevice.Check(Vk.CreateQueryPool(vk.Device, &qInfo, null, pPool), "vkCreateQueryPool(graph)");
+        }
+
+        if (vk.HasAsyncComputeQueue && vk.ComputeSupportsTimestamps)
+        {
+            var cqInfo = new VkQueryPoolCreateInfo
+            {
+                sType = VkStructureType.StructureTypeQueryPoolCreateInfo,
+                queryType = VkQueryType.QueryTypeTimestamp,
+                queryCount = ComputeQueryPoolCount
+            };
+            for (var i = 0; i < VkGraphicsDevice.FramesInFlight; i++)
+            {
+                fixed (VkQueryPool* pPool = &_computeQueryPools[i])
+                    VkGraphicsDevice.Check(Vk.CreateQueryPool(vk.Device, &cqInfo, null, pPool), "vkCreateQueryPool(compute)");
+            }
         }
     }
 
@@ -48,10 +80,17 @@ internal sealed unsafe class VkRenderGraph : IDisposable
         var res = new PassResources(graph);
 
         _timedCounts[slot] = 0;
+        _computeTimedCounts[slot] = 0;
+        _computePoolResetThisFrame[slot] = false;
+        var orderCounter = 0;
+
         var qPool = _queryPools[slot];
-        var queryCount = Math.Min(live.Count, MaxTimedPasses) * 2;
-        if (queryCount > 0)
-            Vk.ResetQueryPool(_vk.Device, qPool, 0, (uint)queryCount);
+        if (live.Count > 0)
+        {
+            Vk.ResetQueryPool(_vk.Device, qPool, 0, MainQueryPoolCount);
+            Vk.CmdWriteTimestamp2(mainCommands.MainCommandBuffer,
+                VkPipelineStageFlagBits2.PipelineStage2TopOfPipeBit, qPool, FrameStartQuery);
+        }
 
         var i = 0;
         while (i < live.Count)
@@ -62,7 +101,7 @@ internal sealed unsafe class VkRenderGraph : IDisposable
             if (pass.Queue == PassQueue.AsyncCompute && _vk.HasAsyncComputeQueue)
             {
                 // Execute async compute pass on the compute queue after flushing prior graphics/upload work
-                ExecuteAsyncComputePass(pass, res);
+                ExecuteAsyncComputePass(pass, res, slot, orderCounter++);
                 EmitMainBarrier(mainCommands.MainCommandBuffer);
                 i++;
                 continue;
@@ -76,7 +115,7 @@ internal sealed unsafe class VkRenderGraph : IDisposable
                     _parallelBatch.Add(live[i]);
                     i++;
                 }
-                ExecuteParallelGraphicsBatch(_parallelBatch, passes, res, mainCommands);
+                ExecuteParallelGraphicsBatch(_parallelBatch, passes, res, mainCommands, slot, qPool, orderCounter++);
                 continue;
             }
 
@@ -88,6 +127,8 @@ internal sealed unsafe class VkRenderGraph : IDisposable
             if (qSlot >= 0)
             {
                 _timedNames[slot, qSlot] = pass.Name;
+                _timedQueues[slot, qSlot] = GpuPassQueue.Graphics;
+                _timedOrders[slot, qSlot] = orderCounter++;
                 Vk.CmdWriteTimestamp2(mainCommands.MainCommandBuffer,
                     VkPipelineStageFlagBits2.PipelineStage2BottomOfPipeBit, qPool, (uint)(qSlot * 2));
             }
@@ -103,10 +144,19 @@ internal sealed unsafe class VkRenderGraph : IDisposable
             i++;
         }
 
-        _hasQueriesPending[slot] = _timedCounts[slot] > 0;
+        if (live.Count > 0)
+        {
+            Vk.CmdWriteTimestamp2(mainCommands.MainCommandBuffer,
+                VkPipelineStageFlagBits2.PipelineStage2BottomOfPipeBit, qPool, FrameEndQuery);
+            _hasQueriesPending[slot] = true;
+        }
+        else
+        {
+            _hasQueriesPending[slot] = false;
+        }
     }
 
-    private void ExecuteAsyncComputePass(RenderGraph.PassRecord pass, PassResources res)
+    private void ExecuteAsyncComputePass(RenderGraph.PassRecord pass, PassResources res, int slot, int order)
     {
         var graphicsTimeline = _vk.FlushGraphicsMidFrame();
 
@@ -119,9 +169,34 @@ internal sealed unsafe class VkRenderGraph : IDisposable
         };
         VkGraphicsDevice.Check(Vk.BeginCommandBuffer(cmd, &begin), "vkBeginCommandBuffer(asyncCompute)");
 
+        var cPool = _computeQueryPools[slot];
+        var cSlot = -1;
+        if (cPool != VkQueryPool.Zero)
+        {
+            if (!_computePoolResetThisFrame[slot])
+            {
+                Vk.CmdResetQueryPool(cmd, cPool, 0, ComputeQueryPoolCount);
+                _computePoolResetThisFrame[slot] = true;
+            }
+            if (_computeTimedCounts[slot] < MaxTimedPasses)
+            {
+                cSlot = _computeTimedCounts[slot]++;
+                _computeTimedNames[slot, cSlot] = pass.Name;
+                _computeTimedOrders[slot, cSlot] = order;
+                Vk.CmdWriteTimestamp2(cmd,
+                    VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit, cPool, (uint)(cSlot * 2));
+            }
+        }
+
         var rec = RentWorkerCommandList(0, cmd);
         rec.ResetForSubCommandBuffer(cmd);
         pass.Invoke?.Invoke(rec, res);
+
+        if (cSlot >= 0)
+        {
+            Vk.CmdWriteTimestamp2(cmd,
+                VkPipelineStageFlagBits2.PipelineStage2BottomOfPipeBit, cPool, (uint)(cSlot * 2 + 1));
+        }
 
         VkGraphicsDevice.Check(Vk.EndCommandBuffer(cmd), "vkEndCommandBuffer(asyncCompute)");
 
@@ -173,8 +248,21 @@ internal sealed unsafe class VkRenderGraph : IDisposable
         List<int> batch,
         IReadOnlyList<RenderGraph.PassRecord> passes,
         PassResources res,
-        VkCommandList mainCommands)
+        VkCommandList mainCommands,
+        int slot,
+        VkQueryPool qPool,
+        int order)
     {
+        var qSlot = _timedCounts[slot] < MaxTimedPasses ? _timedCounts[slot]++ : -1;
+        if (qSlot >= 0)
+        {
+            _timedNames[slot, qSlot] = FormatParallelBatchName(batch, passes);
+            _timedQueues[slot, qSlot] = GpuPassQueue.ParallelBatch;
+            _timedOrders[slot, qSlot] = order;
+            Vk.CmdWriteTimestamp2(mainCommands.MainCommandBuffer,
+                VkPipelineStageFlagBits2.PipelineStage2BottomOfPipeBit, qPool, (uint)(qSlot * 2));
+        }
+
         // Close the current main command buffer segment so prior passes (uploads, culling, prepasses) execute
         // strictly before the parallel batch in the frame's single ordered graphics submission.
         mainCommands.SplitMainSegmentForParallel();
@@ -206,6 +294,47 @@ internal sealed unsafe class VkRenderGraph : IDisposable
 
         // Start a fresh main command buffer segment with a full barrier so subsequent passes see the parallel batch's writes.
         mainCommands.BeginNextMainSegment(resetUpload: false);
+
+        if (qSlot >= 0)
+        {
+            Vk.CmdWriteTimestamp2(mainCommands.MainCommandBuffer,
+                VkPipelineStageFlagBits2.PipelineStage2BottomOfPipeBit, qPool, (uint)(qSlot * 2 + 1));
+        }
+    }
+
+    private static string FormatParallelBatchName(List<int> batch, IReadOnlyList<RenderGraph.PassRecord> passes)
+    {
+        if (batch.Count == 1)
+            return $"{passes[batch[0]].Name} (parallel)";
+
+        var first = passes[batch[0]].Name;
+        var prefixLen = first.Length;
+        while (prefixLen > 0 && char.IsDigit(first[prefixLen - 1]))
+            prefixLen--;
+
+        if (prefixLen > 0)
+        {
+            var prefix = first[..prefixLen];
+            var allMatch = true;
+            for (var i = 1; i < batch.Count; i++)
+            {
+                var name = passes[batch[i]].Name;
+                if (!name.StartsWith(prefix, StringComparison.Ordinal))
+                {
+                    allMatch = false;
+                    break;
+                }
+            }
+            if (allMatch)
+            {
+                var plural = prefix.EndsWith('s') ? prefix : prefix + "s";
+                return $"{plural} (parallel ×{batch.Count})";
+            }
+        }
+
+        var names = new string[batch.Count];
+        for (var i = 0; i < batch.Count; i++) names[i] = passes[batch[i]].Name;
+        return $"{string.Join("+", names)} (parallel ×{batch.Count})";
     }
 
     private VkCommandList RentWorkerCommandList(int index, VkCommandBuffer cmd)
@@ -299,8 +428,27 @@ internal sealed unsafe class VkRenderGraph : IDisposable
     {
         if (!_hasQueriesPending[slot]) return;
         _lastTimings.Clear();
+        _collectedScratch.Clear();
+
+        var nsToMs = (double)_vk.TimestampPeriod / 1_000_000.0;
         var results = stackalloc ulong[2];
         var qPool = _queryPools[slot];
+
+        var hasSpan = false;
+        ulong minTs = ulong.MaxValue;
+        ulong maxTs = 0;
+
+        var frameRes = Vk.GetQueryPoolResults(
+            _vk.Device, qPool, FrameStartQuery, 2,
+            2 * sizeof(ulong), results, sizeof(ulong),
+            VkQueryResultFlagBits.QueryResult64Bit);
+        if (frameRes == VkResult.Success && results[1] >= results[0])
+        {
+            hasSpan = true;
+            minTs = results[0];
+            maxTs = results[1];
+        }
+
         var count = _timedCounts[slot];
         for (var i = 0; i < count; i++)
         {
@@ -309,8 +457,59 @@ internal sealed unsafe class VkRenderGraph : IDisposable
                 2 * sizeof(ulong), results, sizeof(ulong),
                 VkQueryResultFlagBits.QueryResult64Bit);
             if (res == VkResult.Success && results[1] >= results[0])
-                _lastTimings.Add((_timedNames[slot, i] ?? $"Pass{i}", (results[1] - results[0]) * (double)_vk.TimestampPeriod / 1_000_000.0));
+            {
+                var ms = (results[1] - results[0]) * nsToMs;
+                _collectedScratch.Add((
+                    _timedOrders[slot, i],
+                    new GpuPassTiming(_timedNames[slot, i] ?? $"Pass{i}", ms, _timedQueues[slot, i])));
+                if (!hasSpan || results[0] < minTs) minTs = results[0];
+                if (!hasSpan || results[1] > maxTs) maxTs = results[1];
+                hasSpan = true;
+            }
         }
+
+        var cPool = _computeQueryPools[slot];
+        var cCount = _computeTimedCounts[slot];
+        if (cPool != VkQueryPool.Zero && cCount > 0)
+        {
+            // Fold compute timestamps into whole-frame min/max only if they share the same clock epoch (< 10s delta).
+            var epochToleranceTicks = _vk.TimestampPeriod > 0f ? (ulong)(10_000_000_000.0 / _vk.TimestampPeriod) : ulong.MaxValue;
+            for (var i = 0; i < cCount; i++)
+            {
+                var res = Vk.GetQueryPoolResults(
+                    _vk.Device, cPool, (uint)(i * 2), 2,
+                    2 * sizeof(ulong), results, sizeof(ulong),
+                    VkQueryResultFlagBits.QueryResult64Bit);
+                if (res == VkResult.Success && results[1] >= results[0])
+                {
+                    var ms = (results[1] - results[0]) * nsToMs;
+                    _collectedScratch.Add((
+                        _computeTimedOrders[slot, i],
+                        new GpuPassTiming(_computeTimedNames[slot, i] ?? $"Compute{i}", ms, GpuPassQueue.AsyncCompute)));
+                    if (!hasSpan)
+                    {
+                        minTs = results[0];
+                        maxTs = results[1];
+                        hasSpan = true;
+                    }
+                    else
+                    {
+                        var diff = results[0] >= minTs ? results[0] - minTs : minTs - results[0];
+                        if (diff < epochToleranceTicks)
+                        {
+                            if (results[0] < minTs) minTs = results[0];
+                            if (results[1] > maxTs) maxTs = results[1];
+                        }
+                    }
+                }
+            }
+        }
+
+        _collectedScratch.Sort((a, b) => a.Order.CompareTo(b.Order));
+        for (var i = 0; i < _collectedScratch.Count; i++)
+            _lastTimings.Add(_collectedScratch[i].Timing);
+
+        LastFrameGpuMs = hasSpan && maxTs >= minTs ? (maxTs - minTs) * nsToMs : 0.0;
         _hasQueriesPending[slot] = false;
     }
 
@@ -319,6 +518,11 @@ internal sealed unsafe class VkRenderGraph : IDisposable
         if (_disposed) return;
         _disposed = true;
         foreach (var queryPool in _queryPools)
+        {
+            if (queryPool != VkQueryPool.Zero)
+                Vk.DestroyQueryPool(_vk.Device, queryPool, null);
+        }
+        foreach (var queryPool in _computeQueryPools)
         {
             if (queryPool != VkQueryPool.Zero)
                 Vk.DestroyQueryPool(_vk.Device, queryPool, null);

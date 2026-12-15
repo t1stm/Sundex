@@ -23,7 +23,13 @@ public sealed class EditorCamera
     private const float MaxPitch = 1.52f;
     private const float TopDownHeight = 220f;
 
+    // W, S, D, A, E, Q: forward, back, right, left, up, down.
+    private static readonly Keys[] MoveKeys = [Keys.W, Keys.S, Keys.D, Keys.A, Keys.E, Keys.Q];
+
     private CameraBookmark _beforeTopDown;
+
+    // One bit per MoveKeys entry: held since it went down with Ctrl, so it moves nothing.
+    private int _chorded;
 
     public Vector3 Position { get; set; }
     public float Yaw { get; set; } = MathHelper.DegreesToRadians(-90f);
@@ -98,18 +104,43 @@ public sealed class EditorCamera
             Speed = Math.Clamp(Speed * MathF.Pow(1.25f, notches), 1f, 500f);
     }
 
+    /// <summary>Whether a key that flies the camera is held.</summary>
+    public static bool IsMoveKeyDown(KeyboardInput keys)
+    {
+        foreach (var key in MoveKeys)
+            if (keys.IsKeyDown(key)) return true;
+        return false;
+    }
+
     public void Update(KeyboardInput keys, float dt)
     {
         var forward = TopDown ? Heading : Front;
         var right = Right;
         var move = Vector3.Zero;
+        var ctrl = keys.IsKeyDown(Keys.LeftControl) || keys.IsKeyDown(Keys.RightControl);
 
-        if (keys.IsKeyDown(Keys.W)) move += forward;
-        if (keys.IsKeyDown(Keys.S)) move -= forward;
-        if (keys.IsKeyDown(Keys.D)) move += right;
-        if (keys.IsKeyDown(Keys.A)) move -= right;
-        if (keys.IsKeyDown(Keys.E)) move += Vector3.UnitY;
-        if (keys.IsKeyDown(Keys.Q)) move -= Vector3.UnitY;
+        for (var i = 0; i < MoveKeys.Length; i++)
+        {
+            var bit = 1 << i;
+            if (!keys.IsKeyDown(MoveKeys[i]))
+            {
+                _chorded &= ~bit;
+                continue;
+            }
+            // A key that goes down with Ctrl (Ctrl+S, Ctrl+D) is the shortcut's until it comes back up, even if
+            // Ctrl is let go first.
+            if (ctrl) _chorded |= bit;
+            if ((_chorded & bit) != 0) continue;
+            move += i switch
+            {
+                0 => forward,
+                1 => -forward,
+                2 => right,
+                3 => -right,
+                4 => Vector3.UnitY,
+                _ => -Vector3.UnitY
+            };
+        }
 
         if (move.LengthSquared <= 1e-6f) return;
         move.Normalize();
@@ -156,6 +187,39 @@ public sealed class EditorCamera
         camera.Front = Front;
         camera.Up = TopDown ? Heading : Vector3.UnitY;
         camera.UpdateMatrix();
+    }
+
+    /// <summary>
+    ///     Runs <paramref name="renderAndCapture"/> using either the current camera view or a temporary pose framed at
+    ///     <paramref name="spawn"/>, restoring both this editor camera and <paramref name="camera"/> immediately afterward.
+    /// </summary>
+    public void WithExportPreviewCamera(bool fromSpawn, LevelSpawn spawn, World world, PerspectiveCamera camera,
+        Action renderAndCapture)
+    {
+        if (!fromSpawn)
+        {
+            renderAndCapture();
+            return;
+        }
+
+        var savedBookmark = Bookmark();
+        var savedPos = camera.Position;
+        var savedFront = camera.Front;
+        var savedUp = camera.Up;
+        try
+        {
+            JumpToSpawn(spawn, world);
+            ApplyTo(camera);
+            renderAndCapture();
+        }
+        finally
+        {
+            Restore(savedBookmark);
+            camera.Position = savedPos;
+            camera.Front = savedFront;
+            camera.Up = savedUp;
+            camera.UpdateMatrix();
+        }
     }
 
     /// <summary>Builds a world-space pick ray from client-pixel coordinates from the camera's basis.</summary>
