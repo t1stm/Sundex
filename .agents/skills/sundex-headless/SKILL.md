@@ -12,7 +12,7 @@ description: Run Sundex samples and GPU tests on a private headless Xwayland dis
 ## Quick start
 
 ```bash
-S=.claude/skills/sundex-headless
+S=.agents/skills/sundex-headless
 
 # Run any test suite or command synchronously on the private GPU display:
 bash $S/sundex-headless.sh run dotnet test --solution Sundex.slnx
