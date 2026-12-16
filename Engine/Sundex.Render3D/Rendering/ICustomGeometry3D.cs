@@ -29,6 +29,13 @@ public readonly struct Render3DContext
     /// <summary>True when DepthPrepass has a NormalRoughness color attachment (Phase 6 Final Gather active).</summary>
     public bool WritesNormalRoughness { get; init; }
 
+    /// <summary>
+    ///     How far from the camera the point and spot lights cast ray-traced shadows, in meters; 0 when they cast none.
+    ///     Trees near those lights join the traced scene as <see cref="RtRayMask.TreeStemDetail" /> and
+    ///     <see cref="RtRayMask.TreeLeafDetail" />.
+    /// </summary>
+    public float LightShadowDistance { get; init; }
+
     /// <summary>True when a temporal upscaler resolves this frame, so its motion vectors need to be exact.</summary>
     public bool Upscaling { get; init; }
 

@@ -24,7 +24,12 @@ public unsafe partial class VkGraphicsDevice
         var (srcImg, srcFmt, srcLayout, srcStage, srcAccess) = _commands.GetLastPassTargetForRead();
         if (srcImg == VkImage.Zero) return;
 
-        var bpp = srcFmt == VkFormat.FormatR32g32b32a32Sfloat ? 16 : 4;
+        var bpp = srcFmt switch
+        {
+            VkFormat.FormatR32g32b32a32Sfloat => 16,
+            VkFormat.FormatR16g16b16a16Sfloat => 8,
+            _ => 4
+        };
         var stagingBytes = (ulong)(size.X * size.Y * bpp);
 
         var bufInfo = new VkBufferCreateInfo
@@ -176,6 +181,13 @@ public unsafe partial class VkGraphicsDevice
                     rgba8[off + 3] = (byte)Math.Clamp(pF[off + 3] * 255f + 0.5f, 0f, 255f);
                 }
 
+                break;
+            }
+            case VkFormat.FormatR16g16b16a16Sfloat:
+            {
+                var pH = (Half*)src;
+                for (var i = 0; i < pixelCount * 4; i++)
+                    rgba8[i] = (byte)Math.Clamp((float)pH[i] * 255f + 0.5f, 0f, 255f);
                 break;
             }
             default:

@@ -1,14 +1,7 @@
-using System.Globalization;
 using OpenTK.Mathematics;
 using OpenTK.Windowing.GraphicsLibraryFramework;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.PixelFormats;
-using SixLabors.ImageSharp.Processing;
-using Sundex.Components;
-using Sundex.Components.FileSelector;
 using Sundex.Components.Panels;
 using Sundex.Cook;
-using Image = SixLabors.ImageSharp.Image;
 using Sundex.Engine.Input;
 using Sundex.Engine.Renderer.Assets;
 using Sundex.Render3D;
@@ -16,8 +9,7 @@ using Sundex.Render3D.Landscape.Levels;
 
 namespace Sundex.Editor;
 
-// Phase 4: Visual Content Browser, 3D thumbnail cache, drag-drop ghost preview, library imports,
-// preflight validator, Thin/Standalone .snx.lvl exporter, and Live Camera Link.
+// Content Browser: asset rows, 3D thumbnails, dragging assets into the level with a ghost preview, and asset actions.
 public sealed partial class EditorScene
 {
     private const string AssetRowPrefix = "asset:";
@@ -30,12 +22,8 @@ public sealed partial class EditorScene
     private Vector3 _ghostBoundsMin = new(-0.5f, 0f, -0.5f);
     private Vector3 _ghostBoundsMax = new(0.5f, 1.5f, 0.5f);
     private (Vector3 A, Vector3 B)[] _ghostEdges = [];
-    private LiveCameraLink? _cameraLink;
-    private PendingExport? _pendingPreviewExport;
 
-    private sealed record PendingExport(string OutPath, bool PackArchive, bool PreviewFromSpawn);
-
-    private void WirePhase4Callbacks()
+    private void WireContentBrowserCallbacks()
     {
         _state.OnContentFilterChanged = RefreshContentBrowser;
         _state.OnSelectContentAsset = SelectContentAsset;
@@ -43,11 +31,6 @@ public sealed partial class EditorScene
         _state.OnReplaceAllWithSelectedAsset = ReplaceAllWithSelectedAsset;
         _state.OnShowSelectedAssetUsages = ShowSelectedAssetUsages;
         _state.OnDeleteUnusedSelectedAsset = DeleteUnusedSelectedAsset;
-        _state.OnPromoteAssetToLibrary = PromoteSelectedAssetToLibrary;
-        _state.OnManageLibraryImports = ShowLibraryImportsDialog;
-        _state.OnRunValidation = () => RunPreflightValidation(showStatus: true);
-        _state.OnExportLevel = PromptExportLevel;
-        _state.OnToggleLiveCameraLink = ToggleLiveCameraLink;
     }
 
     private void RefreshContentBrowser()
@@ -419,8 +402,6 @@ public sealed partial class EditorScene
             ghostWire, DebugDepth.OnTop, 1.5f);
     }
 
-    // --- Asset Browser Actions ---
-
     private void RecookSelectedAsset()
     {
         var assetPath = _state.SelectedContentAsset.Peek;
@@ -599,309 +580,5 @@ public sealed partial class EditorScene
             catch (Exception ex) when (ex is IOException or InvalidDataException) { }
         }
         return used;
-    }
-
-    private void PromoteSelectedAssetToLibrary()
-    {
-        var assetPath = _state.SelectedContentAsset.Peek;
-        if (string.IsNullOrWhiteSpace(assetPath) || assetPath.StartsWith('$'))
-        {
-            _state.StatusMessage.Value = "Select a local asset to promote into a shared library";
-            return;
-        }
-
-        EditorDialogs.ShowChoice(
-            _ui,
-            _overlay,
-            "Promote to Shared Library",
-            $"Promote '{Path.GetFileName(assetPath)}' into a packed .snx.lib archive or a shared folder?",
-            "Pack into .snx.lib",
-            () => PromoteToSnxLibArchive(assetPath),
-            cancelLabel: "Copy to Folder",
-            onCancel: () => PromoteToLibraryFolder(assetPath));
-    }
-
-    private void PromoteToSnxLibArchive(string assetPath)
-    {
-        var startDir = ActiveLevel.FolderPath is { } f ? Path.GetDirectoryName(f) : Environment.CurrentDirectory;
-        EditorDialogs.ShowFileSave(_ui, _overlay, "shared" + SnxArchive.LibraryExtension,
-            [SnxArchive.LibraryExtension], "Pack", startDir, "Select or create .snx.lib archive", targetArchive =>
-        {
-            var alias = SanitizeFolderName(Path.GetFileNameWithoutExtension(targetArchive).Split('.')[0]).ToLowerInvariant();
-            try
-            {
-                var root = _objects.GetAssetsRoot(ActiveLevel);
-                var srcFull = LevelFile.ResolveAssetPath(root, assetPath);
-                var fileName = Path.GetFileName(srcFull);
-                var entries = new SortedDictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
-
-                // Preserve existing entries if appending to an existing .snx.lib archive.
-                if (File.Exists(targetArchive))
-                {
-                    using var existing = SnxArchive.Open(targetArchive);
-                    foreach (var e in existing.Entries)
-                    {
-                        if (!string.Equals(e.Path, AssetLibraryManifest.FileName, StringComparison.OrdinalIgnoreCase))
-                            entries[e.Path] = existing.ReadBytes(e.Path);
-                    }
-                }
-
-                entries[fileName] = File.ReadAllBytes(srcFull);
-                if (assetPath.EndsWith(CookedMesh.FileExtension, StringComparison.OrdinalIgnoreCase))
-                {
-                    var mesh = CookedMesh.Load(srcFull);
-                    var srcDir = Path.GetDirectoryName(srcFull)!;
-                    foreach (var mat in mesh.Materials)
-                    {
-                        foreach (var uri in (ReadOnlySpan<string?>)[mat.BaseColorTexture, mat.NormalTexture, mat.MetallicRoughnessTexture, mat.EmissiveTexture])
-                        {
-                            if (string.IsNullOrEmpty(uri)) continue;
-                            var ktx = Path.ChangeExtension(Uri.UnescapeDataString(uri), ".ktx2");
-                            var srcTex = Path.Combine(srcDir, ktx);
-                            if (File.Exists(srcTex)) entries[ktx] = File.ReadAllBytes(srcTex);
-                        }
-                    }
-                }
-
-                var archiveEntries = new List<(string Path, byte[] Data, bool Compress)>(entries.Count);
-                foreach (var (k, v) in entries)
-                    archiveEntries.Add((k, v, Compress: true));
-                SnxArchive.Create(targetArchive, SnxArchiveKind.Library, archiveEntries);
-
-                CommitPromoteImportAndReplace(assetPath, targetArchive, alias, fileName);
-            }
-            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
-            {
-                MessageDialog.Show(_ui, _overlay, "Promote failed", ex.Message);
-            }
-        });
-    }
-
-    private void PromoteToLibraryFolder(string assetPath)
-    {
-        EditorDialogs.ShowFolderOpen(_ui, _overlay, ActiveLevel.FolderPath, targetDir =>
-        {
-            var alias = SanitizeFolderName(Path.GetFileName(Path.TrimEndingDirectorySeparator(targetDir))).ToLowerInvariant();
-            try
-            {
-                var root = _objects.GetAssetsRoot(ActiveLevel);
-                var srcFull = LevelFile.ResolveAssetPath(root, assetPath);
-                var fileName = Path.GetFileName(srcFull);
-                var dstMesh = Path.Combine(targetDir, fileName);
-                Directory.CreateDirectory(targetDir);
-                File.Copy(srcFull, dstMesh, overwrite: true);
-
-                if (assetPath.EndsWith(CookedMesh.FileExtension, StringComparison.OrdinalIgnoreCase))
-                {
-                    var mesh = CookedMesh.Load(srcFull);
-                    var srcDir = Path.GetDirectoryName(srcFull)!;
-                    foreach (var mat in mesh.Materials)
-                    {
-                        foreach (var uri in (ReadOnlySpan<string?>)[mat.BaseColorTexture, mat.NormalTexture, mat.MetallicRoughnessTexture, mat.EmissiveTexture])
-                        {
-                            if (string.IsNullOrEmpty(uri)) continue;
-                            var ktx = Path.ChangeExtension(Uri.UnescapeDataString(uri), ".ktx2");
-                            var srcTex = Path.Combine(srcDir, ktx);
-                            if (File.Exists(srcTex)) File.Copy(srcTex, Path.Combine(targetDir, ktx), overwrite: true);
-                        }
-                    }
-                }
-
-                CommitPromoteImportAndReplace(assetPath, targetDir, alias, fileName);
-            }
-            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException)
-            {
-                MessageDialog.Show(_ui, _overlay, "Promote failed", ex.Message);
-            }
-        });
-    }
-
-    private void CommitPromoteImportAndReplace(string assetPath, string targetPath, string alias, string fileName)
-    {
-        var beforeImports = ActiveLevel.Imports.ToArray();
-        var addedImport = false;
-        if (!ActiveLevel.Imports.Any(i => string.Equals(i.Alias, alias, StringComparison.Ordinal)))
-        {
-            var relImport = ActiveLevel.FolderPath is { } lf
-                ? Path.GetRelativePath(lf, targetPath).Replace('\\', '/')
-                : targetPath;
-            ActiveLevel.Imports.Add(new LevelImport(relImport, alias));
-            _runtime.InvalidateAssetResolver();
-            addedImport = true;
-        }
-
-        var newRef = $"${alias}/{fileName}";
-        var objChanges = new List<ObjectChange>();
-        foreach (var obj in ActiveLevel.Objects.ToArray())
-        {
-            if (!string.Equals(obj.Mesh, assetPath, StringComparison.OrdinalIgnoreCase)) continue;
-            var updated = obj with { Mesh = newRef };
-            _runtime.UpdateObject(updated);
-            objChanges.Add(new ObjectChange(obj.Id, obj, updated, _runtime.IndexOf(obj.Id)));
-        }
-
-        var undoOps = new List<IUndoCommand>();
-        if (addedImport)
-            undoOps.Add(new ImportsEditCommand(_runtime, $"Import library ${alias}", beforeImports, ActiveLevel.Imports.ToArray(), OnImportsApplied));
-        if (objChanges.Count > 0)
-            undoOps.Add(new ObjectsEditCommand(_runtime, $"Promote to ${alias}", objChanges));
-        if (undoOps.Count == 1) _undo.Push(undoOps[0]);
-        else if (undoOps.Count > 1) _undo.Push(new CompositeUndoCommand($"Promote '{fileName}' to ${alias}", undoOps));
-
-        OnImportsApplied();
-        SyncSelectionUi();
-        _state.StatusMessage.Value = $"Promoted '{fileName}' to ${alias}";
-    }
-
-    private void ShowLibraryImportsDialog()
-    {
-        var lastSnapshot = ActiveLevel.Imports.ToArray();
-        EditorDialogs.ShowLibraryImportsDialog(_ui, _overlay, ActiveLevel, ActiveLevel.FolderPath, () =>
-        {
-            var current = ActiveLevel.Imports.ToArray();
-            _undo.Push(new ImportsEditCommand(_runtime, "Edit library imports", lastSnapshot, current, OnImportsApplied));
-            lastSnapshot = current;
-            _runtime.InvalidateAssetResolver();
-            OnImportsApplied();
-            _state.StatusMessage.Value = $"Library imports updated ({ActiveLevel.Imports.Count})";
-        });
-    }
-
-    private void OnImportsApplied()
-    {
-        RefreshContentBrowser();
-        SyncPhase3Ui();
-        SyncUndoAndChunksUi();
-    }
-
-    // --- Preflight Validator & Exporter ---
-
-    private LevelValidationReport RunPreflightValidation(bool showStatus)
-    {
-        var report = LevelValidator.Validate(ActiveLevel, _objects.GetAssetsRoot(ActiveLevel), runtime: _runtime);
-        var rows = new List<ValidationIssueRow>(report.Issues.Count);
-        foreach (var issue in report.Issues)
-            rows.Add(new ValidationIssueRow(
-                issue.Severity == ValidationSeverity.Error ? "ERR" : "WARN",
-                issue.Category,
-                issue.Message,
-                issue.Severity == ValidationSeverity.Error));
-        _state.ValidationIssues.Value = rows;
-        _state.ValidationSummary.Value = report.Issues.Count == 0
-            ? "Preflight OK: 0 errors, 0 warnings"
-            : $"{report.ErrorCount} error(s), {report.WarningCount} warning(s)";
-        var vramMb = report.EstimatedTextureVramBytes / (1024.0 * 1024.0);
-        _state.ValidationVramText.Value = string.Create(CultureInfo.InvariantCulture,
-            $"Est. texture VRAM: {vramMb:F1} MB   Orphans: {report.OrphanedAssets.Count}");
-        if (showStatus)
-            _state.StatusMessage.Value = _state.ValidationSummary.Peek;
-        return report;
-    }
-
-    private byte[]? CaptureCleanFramePng(Vector2i size)
-    {
-        if (size.X <= 0 || size.Y <= 0) return null;
-        try
-        {
-            var raw = new byte[size.X * size.Y * 4];
-            Runtime.Device.ReadPixels(new Box2i(0, 0, size.X, size.Y), raw);
-            using var img = Image.LoadPixelData<Rgba32>(raw, size.X, size.Y);
-            img.Mutate(ctx => ctx.Resize(512, 288));
-            using var ms = new MemoryStream();
-            img.SaveAsPng(ms);
-            return ms.ToArray();
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private void PromptExportLevel()
-    {
-        var report = RunPreflightValidation(showStatus: false);
-        if (report.HasErrors)
-        {
-            _state.RightTab.Value = "validate";
-            MessageDialog.Show(_ui, _overlay, "Export blocked by preflight errors",
-                $"Fix {report.ErrorCount} validation error(s) in the Validate tab before exporting.");
-            return;
-        }
-
-        var packArchive = _state.ExportPackArchive.Peek;
-        var defaultName = SanitizeFolderName(ActiveLevel.Name) + (packArchive ? LevelFile.BundleExtension : "");
-        var startDir = ActiveLevel.FolderPath is { } f ? Path.GetDirectoryName(f) : Environment.CurrentDirectory;
-
-        if (packArchive)
-        {
-            EditorDialogs.ShowFileSave(_ui, _overlay, defaultName, [LevelFile.BundleExtension], "Export", startDir,
-                "Export .snx.lvl bundle", outPath => QueueCleanExport(outPath, packArchive: true));
-        }
-        else
-        {
-            EditorDialogs.ShowFolderSave(_ui, _overlay, SanitizeFolderName(ActiveLevel.Name), startDir,
-                outDir => QueueCleanExport(outDir, packArchive: false));
-        }
-    }
-
-    // Defers export by one frame so RenderOffscreen captures a clean UI-free, gizmo-free preview.png inside the open frame.
-    private void QueueCleanExport(string outPath, bool packArchive)
-    {
-        Simulate(false);
-        _pendingPreviewExport = new PendingExport(outPath, packArchive, _state.ExportPreviewFromSpawn.Peek);
-        _state.StatusMessage.Value = "Capturing clean preview and exporting...";
-    }
-
-    private void FinishPendingExport(PendingExport pending, byte[]? preview)
-    {
-        try
-        {
-            var opts = new LevelExportOptions
-            {
-                Mode = _state.ExportStandalone.Peek ? LevelExportMode.Standalone : LevelExportMode.Thin,
-                PackSingleArchive = pending.PackArchive,
-                PruneOrphanedAssets = _state.ExportPruneOrphans.Peek,
-                PreviewPngBytes = preview
-            };
-            var res = LevelExporter.Export(ActiveLevel, _objects.GetAssetsRoot(ActiveLevel), pending.OutPath, opts);
-            var kb = res.TotalBytes / 1024.0;
-            _state.StatusMessage.Value = string.Create(CultureInfo.InvariantCulture,
-                $"Exported {opts.Mode} ({res.EntryCount} entries, {kb:F0} KB, pruned {res.PrunedOrphans})");
-            ShowToast(_state.StatusMessage.Peek, ToastSeverity.Success);
-        }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException or UnauthorizedAccessException)
-        {
-            Logger.Error(ex, "Level export to '{Path}' failed", pending.OutPath);
-            MessageDialog.Show(_ui, _overlay, "Export failed", ex.Message);
-        }
-    }
-
-    // --- Live Camera Link ---
-
-    private void ToggleLiveCameraLink()
-    {
-        if (_cameraLink is not null)
-        {
-            _cameraLink.Dispose();
-            _cameraLink = null;
-            _state.LiveCameraLinkActive.Value = false;
-            _state.StatusMessage.Value = "Live Camera Link off";
-        }
-        else
-        {
-            _cameraLink = LiveCameraLink.CreateSender();
-            _state.LiveCameraLinkActive.Value = true;
-            _state.StatusMessage.Value = $"Live Camera Link broadcasting on UDP 127.0.0.1:{LiveCameraLink.DefaultPort}";
-        }
-    }
-
-    private void BroadcastLiveCameraIfActive()
-    {
-        if (_cameraLink is null) return;
-        _cameraLink.Send(new LiveCameraPose(
-            _camera.Position,
-            _editorCamera.Yaw,
-            _editorCamera.Pitch,
-            MathHelper.RadiansToDegrees(_camera.FieldOfViewY)));
     }
 }

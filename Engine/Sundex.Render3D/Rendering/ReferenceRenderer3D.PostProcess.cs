@@ -110,8 +110,12 @@ public sealed partial class ReferenceRenderer3D
         // A debug view shows its term as it is: no exposure, bloom, night vision or curve.
         var debugView = ShadingView != ShadingView.Lit;
         var linearHdr = LinearHdrOutput && !debugView && !RtDebugActive;
+        // A target without room above white gets the SDR picture.
+        var hdr = _device.Capabilities.HdrOutput && _target is null or { Format: TextureFormat.Rgba16Float }
+                  && !debugView && !RtDebugActive;
         cmd.PushConstants(new TonemapPush
         {
+            HdrHeadroom = hdr ? MathF.Max(1f, HdrHeadroom) : 1f,
             Exposure = RtDebugActive || debugView || linearHdr ? 1f : AppliedExposure,
             BloomIntensity = RtOverridesHdr || debugView || linearHdr ? 0f : BloomIntensity,
             Curve = linearHdr ? LinearHdrCurve : debugView ? PassthroughCurve : (uint)Tonemapper,

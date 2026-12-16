@@ -6,6 +6,7 @@ using Sundex.Engine.Renderer.Abstract;
 using Sundex.Engine.Renderer.Attributes;
 using Sundex.Engine.Renderer.Buffers;
 using Sundex.Engine.Renderer.Textures;
+using BitOperations = System.Numerics.BitOperations;
 
 namespace Sundex.Core.Renderer.Planes.Blur;
 
@@ -57,7 +58,7 @@ internal sealed class DualKawaseBlur : IBlurMethod, IGamePreloadable
         var (iterations, offset) = Level(blur.Strength);
         // Halve only while the shorter side still can, so every halving has a size of its own in the pool.
         iterations = Math.Max(1, Math.Min(iterations,
-            System.Numerics.BitOperations.Log2((uint)Math.Min(source.Width, source.Height))));
+            BitOperations.Log2((uint)Math.Min(source.Width, source.Height))));
         _levels[0] = source;
         for (var level = 1; level <= iterations; level++)
             _levels[level] = Halvings.Rent(new Vector2i(1 + ((source.Width - 1) >> level),

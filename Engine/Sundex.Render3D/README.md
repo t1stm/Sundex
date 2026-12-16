@@ -1,6 +1,6 @@
 # Sundex.Render3D
 
-A GPU-driven clustered forward renderer on `Sundex.Engine`'s Vulkan 3D tier: two-phase Hi-Z occlusion culling, metallic-roughness shading, cascaded shadows, particles, dual Kawase bloom, MSAA, and ACES, AgX or Tony McMapface tonemapping. Geometry draws through task and mesh shaders when the device has them, and through indirect-count draws otherwise.
+A GPU-driven clustered forward renderer on `Sundex.Engine`'s Vulkan 3D tier: two-phase Hi-Z occlusion culling, metallic-roughness shading, cascaded shadows, ray-traced shadows for point and spot lights, particles, dual Kawase bloom, MSAA, and ACES, AgX or Tony McMapface tonemapping. Geometry draws through task and mesh shaders when the device has them, and through indirect-count draws otherwise.
 
 ## Build
 
@@ -19,6 +19,7 @@ The folders group code only. Every type stays in the `Sundex.Render3D` namespace
 - `Rendering/ReferenceRenderer3D.cs` holds the renderer's settings, debug shading views and frame setup.
 - `Rendering/ReferenceRenderer3D.Graph.cs` builds each frame's render graph.
 - `Rendering/ReferenceRenderer3D.Passes.cs` records the culling, depth, shadow, lighting and forward passes.
+- `Rendering/ReferenceRenderer3D.LightShadows.cs` traces the point and spot lights' shadows.
 - `Rendering/ReferenceRenderer3D.PostProcess.cs` records bloom, tonemapping and the overlay pass.
 - `Rendering/ReferenceRenderer3D.GpuData.cs` holds the uniform and push-constant layouts.
 - `Rendering/ICustomGeometry3D.cs` defines the hooks for custom geometry passes and post-tonemap overlays.

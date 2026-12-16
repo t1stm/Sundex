@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using System.Xml;
+using IOPath = System.IO.Path;
 
 namespace Sundex.Markup.Generator;
 
@@ -87,7 +88,7 @@ internal sealed class MarkupDocument
     public static MarkupDocument Parse(string path, string text)
     {
         var document = new MarkupDocument { Path = path };
-        var file = System.IO.Path.GetFileName(path);
+        var file = IOPath.GetFileName(path);
         var stem = file.EndsWith(".snx.xml", StringComparison.OrdinalIgnoreCase) ? file.Substring(0, file.Length - 8) : file;
 
         try

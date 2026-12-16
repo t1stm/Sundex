@@ -1,3 +1,4 @@
+using System.Numerics;
 using System.Runtime.CompilerServices;
 using OpenTK.Windowing.GraphicsLibraryFramework;
 
@@ -42,7 +43,7 @@ public struct KeySet
         {
             var word = _words[wordIndex];
             if (word == 0) continue;
-            var bit = System.Numerics.BitOperations.TrailingZeroCount(word);
+            var bit = BitOperations.TrailingZeroCount(word);
             key = (Keys)((wordIndex << 6) + bit);
             return true;
         }

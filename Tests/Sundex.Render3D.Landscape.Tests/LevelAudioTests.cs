@@ -9,6 +9,7 @@ using Sundex.Engine.Renderer.Assets;
 using Sundex.Physics;
 using Sundex.Render3D.Landscape.Audio;
 using Sundex.Render3D.Landscape.Levels;
+using NVector3 = System.Numerics.Vector3;
 
 namespace Sundex.Render3D.Landscape.Tests;
 
@@ -318,7 +319,7 @@ public class LevelAudioTests
         Assert.Equal(1, audio.ActiveSpatialVoiceCount);
         var voice = audio.TryGetEmitterVoice(kept.Id);
         Assert.NotNull(voice);
-        Assert.Equal(new System.Numerics.Vector3(3f, 2f, -4f), voice!.WorldPosition);
+        Assert.Equal(new NVector3(3f, 2f, -4f), voice!.WorldPosition);
         Assert.Equal(0.42f, voice.Volume, 2);
     }
 

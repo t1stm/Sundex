@@ -6,7 +6,7 @@ import r3d_common;
 import r3d_lighting;
 import tree_common;
 import distant_tree_scatter;
-import phase3_lighting;
+import distant_lighting;
 import forest_crown;
 import foliage_lighting;
 import level_data;

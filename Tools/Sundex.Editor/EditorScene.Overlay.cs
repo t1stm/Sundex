@@ -41,7 +41,7 @@ public sealed partial class EditorScene
             DrawBounds();
             DrawSpawns();
             DrawDecalsAndProbes();
-            DrawPhase3Overlays();
+            DrawMarkerOverlays();
             DrawSelection();
             if (ActiveLevel.Splines.Count > 0)
                 SplineTool.DrawSplines(_debug, _runtime.World, ActiveLevel.Splines, _activeSplineId, _selectedSplinePoint);

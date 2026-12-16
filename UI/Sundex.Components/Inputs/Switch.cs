@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using OpenTK.Mathematics;
+using OpenTK.Windowing.Common;
+using OpenTK.Windowing.GraphicsLibraryFramework;
 using Sundex.Components.Abstractions;
 using Sundex.Components.Attributes;
 using Sundex.Components.Panels;
@@ -112,11 +114,11 @@ public sealed class Switch : FlexPanel
         if (!Disabled) Value = !Value;
     }
 
-    public override bool HandleKeyDown(OpenTK.Windowing.Common.KeyboardKeyEventArgs args)
+    public override bool HandleKeyDown(KeyboardKeyEventArgs args)
     {
-        if (Disabled || args.IsRepeat || args.Key is not (OpenTK.Windowing.GraphicsLibraryFramework.Keys.Enter
-                or OpenTK.Windowing.GraphicsLibraryFramework.Keys.KeyPadEnter
-                or OpenTK.Windowing.GraphicsLibraryFramework.Keys.Space))
+        if (Disabled || args.IsRepeat || args.Key is not (Keys.Enter
+                or Keys.KeyPadEnter
+                or Keys.Space))
             return false;
         Flip();
         return true;

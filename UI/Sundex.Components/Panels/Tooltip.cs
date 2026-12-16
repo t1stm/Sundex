@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using OpenTK.Mathematics;
 using Sundex.Components.Abstractions;
 using Sundex.Components.Attributes;
 using Sundex.Components.Labels;
@@ -98,7 +99,7 @@ public class Tooltip : FlexPanel
             MaxWidth = BubbleMaxWidth,
             Padding = 6,
             BorderRadius = 4,
-            Fill = new OpenTK.Mathematics.Vector4(0.08f, 0.07f, 0.12f, 0.96f)
+            Fill = new Vector4(0.08f, 0.07f, 0.12f, 0.96f)
         };
         _bubble.Classes.Add("tooltip-bubble");
         _bubble.AddChild(label);

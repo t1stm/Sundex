@@ -1,4 +1,5 @@
 using OpenTK.Mathematics;
+using Sundex.Engine.Renderer.Textures;
 
 namespace Sundex.Engine.Renderer;
 
@@ -21,7 +22,7 @@ public interface IGraphicsDevice : IDisposable
     void ReadPixels(Box2i rectangle, Span<byte> rgba8);
     GpuTimer CreateGpuTimer();
     void WarmPipeline(Pipeline pipeline, in AttachmentSignature signature) { }
-    int RegisterBindless(Textures.GPUTexture texture) => -1;
+    int RegisterBindless(GPUTexture texture) => -1;
 
     /// <summary>
     ///     Added to the mip level that <see cref="Sampler.AnisotropicRepeat" /> picks, from the next frame on. A
@@ -29,8 +30,8 @@ public interface IGraphicsDevice : IDisposable
     ///     for the GPU to go idle. Only the Vulkan backend applies it.
     /// </summary>
     float MipLodBias { get => 0f; set { } }
-    void Preload(Textures.GPUTexture texture) { }
-    bool IsResident(Textures.GPUTexture texture) => true;
+    void Preload(GPUTexture texture) { }
+    bool IsResident(GPUTexture texture) => true;
     IReadOnlyList<GpuPassTiming> LastPassTimings => [];
     double LastFrameGpuMs => 0.0;
 }
@@ -52,10 +53,10 @@ public readonly record struct GpuPassTiming(string Name, double GpuMs, GpuPassQu
 }
 
 public readonly record struct AttachmentSignature(
-    Textures.TextureFormat ColorFormat = Textures.TextureFormat.Rgba8Unorm,
+    TextureFormat ColorFormat = TextureFormat.Rgba8Unorm,
     bool HasDepth = false,
     int SampleCount = 1,
-    Textures.TextureFormat DepthFormat = Textures.TextureFormat.Depth32Float);
+    TextureFormat DepthFormat = TextureFormat.Depth32Float);
 
 public readonly record struct MemoryHeapStats(bool DeviceLocal, long Size, long Budget, long Usage, long SundexUsage);
 
@@ -77,4 +78,11 @@ public sealed record DeviceCapabilities
     public bool SupportsAsyncCompute { get; init; }
     public bool SupportsAccelerationStructure { get; init; }
     public bool SupportsOpacityMicromap { get; init; }
+
+    /// <summary>Whether the window shows HDR: <c>SUNDEX_HDR</c> asks for it and the desktop offers HDR10.</summary>
+    public bool HdrOutput { get; init; }
+
+    /// <summary>The format for a frame that is copied to the window. With HDR it holds highlights above 1.</summary>
+    public TextureFormat WindowFormat =>
+        HdrOutput ? TextureFormat.Rgba16Float : TextureFormat.Rgba8Unorm;
 }

@@ -1,4 +1,4 @@
-module phase3_lighting;
+module distant_lighting;
 
 import r3d_common;
 import r3d_lighting;

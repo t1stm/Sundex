@@ -1341,7 +1341,7 @@
               </else>
             </if>
 
-            <!-- ENVIRONMENT TAB (Phase 3 Expanded) -->
+            <!-- ENVIRONMENT TAB -->
             <if condition="{Context.RightTab.Value == &quot;environment&quot;}">
               <label class="section-title" value="Time of day"/>
               <flex class="prop-row">
@@ -1522,10 +1522,11 @@
               <flex class="option-col">
                 <label class="option-label" value="Quality preset"/>
                 <flex class="mode-row">
-                  <button class="mode-btn" class.active="{Context.GraphicsPreset.Value == &quot;Low&quot;}" on.click="{() => Context.OnPickGraphicsPreset?.Invoke(&quot;Low&quot;)}"><label class="btn-small" value="Low"/></button>
-                  <button class="mode-btn" class.active="{Context.GraphicsPreset.Value == &quot;Medium&quot;}" on.click="{() => Context.OnPickGraphicsPreset?.Invoke(&quot;Medium&quot;)}"><label class="btn-small" value="Medium"/></button>
-                  <button class="mode-btn" class.active="{Context.GraphicsPreset.Value == &quot;High&quot;}" on.click="{() => Context.OnPickGraphicsPreset?.Invoke(&quot;High&quot;)}"><label class="btn-small" value="High"/></button>
-                  <button class="mode-btn" class.active="{Context.GraphicsPreset.Value == &quot;Ultra&quot;}" on.click="{() => Context.OnPickGraphicsPreset?.Invoke(&quot;Ultra&quot;)}"><label class="btn-small" value="Ultra"/></button>
+                  <button class="mode-btn preset-btn" class.active="{Context.GraphicsPreset.Value == &quot;Potato&quot;}" on.click="{() => Context.OnPickGraphicsPreset?.Invoke(&quot;Potato&quot;)}"><label class="btn-small" value="Potato"/></button>
+                  <button class="mode-btn preset-btn" class.active="{Context.GraphicsPreset.Value == &quot;Low&quot;}" on.click="{() => Context.OnPickGraphicsPreset?.Invoke(&quot;Low&quot;)}"><label class="btn-small" value="Low"/></button>
+                  <button class="mode-btn preset-btn" class.active="{Context.GraphicsPreset.Value == &quot;Medium&quot;}" on.click="{() => Context.OnPickGraphicsPreset?.Invoke(&quot;Medium&quot;)}"><label class="btn-small" value="Medium"/></button>
+                  <button class="mode-btn preset-btn" class.active="{Context.GraphicsPreset.Value == &quot;High&quot;}" on.click="{() => Context.OnPickGraphicsPreset?.Invoke(&quot;High&quot;)}"><label class="btn-small" value="High"/></button>
+                  <button class="mode-btn preset-btn" class.active="{Context.GraphicsPreset.Value == &quot;Ultra&quot;}" on.click="{() => Context.OnPickGraphicsPreset?.Invoke(&quot;Ultra&quot;)}"><label class="btn-small" value="Ultra"/></button>
                 </flex>
                 <if condition="{Context.GraphicsPreset.Value == &quot;Custom&quot;}">
                   <label class="hint" value="Custom"/>
@@ -1539,6 +1540,10 @@
                       <button class="mode-btn" class.active="{option.Picked.Value == choice}"
                               on.click="{() => Context.OnPickGraphics?.Invoke(option, choice)}"><label class="btn-small" value="{choice}"/></button>
                     </each>
+                    <if condition="{option.Range != null}">
+                      <scrub-field class="prop-num" step="1" min="{option.Range?.Min ?? 0}" max="{option.Range?.Max ?? 100}" unit="%" value="{option.Percent}"
+                                   on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } percent }) Context.OnPickGraphics?.Invoke(option, GraphicsOption.FormatPercent(percent)); }}"/>
+                    </if>
                   </flex>
                   <if condition="{option.Note.Value != &quot;&quot;}">
                     <label class="hint" value="{option.Note.Value}"/>
@@ -1643,7 +1648,7 @@
               </button>
             </if>
 
-            <!-- VALIDATE & EXPORT TAB (Phase 4) -->
+            <!-- VALIDATE & EXPORT TAB -->
             <if condition="{Context.RightTab.Value == &quot;validate&quot;}">
               <label class="section-title" value="Preflight validator"/>
               <button class="full-btn" on.click="{() => Context.OnRunValidation?.Invoke()}">

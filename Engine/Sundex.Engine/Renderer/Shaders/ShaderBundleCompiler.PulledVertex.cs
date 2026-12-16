@@ -1,10 +1,12 @@
+using System.Text;
+
 namespace Sundex.Engine.Renderer.Shaders;
 
 public static partial class ShaderBundleCompiler
 {
     private static string BuildPulledShaderSource(string fullSource, string entryName, ParsedSlangReflection parsed)
     {
-        var sb = new System.Text.StringBuilder();
+        var sb = new StringBuilder();
         var escaped = fullSource.Replace('\\', '/');
         sb.AppendLine($"#include \"{escaped}\"");
         sb.AppendLine("import sundex;");
@@ -75,7 +77,7 @@ public static partial class ShaderBundleCompiler
         return sb.ToString();
     }
 
-    private static void EmitStreamGetter(System.Text.StringBuilder sb, string fnName, string prefix, uint fallback)
+    private static void EmitStreamGetter(StringBuilder sb, string fnName, string prefix, uint fallback)
     {
         sb.AppendLine($"uint {fnName}(uint s)");
         sb.AppendLine("{");

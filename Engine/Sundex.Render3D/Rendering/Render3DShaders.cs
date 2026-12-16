@@ -1,4 +1,5 @@
 using System.Reflection;
+using Sundex.Core;
 using Sundex.Engine.Renderer.Shaders;
 
 namespace Sundex.Render3D;
@@ -48,6 +49,7 @@ internal sealed class Render3DShaders : IDisposable
     public Shader RtCacheEvict { get; }
     public Shader RtCacheUpdate { get; }
     public Shader RtFinalGather { get; }
+    public Shader RtLightShadows { get; }
     public Shader RtDenoiseTemporal { get; }
     public Shader RtDenoiseAtrous { get; }
     public Shader RtBilateralUpsample { get; }
@@ -98,6 +100,7 @@ internal sealed class Render3DShaders : IDisposable
         RtCacheEvict = Load("r3d_rt_cache_evict");
         RtCacheUpdate = Load("r3d_rt_cache_update");
         RtFinalGather = Load("r3d_rt_final_gather");
+        RtLightShadows = Load("r3d_rt_light_shadows");
         RtDenoiseTemporal = Load("r3d_rt_denoise_temporal");
         RtDenoiseAtrous = Load("r3d_rt_denoise_atrous");
         RtBilateralUpsample = Load("r3d_rt_bilateral_upsample");
@@ -105,7 +108,7 @@ internal sealed class Render3DShaders : IDisposable
         ProbeCaptureCopy = Load("probe_capture_copy");
         ProbePrefilter = Load("probe_prefilter");
         // The 2D path's dual Kawase pass, from Sundex.Core.
-        Kawase = Load(typeof(Core.Renderable).Assembly, "Sundex.Core.Assets.Shaders.Blur.kawase.snx.shader", "kawase");
+        Kawase = Load(typeof(Renderable).Assembly, "Sundex.Core.Assets.Shaders.Blur.kawase.snx.shader", "kawase");
     }
 
     /// <summary>Loads one of this assembly's shader bundles by file name.</summary>

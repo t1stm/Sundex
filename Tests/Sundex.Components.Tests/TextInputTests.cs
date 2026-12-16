@@ -2,6 +2,7 @@ using OpenTK.Mathematics;
 using OpenTK.Windowing.Common;
 using OpenTK.Windowing.GraphicsLibraryFramework;
 using Sundex.Components.Inputs;
+using Sundex.Components.Labels;
 using Sundex.Components.Panels;
 
 namespace Sundex.Components.Tests;
@@ -327,7 +328,7 @@ public class TextInputTests
     public void Placeholder_ShowsOnlyWhileTheFieldIsEmpty()
     {
         var (_, _, input) = NewInput();
-        var placeholder = input.Children.OfType<Labels.Label>().Last();
+        var placeholder = input.Children.OfType<Label>().Last();
         input.Placeholder = "Filter sounds";
         Assert.Equal("Filter sounds", Shown());
 

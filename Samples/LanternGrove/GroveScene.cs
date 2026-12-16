@@ -92,6 +92,7 @@ internal sealed class GroveScene(GameRuntime runtime) : Scene(runtime)
             {
                 Width = size.X,
                 Height = size.Y,
+                Format = Runtime.Device.Capabilities.WindowFormat,
                 Usage = TextureUsage.RenderTarget | TextureUsage.Sampled,
                 MipLevels = 1,
                 MipmapMode = MipmapMode.Disabled

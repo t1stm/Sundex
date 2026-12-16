@@ -6,8 +6,14 @@ namespace Sundex.Engine.Backends.Vulkan;
 internal sealed unsafe class VkSwapchain(
     VkPhysicalDevice physicalDevice,
     VkDevice device,
-    VkSurfaceKHR surface) : IDisposable
+    VkSurfaceKHR surface,
+    bool hdr,
+    bool hasHdrMetadata) : IDisposable
 {
+    // ponytail: four times HdrWindow.slang's white, ReferenceRenderer3D.HdrHeadroom's default. Pass it in once an app
+    // can set its own.
+    private const float MaxNits = 812f;
+
     private VkSwapchainKHR _swapchain;
     private VkImage[] _images = [];
     private VkImageView[] _views = [];
@@ -54,12 +60,7 @@ internal sealed unsafe class VkSwapchain(
             return;
         }
 
-        uint fmtCount = 0;
-        Vk.GetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &fmtCount, null);
-        var fmts = new VkSurfaceFormatKHR[fmtCount];
-        fixed (VkSurfaceFormatKHR* pFmts = fmts)
-            Vk.GetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &fmtCount, pFmts);
-
+        var fmts = SurfaceFormats(physicalDevice, surface);
         var chosen = fmts[0];
         foreach (var f in fmts)
         {
@@ -69,6 +70,7 @@ internal sealed unsafe class VkSwapchain(
             chosen = f;
             break;
         }
+        if (hdr && FindHdrFormat(fmts) is { } hdrFormat) chosen = hdrFormat;
 
         uint modeCount = 0;
         Vk.GetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &modeCount, null);
@@ -113,6 +115,7 @@ internal sealed unsafe class VkSwapchain(
             Vk.DestroySwapchainKHR(device, oldSwapchain, null);
 
         _swapchain = newSwapchain;
+        if (hasHdrMetadata && chosen.colorSpace == VkColorSpaceKHR.ColorSpaceHdr10St2084Ext) SetHdrMetadata();
         Format = chosen.format;
         Extent = extent;
 
@@ -148,6 +151,45 @@ internal sealed unsafe class VkSwapchain(
             fixed (VkSemaphore* pS = &_renderFinished[i])
                 VkGraphicsDevice.Check(Vk.CreateSemaphore(device, &semInfo, null, pS), "vkCreateSemaphore");
         }
+    }
+
+    public static VkSurfaceFormatKHR[] SurfaceFormats(VkPhysicalDevice physicalDevice, VkSurfaceKHR surface)
+    {
+        uint count = 0;
+        Vk.GetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &count, null);
+        var formats = new VkSurfaceFormatKHR[count];
+        fixed (VkSurfaceFormatKHR* pFormats = formats)
+            Vk.GetPhysicalDeviceSurfaceFormatsKHR(physicalDevice, surface, &count, pFormats);
+        return formats;
+    }
+
+    /// <summary>A 10-bit HDR10 format, the one HDR format that KDE, GNOME and Windows all offer.</summary>
+    public static VkSurfaceFormatKHR? FindHdrFormat(VkSurfaceFormatKHR[] formats)
+    {
+        foreach (var f in formats)
+        {
+            if (f.colorSpace == VkColorSpaceKHR.ColorSpaceHdr10St2084Ext &&
+                f.format is VkFormat.FormatA2b10g10r10UnormPack32 or VkFormat.FormatA2r10g10b10UnormPack32)
+                return f;
+        }
+        return null;
+    }
+
+    // Tells the desktop how bright the content gets, so it can fit that to the display. The colors stay within sRGB's.
+    private void SetHdrMetadata()
+    {
+        var sc = _swapchain;
+        var metadata = new VkHdrMetadataEXT
+        {
+            sType = VkStructureType.StructureTypeHdrMetadataExt,
+            displayPrimaryRed = new VkXYColorEXT { x = 0.64f, y = 0.33f },
+            displayPrimaryGreen = new VkXYColorEXT { x = 0.30f, y = 0.60f },
+            displayPrimaryBlue = new VkXYColorEXT { x = 0.15f, y = 0.06f },
+            whitePoint = new VkXYColorEXT { x = 0.3127f, y = 0.3290f },
+            maxLuminance = MaxNits,
+            maxContentLightLevel = MaxNits
+        };
+        Vk.SetHdrMetadataEXT(device, 1, &sc, &metadata);
     }
 
     public VkResult AcquireNextImage(VkSemaphore acquireSemaphore, out uint imageIndex)

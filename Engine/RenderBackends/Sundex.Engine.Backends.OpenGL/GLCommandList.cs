@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
 using OpenTK.Graphics.OpenGL;
 using OpenTK.Mathematics;
@@ -286,7 +287,7 @@ internal sealed class GLCommandList(GLGraphicsDevice device, ILogger logger) : I
         {
             _view = viewProjection;
             _hasView = true;
-            UploadUniforms(0, System.Runtime.InteropServices.MemoryMarshal.AsBytes(new ReadOnlySpan<Matrix4>(in _view)));
+            UploadUniforms(0, MemoryMarshal.AsBytes(new ReadOnlySpan<Matrix4>(in _view)));
             _viewBound = true;
         }
         else

@@ -7,6 +7,7 @@ using Serilog.Core;
 using Serilog.Events;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
+using Sundex.Core;
 using Sundex.Engine.AssetManagement;
 using Sundex.Engine.Backends.Vulkan;
 using Sundex.Engine.Renderer;
@@ -126,7 +127,7 @@ public class VkPipelineGpuTests
         string cachePath;
         try
         {
-            var assets = new AssetProvider(logger, [typeof(Sundex.Core.Renderable).Assembly, typeof(Game).Assembly]);
+            var assets = new AssetProvider(logger, [typeof(Renderable).Assembly, typeof(Game).Assembly]);
             var coloredShader = assets.ShaderPool.GetOrLoad("Assets/Shaders/Planes/Colored/colored");
             var texturedShader = assets.ShaderPool.GetOrLoad("Assets/Shaders/Planes/Textured/textured");
             var instancedShader = assets.ShaderPool.GetOrLoad("Assets/Shaders/Planes/Colored/instanced");

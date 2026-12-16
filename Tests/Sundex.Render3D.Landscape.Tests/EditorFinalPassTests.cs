@@ -6,6 +6,8 @@ using Sundex.Cook;
 using Sundex.Editor;
 using Sundex.Editor.Terrain;
 using Sundex.Engine.Renderer.Assets;
+using Sundex.Engine.Renderer.Cameras;
+using Sundex.Engine.Renderer.Textures;
 using Sundex.Physics;
 using Sundex.Render3D.Landscape.Levels;
 
@@ -260,8 +262,8 @@ public sealed class EditorFinalPassTests
             Assert.EndsWith(".ktx2", albedoPath);
             Assert.EndsWith(".ktx2", normalPath);
             Assert.NotEqual(albedoPath, normalPath);
-            Assert.Equal(Sundex.Engine.Renderer.Textures.TextureFormat.Bc7Srgb, Ktx2Image.Load(albedoPath).Format);
-            Assert.Equal(Sundex.Engine.Renderer.Textures.TextureFormat.Bc5Unorm, Ktx2Image.Load(normalPath).Format);
+            Assert.Equal(TextureFormat.Bc7Srgb, Ktx2Image.Load(albedoPath).Format);
+            Assert.Equal(TextureFormat.Bc5Unorm, Ktx2Image.Load(normalPath).Format);
         }
         finally
         {
@@ -307,7 +309,7 @@ public sealed class EditorFinalPassTests
         editorCam.ToggleTopDown(world);
         Assert.True(editorCam.TopDown);
 
-        var camera = new Sundex.Engine.Renderer.Cameras.PerspectiveCamera(Vector3.Zero, new Vector2i(320, 180));
+        var camera = new PerspectiveCamera(Vector3.Zero, new Vector2i(320, 180));
         editorCam.ApplyTo(camera);
         var origBookmark = editorCam.Bookmark();
         var origPos = camera.Position;
@@ -422,9 +424,9 @@ public sealed class EditorFinalPassTests
 
             SceneCooker.CookScene(rawDir, outDir);
 
-            Assert.Equal(Sundex.Engine.Renderer.Textures.TextureFormat.Bc7Srgb, Ktx2Image.Load(Path.Combine(outDir, "1001.ktx2")).Format);
-            Assert.Equal(Sundex.Engine.Renderer.Textures.TextureFormat.Bc5Unorm, Ktx2Image.Load(Path.Combine(outDir, "1002.ktx2")).Format);
-            Assert.Equal(Sundex.Engine.Renderer.Textures.TextureFormat.Bc7Unorm, Ktx2Image.Load(Path.Combine(outDir, "1003.ktx2")).Format);
+            Assert.Equal(TextureFormat.Bc7Srgb, Ktx2Image.Load(Path.Combine(outDir, "1001.ktx2")).Format);
+            Assert.Equal(TextureFormat.Bc5Unorm, Ktx2Image.Load(Path.Combine(outDir, "1002.ktx2")).Format);
+            Assert.Equal(TextureFormat.Bc7Unorm, Ktx2Image.Load(Path.Combine(outDir, "1003.ktx2")).Format);
         }
         finally
         {

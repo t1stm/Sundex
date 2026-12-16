@@ -3,7 +3,7 @@ import r3d_common;
 import r3d_forward;
 import r3d_lighting;
 import perimeter_shrubs;
-import phase3_lighting;
+import distant_lighting;
 import world_terrain;
 import seasons;
 

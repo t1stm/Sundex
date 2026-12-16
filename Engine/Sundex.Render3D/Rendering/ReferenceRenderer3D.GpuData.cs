@@ -52,6 +52,8 @@ public sealed partial class ReferenceRenderer3D
         public ulong ProbeClusterCountsAddr;
         public ulong ProbeClusterIndicesAddr;
         public uint DecalCount, ProbeCount, DecalProbePad0, DecalProbePad1;
+        public ulong LightShadowsAddr;
+        public float LightShadowFadeStart, LightShadowFadeEnd;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -133,7 +135,7 @@ public sealed partial class ReferenceRenderer3D
     {
         public float Exposure, BloomIntensity;
         public uint Curve;
-        public float Pad;
+        public float HdrHeadroom;
         public Vector2 NightVision;
         public Vector2 Pad2;
     }

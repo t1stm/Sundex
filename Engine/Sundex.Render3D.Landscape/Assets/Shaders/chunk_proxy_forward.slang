@@ -9,7 +9,7 @@ import wind_field;
 import world_terrain;
 import grass_common;
 import meadow_surface;
-import phase3_lighting;
+import distant_lighting;
 import meadow_lighting;
 import forest_crown;
 import seasons;

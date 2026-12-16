@@ -6,7 +6,7 @@ import foliage_lighting;
 import r3d_forward;
 import wind_field;
 import grass_common;
-import phase3_lighting;
+import distant_lighting;
 
 [[vk::binding(10, 0)]] StructuredBuffer<GrassPatch> Patches;
 [[vk::binding(11, 0)]] ConstantBuffer<GrassDrawUniforms> GrassDraw;

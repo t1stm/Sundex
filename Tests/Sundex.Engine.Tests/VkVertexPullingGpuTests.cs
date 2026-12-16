@@ -6,6 +6,7 @@ using OpenTK.Windowing.Desktop;
 using Serilog;
 using Serilog.Core;
 using Serilog.Events;
+using Sundex.Core;
 using Sundex.Engine.AssetManagement;
 using Sundex.Engine.Backends.OpenGL;
 using Sundex.Engine.Backends.Vulkan;
@@ -107,7 +108,7 @@ public class VkVertexPullingGpuTests
             using var device = backend.CreateDevice(window, logger);
             device.Resize(256, 256);
 
-            var assets = new AssetProvider(logger, [typeof(Sundex.Core.Renderable).Assembly, typeof(Game).Assembly]);
+            var assets = new AssetProvider(logger, [typeof(Renderable).Assembly, typeof(Game).Assembly]);
             var shader = assets.ShaderPool.GetOrLoad("Assets/Shaders/Planes/Colored/instanced");
 
             var posLayout = new VertexBufferLayout().Push(VertexFormat.Float, 3, location: 0);
@@ -271,7 +272,7 @@ public class VkVertexPullingGpuTests
 
         using var window = new NativeWindow(nws);
         using var device = backend.CreateDevice(window, logger);
-        var assets = new AssetProvider(logger, [typeof(Sundex.Core.Renderable).Assembly, typeof(Game).Assembly]);
+        var assets = new AssetProvider(logger, [typeof(Renderable).Assembly, typeof(Game).Assembly]);
         var shader = assets.ShaderPool.GetOrLoad("Assets/Shaders/Planes/Colored/instanced");
 
         var posLayout = new VertexBufferLayout().Push(VertexFormat.Float, 3, location: 0);

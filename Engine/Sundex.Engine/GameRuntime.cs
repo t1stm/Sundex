@@ -21,6 +21,7 @@ public sealed class GameRuntime(ILogger logger, Assembly[] assemblies, IGraphics
     : IDisposable
 {
     private readonly Queue<Action<GameRuntime>> _enqueuedEvents = new();
+    private HdrWindow? _hdrWindow;
 
     public ILogger Logger { get; } = logger;
     public IGameHost Host { get; } = host;
@@ -165,16 +166,23 @@ public sealed class GameRuntime(ILogger logger, Assembly[] assemblies, IGraphics
     {
         var commands = Device.BeginFrame();
         SceneManager.RenderOffscreen(new RenderArguments { Commands = commands, Delta = delta });
-        commands.BeginPass(new PassDescription(null, Vector4.Zero));
+        // A minimized window has no size to make a stand-in for, and its passes draw nothing.
+        var size = FramebufferSize;
+        var hdr = Device.Capabilities.HdrOutput && size is { X: > 0, Y: > 0 }
+            ? _hdrWindow ??= new HdrWindow(AssetProvider.ShaderPool.GetOrLoad("Assets/Shaders/HdrWindow"))
+            : null;
+        commands.BeginPass(new PassDescription(hdr?.Target(size), Vector4.Zero));
         SceneManager.Render(new RenderArguments { Commands = commands, Delta = delta });
         commands.EndPass();
         afterPass?.Invoke();
+        hdr?.Present(commands);
         Device.EndFrame();
     }
 
     /// <summary>Releases the device. Shut the scenes down first.</summary>
     public void Dispose()
     {
+        _hdrWindow?.Dispose();
         device.Dispose();
     }
 }

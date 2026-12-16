@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using OpenTK.Graphics.Vulkan;
+using Sundex.Reactive;
 
 namespace Sundex.Engine.Backends.Vulkan;
 
@@ -12,6 +13,8 @@ public unsafe partial class VkGraphicsDevice
         if (candidate is { Is14: false, SupportsDivisor: true } && candidate.Extensions.Contains("VK_KHR_vertex_attribute_divisor"))
             devExts.Add("VK_KHR_vertex_attribute_divisor");
         if (SupportsMemoryBudget) devExts.Add("VK_EXT_memory_budget");
+        HasHdrMetadata = SundexEnvironment.Hdr == true && candidate.Extensions.Contains("VK_EXT_hdr_metadata");
+        if (HasHdrMetadata) devExts.Add("VK_EXT_hdr_metadata");
         var enableAs = candidate.SupportsAccelerationStructure;
         if (enableAs)
         {

@@ -7,7 +7,7 @@ import r3d_lighting;
 import tree_common;
 import tree_twigs;
 import foliage_features;
-import phase3_lighting;
+import distant_lighting;
 import seasons;
 import tree_occlusion;
 

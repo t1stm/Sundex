@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Sundex.Engine.Text;
 using Sundex.Slug;
 using NVector4 = System.Numerics.Vector4;
@@ -55,7 +56,7 @@ public class TextBufferThreadingTests
     public void SlicesTakenFromManyThreadsNeverShareCharacters()
     {
         var buffer = new TextBuffer(new MockTextProvider());
-        var slices = new System.Collections.Concurrent.ConcurrentBag<TextSlice>();
+        var slices = new ConcurrentBag<TextSlice>();
         Parallel.For(0, 400, index =>
         {
             var slice = buffer.GetTextSlice("abcd");

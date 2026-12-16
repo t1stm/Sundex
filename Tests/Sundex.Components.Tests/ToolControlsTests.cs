@@ -3,6 +3,7 @@ using OpenTK.Windowing.Common;
 using OpenTK.Windowing.GraphicsLibraryFramework;
 using Sundex.Components.Abstractions;
 using Sundex.Components.Inputs;
+using Sundex.Components.Labels;
 using Sundex.Components.Panels;
 
 namespace Sundex.Components.Tests;
@@ -42,7 +43,7 @@ public sealed class ToolControlsTests
         var fired = 0;
         bar.OnTabChanged = _ => fired++;
 
-        var buttons = bar.Children.OfType<Sundex.Components.Labels.Button>().ToList();
+        var buttons = bar.Children.OfType<Button>().ToList();
         Assert.Equal(3, buttons.Count);
         Assert.Contains("active", buttons[0].Classes);
 
@@ -130,10 +131,10 @@ public sealed class ToolControlsTests
         root.AddChild(bar);
         root.Layout();
 
-        var fileBtn = bar.Children.OfType<Sundex.Components.Labels.Button>().Single();
+        var fileBtn = bar.Children.OfType<Button>().Single();
         fileBtn.OnClick!(fileBtn);
         var popup = root.Children.OfType<DropdownMenu>().Single();
-        var items = popup.Menu.Children.OfType<Sundex.Components.Labels.Button>().ToList();
+        var items = popup.Menu.Children.OfType<Button>().ToList();
         Assert.Equal(2, items.Count);
 
         items[0].OnClick!(items[0]);

@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Text;
 using Sundex.Engine.Renderer.Textures;
 
 namespace Sundex.Engine.Renderer.Assets;
@@ -76,7 +77,7 @@ public sealed class Ktx2Image
 
     public static Ktx2Image Read(Stream stream)
     {
-        using var br = new BinaryReader(stream, System.Text.Encoding.UTF8, leaveOpen: true);
+        using var br = new BinaryReader(stream, Encoding.UTF8, leaveOpen: true);
         Span<byte> id = stackalloc byte[12];
         stream.ReadExactly(id);
         if (!id.SequenceEqual(Identifier))
@@ -146,7 +147,7 @@ public sealed class Ktx2Image
 
     public void Write(Stream stream)
     {
-        using var bw = new BinaryWriter(stream, System.Text.Encoding.UTF8, leaveOpen: true);
+        using var bw = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true);
         bw.Write(Identifier);
         bw.Write(ToVkFormat(Format));
         bw.Write(1u); // typeSize

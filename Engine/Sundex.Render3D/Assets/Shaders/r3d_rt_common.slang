@@ -21,7 +21,10 @@ public static const uint RT_MASK_TERRAIN     = 0x02u;
 public static const uint RT_MASK_TREE_STEM   = 0x04u;
 public static const uint RT_MASK_TREE_LEAF   = 0x08u;
 public static const uint RT_MASK_VISTA_PROXY = 0x10u;
-public static const uint RT_MASK_ALL         = 0xFFu;
+public static const uint RT_MASK_ALL         = 0x3Fu; // without the detail trees, which would double the ones above
+// Full-detail trees, for the point and spot lights' shadow rays only.
+public static const uint RT_MASK_TREE_STEM_DETAIL = 0x40u;
+public static const uint RT_MASK_TREE_LEAF_DETAIL = 0x80u;
 
 // Per-light shading data matching LightTable.LightShade (32 bytes).
 public struct RtLightShade

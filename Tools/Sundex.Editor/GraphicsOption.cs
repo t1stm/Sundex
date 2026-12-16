@@ -1,3 +1,4 @@
+using System.Globalization;
 using Sundex.Reactive;
 
 namespace Sundex.Editor;
@@ -22,6 +23,12 @@ public sealed class GraphicsOption
 
     public string Label { get; }
     public IReadOnlyList<string> Choices { get; }
+
+    /// <summary>The lowest and highest percentage of a slider, or null for a row of choices.</summary>
+    public (int Min, int Max)? Range { get; private init; }
+
+    /// <summary>A slider's position: the percentage in <see cref="Picked" />.</summary>
+    public double Percent => ParsePercent(Picked.Value) ?? 0;
 
     /// <summary>The choice in use, or empty when the value matches none of them.</summary>
     public State<string> Picked { get; }
@@ -49,6 +56,24 @@ public sealed class GraphicsOption
             },
             () => set(initial));
     }
+
+    /// <summary>A slider over a live fraction. Its choice is a percentage, such as "50%".</summary>
+    public static GraphicsOption CreateSlider(string id, string label, Func<float> get, Action<float> set, int min, int max)
+    {
+        var initial = get();
+        return new GraphicsOption(id, label, [], () => FormatPercent(get() * 100.0),
+            choice =>
+            {
+                if (ParsePercent(choice) is { } percent) set((float)(Math.Clamp(percent, min, max) / 100.0));
+            },
+            () => set(initial)) { Range = (min, max) };
+    }
+
+    /// <summary>The choice that puts a slider at <paramref name="percent" />.</summary>
+    public static string FormatPercent(double percent) => Math.Round(percent).ToString(CultureInfo.InvariantCulture) + "%";
+
+    private static double? ParsePercent(string choice) =>
+        double.TryParse(choice.TrimEnd('%'), NumberStyles.Float, CultureInfo.InvariantCulture, out var percent) ? percent : null;
 
     /// <summary>Sets the value to <paramref name="choice" />. A name that isn't one of <see cref="Choices" /> changes nothing.</summary>
     public void Apply(string choice)

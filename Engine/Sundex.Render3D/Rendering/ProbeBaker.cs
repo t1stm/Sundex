@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using OpenTK.Mathematics;
 using Sundex.Engine.Renderer;
@@ -177,7 +178,7 @@ public sealed class ProbeBaker : IDisposable
                 var size = mipSizes[mip];
                 var arr = new Vector4[6 * size * size];
                 var dstBytes = MemoryMarshal.AsBytes(arr.AsSpan());
-                var sw = System.Diagnostics.Stopwatch.StartNew();
+                var sw = Stopwatch.StartNew();
                 var ok = false;
                 while (sw.ElapsedMilliseconds < 5000)
                 {

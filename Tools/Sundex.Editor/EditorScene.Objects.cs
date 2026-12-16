@@ -33,12 +33,6 @@ public sealed partial class EditorScene
             if (!_locked.Remove(id)) _locked.Add(id);
             RefreshOutliner();
         };
-        _state.OnSpawnClick = index =>
-        {
-            if (index < 0 || index >= ActiveLevel.Spawns.Count) return;
-            StopWalking();
-            _editorCamera.JumpToSpawn(ActiveLevel.Spawns[index], _runtime.World);
-        };
         _state.OnOutlinerFilterChanged = RefreshOutliner;
         _state.OnFrameSelection = FrameSelection;
         _state.OnDropToGround = DropSelectionToGround;
@@ -551,18 +545,5 @@ public sealed partial class EditorScene
             if (depth > objects.Count || !children.TryGetValue(obj.Id, out var list)) return;
             foreach (var child in list) Add(child, depth + 1);
         }
-    }
-
-    private void RefreshSpawnRows()
-    {
-        var rows = new List<SpawnRow>();
-        var spawns = ActiveLevel.Spawns;
-        for (var i = 0; i < spawns.Count; i++)
-        {
-            var val = _runtime.ValidateSpawn(spawns[i]);
-            rows.Add(new SpawnRow(i, spawns[i].Id, spawns[i].Name, string.Join(", ", spawns[i].Tags),
-                i == _selectedSpawnIndex, val.IsValid, val.IsValid ? "" : val.Summary));
-        }
-        _state.SpawnRows.Value = rows;
     }
 }

@@ -56,7 +56,7 @@ public unsafe partial class VkGraphicsDevice
         Bindless = _requirements.HasFlag(DeviceRequirements.Renderer3D) ? new VkBindless(this) : null;
         _pipelineCache = new VkPipelineCacheStore(this, _logger);
         Pipelines = new VkPipelineManager(this, _pipelineCache);
-        Swapchain = new VkSwapchain(PhysicalDevice, _device, _surface);
+        Swapchain = new VkSwapchain(PhysicalDevice, _device, _surface, Capabilities.HdrOutput, HasHdrMetadata);
         _commands = new VkCommandList(this, _logger);
         RenderGraph = new VkRenderGraph(this, _logger);
     }
@@ -73,6 +73,8 @@ public unsafe partial class VkGraphicsDevice
 
         var instanceExts = new List<string>(GLFW.GetRequiredInstanceExtensions());
         var instanceLayers = new List<string>();
+        if (SundexEnvironment.Hdr == true && HasInstanceExtension("VK_EXT_swapchain_colorspace"))
+            instanceExts.Add("VK_EXT_swapchain_colorspace");
 
         if (SundexDevelopment.Enabled)
         {
@@ -208,6 +210,10 @@ public unsafe partial class VkGraphicsDevice
             MaxInstanceCount = asProps.maxInstanceCount;
         }
 
+        var hdr = SundexEnvironment.Hdr == true && VkSwapchain.FindHdrFormat(VkSwapchain.SurfaceFormats(PhysicalDevice, _surface)) is not null;
+        if (SundexEnvironment.Hdr == true && !hdr)
+            _logger.Warning("SUNDEX_HDR is ignored: the desktop offers this window no HDR10 format.");
+
         Capabilities = new DeviceCapabilities
         {
             Vendor = $"0x{props.vendorID:X4}",
@@ -223,7 +229,8 @@ public unsafe partial class VkGraphicsDevice
             SupportsRayQuery = RayQueryEnabled,
             SupportsAsyncCompute = HasAsyncComputeQueue,
             SupportsAccelerationStructure = SupportsAccelerationStructure,
-            SupportsOpacityMicromap = OpacityMicromapEnabled
+            SupportsOpacityMicromap = OpacityMicromapEnabled,
+            HdrOutput = hdr
         };
 
         _logger.Information("Vulkan device: {Renderer} ({Version}), 1.4={Is14}, divisor={Divisor}, budget={Budget}, taskShaders={TaskShaders}, rayQuery={RayQuery}, omm={Omm}",

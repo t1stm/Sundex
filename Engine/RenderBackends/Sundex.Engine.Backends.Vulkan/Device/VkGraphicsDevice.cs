@@ -125,6 +125,8 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
 
     internal VkPipelineManager Pipelines { get; private set; } = null!;
 
+    internal bool HasHdrMetadata { get; private set; }
+
     internal VkSampler GetSampler(Sampler sampler) => _samplers[(int)sampler];
     internal int Width { get; private set; }
 
@@ -138,6 +140,8 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
         var shaderRes = VkShaderResource.GetOrCreate(this, pipeline.Shader, _logger);
         var colorFormat = signature.ColorFormat switch
         {
+            // What draws to an HDR window draws into its stand-in (HdrWindow).
+            TextureFormat.Rgba8Unorm when Capabilities.HdrOutput => VkFormat.FormatR16g16b16a16Sfloat,
             TextureFormat.Rgba8Unorm => Swapchain.IsValid && Swapchain.Format != 0
                 ? Swapchain.Format
                 : VkFormat.FormatR8g8b8a8Unorm,

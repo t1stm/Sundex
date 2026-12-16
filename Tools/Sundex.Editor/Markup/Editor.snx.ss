@@ -930,6 +930,12 @@ class mode-btn {
     min-height = 24px;
 }
 
+// Five presets in one row.
+class preset-btn {
+    padding-left = 3px;
+    padding-right = 3px;
+}
+
 class search {
     width = 100%;
     height = 24px;

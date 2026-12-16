@@ -67,6 +67,9 @@ public sealed class LightTable : IDisposable
 
     public int Count => _bounds.Count;
 
+    /// <summary>The point and spot lights' positions, with their radius in W.</summary>
+    public ReadOnlySpan<Vector4> Bounds => CollectionsMarshal.AsSpan(_bounds);
+
     public void Clear()
     {
         _bounds.Clear();

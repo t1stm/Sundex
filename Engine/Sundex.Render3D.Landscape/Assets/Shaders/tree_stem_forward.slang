@@ -6,7 +6,7 @@ import r3d_atmosphere;
 import r3d_lighting;
 import tree_common;
 import forest_crown;
-import phase3_lighting;
+import distant_lighting;
 import surface_materials;
 import surface_noise;
 import world_terrain;

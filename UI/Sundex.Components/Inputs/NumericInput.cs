@@ -97,7 +97,7 @@ public class NumericInput : TextInput
         set => _unit.Color = value;
     }
 
-    private float UnitWidth => Unit.Length == 0 ? 0 : UnitSize.Width + StepSpacing;
+    protected float UnitWidth => Unit.Length == 0 ? 0 : UnitSize.Width + StepSpacing;
 
     // A label is content-sized: what it measures to is its size.
     private (float Width, float Height) UnitSize => _unit.Measure(float.MaxValue, float.MaxValue);
@@ -248,7 +248,7 @@ public class NumericInput : TextInput
         _minus.Y = _plus.Y = 0;
         _minus.X = innerWidth - 2 * size - StepSpacing;
         _plus.X = innerWidth - size;
-        _unit.X = innerWidth - 2 * size - StepSpacing - UnitWidth;
+        _unit.X = innerWidth - ReservedRightWidth;
         _unit.Y = (Computed.Height - 2 * Padding - UnitSize.Height) / 2;
 
         base.DoLayout();

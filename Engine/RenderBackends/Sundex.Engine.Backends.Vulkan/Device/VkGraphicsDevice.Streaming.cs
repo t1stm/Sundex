@@ -1,5 +1,7 @@
 using System.Runtime.InteropServices;
 using OpenTK.Graphics.Vulkan;
+using SixLabors.ImageSharp;
+using SixLabors.ImageSharp.PixelFormats;
 using Sundex.Engine.Renderer.Buffers;
 using Sundex.Engine.Renderer.Textures;
 
@@ -236,8 +238,8 @@ public unsafe partial class VkGraphicsDevice
         public readonly List<(int Mip, int Layer, byte[] Data)> Regions = [];
         public int TotalBytes { get; private set; }
 
-        public void Upload<TPixel>(SixLabors.ImageSharp.ImageFrame<TPixel> frame, SixLabors.ImageSharp.Rectangle region)
-            where TPixel : unmanaged, SixLabors.ImageSharp.PixelFormats.IPixel, SixLabors.ImageSharp.PixelFormats.IPixel<TPixel>
+        public void Upload<TPixel>(ImageFrame<TPixel> frame, Rectangle region)
+            where TPixel : unmanaged, IPixel, IPixel<TPixel>
         {
             var rgba = new byte[frame.Width * frame.Height * 4];
             frame.CopyPixelDataTo(MemoryMarshal.Cast<byte, TPixel>(rgba.AsSpan()));

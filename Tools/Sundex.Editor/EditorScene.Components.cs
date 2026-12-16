@@ -8,6 +8,7 @@ using Sundex.Components.Labels;
 using Sundex.Components.Panels;
 using Sundex.Core.Renderer.Planes;
 using Sundex.ECS;
+using Sundex.ECS.Components;
 using Sundex.Editor.Gizmos;
 using Sundex.Render3D;
 using Sundex.Render3D.Landscape;
@@ -554,7 +555,7 @@ public sealed partial class EditorScene
                 case ComponentGizmo.Box:
                 {
                     var rot = Matrix4.CreateFromQuaternion(
-                        Sundex.ECS.Components.LocalTransform.RotationFromEulerDegrees(live.Data.Rotation));
+                        LocalTransform.RotationFromEulerDegrees(live.Data.Rotation));
                     var boxWorld = rot * Matrix4.CreateTranslation(pos);
                     _debug.WireBox(boxWorld, new Vector3(-radius), new Vector3(radius), ComponentGizmoColor, width: 1.75f);
                     break;

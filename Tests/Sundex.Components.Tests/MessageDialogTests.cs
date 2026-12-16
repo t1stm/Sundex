@@ -1,4 +1,5 @@
 using OpenTK.Mathematics;
+using Sundex.Components.Labels;
 using Sundex.Components.Panels;
 
 namespace Sundex.Components.Tests;
@@ -16,7 +17,7 @@ public class MessageDialogTests
         Assert.Contains(modal, root.Children);
 
         var content = (Panel)modal.Children[0];
-        var button = content.Children.OfType<Labels.Button>().Single();
+        var button = content.Children.OfType<Button>().Single();
         var x = button.Computed.AbsoluteX + 2;
         var y = button.Computed.AbsoluteY + 2;
         ctx.UpdatePointer(root, x, y, true, true, false, Vector2.Zero);

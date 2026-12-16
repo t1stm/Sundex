@@ -1,3 +1,4 @@
+using System;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.Text;
 
@@ -34,7 +35,7 @@ internal static class Diagnostics
 
     public static Diagnostic At(DiagnosticDescriptor descriptor, string path, Spot spot, params object[] args)
     {
-        var position = new LinePosition(System.Math.Max(0, spot.Line - 1), System.Math.Max(0, spot.Column - 1));
+        var position = new LinePosition(Math.Max(0, spot.Line - 1), Math.Max(0, spot.Column - 1));
         var location = Location.Create(path, new TextSpan(0, 0), new LinePositionSpan(position, position));
         return Diagnostic.Create(descriptor, location, args);
     }

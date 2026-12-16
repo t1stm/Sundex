@@ -263,6 +263,235 @@ public sealed class LevelFormatV2Tests
         }
     }
 
+    [Fact]
+    public void LevelFileV2_RoundtripsTexturedMaterialSplinesExclusionsAndClearVegPadding()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "sundex-terrain-file-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var level = new Level { Name = "TerrainMap", Generator = LevelGenerator.Flat, HeightRange = new LevelHeightRange(-120f, 650f) };
+            var cobble = level.Materials.AddVariant(level.Materials[SurfaceMaterialTable.BuiltInStone]!, "Cobblestone") with
+            {
+                Variant = SurfaceMaterialVariant.Textured,
+                AlbedoTexture = "Assets/cobble_a.png",
+                NormalTexture = "Assets/cobble_n.png",
+                OrmTexture = "Assets/cobble_orm.png",
+                TileMeters = 3.25f,
+                FootstepTag = "cobble"
+            };
+            level.Materials.Set(cobble);
+
+            level.Objects.Add(new LevelObject
+            {
+                Name = "Lodge",
+                Mesh = "Assets/lodge.snx.mesh",
+                Position = new Vector3(10f, 2f, 12f),
+                ClearVegetationPadding = 1.75f
+            });
+            level.Splines.Add(new LevelSpline
+            {
+                Name = "Path",
+                Kind = SplineKind.Trail,
+                Closed = true,
+                Width = 4.5f,
+                BlendWidth = 1.5f,
+                MaterialId = cobble.Id,
+                BankMaterialId = SurfaceMaterialTable.BuiltInDirt,
+                ScatterMesh = "Assets/lantern.snx.mesh",
+                ScatterSpacing = 6f,
+                Points = [new(new Vector3(0, 0, 0)), new(new Vector3(10, 2, 0), new(-2, 0, 0), new(2, 0, 0)), new(new Vector3(5, 1, 10))]
+            });
+            level.VegetationExclusions.Add(VegetationExclusion.FromCenterHalfExtentsYaw(new Vector2(20f, 20f), new Vector2(4f, 3f), 0.5f));
+            level.NotifyExclusionsChanged();
+
+            LevelFile.Save(level, dir);
+            var loaded = LevelFile.Load(dir);
+
+            Assert.Equal(new LevelHeightRange(-120f, 650f), loaded.HeightRange);
+            var loadedMat = loaded.Materials[cobble.Id];
+            Assert.NotNull(loadedMat);
+            Assert.Equal(SurfaceMaterialVariant.Textured, loadedMat!.Variant);
+            Assert.Equal("Assets/cobble_a.png", loadedMat.AlbedoTexture);
+            Assert.Equal("Assets/cobble_n.png", loadedMat.NormalTexture);
+            Assert.Equal("Assets/cobble_orm.png", loadedMat.OrmTexture);
+            Assert.Equal(3.25f, loadedMat.TileMeters, 3);
+            Assert.Equal("cobble", loadedMat.FootstepTag);
+
+            Assert.Single(loaded.Objects);
+            Assert.Equal(1.75f, loaded.Objects[0].ClearVegetationPadding, 3);
+
+            Assert.Single(loaded.Splines);
+            Assert.Equal("Path", loaded.Splines[0].Name);
+            Assert.Equal(SplineKind.Trail, loaded.Splines[0].Kind);
+            Assert.True(loaded.Splines[0].Closed);
+            Assert.Equal(cobble.Id, loaded.Splines[0].MaterialId);
+            Assert.Equal(SurfaceMaterialTable.BuiltInDirt, loaded.Splines[0].BankMaterialId);
+            Assert.Equal(3, loaded.Splines[0].Points.Count);
+
+            Assert.Single(loaded.VegetationExclusions);
+            Assert.True(loaded.IsVegetationExcluded(20f, 20f));
+            Assert.False(loaded.IsVegetationExcluded(50f, 50f));
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void LevelFile_Roundtrips_Lights_Volumes_Prefabs_And_Environment()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "sundex-level-file-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var level = new Level
+            {
+                Name = "AuthoredMap",
+                Environment = new LevelEnvironment(
+                    Season: Seasons.Autumn,
+                    Time: 21.25f,
+                    Year: 2029,
+                    Weather: WeatherMode.LightRain,
+                    DayLengthMinutes: 18f,
+                    WindDirectionDeg: 145f,
+                    WindStrength: 1.8f,
+                    HazeDensity: 0.0012f,
+                    HazeHeightFalloff: 0.025f,
+                    CloudCoverage: 0.72f,
+                    Tonemapper: Tonemapper.AgXPunchy,
+                    MoonAge: 14.5f,
+                    FollowCalendar: false,
+                    NightSkyBrightness: 1.45f,
+                    CloudDensity: 1.15f,
+                    CloudShadowStrength: 0.65f,
+                    PrecipitationAmount: 0.75f,
+                    FallingLeafAmount: 0.4f,
+                    SkyIntensity: 1.25f,
+                    MieAnisotropy: 0.84f,
+                    AutoExposure: false,
+                    ExposureEv: 0.6f,
+                    NightVision: false,
+                    BloomIntensity: 0.85f,
+                    BloomThreshold: 2.1f)
+            };
+            level.Spawns.Add(new LevelSpawn(new Vector2(42f, -15f), 90f, -5f)
+            {
+                Id = "spawn_east",
+                Name = "East Gate",
+                Tags = ["player", "checkpoint"]
+            });
+            level.Lights.Add(new LevelLight
+            {
+                Name = "PorchLantern",
+                Type = LevelLightType.Point,
+                Position = new Vector3(1f, 4f, 2f),
+                Color = new Vector3(1f, 0.7f, 0.35f),
+                Intensity = 18f,
+                Radius = 20f,
+                NightOnly = true,
+                Tags = ["lantern"]
+            });
+            level.Lights.Add(new LevelLight
+            {
+                Name = "GateSpot",
+                Type = LevelLightType.Spot,
+                Position = new Vector3(8f, 6f, 2f),
+                Rotation = new Vector3(15f, 45f, 0f),
+                Intensity = 30f,
+                Radius = 25f,
+                InnerConeDegrees = 18f,
+                OuterConeDegrees = 34f,
+                TimeCurve = new LightTimeCurve(18f, 6f, 1f)
+            });
+            level.Volumes.Add(new LevelVolume
+            {
+                Name = "InteriorAudio",
+                Kind = LevelVolumeKind.Audio,
+                Shape = LevelVolumeShape.Box,
+                Position = new Vector3(5f, 3f, 5f),
+                Rotation = new Vector3(0f, 30f, 0f),
+                Extents = new Vector3(4f, 3f, 5f),
+                Tags = ["indoor"],
+                Properties = new Dictionary<string, JsonElement>
+                {
+                    ["reverbPreset"] = JsonSerializer.SerializeToElement("wood_room"),
+                    ["muffleRain"] = JsonSerializer.SerializeToElement(true)
+                }
+            });
+            level.PrefabInstances.Add(new LevelPrefabInstance
+            {
+                PrefabPath = "Prefabs/lamp.snx.prefab",
+                Name = "Lamp",
+                Position = new Vector3(12f, 0f, 12f),
+                Overrides = new Dictionary<string, PrefabMemberOverride>
+                {
+                    ["light_0"] = new PrefabMemberOverride { Intensity = 25f, NightOnly = false }
+                }
+            });
+
+            LevelFile.Save(level, tempDir);
+            var loaded = LevelFile.Load(tempDir);
+
+            Assert.Equal(level.Environment, loaded.Environment);
+            Assert.Equal(2, loaded.Spawns.Count);
+            Assert.Equal("spawn_east", loaded.Spawns[1].Id);
+            Assert.Equal(2, loaded.Lights.Count);
+            Assert.Equal(LevelLightType.Point, loaded.Lights[0].Type);
+            Assert.True(loaded.Lights[0].NightOnly);
+            Assert.Equal(LevelLightType.Spot, loaded.Lights[1].Type);
+            Assert.Equal(18f, loaded.Lights[1].InnerConeDegrees);
+            Assert.Equal(34f, loaded.Lights[1].OuterConeDegrees);
+            Assert.Equal(new LightTimeCurve(18f, 6f, 1f), loaded.Lights[1].TimeCurve);
+            Assert.Single(loaded.Volumes);
+            Assert.Equal(LevelVolumeKind.Audio, loaded.Volumes[0].Kind);
+            Assert.True(loaded.Volumes[0].TryGetString("reverbPreset", out var preset) && preset == "wood_room");
+            Assert.True(loaded.Volumes[0].TryGetBool("muffleRain", out var muffle) && muffle);
+            Assert.Single(loaded.PrefabInstances);
+            Assert.Equal(25f, loaded.PrefabInstances[0].Overrides["light_0"].Intensity);
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void ChunkStoreV2_RandomAccess_And_RadiusStreaming()
+    {
+        var level = new Level { Generator = LevelGenerator.Flat };
+        for (var cz = -2; cz <= 2; cz++)
+        for (var cx = -2; cx <= 2; cx++)
+        {
+            var heights = new float[LevelChunk.SampleCount];
+            Array.Fill(heights, cx * 10f + cz + 100f);
+            level.TrySetChunk(new Vector2i(cx, cz), new LevelChunk(new Vector2i(cx, cz), heights, new uint[LevelChunk.SampleCount], 1));
+        }
+
+        using var ms = new MemoryStream();
+        LevelChunkStore.WriteV2(ms, level.Chunks.ToList());
+        ms.Position = 0;
+
+        using var store = LevelChunkStore.TryOpenV2(ms, ownsStream: false);
+        Assert.NotNull(store);
+        Assert.Equal(25, store!.TotalChunkCount);
+
+        // Random-access single chunk read.
+        var target = new Level { Generator = LevelGenerator.Flat };
+        var single = store.TryReadChunk(new Vector2i(2, -1), target);
+        Assert.NotNull(single);
+        Assert.Equal(119f, single!.GetHeightDelta(0, 0), 3);
+
+        // Radius streaming: load around origin (radius 25m -> only near chunks), then move far away to unload.
+        var loadedNear = store.StreamInto(target, Vector2.Zero, loadRadiusMeters: 25f, unloadRadiusMeters: 80f);
+        Assert.InRange(loadedNear, 1, 9);
+        Assert.NotNull(target.TryGetChunk(new Vector2i(0, 0)));
+        Assert.Null(target.TryGetChunk(new Vector2i(2, 2)));
+
+        // Move far outside unload radius -> previous chunks unload cleanly.
+        store.StreamInto(target, new Vector2(1000f, 1000f), loadRadiusMeters: 25f, unloadRadiusMeters: 80f);
+        Assert.Equal(0, target.ChunkCount);
+    }
+
     private static void AssertLoadFails(Action<Level> setup)
     {
         var dir = CreateTempDir();

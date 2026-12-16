@@ -55,6 +55,7 @@ public sealed partial class ReferenceRenderer3D
         _hShadow = _graph.Import(_cascades.ShadowMapArray);
         if (_buildShadowTiles || _frameData.ShadowTilesTexture != 0) _hShadowTiles = _graph.Import(_shadowTiles!);
         if (_contactShadowsActive) _hContactShadows = _graph.Import(_contactShadows!);
+        if (_lightShadowsActive) _hLightShadows = _graph.Import(_lightShadows!);
         if (_gtaoActive)
         {
             const TextureUsage gtaoUsage = TextureUsage.Storage | TextureUsage.Sampled;
@@ -366,6 +367,22 @@ public sealed partial class ReferenceRenderer3D
                 static (cmd, in _, in s) => s.Renderer.ClusterLights(cmd));
         }
 
+        if (_lightShadowsActive)
+        {
+            _graph.AddPass("RT_LightShadows", state,
+                static (ref b, in s) =>
+                {
+                    var r = s.Renderer;
+                    b.Read(r._hRtTlas);
+                    b.Read(r._hRtRecords, BufferAccess.Storage);
+                    b.Read(r._hHiZDepth);
+                    b.Read(r._hClusterCounts);
+                    b.Read(r._hClusterIndices);
+                    b.Write(r._hLightShadows);
+                },
+                static (cmd, in res, in s) => s.Renderer.TraceLightShadows(cmd, res));
+        }
+
         // The shadow map is allocated on the first frame, so parallel recording starts on the second.
         var parallel = UseParallelShadows && _frameIndex > 1;
         for (var c = 0; c < _shadowCascadeCount; c++)
@@ -529,6 +546,7 @@ public sealed partial class ReferenceRenderer3D
                 b.Read(r._hShadow);
                 if (r._frameData.ShadowTilesTexture != 0) b.Read(r._hShadowTiles);
                 if (r._contactShadowsActive) b.Read(r._hContactShadows);
+                if (r._lightShadowsActive) b.Read(r._hLightShadows);
                 if (r._gtaoActive) b.Read(r._hGtao);
                 if (r._frameData.MacroShadowTexture != 0) b.Read(r._hMacroShadow);
                 b.Read(r._hClusterCounts);
@@ -601,6 +619,7 @@ public sealed partial class ReferenceRenderer3D
                     b.Depth(r._hDepth, readOnly: true);
                     b.Read(r._hShadow);
                     if (r._frameData.ShadowTilesTexture != 0) b.Read(r._hShadowTiles);
+                    if (r._lightShadowsActive) b.Read(r._hLightShadows);
                     if (r._frameData.MacroShadowTexture != 0) b.Read(r._hMacroShadow);
                     b.Read(r._hClusterCounts);
                     b.Read(r._hClusterIndices);
@@ -631,6 +650,7 @@ public sealed partial class ReferenceRenderer3D
                     b.Depth(r._hDepth, readOnly: true);
                     b.Read(r._hShadow);
                     if (r._frameData.ShadowTilesTexture != 0) b.Read(r._hShadowTiles);
+                    if (r._lightShadowsActive) b.Read(r._hLightShadows);
                     if (r._frameData.MacroShadowTexture != 0) b.Read(r._hMacroShadow);
                     b.Read(r._hClusterCounts);
                     b.Read(r._hClusterIndices);

@@ -72,6 +72,10 @@ public static class SundexEnvironment
     [SundexVariable("SUNDEX_RESOLUTION", Min = 1, Max = 16384)]
     public static (int Width, int Height)? Resolution { get; set; }
 
+    /// <summary>Shows HDR, where the desktop offers it.</summary>
+    [SundexVariable("SUNDEX_HDR")]
+    public static bool? Hdr { get; set; }
+
     /// <summary>Opens the window maximized, or not.</summary>
     [SundexVariable("SUNDEX_MAXIMIZE")]
     public static bool? Maximize { get; set; }

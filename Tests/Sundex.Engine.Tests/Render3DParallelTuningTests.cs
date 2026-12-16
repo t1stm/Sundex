@@ -4,6 +4,7 @@ using OpenTK.Windowing.Desktop;
 using Serilog;
 using Serilog.Core;
 using Serilog.Events;
+using Sundex.Components.Panels;
 using Sundex.Engine.Backends.Vulkan;
 using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.Cameras;
@@ -99,7 +100,7 @@ public class Render3DParallelTuningTests
             Assert.True(device.LastFrameGpuMs >= seqSum * 0.99,
                 $"Expected LastFrameGpuMs ({device.LastFrameGpuMs:F4} ms) >= sum(sequential) ({seqSum:F4} ms)");
 
-            var recorder = new Sundex.Components.Panels.FrameProfilerRecorder();
+            var recorder = new FrameProfilerRecorder();
             var snap = recorder.Record(device, 8.0, scene.OpaqueScene.InstanceCount, 1000);
             Assert.True(snap.FrameGpuMs > 0.0);
             Assert.Equal(timings.Count, snap.Passes.Count);

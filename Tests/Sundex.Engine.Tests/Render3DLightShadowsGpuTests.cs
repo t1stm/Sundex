@@ -1,0 +1,141 @@
+using System.Collections.Concurrent;
+using OpenTK.Mathematics;
+using OpenTK.Windowing.Desktop;
+using Serilog;
+using Serilog.Core;
+using Serilog.Events;
+using Sundex.Engine.Backends.Vulkan;
+using Sundex.Engine.Renderer;
+using Sundex.Engine.Renderer.Cameras;
+using Sundex.Engine.Renderer.Scene;
+using Sundex.Reactive;
+using Sundex.Render3D;
+
+namespace Sundex.Engine.Tests;
+
+[Collection("VulkanGpu")]
+public class Render3DLightShadowsGpuTests(ITestOutputHelper output)
+{
+    private const int Size = 256;
+
+    private sealed class CaptureSink : ILogEventSink
+    {
+        public ConcurrentQueue<LogEvent> Events { get; } = new();
+        public void Emit(LogEvent logEvent) => Events.Enqueue(logEvent);
+    }
+
+    /// <summary>
+    ///     A point light on the left and a spot light on the right, each in a small housing over a slab: the floor under the
+    ///     slabs goes dark with the shadows on, and the floor beside them stays as it was.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(4)]
+    public void PointAndSpotLights_CastRayTracedShadows(int samples)
+    {
+        Assert.SkipUnless(!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) ||
+                          !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")),
+            "No display server available for Vulkan GPU test.");
+        GLFWProvider.CheckForMainThread = false;
+        var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
+        Assert.SkipUnless(backend.Probe(out var reason), reason ?? "Vulkan device unavailable.");
+
+        var previousValidation = SundexEnvironment.VulkanValidation;
+        SundexEnvironment.VulkanValidation = new HashSet<string> { "sync" };
+        try
+        {
+            var sink = new CaptureSink();
+            var logger = new LoggerConfiguration().MinimumLevel.Debug().WriteTo.Sink(sink).CreateLogger();
+            var settings = new NativeWindowSettings { ClientSize = new Vector2i(Size, Size), Title = "LightShadowsTest", StartVisible = false };
+            backend.ConfigureWindow(settings);
+            using var window = new NativeWindow(settings);
+            using var device = backend.CreateDevice(window, logger);
+            using var renderer = new ReferenceRenderer3D(device)
+            {
+                Samples = samples, AutoExposure = false, BloomIntensity = 0f, RtGiQuality = RtGiQuality.CacheOnly
+            };
+            Assert.SkipUnless(renderer.SupportsRayTracing, "The device has no ray queries.");
+            renderer.Atmosphere.Enabled = false;
+
+            var pool = new MeshPool();
+            var floor = pool.Add(ProceduralSceneBuilder.CreateBoxMesh(20f, 0.4f, 12f));
+            var slab = pool.Add(ProceduralSceneBuilder.CreateBoxMesh(1f, 0.1f, 1f));
+            var housing = pool.Add(ProceduralSceneBuilder.CreateBoxMesh(0.3f, 0.3f, 0.3f));
+            var opaque = new GpuScene(8);
+            var materials = new MaterialTable();
+            var gray = materials.Add(new MaterialRecord
+            {
+                BaseColorFactor = new Vector4(0.4f, 0.4f, 0.4f, 1f), EmissiveAndRoughness = new Vector4(0f, 0f, 0f, 1f)
+            });
+            void Place(in MeshHandle mesh, float x, float y)
+            {
+                var transform = Matrix4.CreateTranslation(x, y, 0f);
+                opaque.AddInstance(in transform, in mesh, gray);
+            }
+            Place(in floor, 0f, -0.2f);
+            var lights = new LightTable { SunIntensity = 0f, AmbientIntensity = 0f };
+            lights.AddPointLight(new Vector3(-4f, 4f, 0f), 12f, Vector3.One, 300f);
+            lights.AddSpotLight(new Vector3(4f, 4f, 0f), -Vector3.UnitY, 12f, Vector3.One, 300f, 40f, 50f);
+            foreach (var x in (ReadOnlySpan<float>)[-4f, 4f])
+            {
+                Place(in slab, x, 2f);
+                Place(in housing, x, 4f);
+            }
+            using var scene = new Scene3DData
+            {
+                MeshPool = pool, OpaqueScene = opaque, TransparentScene = new GpuScene(1), Materials = materials, Lights = lights, Textures = []
+            };
+            var camera = new PerspectiveCamera(new Vector3(0f, 7f, 9f), new Vector2i(Size, Size))
+            {
+                FieldOfViewY = MathHelper.DegreesToRadians(65f), NearPlane = 0.1f
+            };
+            camera.LookAt(Vector3.Zero);
+
+            byte[] Render(bool shadows)
+            {
+                renderer.RtLightShadows = shadows;
+                var pixels = new byte[Size * Size * 4];
+                for (var f = 0; f < 5; f++)
+                {
+                    var commands = device.BeginFrame();
+                    renderer.RenderFrame(commands, scene, camera, Size, Size);
+                    if (f == 4) device.ReadPixels(new Box2i(0, 0, Size, Size), pixels);
+                    device.EndFrame();
+                }
+                return pixels;
+            }
+            // The mean green of the 5x5 pixels around a point on the floor. Rows may start at either end, so the caller's
+            // points are checked against the unshadowed picture first.
+            double FloorAt(byte[] pixels, float x, float z)
+            {
+                var clip = new Vector4(x, 0f, z, 1f) * camera.GetVPMatrix();
+                var px = (int)((clip.X / clip.W * 0.5f + 0.5f) * Size);
+                var py = (int)((0.5f - clip.Y / clip.W * 0.5f) * Size);
+                var sum = 0;
+                for (var dy = -2; dy <= 2; dy++)
+                for (var dx = -2; dx <= 2; dx++)
+                    sum += pixels[((py + dy) * Size + px + dx) * 4 + 1];
+                return sum / 25.0;
+            }
+
+            var open = Render(shadows: false);
+            var shadowed = Render(shadows: true);
+            foreach (var x in (ReadOnlySpan<float>)[-4f, 4f])
+            {
+                // The slab halves the light's height, so its shadow reaches 1 m from the light's axis.
+                var (underOff, underOn) = (FloorAt(open, x, 0.7f), FloorAt(shadowed, x, 0.7f));
+                var (besideOff, besideOn) = (FloorAt(open, x, 2f), FloorAt(shadowed, x, 2f));
+                output.WriteLine($"x={x}: under the slab {underOff:F0} -> {underOn:F0}, beside it {besideOff:F0} -> {besideOn:F0}");
+                Assert.True(underOff > 60 && besideOff > 60, "The floor isn't lit without shadows.");
+                Assert.True(underOn < underOff * 0.5, "The slab casts no shadow.");
+                Assert.InRange(besideOn, besideOff - 3, besideOff + 3);
+            }
+            var problems = sink.Events.Where(e => e.Level >= LogEventLevel.Warning).Select(e => e.RenderMessage()).ToList();
+            Assert.True(problems.Count == 0, string.Join('\n', problems));
+        }
+        finally
+        {
+            SundexEnvironment.VulkanValidation = previousValidation;
+        }
+    }
+}

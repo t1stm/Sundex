@@ -70,6 +70,9 @@ public struct FrameData
     public uint64_t ProbeClusterCountsAddr;
     public uint64_t ProbeClusterIndicesAddr;
     public uint4 DecalProbeCounts; // x = DecalCount, y = ProbeCount
+    public uint64_t LightShadowsAddr; // the point and spot lights' shadow bits per pixel (r3d_rt_light_shadows), or 0
+    public float LightShadowFadeStart; // meters from the camera where those shadows start to fade, and where they end
+    public float LightShadowFadeEnd;
 };
 [[vk::binding(8, 0)]] public ConstantBuffer<FrameData> Frame;
 

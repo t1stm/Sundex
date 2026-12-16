@@ -17,7 +17,7 @@ using Sundex.Render3D;
 namespace Sundex.Engine.Tests;
 
 [Collection("VulkanGpu")]
-public class Render3DPhaseBGpuTests
+public class Render3DClusteringAndTransparencyGpuTests
 {
     private sealed class CaptureSink : ILogEventSink
     {

@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using OpenTK.Mathematics;
 using Sundex.Editor.Terrain;
 using Sundex.Render3D.Landscape.Levels;
+using IOPath = System.IO.Path;
 
 namespace Sundex.Render3D.Landscape.Tests;
 
@@ -171,7 +172,7 @@ public sealed class SplinePrefabsTests
             Assert.Equal(0, SplinePrefabs.Follow(new World(loaded), loaded.Splines[0], loaded, _ => null).Count);
 
             // As every level had it before offsets had three numbers.
-            var manifest = System.IO.Path.Combine(folder, LevelFile.ManifestFileName);
+            var manifest = IOPath.Combine(folder, LevelFile.ManifestFileName);
             var json = JsonNode.Parse(File.ReadAllText(manifest))!;
             json["splines"]![0]!["scatterOffset"] = -2.5f;
             File.WriteAllText(manifest, json.ToJsonString());

@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Text;
 using DotRecast.Core;
 using DotRecast.Core.Numerics;
 using DotRecast.Detour;
@@ -202,7 +203,7 @@ public static class NavTileBaker
     public static byte[] SerializeTile(Vector2i coord, DtMeshData data, int maxVertsPerPoly = 6)
     {
         using var ms = new MemoryStream(8192);
-        using var bw = new BinaryWriter(ms, System.Text.Encoding.UTF8, leaveOpen: true);
+        using var bw = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true);
         bw.Write(Magic);
         bw.Write(FormatVersion);
         bw.Write((ushort)maxVertsPerPoly);

@@ -6,6 +6,7 @@ using Serilog.Core;
 using Serilog.Events;
 using Sundex.Engine.Backends.Vulkan;
 using Sundex.Engine.Renderer;
+using Sundex.Engine.Renderer.Assets;
 using Sundex.Engine.Renderer.Cameras;
 using Sundex.Render3D;
 using Sundex.Reactive;
@@ -175,7 +176,7 @@ public class Render3DGpuTests
         var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
         Assert.SkipUnless(backend.Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
 
-        var cooked = Sundex.Engine.Renderer.Assets.CookedMesh.Load(sponzaMeshPath!);
+        var cooked = CookedMesh.Load(sponzaMeshPath!);
         Assert.True(cooked.Lods.Length >= 4, $"Expected 4 QEM LODs in Sponza.snx.mesh, got {cooked.Lods.Length}.");
         var lod0SubmeshCount = cooked.Lods[0].SubmeshCount;
         Assert.True(lod0SubmeshCount > 0);

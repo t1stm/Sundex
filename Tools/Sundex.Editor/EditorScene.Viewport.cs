@@ -9,7 +9,9 @@ using Sundex.Editor.Gizmos;
 using Sundex.Editor.Terrain;
 using Sundex.Engine.Input;
 using Sundex.Engine.Scenes.Arguments;
+using Sundex.Render3D;
 using Sundex.Render3D.Landscape.Levels;
+using TextInputElement = Sundex.Components.Inputs.TextInput;
 
 namespace Sundex.Editor;
 
@@ -54,7 +56,7 @@ public sealed partial class EditorScene
 
     // Objects have no gizmo while they simulate: it would move where they were placed, not where they are.
     private bool GizmoVisible => _walk is null && _state.Tool.Peek == EditorTool.Select
-                                 && (_selection.Count > 0 ? !_simulating : HasPhase3GizmoTarget);
+                                 && (_selection.Count > 0 ? !_simulating : HasMarkerGizmoTarget);
 
     private GizmoView CurrentView() => new(_camera.Position, Vector3.Normalize(_camera.Front),
         Vector3.Normalize(Vector3.Cross(_camera.Front, _camera.Up)),
@@ -363,7 +365,7 @@ public sealed partial class EditorScene
         // turns Space into another click. Only a text field keeps it: the keys belong to the
         // viewport unless someone is typing.
         if (mouseState.IsButtonPressed(MouseButton.Left) && !modal &&
-            _ui.FocusedElement is not (null or Sundex.Components.Inputs.TextInput))
+            _ui.FocusedElement is not (null or TextInputElement))
             _ui.Blur();
         // Releasing the button ends a slider drag, so the next drag is its own undo step.
         if (mouseState.IsButtonReleased(MouseButton.Left))
@@ -419,9 +421,9 @@ public sealed partial class EditorScene
         }
 
         var view = CurrentView();
-        if (GizmoVisible && _dragStart is null && !IsPhase3GizmoDragging && !_volumeResize.IsDragging) PlaceGizmo();
+        if (GizmoVisible && _dragStart is null && !IsMarkerGizmoDragging && !_volumeResize.IsDragging) PlaceGizmo();
         if (GizmoVisible) _gizmo.UpdateHover(view, rayOrigin, rayDir);
-        if (SelectedVolume is { } hoverVol && !IsPhase3GizmoDragging)
+        if (SelectedVolume is { } hoverVol && !IsMarkerGizmoDragging)
             _volumeResize.UpdateHover(view, rayOrigin, rayDir, hoverVol);
 
         var tool = _state.Tool.Peek;
@@ -503,7 +505,7 @@ public sealed partial class EditorScene
                 else if (GizmoVisible && _gizmo.Begin(view, rayOrigin, rayDir))
                 {
                     if (_selection.Count > 0) BeginTransformDrag();
-                    else BeginPhase3GizmoDrag();
+                    else BeginMarkerGizmoDrag();
                 }
                 else
                 {
@@ -560,7 +562,7 @@ public sealed partial class EditorScene
                         $"Volume {resized.Extents.X * 2f:F1} × {resized.Extents.Y * 2f:F1} × {resized.Extents.Z * 2f:F1} m"));
                 }
             }
-            else if (IsPhase3GizmoDragging) ContinuePhase3GizmoDrag(rayOrigin, rayDir);
+            else if (IsMarkerGizmoDragging) ContinueMarkerGizmoDrag(rayOrigin, rayDir);
             else if (_dragStart is not null) ContinueTransformDrag(rayOrigin, rayDir);
             else if (_selectPressed && (pointer - _pressPosition).Length > ClickSlopPixels)
             {
@@ -593,19 +595,19 @@ public sealed partial class EditorScene
                 {
                     RecordPrefabOverrideIfLinked(after);
                     var idx = ActiveLevel.Volumes.FindIndex(v => v.Id == before.Id);
-                    _undo.Push(new VolumeEditCommand(_runtime, before, after, idx, () => { SyncPhase3Ui(); SyncUndoAndChunksUi(); }));
-                    SyncPhase3Ui();
+                    _undo.Push(new VolumeEditCommand(_runtime, before, after, idx, () => { SyncMarkersUi(); SyncUndoAndChunksUi(); }));
+                    SyncMarkersUi();
                     SyncUndoAndChunksUi();
                 }
             }
-            if (IsPhase3GizmoDragging) EndPhase3GizmoDrag();
+            if (IsMarkerGizmoDragging) EndMarkerGizmoDrag();
             if (_dragStart is not null) EndTransformDrag();
             if (_boxSelecting) FinishBoxSelect(pointer, IsShiftDown(keyboardState) || IsControlDown(keyboardState));
             else if (_selectPressed && !IsShiftDown(keyboardState) && !IsControlDown(keyboardState))
             {
                 // A plain click on empty ground clears the selection; on one of several selected objects, keeps only it.
                 SetSelection(_pressedObject is { } clicked ? [clicked] : []);
-                if (_pressedObject is null) ClearPhase3Selection();
+                if (_pressedObject is null) ClearMarkerSelection();
             }
             _selectPressed = false;
             _boxSelecting = false;
@@ -653,7 +655,7 @@ public sealed partial class EditorScene
             _gizmo.Origin = SelectionPivot();
             _gizmo.Axes = SelectionAxes(mode);
         }
-        else if (TryGetPhase3GizmoFrame(out var origin, out var axes))
+        else if (TryGetMarkerGizmoFrame(out var origin, out var axes))
         {
             _gizmo.Origin = origin;
             _gizmo.Axes = axes;
@@ -835,22 +837,22 @@ public sealed partial class EditorScene
         var mode = _state.ViewMode.Peek;
         _renderer.ShadingView = mode switch
         {
-            EditorViewMode.Albedo => Render3D.ShadingView.Albedo,
-            EditorViewMode.Normals => Render3D.ShadingView.Normals,
-            EditorViewMode.Roughness => Render3D.ShadingView.Roughness,
-            EditorViewMode.Cascades => Render3D.ShadingView.ShadowCascades,
-            _ => Render3D.ShadingView.Lit
+            EditorViewMode.Albedo => ShadingView.Albedo,
+            EditorViewMode.Normals => ShadingView.Normals,
+            EditorViewMode.Roughness => ShadingView.Roughness,
+            EditorViewMode.Cascades => ShadingView.ShadowCascades,
+            _ => ShadingView.Lit
         };
         _renderer.RtDebugMode = mode == EditorViewMode.RtNormals && _renderer.SupportsRayTracing
-            ? Render3D.RtDebugMode.PrimaryNormals
-            : Render3D.RtDebugMode.Off;
+            ? RtDebugMode.PrimaryNormals
+            : RtDebugMode.Off;
         RefreshGraphicsUi();
     }
 
     public override void KeyDown(KeyboardKeyEventArgs args)
     {
         // Before the UI: a focused button would take the Space as a press.
-        if (EditorKeys.HidePanels.Matches(args) && _ui.FocusedElement is not Sundex.Components.Inputs.TextInput)
+        if (EditorKeys.HidePanels.Matches(args) && _ui.FocusedElement is not TextInputElement)
         {
             _state.ToggleAllPanels();
             return;
@@ -914,7 +916,7 @@ public sealed partial class EditorScene
     /// <summary>Deletes the selected spline point, else the selected light, volume, emitter or water body, else the selected objects.</summary>
     private void DeleteSelected()
     {
-        if (!DeleteSelectedSplinePoint() && !DeleteSelectedPhase3Entity()) DeleteSelection();
+        if (!DeleteSelectedSplinePoint() && !DeleteSelectedMarker()) DeleteSelection();
     }
 
     private bool HandleCtrlKey(KeyboardKeyEventArgs args)
@@ -946,9 +948,9 @@ public sealed partial class EditorScene
             case Keys.RightBracket:
                 _state.BrushRadius.Value = Math.Clamp(_state.BrushRadius.Peek + 1.0, 1.0, 40.0);
                 return;
-            case Keys.Escape when _dragStart is null && !IsPhase3GizmoDragging && !_volumeResize.IsDragging:
+            case Keys.Escape when _dragStart is null && !IsMarkerGizmoDragging && !_volumeResize.IsDragging:
                 SetSelection([]);
-                ClearPhase3Selection();
+                ClearMarkerSelection();
                 return;
             case >= Keys.D0 and <= Keys.D9 when args is { Control: false, Shift: false }:
                 _state.SelectTool(EditorKeys.ToolFor(args.Key));

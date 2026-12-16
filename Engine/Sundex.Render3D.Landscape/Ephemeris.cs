@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using OpenTK.Mathematics;
 using Sundex.Render3D;
 
@@ -216,10 +217,10 @@ public static class Ephemeris
         MathHelper.RadiansToDegrees(MathF.Acos(Math.Clamp(Vector3.Dot(a.Normalized(), b.Normalized()), -1f, 1f)));
 
     /// <summary>Asserts the sky against known events and limits. Debug builds run it once at startup.</summary>
-    [System.Diagnostics.Conditional("DEBUG")]
+    [Conditional("DEBUG")]
     public static void SelfCheck()
     {
-        static void Check(bool condition, string what) => System.Diagnostics.Debug.Assert(condition, "Ephemeris: " + what);
+        static void Check(bool condition, string what) => Debug.Assert(condition, "Ephemeris: " + what);
 
         var solstice = At(2027, Seasons.Summer, 12, 0);
         Check(MathF.Abs(Altitude(solstice.TowardSun) - (90 - LatitudeDeg + 23.44f)) < 0.1f,

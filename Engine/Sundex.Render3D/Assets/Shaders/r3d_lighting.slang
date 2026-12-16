@@ -267,6 +267,12 @@ public float MacroSunCoverage(float3 worldPos)
     return MacroShadowCoverage(worldPos, Frame.MacroShadowOrigin, Frame.MacroShadowAxes, Frame.MacroShadowTexture, uv);
 }
 
+// Whether a fragment whose depth changes by depthWidth across the pixel is on the surface that has the given depth.
+bool SameScreenSurface(float fragDepth, float depth, float depthWidth)
+{
+    return abs(fragDepth - depth) <= max(2.0 * depthWidth, 0.002 * depth);
+}
+
 // A screen-space term at this pixel, packed with the depth it was computed for (contact_shadows, gtao_denoise), for
 // a fragment whose depth changes by depthWidth across the pixel; textureIndex is the bindless index plus one. With
 // MSAA a pixel can hold several surfaces, and the term is one of them: the farthest for contact shadows, the nearest
@@ -279,7 +285,7 @@ float PackedScreenTerm(uint textureIndex, float4 fragCoord, float depthWidth, fl
         .Load(int3(int2(fragCoord.xy), 0)).r);
     float depth = asfloat(packed & ~0xFFu);
     float near = Frame.CameraPosNear.w;
-    bool same = abs(fragCoord.z - depth) <= max(2.0 * depthWidth, 0.002 * depth)
+    bool same = SameScreenSurface(fragCoord.z, depth, depthWidth)
         || abs(near / max(fragCoord.z, 1e-20) - near / max(depth, 1e-20)) <= reachMeters;
     return same ? float(packed & 0xFFu) * (1.0 / 255.0) : 1.0;
 }
@@ -298,6 +304,71 @@ public uint ClusterIndex(float2 fragCoord, float viewDepth)
     float slice = log(max(viewDepth, Frame.CameraPosNear.w) / Frame.CameraPosNear.w) * Frame.Cluster.y * float(ClusterZ);
     uint z = min(uint(max(slice, 0.0)), ClusterZ - 1u);
     return x + y * ClusterX + z * ClusterX * ClusterY;
+}
+
+static const uint ShadowedLights = 32u; // bits per pixel in r3d_rt_light_shadows
+static const uint LightShadowTaps = 5u;
+static const float LightShadowReach = 0.5; // meters of view depth
+static const int2 LightShadowOffsets[LightShadowTaps] = { int2(0, 0), int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+
+// The point and spot lights' ray-traced shadow bits around a fragment.
+struct LightShadows
+{
+    uint Bits[LightShadowTaps];
+    uint Count;
+    float Fade; // 1 past the distance they reach
+};
+
+// Takes the pixel and its neighbours where they hold the fragment's surface: that smooths the shadows' edges, and gives
+// an MSAA edge fragment its own surface's shadows when the pixel's are another's. A fragment that isn't in the depth
+// prepass, like a fallen leaf, takes the nearest surface's within LightShadowReach. The bits follow one cluster's light
+// list, which cluster is set to.
+LightShadows GatherLightShadows(float3 worldPos, float4 fragCoord, float depthWidth, inout uint cluster)
+{
+    LightShadows s;
+    s.Count = 0u;
+    s.Fade = smoothstep(Frame.LightShadowFadeStart, Frame.LightShadowFadeEnd, length(worldPos - Frame.CameraPosNear.xyz));
+    if (Frame.LightShadowsAddr == 0ull || s.Fade >= 1.0) return s;
+    uint2* shadows = (uint2*)Frame.LightShadowsAddr;
+    int2 size = int2(Frame.ScreenProj.xy);
+    float viewDepth = Frame.CameraPosNear.w / max(fragCoord.z, 1e-7);
+    float nearest = LightShadowReach;
+    uint nearestBits = 0u, nearestCluster = 0u;
+    for (uint t = 0u; t < LightShadowTaps; t++)
+    {
+        int2 px = int2(fragCoord.xy) + LightShadowOffsets[t];
+        if (any(px < 0) || any(px >= size)) continue;
+        uint2 shadow = shadows[px.y * size.x + px.x];
+        float depth = asfloat(shadow.y);
+        float tapDepth = Frame.CameraPosNear.w / max(depth, 1e-7);
+        uint tapCluster = ClusterIndex(float2(px) + 0.5, tapDepth);
+        if (!SameScreenSurface(fragCoord.z, depth, depthWidth))
+        {
+            if (abs(tapDepth - viewDepth) >= nearest) continue;
+            nearest = abs(tapDepth - viewDepth);
+            nearestBits = shadow.x;
+            nearestCluster = tapCluster;
+            continue;
+        }
+        if (s.Count == 0u) cluster = tapCluster;
+        else if (tapCluster != cluster) continue;
+        s.Bits[s.Count++] = shadow.x;
+    }
+    if (s.Count == 0u && nearest < LightShadowReach)
+    {
+        s.Bits[s.Count++] = nearestBits;
+        cluster = nearestCluster;
+    }
+    return s;
+}
+
+// How much of the light at this place in the cluster's list gets through, from 0 to 1.
+float LightVisibility(LightShadows s, uint light)
+{
+    if (s.Count == 0u || light >= ShadowedLights) return 1.0;
+    uint lit = 0u;
+    for (uint t = 0u; t < s.Count; t++) lit += (s.Bits[t] >> light) & 1u;
+    return lerp(float(lit) / float(s.Count), 1.0, s.Fade);
 }
 
 public struct DecalRecord
@@ -627,9 +698,10 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
     float contact = 1.0;
     float ambientOcclusion = materialOcclusion;
     // Frame.* is uniform across the quad, so taking fwidth inside this guard stays in uniform control flow.
-    if ((Frame.ContactShadowTexture | Frame.AmbientOcclusionTexture) != 0u)
+    float depthWidth = 0.0;
+    if ((Frame.ContactShadowTexture | Frame.AmbientOcclusionTexture) != 0u || Frame.LightShadowsAddr != 0ull)
     {
-        float depthWidth = fwidth(fragCoord.z);
+        depthWidth = fwidth(fragCoord.z);
         contact = PackedScreenTerm(Frame.ContactShadowTexture, fragCoord, depthWidth);
         ambientOcclusion = min(materialOcclusion,
             PackedScreenTerm(Frame.AmbientOcclusionTexture, fragCoord, depthWidth, Frame.AmbientOcclusionReach));
@@ -650,10 +722,14 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
     // Reversed-Z with an infinite far plane: depth = near / view depth.
     float viewDepth = Frame.CameraPosNear.w / max(fragCoord.z, 1e-7);
     uint cluster = ClusterIndex(fragCoord.xy, viewDepth);
-    uint count = min(ClusterCounts[cluster], MaxLightsPerCluster);
+    uint lightCluster = cluster;
+    LightShadows shadows = GatherLightShadows(worldPos, fragCoord, depthWidth, lightCluster);
+    uint count = min(ClusterCounts[lightCluster], MaxLightsPerCluster);
     for (uint i = 0u; i < count; i++)
     {
-        uint index = ClusterIndices[cluster * MaxLightsPerCluster + i];
+        float visibility = LightVisibility(shadows, i);
+        if (visibility <= 0.0) continue;
+        uint index = ClusterIndices[lightCluster * MaxLightsPerCluster + i];
         float4 bounds = LightBounds[index];
         LightShade shade = LightShades[index];
         float3 toLight = bounds.xyz - worldPos;
@@ -665,7 +741,7 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
         if (spot <= 0.0) continue;
         // Inverse square, windowed to reach zero at the light's radius, modulated by spot cone.
         float window = saturate(1.0 - (d2 * d2) / (r * r * r * r));
-        float attenuation = (window * window * spot * spot) / (d2 + 1.0);
+        float attenuation = visibility * (window * window * spot * spot) / (d2 + 1.0);
         color += Brdf(s, v, l, shade.ColorIntensity.rgb * shade.ColorIntensity.w * attenuation, direct, specAaVariance);
     }
 

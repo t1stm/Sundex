@@ -1,3 +1,4 @@
+using System.Text.Json;
 using OpenTK.Mathematics;
 using Sundex.Engine.Renderer.Assets;
 
@@ -263,7 +264,7 @@ public static class LevelValidator
                                 InspectMesh(pObj.Mesh, $"Prefab '{inst.PrefabPath}' member '{pObj.Name}'");
                         }
                     }
-                    catch (Exception ex) when (ex is IOException or InvalidDataException or System.Text.Json.JsonException)
+                    catch (Exception ex) when (ex is IOException or InvalidDataException or JsonException)
                     {
                         report.Issues.Add(new ValidationIssue(ValidationSeverity.Error, "Prefab",
                             $"Prefab '{inst.PrefabPath}' is corrupt: {ex.Message}"));

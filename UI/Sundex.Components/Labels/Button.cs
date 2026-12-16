@@ -1,3 +1,5 @@
+using OpenTK.Windowing.Common;
+using OpenTK.Windowing.GraphicsLibraryFramework;
 using Sundex.Components.Abstractions;
 using Sundex.Components.Abstractions.Values;
 using Sundex.Components.Attributes;
@@ -71,12 +73,12 @@ public class Button : FlexPanel
     }
 
     /// <summary>Enter and Space press a focused button, as in a browser.</summary>
-    public override bool HandleKeyDown(OpenTK.Windowing.Common.KeyboardKeyEventArgs args)
+    public override bool HandleKeyDown(KeyboardKeyEventArgs args)
     {
         if (Disabled || args.IsRepeat ||
-            args.Key is not (OpenTK.Windowing.GraphicsLibraryFramework.Keys.Enter
-                or OpenTK.Windowing.GraphicsLibraryFramework.Keys.KeyPadEnter
-                or OpenTK.Windowing.GraphicsLibraryFramework.Keys.Space))
+            args.Key is not (Keys.Enter
+                or Keys.KeyPadEnter
+                or Keys.Space))
             return false;
         OnClick?.Invoke(this);
         return true;

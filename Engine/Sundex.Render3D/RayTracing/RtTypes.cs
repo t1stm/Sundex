@@ -53,6 +53,14 @@ public static class RtRayMask
     public const byte TreeLeaf = 0x08;
     public const byte VistaProxy = 0x10;
     public const byte MeshPoolNoShadow = 0x20;
+
+    /// <summary>
+    ///     Full-detail trees for the point and spot lights' shadow rays, which see these and not <see cref="TreeStem" /> and
+    ///     <see cref="TreeLeaf" />: those can be coarse stand-ins, whose solid crowns would swallow the light.
+    /// </summary>
+    public const byte TreeStemDetail = 0x40;
+    public const byte TreeLeafDetail = 0x80;
+
     public const byte All = 0xFF;
 }
 

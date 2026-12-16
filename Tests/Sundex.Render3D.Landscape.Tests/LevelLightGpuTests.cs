@@ -17,7 +17,7 @@ using Sundex.Render3D.Landscape.Levels;
 namespace Sundex.Render3D.Landscape.Tests;
 
 [Collection("VulkanGpu")]
-public sealed class EditorPhase3GpuTests(ITestOutputHelper output)
+public sealed class LevelLightGpuTests(ITestOutputHelper output)
 {
     private sealed class CaptureSink : ILogEventSink
     {
@@ -42,7 +42,7 @@ public sealed class EditorPhase3GpuTests(ITestOutputHelper output)
             GLFWProvider.CheckForMainThread = false;
             var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
             var logger = new LoggerConfiguration().MinimumLevel.Debug().WriteTo.Sink(sink).CreateLogger();
-            var nws = new NativeWindowSettings { ClientSize = new Vector2i(256, 256), Title = "Phase3LightsTest", StartVisible = false };
+            var nws = new NativeWindowSettings { ClientSize = new Vector2i(256, 256), Title = "LevelLightsTest", StartVisible = false };
             backend.ConfigureWindow(nws);
             using var window = new NativeWindow(nws);
             using var device = backend.CreateDevice(window, logger);

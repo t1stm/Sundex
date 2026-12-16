@@ -1,5 +1,7 @@
+using OpenTK.Mathematics;
 using Sundex.Components.Abstractions;
 using Sundex.Components.Abstractions.Values;
+using Sundex.Components.Labels;
 using Sundex.Components.Panels;
 
 namespace Sundex.Components.Tests;
@@ -338,10 +340,10 @@ public class FlexPanelTests
         var group = new Panel(context) { Width = 200, Height = 100, Group = true };
         root.Children = [group];
         root.Layout();
-        context.UpdatePointer(root, 50, 50, false, false, false, OpenTK.Mathematics.Vector2.Zero);
+        context.UpdatePointer(root, 50, 50, false, false, false, Vector2.Zero);
 
         var row = new Panel(context) { Width = 50, Height = 20 };
-        var label = new Labels.Label(context, "x");
+        var label = new Label(context, "x");
         row.Children = [label];
         group.AddChild(row);
 

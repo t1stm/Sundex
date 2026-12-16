@@ -8,6 +8,7 @@ using Sundex.Render3D;
 using Sundex.Render3D.Landscape;
 using Sundex.Render3D.Landscape.Levels;
 using World = Arch.Core.World;
+using NVector3 = System.Numerics.Vector3;
 
 namespace Sundex.ECS;
 
@@ -425,11 +426,11 @@ public sealed class EcsToAudioSystem : IEcsSystem, IDisposable
     private readonly HashSet<int> _seenIds = [];
     private readonly List<int> _staleIds = [];
 
-    private sealed class ActiveVoice(string clip, AudioVoice voice, System.Numerics.Vector3 lastPos)
+    private sealed class ActiveVoice(string clip, AudioVoice voice, NVector3 lastPos)
     {
         public string Clip { get; } = clip;
         public AudioVoice Voice { get; } = voice;
-        public System.Numerics.Vector3 LastPosition { get; set; } = lastPos;
+        public NVector3 LastPosition { get; set; } = lastPos;
     }
 
     public EcsToAudioSystem(Func<string, AudioBuffer?> resolveBuffer)
@@ -460,7 +461,7 @@ public sealed class EcsToAudioSystem : IEcsSystem, IDisposable
                 _seenIds.Add(entityId);
 
                 ref readonly var mat = ref worlds[i].Value;
-                var pos = new System.Numerics.Vector3(mat.M41, mat.M42, mat.M43);
+                var pos = new NVector3(mat.M41, mat.M42, mat.M43);
 
                 if (_voices.TryGetValue(entityId, out var existing) && !string.Equals(existing.Clip, src.Clip, StringComparison.Ordinal))
                 {
@@ -484,7 +485,7 @@ public sealed class EcsToAudioSystem : IEcsSystem, IDisposable
                 }
                 else
                 {
-                    var vel = invDt > 0f ? (pos - existing.LastPosition) * invDt : System.Numerics.Vector3.Zero;
+                    var vel = invDt > 0f ? (pos - existing.LastPosition) * invDt : NVector3.Zero;
                     existing.LastPosition = pos;
                     existing.Voice.WorldPosition = pos;
                     existing.Voice.Velocity = vel;

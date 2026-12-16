@@ -213,7 +213,8 @@ public float TraceRtVisibility(
     float3 dir,
     float tMin,
     float tMax,
-    uint mask)
+    uint mask,
+    uint rayFlags = RAY_FLAG_NONE)
 {
     if (tMax <= tMin) return 1.0;
 
@@ -224,7 +225,7 @@ public float TraceRtVisibility(
     ray.TMax = tMax;
 
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
-    q.TraceRayInline(tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, mask, ray);
+    q.TraceRayInline(tlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | rayFlags, mask, ray);
     while (q.Proceed())
     {
         if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)

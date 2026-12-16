@@ -123,7 +123,7 @@ public sealed class GpuDistantTrees : ICustomGeometry3D, IDisposable
         var handoff = _nearTrees.Handoff;
         var camPos = ctx.Camera.Position;
         var key = new ScatterKey(
-            ctx.ViewProjection,
+            ctx.ViewProjectionNoJitter,
             camPos,
             _world.Seed,
             _world.FrameFeatures,
@@ -143,7 +143,7 @@ public sealed class GpuDistantTrees : ICustomGeometry3D, IDisposable
         _lastCamPos = camPos;
 
         Span<Vector4> planes = stackalloc Vector4[6];
-        ExtractFrustumPlanes(ctx.ViewProjection, planes);
+        ExtractFrustumPlanes(ctx.ViewProjectionNoJitter, planes);
 
         var camXZ = camPos.Xz;
         _tileCount = 0;

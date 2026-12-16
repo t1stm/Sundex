@@ -1,4 +1,5 @@
 using OpenTK.Mathematics;
+using Sundex.Cook;
 using Sundex.Engine.Renderer.Assets;
 using Sundex.Navigation;
 using Sundex.Render3D;
@@ -20,7 +21,7 @@ public sealed partial class EditorScene
     private readonly HashSet<Vector2i> _dirtyNavChunks = [];
     private CancellationTokenSource? _navBakeCts;
 
-    private void WireTrack6Callbacks()
+    private void WireNavMeshCallbacks()
     {
         _state.OnBakeNavDirty = () => BakeNavMeshAsync(dirtyOnly: true);
         _state.OnBakeNavAll = () => BakeNavMeshAsync(dirtyOnly: false);
@@ -53,7 +54,7 @@ public sealed partial class EditorScene
             return;
         }
         _state.StatusMessage.Value = "Building cell HLODs...";
-        _ = Task.Run(() => Sundex.Cook.HlodBaker.BakeLevel(folder)).ContinueWith(t =>
+        _ = Task.Run(() => HlodBaker.BakeLevel(folder)).ContinueWith(t =>
         {
             Runtime.Enqueue(_ =>
             {

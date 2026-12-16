@@ -2,6 +2,7 @@ using OpenTK.Mathematics;
 using OpenTK.Windowing.Common;
 using OpenTK.Windowing.GraphicsLibraryFramework;
 using Sundex.Components.Inputs;
+using Sundex.Components.Labels;
 using Sundex.Components.Panels;
 
 namespace Sundex.Components.Tests;
@@ -214,7 +215,7 @@ public class NumericInputTests
         input.Unit = "%";
         root.Layout();
 
-        var unit = input.Children.OfType<Labels.Label>().Single(label => label.Value is "%");
+        var unit = input.Children.OfType<Label>().Single(label => label.Value is "%");
         var minus = input.DecrementButton.Computed;
         var plus = input.IncrementButton.Computed;
         Assert.Equal(minus.AbsoluteX - 4, unit.Computed.AbsoluteX + unit.Computed.Width, 2);

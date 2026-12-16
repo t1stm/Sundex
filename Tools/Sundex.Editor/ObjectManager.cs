@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Sundex.Cook;
 using Sundex.Engine.Renderer.Assets;
+using Sundex.Render3D;
 using Sundex.Render3D.Landscape.Levels;
 
 namespace Sundex.Editor;
@@ -98,7 +99,7 @@ public sealed class ObjectManager : IDisposable
         var meshes = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
         if (Directory.Exists(assetsDir))
         {
-            foreach (var file in Render3D.CookedSceneLoader.EnumerateCookedMeshes(assetsDir))
+            foreach (var file in CookedSceneLoader.EnumerateCookedMeshes(assetsDir))
                 meshes.Add(Path.GetRelativePath(root, file).Replace('\\', '/'));
         }
         foreach (var obj in level.Objects)

@@ -1,4 +1,5 @@
 using OpenTK.Mathematics;
+using Sundex.Components.Inputs;
 using Sundex.Core.Renderer.Planes;
 using Sundex.Components.Panels;
 
@@ -78,8 +79,8 @@ public class ModalLayerTests
         // A field that appears in an opened branch: no frame later can post the focus in time.
         var ctx = new TestUIContext();
         var root = new Panel(ctx) { Width = 800, Height = 600 };
-        var other = new Inputs.TextInput(ctx) { Width = 200 };
-        var field = new Inputs.TextInput(ctx) { Width = 200, Autofocus = true };
+        var other = new TextInput(ctx) { Width = 200 };
+        var field = new TextInput(ctx) { Width = 200, Autofocus = true };
         root.AddChild(other);
         root.AddChild(field);
 
@@ -98,8 +99,8 @@ public class ModalLayerTests
         var ctx = new TestUIContext();
         var root = new Panel(ctx) { Width = 800, Height = 600 };
         var modal = new ModalLayer(ctx);
-        var first = new Inputs.TextInput(ctx) { Width = 200 };
-        var named = new Inputs.TextInput(ctx) { Width = 200, Autofocus = true };
+        var first = new TextInput(ctx) { Width = 200 };
+        var named = new TextInput(ctx) { Width = 200, Autofocus = true };
         modal.AddChild(first);
         modal.AddChild(named);
         root.AddChild(modal);
@@ -116,7 +117,7 @@ public class ModalLayerTests
         var ctx = new TestUIContext();
         var root = new Panel(ctx) { Width = 800, Height = 600 };
         var modal = new ModalLayer(ctx);
-        var field = new Inputs.TextInput(ctx) { Width = 200 };
+        var field = new TextInput(ctx) { Width = 200 };
         modal.AddChild(new Panel(ctx) { Width = 100, Height = 20 });
         modal.AddChild(field);
         root.AddChild(modal);

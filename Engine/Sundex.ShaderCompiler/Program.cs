@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Sundex.Engine.Renderer.Shaders;
 
 string? manifestPath = null;
@@ -85,7 +86,7 @@ foreach (var dir in includeDirs)
     }
 }
 
-var errors = new System.Collections.Concurrent.ConcurrentBag<string>();
+var errors = new ConcurrentBag<string>();
 Parallel.ForEach(jobs, job =>
 {
     try

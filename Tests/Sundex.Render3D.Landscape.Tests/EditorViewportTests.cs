@@ -216,6 +216,26 @@ public sealed class EditorViewportTests
         Assert.True(Vector2.Dot(rotation.Row2.Xz.Normalized(), before.Xz.Normalized()) > 0.98f);
     }
 
+    [Fact]
+    public void LiveCameraLink_RoundtripsPose()
+    {
+        // Loopback UDP.
+        using var receiver = LiveCameraLink.CreateReceiver(port: 0);
+        using var sender = LiveCameraLink.CreateSender(receiver.LocalPort);
+        var expected = new LiveCameraPose(new Vector3(12.5f, 34.25f, -56.75f), 135f, -22.5f, 65f);
+        sender.Send(expected);
+
+        LiveCameraPose got = default;
+        var ok = false;
+        for (var i = 0; i < 40 && !ok; i++)
+        {
+            ok = receiver.TryReceiveLatest(out got);
+            if (!ok) Thread.Sleep(5);
+        }
+        Assert.True(ok, "Expected LiveCameraLink UDP packet on loopback.");
+        Assert.Equal(expected, got);
+    }
+
     // Two 1 m pillars at x = ±1.5 under a lintel from y = 2 to 3, 1 m deep: its bounds cover the opening between them.
     private static (Vector3[] Vertices, int[] Indices) Arch()
     {

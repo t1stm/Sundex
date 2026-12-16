@@ -1,6 +1,8 @@
 using System.Diagnostics;
+using System.Reflection;
 using OpenTK.Mathematics;
 using OpenTK.Windowing.Common;
+using OpenTK.Windowing.Common.Input;
 using OpenTK.Windowing.Desktop;
 using Serilog;
 using Sundex.Components;
@@ -10,6 +12,7 @@ using Sundex.Engine.Backends.Vulkan;
 using Sundex.Engine.Input;
 using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.Cameras;
+using Sundex.Engine.Scenes.Arguments;
 using Sundex.Render3D;
 using Sundex.Render3D.Landscape;
 using Sundex.Render3D.Landscape.Levels;
@@ -29,7 +32,7 @@ public sealed class EditorCpuPerfReproTests(ITestOutputHelper output)
         public string ClipboardString { get; set; } = "";
         public WindowState WindowState { get; set; } = WindowState.Normal;
         public string Title { get; set; } = "";
-        public OpenTK.Windowing.Common.Input.MouseCursor Cursor { get; set; } = OpenTK.Windowing.Common.Input.MouseCursor.Default;
+        public MouseCursor Cursor { get; set; } = MouseCursor.Default;
         public void Close() { }
     }
 
@@ -65,9 +68,9 @@ public sealed class EditorCpuPerfReproTests(ITestOutputHelper output)
         output.WriteLine($"SpawnPosition = {spawn}, Target screenshot cursor = (-1070.4, 865.8), RtGi = {editor.Renderer.RtGiQuality}");
 
         // Access private _state and _editorCamera via reflection just for repro setup
-        var stateField = typeof(EditorScene).GetField("_state", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        var stateField = typeof(EditorScene).GetField("_state", BindingFlags.NonPublic | BindingFlags.Instance)!;
         var state = (EditorState)stateField.GetValue(editor)!;
-        var camField = typeof(EditorScene).GetField("_editorCamera", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!;
+        var camField = typeof(EditorScene).GetField("_editorCamera", BindingFlags.NonPublic | BindingFlags.Instance)!;
         var editorCam = (EditorCamera)camField.GetValue(editor)!;
 
         // Place camera looking at (-1070.4, 11.0, 865.8) from nearby elevated position, and test Sculpt tool + GPU timings overlay
@@ -114,14 +117,14 @@ public sealed class EditorCpuPerfReproTests(ITestOutputHelper output)
                 var t0 = Stopwatch.GetTimestamp();
                 editor.Mouse(pointerCenter, default);
                 var t1 = Stopwatch.GetTimestamp();
-                editor.Update(new Sundex.Engine.Scenes.Arguments.UpdateArguments { Delta = 0.016 });
+                editor.Update(new UpdateArguments { Delta = 0.016 });
                 var t2 = Stopwatch.GetTimestamp();
                 var cmd = device.BeginFrame();
                 var t3 = Stopwatch.GetTimestamp();
-                editor.RenderOffscreen(new Sundex.Engine.Scenes.Arguments.RenderArguments { Commands = cmd, Delta = 0.016 });
+                editor.RenderOffscreen(new RenderArguments { Commands = cmd, Delta = 0.016 });
                 var t4 = Stopwatch.GetTimestamp();
                 cmd.BeginPass(new PassDescription(null, Vector4.Zero));
-                editor.Render(new Sundex.Engine.Scenes.Arguments.RenderArguments { Commands = cmd, Delta = 0.016 });
+                editor.Render(new RenderArguments { Commands = cmd, Delta = 0.016 });
                 cmd.EndPass();
                 var t5 = Stopwatch.GetTimestamp();
                 device.EndFrame();
@@ -157,14 +160,14 @@ public sealed class EditorCpuPerfReproTests(ITestOutputHelper output)
                 var t0 = Stopwatch.GetTimestamp();
                 editor.Mouse(pointerCenter, default);
                 var t1 = Stopwatch.GetTimestamp();
-                editor.Update(new Sundex.Engine.Scenes.Arguments.UpdateArguments { Delta = 0.016 });
+                editor.Update(new UpdateArguments { Delta = 0.016 });
                 var t2 = Stopwatch.GetTimestamp();
                 var cmd = device.BeginFrame();
                 var t3 = Stopwatch.GetTimestamp();
-                editor.RenderOffscreen(new Sundex.Engine.Scenes.Arguments.RenderArguments { Commands = cmd, Delta = 0.016 });
+                editor.RenderOffscreen(new RenderArguments { Commands = cmd, Delta = 0.016 });
                 var t4 = Stopwatch.GetTimestamp();
                 cmd.BeginPass(new PassDescription(null, Vector4.Zero));
-                editor.Render(new Sundex.Engine.Scenes.Arguments.RenderArguments { Commands = cmd, Delta = 0.016 });
+                editor.Render(new RenderArguments { Commands = cmd, Delta = 0.016 });
                 cmd.EndPass();
                 var t5 = Stopwatch.GetTimestamp();
                 device.EndFrame();

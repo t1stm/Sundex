@@ -11,7 +11,7 @@ import level_data;
 import surface_noise;
 import surface_materials;
 import meadow_surface;
-import phase3_lighting;
+import distant_lighting;
 import meadow_lighting;
 import wind_field;
 import forest_crown;

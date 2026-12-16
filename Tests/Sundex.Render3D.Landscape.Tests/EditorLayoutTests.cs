@@ -52,10 +52,40 @@ public sealed class EditorLayoutTests : IDisposable
             var (overlay, _) = Build(width, height, state =>
             {
                 state.RightTab.Value = tab;
-                state.GraphicsOptions.Value = [GraphicsOption.Create("test", "Tree detail", () => 2, _ => { }, ("Low", 0), ("Medium", 1), ("High", 2), ("Ultra", 3))];
+                state.GraphicsOptions.Value = [GraphicsOption.Create("test", "Tree detail", () => 2, _ => { }, ("Low", 0), ("Medium", 1), ("High", 2), ("Ultra", 3)),
+                    GraphicsOption.CreateSlider("slider", "Render scale", () => 0.5f, _ => { }, 33, 100)];
             });
             AssertLaidOutCleanly(overlay, width, height, $"inspector tab '{tab}'");
         }
+    }
+
+    /// <summary>A slider shows its value, and a drag picks a percentage that sets it, kept inside its range.</summary>
+    [Fact]
+    public void GraphicsSlider_PicksAPercentage()
+    {
+        var scale = 0.67f;
+        var option = GraphicsOption.CreateSlider("renderScale", "Render scale", () => scale, v => scale = v, 33, 100);
+        var picks = new List<string>();
+        var (overlay, _) = Build(1280, 720, state =>
+        {
+            state.RightTab.Value = "graphics";
+            state.GraphicsOptions.Value = [option];
+            state.OnPickGraphics = (_, choice) => picks.Add(choice);
+        });
+        var slider = Assert.Single(All(overlay).OfType<ScrubField>(), IsShown);
+        Assert.Equal((67, 33, 100), (slider.Value, slider.Min, slider.Max));
+        var box = slider.Computed;
+        slider.HandlePress(box.AbsoluteX + 1, box.AbsoluteY + 5);
+        slider.HandlePointerDrag(box.AbsoluteX + box.Width, box.AbsoluteY + 5);
+        slider.HandlePointerDrag(box.AbsoluteX, box.AbsoluteY + 5);
+        Assert.Equal(["100%", "33%"], picks);
+
+        option.Apply("50%");
+        Assert.Equal(0.5f, scale);
+        option.Apply("10%");
+        Assert.Equal(0.33f, scale);
+        option.Apply("nonsense");
+        Assert.Equal((0.33f, "33%"), (scale, option.Picked.Peek));
     }
 
     [Theory]
@@ -298,6 +328,9 @@ public sealed class EditorLayoutTests : IDisposable
         Settle(overlay);
         return (overlay, state);
     }
+
+    private static IEnumerable<UIElement> All(UIElement root) =>
+        root is Panel panel ? panel.Children.SelectMany(All).Prepend(root) : [root];
 
     private static void Settle(Panel overlay)
     {

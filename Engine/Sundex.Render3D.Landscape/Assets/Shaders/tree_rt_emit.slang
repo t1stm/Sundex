@@ -1,7 +1,8 @@
 // Generates one rest-pose (zero wind) tree archetype BLAS geometry in a single 64-lane workgroup:
-// - Full mode (0-24 m): GI-tessellated stems (L0 trunk w/ root flare, L1 limbs, L2 >= 1.5 cm)
+// - Full mode (0-24 m): GI-tessellated stems (L0 trunk w/ root flare, L1 limbs, L2 >= MinTwigRadius)
 //   + tight 8-vertex cutout twig cards with atlas UV and per-cluster tint/crown AO (area-matched
 //   opaque cutouts when FlagOpaqueLeaves is set on hardware without VK_EXT_opacity_micromap).
+//   StemSides, MinTwigRadius and LeafKeep follow the tree detail setting.
 // - Coarse mode (24-120 m): low-poly trunk/limbs + 100% opaque crown cluster octahedrons (~200-300 tris).
 // - Snag mode: trunk + stubby snag branches only (no foliage).
 import tree_common;
@@ -24,7 +25,9 @@ struct TreeRtEmitPush
     uint  MaxStemTris;
     uint  MaxLeafSlots;  // MaxLeafCards (Full: 8 verts/slot) or MaxCoarseClusters (Coarse: 6 verts/slot)
     float StandCoverage;
-    uint  Pad;
+    float StemSides;     // scale on the sides of trunks and limbs, up to 1
+    float MinTwigRadius; // Level 2 twigs thinner than this, in meters, carry no bark
+    float LeafKeep;      // fraction of the leaf cards, up to 1; the rest grow to cover the same area
 };
 [[vk::push_constant]] ConstantBuffer<TreeRtEmitPush> Push;
 
@@ -49,7 +52,6 @@ static const float TerminalClusterSpan = 0.18;
 static const float TerminalTipRadiusFraction = 0.008;
 static const float BroadleafCardCount = 0.80;
 static const float SpruceCardCount = 0.68;
-static const float MinL2TwigRadius = 0.015; // Skip Level 2 twigs thinner than ~1.5 cm.
 static const float3 ClusterTintVariation = float3(0.055, 0.042, 0.025);
 
 struct L1BranchJob
@@ -377,12 +379,14 @@ void EmitTerminalLeaves(
     bool spruce = spIdx == 2u;
     float fullness = Fullness(sp, trunkLen, level, stemLen);
     uint clusterCount = spruce ? 3u : 2u;
-    uint count = max(clusterCount, uint(round(float(sp.Leaves) * fullness * (spruce ? SpruceCardCount : BroadleafCardCount))));
+    uint fullCount = max(clusterCount, uint(round(float(sp.Leaves) * fullness * (spruce ? SpruceCardCount : BroadleafCardCount))));
+    uint count = max(clusterCount, uint(round(float(fullCount) * Push.LeafKeep)));
 
     uint rng = HashU32(stemSeed ^ (level * 0x9E3779B1u) ^ 0x4CF5AD43u);
     float turn = NextFloat(rng) * TwoPi;
     float firstCluster = spruce ? 0.33 : 0.52;
-    float2 cardSize = TwigCardSize(sp, spruce) * clamp(trunkLen / max(sp.Height, 1.0), 0.65, 1.45);
+    float2 cardSize = TwigCardSize(sp, spruce) * clamp(trunkLen / max(sp.Height, 1.0), 0.65, 1.45)
+        * sqrt(float(fullCount) / float(count));
     float clusterTint = float(HashU32(stemSeed ^ 0x85EBCA6Bu) & 1023u) * (2.0 / 1023.0) - 1.0;
 
     for (uint l = 0u; l < count; l++)
@@ -463,7 +467,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
 
         StemLevelGpu stem = sp.Levels[0];
         uint segCount = clamp(stem.Segments, 2u, MaxTrunkSegs);
-        uint trunkSides = isCoarse ? 4u : clamp(min(stem.Sides, 8u), 6u, 8u);
+        uint trunkSides = isCoarse ? 4u : max(6u, uint(round(float(clamp(stem.Sides, 6u, 8u)) * Push.StemSides)));
 
         float3 points[MaxTrunkSegs + 1u];
         float3 dirs[MaxTrunkSegs + 1u];
@@ -591,7 +595,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
         bool emitL1Stem = !isCoarse || ((lane % coarseStride) == 0u);
         if (emitL1Stem)
         {
-            uint sides1 = isCoarse ? 3u : clamp(min(stem1.Sides, 5u), 4u, 5u);
+            uint sides1 = isCoarse ? 3u : max(3u, uint(round(float(clamp(stem1.Sides, 4u, 5u)) * Push.StemSides)));
             EmitStemTube(points1, dirs1, rights1, segCount1, sides1, job.Radius, stem1.Taper,
                 false, l1Terminal, job.VOffset, job.Length, 0.0, spIdx);
         }
@@ -686,8 +690,8 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
                         r2 = normalize(r2 - d2 * dot(r2, d2));
                     }
 
-                    // Skip Level 2 terminal twigs thinner than ~1.5 cm to save ~65% stem triangles.
-                    if (childR >= MinL2TwigRadius)
+                    // Skip thin Level 2 terminal twigs: at 1.5 cm that saves ~65% of the stem triangles.
+                    if (childR >= Push.MinTwigRadius)
                     {
                         EmitStemTube(points2, dirs2, rights2, segCount2, 3u, childR, stem2.Taper,
                             false, true, job.VOffset + t * job.Length, childLen, 0.0, spIdx);

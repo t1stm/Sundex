@@ -1,4 +1,5 @@
 using Sundex.Reactive;
+using GamePhase = FlyingMoai.Phase;
 
 namespace FlyingMoai;
 
@@ -7,7 +8,7 @@ public enum Phase { Title, Playing, Over }
 /// <summary>What the markup reads as <c>Context.X</c>. The scene writes it; the documents only show it.</summary>
 public sealed class GameState(int best, Action<int> saveBest)
 {
-    public State<Phase> Phase { get; } = new(FlyingMoai.Phase.Title);
+    public State<Phase> Phase { get; } = new(GamePhase.Title);
     public State<int> Score { get; } = new(0);
     public State<int> Best { get; } = new(best);
     public State<bool> NewBest { get; } = new(false);

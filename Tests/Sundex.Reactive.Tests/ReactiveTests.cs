@@ -1,6 +1,8 @@
+using Xunit.Sdk;
+using Xunit.v3;
 using static Sundex.Reactive.Rx;
 
-[assembly: Xunit.v3.Parallelization(Mode = Xunit.Sdk.ParallelMode.None)]
+[assembly: Parallelization(Mode = ParallelMode.None)]
 
 namespace Sundex.Reactive.Tests;
 

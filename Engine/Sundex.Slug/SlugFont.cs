@@ -1,5 +1,6 @@
 using System.Buffers;
 using System.Numerics;
+using System.Reflection;
 using System.Text;
 using SixLabors.Fonts;
 using SixLabors.Fonts.Rendering;
@@ -143,12 +144,12 @@ public sealed class SlugFont
     // SixLabors.Fonts 3.2 keeps a glyph's bounding box internal. Read once by reflection; if a later
     // version renames it, InkTop is null and the vertical-metrics formula (right for fonts without
     // vhea/vmtx) takes over.
-    private static readonly System.Reflection.PropertyInfo? BoundsProperty =
-        typeof(FontGlyphMetrics).GetProperty("Bounds", System.Reflection.BindingFlags.Instance |
-                                                       System.Reflection.BindingFlags.NonPublic |
-                                                       System.Reflection.BindingFlags.Public);
+    private static readonly PropertyInfo? BoundsProperty =
+        typeof(FontGlyphMetrics).GetProperty("Bounds", BindingFlags.Instance |
+                                                       BindingFlags.NonPublic |
+                                                       BindingFlags.Public);
 
-    private static readonly System.Reflection.PropertyInfo? BoundsMax =
+    private static readonly PropertyInfo? BoundsMax =
         BoundsProperty?.PropertyType.GetProperty("Max");
 
     /// <summary>The top of the glyph's ink in font units (its bounding box's <c>yMax</c>), when available.</summary>

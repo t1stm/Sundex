@@ -354,6 +354,99 @@ public sealed class LevelPhysicsTests(ITestOutputHelper output)
         }
     }
 
+    [Fact]
+    public void PhysicsPolish_HeightRange_FastSetTransform_And_TriggerVolumeEvents()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), "sundex-polish-phys-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            var glbPath = Path.Combine(tempDir, "box.glb");
+            TestModels.WriteBoxGlb(glbPath);
+            var meshPath = Path.Combine(tempDir, "box.snx.mesh");
+            GltfCooker.Cook(glbPath).Save(meshPath);
+
+            // 1. Custom tall HeightRange (-200..500 m) with terrain sculpted to +420 m must NOT clamp at 384 m.
+            var level = new Level
+            {
+                Generator = LevelGenerator.Flat,
+                HeightRange = new LevelHeightRange(-200f, 500f)
+            };
+            var tallH = new float[LevelChunk.SampleCount];
+            Array.Fill(tallH, 420f);
+            level.TrySetChunk(new Vector2i(0, 0), new LevelChunk(new Vector2i(0, 0), tallH, new uint[LevelChunk.SampleCount], 1));
+
+            var world = new World(level, VistaFeatures.None);
+            using var physics = new LevelPhysics(world, _ => meshPath);
+            physics.Update(LevelPhysics.TimeStep, [new Vector3(16f, 420f, 16f)]);
+
+            Assert.True(physics.Physics.CastRay(new Vector3d(16, 450, 16), new Vector3(0, -100, 0), out var hit),
+                "Expected raycast to hit +420 m terrain heightfield.");
+            Assert.Equal(420.0, hit.Point.Y, 0.05);
+
+            // 2. Fast SetTransform on UpdateObject preserves BodyId when only Position/Rotation changes,
+            //    and rebuilds when Scale changes.
+            var obj = new LevelObject
+            {
+                Name = "Crate",
+                Mesh = "box.snx.mesh",
+                Position = new Vector3(5f, 421f, 5f),
+                Collider = ColliderMode.Box
+            };
+            physics.AddObject(obj);
+            var bodyBefore = physics.GetObjectBody(obj.Id);
+            Assert.False(bodyBefore.IsNull);
+
+            var moved = obj with { Position = new Vector3(12f, 421f, 5f), Rotation = new Vector3(0f, 45f, 0f) };
+            physics.UpdateObject(moved);
+            var bodyAfterMove = physics.GetObjectBody(obj.Id);
+            Assert.Equal(bodyBefore, bodyAfterMove);
+            Assert.Equal(12.0, physics.Physics.GetPosition(bodyAfterMove).X, 0.01);
+
+            var scaled = moved with { Scale = new Vector3(2f, 2f, 2f) };
+            physics.UpdateObject(scaled);
+            var bodyAfterScale = physics.GetObjectBody(obj.Id);
+            Assert.NotEqual(bodyBefore, bodyAfterScale);
+
+            // 3. KinematicCharacterController with EnableSensorVisitor walking through a Trigger volume emits Enter + Exit.
+            var trigger = new LevelVolume
+            {
+                Name = "QuestZone",
+                Kind = LevelVolumeKind.Trigger,
+                Shape = LevelVolumeShape.Box,
+                Position = new Vector3(18f, 421f, 16f),
+                Extents = new Vector3(1.5f, 2f, 3f)
+            };
+            physics.AddVolume(trigger);
+
+            using var walker = new KinematicCharacterController(physics.Physics, new Vector3d(14.0, 420.1, 16.0));
+            walker.EnableSensorVisitor(userData: 777UL);
+
+            var entered = false;
+            var exited = false;
+            Span<Vector3> focus = stackalloc Vector3[1];
+            for (var step = 0; step < 180; step++)
+            {
+                walker.Move(new Vector3(4f, 0f, 0f), LevelPhysics.TimeStep);
+                focus[0] = (Vector3)walker.Position;
+                physics.Update(LevelPhysics.TimeStep, focus);
+                foreach (var ev in physics.TriggerEvents)
+                {
+                    if (ev.VolumeId != trigger.Id || ev.VisitorUserData != 777UL) continue;
+                    if (ev.Entered) entered = true;
+                    else exited = true;
+                }
+            }
+
+            Assert.True(entered, "Walking character never triggered Enter on Trigger volume.");
+            Assert.True(exited, "Walking character never triggered Exit on Trigger volume.");
+        }
+        finally
+        {
+            if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
     private static string RepoRoot()
     {
         var dir = AppContext.BaseDirectory;

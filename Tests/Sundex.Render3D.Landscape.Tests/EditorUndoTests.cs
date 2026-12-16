@@ -113,4 +113,26 @@ public sealed class EditorUndoTests
         var obj = new LevelObject { Scale = new Vector3(2f, 3f, 4f) };
         Assert.Equal(Matrix4.CreateScale(2f, 3f, 4f), obj.BuildWorldMatrix());
     }
+
+    [Fact]
+    public void SpawnEditCommand_UndoRedo_AndMerge_WorkCorrectly()
+    {
+        var level = new Level();
+        var undo = new UndoStack();
+        var orig = level.Spawns[0];
+        var mid = orig with { Position = new Vector2(10f, 20f) };
+        var end = orig with { Position = new Vector2(30f, 40f) };
+
+        level.Spawns[0] = mid;
+        undo.Push(new SpawnEditCommand(level, orig, mid, 0, () => { }));
+        level.Spawns[0] = end;
+        undo.Push(new SpawnEditCommand(level, mid, end, 0, () => { }));
+        undo.EndGesture();
+
+        Assert.Equal(1, undo.Count);
+        Assert.True(undo.Undo());
+        Assert.Equal(orig.Position, level.Spawns[0].Position);
+        Assert.True(undo.Redo());
+        Assert.Equal(end.Position, level.Spawns[0].Position);
+    }
 }

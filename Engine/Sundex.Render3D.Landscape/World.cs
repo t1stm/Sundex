@@ -115,10 +115,26 @@ public sealed class World
     /// <summary>Foliage shading features that grass and trees draw with.</summary>
     public VegetationFeatures Vegetation { get; set; } = VegetationFeatures.All;
 
-    /// <summary>How many of the 16 nested near-field grass sub-patches are drawn. Fewer means sparser near grass.</summary>
+    /// <summary>How many of the 16 nested near-field grass sub-patches are drawn. Fewer means sparser near grass, down to none.</summary>
     public int GrassDetailRanks { get; set; } = 16;
 
     public TreeDetail TreeDetail { get; set; } = TreeDetail.High;
+
+    /// <summary>
+    ///     How far from the camera trees are full models, in meters, 150 to 475. They turn into impostors over the last
+    ///     64 m.
+    /// </summary>
+    public float NearTreeDistance
+    {
+        get;
+        set => field = Math.Clamp(value, 150f, GpuTrees.MaxStreamRadiusMeters);
+    } = GpuTrees.MaxStreamRadiusMeters;
+
+    /// <summary>
+    ///     How far from the camera ray-traced bounced light sees trees in full detail, in meters, up to 120; farther ones
+    ///     have coarse crowns. The point and spot lights' shadows always see full detail.
+    /// </summary>
+    public float RtTreeDetailDistance { get; set; } = GpuTrees.DefaultRtFullDetailRadiusMeters;
 
     /// <summary>Distance in metres where the farthest distant trees have faded out.</summary>
     public float ForestHorizon { get; set; } = 3820f;

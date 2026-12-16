@@ -1,5 +1,6 @@
 using OpenTK.Mathematics;
 using Sundex.Audio;
+using NVector3 = System.Numerics.Vector3;
 
 namespace Sundex.Render3D.Landscape.Audio;
 
@@ -137,7 +138,7 @@ public sealed class FootstepController : IDisposable
         var pitch = Math.Clamp(pitchScale * jitter, 0.5f, 2f);
 
         bank[index].PlayOnce3D(
-            new System.Numerics.Vector3(feetPosition.X, feetPosition.Y, feetPosition.Z),
+            new NVector3(feetPosition.X, feetPosition.Y, feetPosition.Z),
             volume: volume,
             pitch: pitch,
             minDistance: 0.8f,

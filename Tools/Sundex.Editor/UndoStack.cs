@@ -1,3 +1,4 @@
+using System.Text.Json;
 using OpenTK.Mathematics;
 using Sundex.Editor.Terrain;
 using Sundex.Render3D.Landscape.Levels;
@@ -682,7 +683,7 @@ public sealed class PrefabStateCommand(
         Overrides = src.Overrides.ToDictionary(kv => kv.Key, kv => kv.Value with
         {
             Tags = kv.Value.Tags?.ToArray(),
-            Properties = kv.Value.Properties is null ? null : new Dictionary<string, System.Text.Json.JsonElement>(kv.Value.Properties)
+            Properties = kv.Value.Properties is null ? null : new Dictionary<string, JsonElement>(kv.Value.Properties)
         })
     };
 }

@@ -49,8 +49,8 @@ public sealed class ScrubField : NumericInput
 
     private bool Ranged => Min > double.MinValue && Max < double.MaxValue && Max > Min;
 
-    /// <summary>No step buttons: the text has the whole width.</summary>
-    protected override float ReservedRightWidth => 0;
+    /// <summary>No step buttons: the text has the whole width, up to the unit.</summary>
+    protected override float ReservedRightWidth => UnitWidth;
 
     public override bool HandlePress(float x, float y)
     {

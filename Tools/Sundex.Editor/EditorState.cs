@@ -8,6 +8,10 @@ using Sundex.Render3D;
 using Sundex.Render3D.Landscape;
 using Sundex.Render3D.Landscape.Levels;
 using Sundex.Reactive;
+using BrushFalloffType = Sundex.Editor.Terrain.BrushFalloff;
+using GizmoModeType = Sundex.Editor.Gizmos.GizmoMode;
+using ResetTargetType = Sundex.Editor.Terrain.ResetTarget;
+using SculptModeType = Sundex.Editor.SculptMode;
 
 namespace Sundex.Editor;
 
@@ -73,12 +77,12 @@ public sealed class EditorState
 
     /// <summary>Bumped on every tool pick, so the tool dock shows the picked tool's name even when it was already on.</summary>
     public State<int> ToolPicks { get; } = Rx.State(0);
-    public State<SculptMode> SculptMode { get; } = Rx.State(Editor.SculptMode.Raise);
+    public State<SculptMode> SculptMode { get; } = Rx.State(SculptModeType.Raise);
 
     public State<double> BrushRadius { get; } = Rx.State(8.0);
     public State<double> BrushStrength { get; } = Rx.State(0.55);
     public State<double> BrushHardness { get; } = Rx.State(0.25);
-    public State<BrushFalloff> BrushFalloff { get; } = Rx.State(Terrain.BrushFalloff.Smooth);
+    public State<BrushFalloff> BrushFalloff { get; } = Rx.State(BrushFalloffType.Smooth);
     public State<double> BrushSpacing { get; } = Rx.State(0.0);
     public State<double> BrushJitter { get; } = Rx.State(0.0);
     public State<double?> BrushTargetHeight { get; } = Rx.State<double?>(0.0);
@@ -91,7 +95,7 @@ public sealed class EditorState
     public State<string> ActiveStampName { get; } = Rx.State("Cone");
     public State<double> StampRotationDeg { get; } = Rx.State(0.0);
     public State<bool> StampInvert { get; } = Rx.State(false);
-    public State<ResetTarget> ResetTarget { get; } = Rx.State(Terrain.ResetTarget.Both);
+    public State<ResetTarget> ResetTarget { get; } = Rx.State(ResetTargetType.Both);
     public State<double> ContourInterval { get; } = Rx.State(0.0);
     public State<string> RampStatus { get; } = Rx.State("Click start A on terrain");
 
@@ -184,7 +188,7 @@ public sealed class EditorState
     public State<byte?> ScatterFilterMaterialId { get; } = Rx.State<byte?>(null);
     public State<string> ScatterFilterMaterialName { get; } = Rx.State("Any");
 
-    // Environment live sliders (Phase 3 expanded)
+    // Environment live sliders
     public State<double> TimeOfDay { get; } = Rx.State(16.83);
     public State<bool> DayPlaying { get; } = Rx.State(false);
     public State<double> DayLengthMinutes { get; } = Rx.State(12.0);
@@ -214,7 +218,7 @@ public sealed class EditorState
     public State<double> BloomIntensity { get; } = Rx.State(0.5);
     public State<double> BloomThreshold { get; } = Rx.State(1.5);
 
-    // Lights authoring state (Phase 3)
+    // Lights authoring state
     public State<IReadOnlyList<LightRow>> LightRows { get; } = Rx.State<IReadOnlyList<LightRow>>([]);
     public State<bool> HasSelectedLight { get; } = Rx.State(false);
     public State<string> LightName { get; } = Rx.State("");
@@ -238,7 +242,7 @@ public sealed class EditorState
     public State<bool> LightEnabled { get; } = Rx.State(true);
     public State<string> LightTags { get; } = Rx.State("");
 
-    // Volumes authoring state (Phase 3)
+    // Volumes authoring state
     public State<IReadOnlyList<VolumeRow>> VolumeRows { get; } = Rx.State<IReadOnlyList<VolumeRow>>([]);
     public State<bool> HasSelectedVolume { get; } = Rx.State(false);
     public State<string> VolumeName { get; } = Rx.State("");
@@ -307,7 +311,7 @@ public sealed class EditorState
     public State<bool> WaterEnabled { get; } = Rx.State(true);
     public State<string> WaterTags { get; } = Rx.State("swimmable");
 
-    // Spawns authoring state (Phase 3)
+    // Spawns authoring state
     public State<bool> HasSelectedSpawn { get; } = Rx.State(false);
     public State<string> SpawnName { get; } = Rx.State("");
     public State<string> SpawnId { get; } = Rx.State("");
@@ -319,13 +323,13 @@ public sealed class EditorState
     public State<bool> SpawnValid { get; } = Rx.State(true);
     public State<string> SpawnValidationText { get; } = Rx.State("Valid");
 
-    // Prefabs state (Phase 3)
+    // Prefabs state
     public State<IReadOnlyList<string>> PrefabPaths { get; } = Rx.State<IReadOnlyList<string>>([]);
     public State<string> ActivePlacePrefab { get; } = Rx.State("");
     public State<bool> HasSelectedPrefabInstance { get; } = Rx.State(false);
     public State<string> SelectedPrefabInfo { get; } = Rx.State("");
 
-    // Content Browser, Validator, Exporter & Live Camera Link state (Phase 4)
+    // Content Browser, Validator, Exporter & Live Camera Link state
     public State<string> ContentSourceFilter { get; } = Rx.State("all"); // all | local | imports | prefabs
     public State<string> ContentSearch { get; } = Rx.State("");
     public State<IReadOnlyList<ContentAssetRow>> ContentAssets { get; } = Rx.State<IReadOnlyList<ContentAssetRow>>([]);
@@ -385,7 +389,7 @@ public sealed class EditorState
     public State<string> SelectionText { get; } = Rx.State("");
 
     // Gizmo and viewport
-    public State<GizmoMode> GizmoMode { get; } = Rx.State(Gizmos.GizmoMode.Translate);
+    public State<GizmoMode> GizmoMode { get; } = Rx.State(GizmoModeType.Translate);
 
     /// <summary>Bumped on every gizmo pick, as <see cref="ToolPicks" /> is for tools.</summary>
     public State<int> GizmoPicks { get; } = Rx.State(0);
@@ -513,7 +517,7 @@ public sealed class EditorState
     public Action? OnResetMoonPhaseAuto { get; set; }
     public Action? OnEnvironmentChanged { get; set; }
 
-    // Phase 3 callbacks: Lights, Volumes, Spawns, Prefabs
+    // Callbacks: Lights, Volumes, Spawns, Prefabs
     public Action<LevelLightType>? OnAddLight { get; set; }
     public Action<Guid>? OnSelectLight { get; set; }
     public Action? OnLightChanged { get; set; }
@@ -552,7 +556,7 @@ public sealed class EditorState
     public Action? OnRevertPrefabOverrides { get; set; }
     public Action? OnUnpackPrefab { get; set; }
 
-    // Phase 4 callbacks: Content Browser, Library Imports, Validator, Exporter, Live Camera Link
+    // Callbacks: Content Browser, Library Imports, Validator, Exporter, Live Camera Link
     public Action? OnContentFilterChanged { get; set; }
     public Action<string>? OnSelectContentAsset { get; set; }
     public Action? OnRecookSelectedAsset { get; set; }

@@ -1,5 +1,6 @@
 using DotRecast.Detour;
 using OpenTK.Mathematics;
+using Sundex.Render3D.Landscape.Levels;
 
 namespace Sundex.Navigation;
 
@@ -57,7 +58,7 @@ public sealed record NavBakeSettings
     /// <summary>When true, deeper water becomes <see cref="NavArea.Swim" />; otherwise it is unwalkable.</summary>
     public bool AllowSwimArea { get; init; }
 
-    public int TileVoxels => Math.Max(16, (int)MathF.Round(Render3D.Landscape.Levels.LevelChunk.Side / CellSize));
+    public int TileVoxels => Math.Max(16, (int)MathF.Round(LevelChunk.Side / CellSize));
     public int WalkableRadiusVoxels => (int)MathF.Ceiling(AgentRadius / CellSize);
     public int WalkableHeightVoxels => (int)MathF.Ceiling(AgentHeight / CellHeight);
     public int WalkableClimbVoxels => (int)MathF.Floor(MaxClimb / CellHeight);

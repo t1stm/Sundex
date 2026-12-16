@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using OpenTK.Graphics.Vulkan;
+using Sundex.Engine.Renderer.Shaders;
 
 namespace Sundex.Engine.Backends.Vulkan;
 
@@ -102,7 +103,7 @@ internal sealed unsafe partial class VkPipelineManager(VkGraphicsDevice vk, VkPi
 
     private static void AppendUserConstants(
         ShaderConstants constants,
-        Renderer.Shaders.ShaderReflection reflection,
+        ShaderReflection reflection,
         ref VkSpecializationMapEntry[] vertEntries,
         ref uint[] vertData,
         out VkSpecializationMapEntry[] fragEntries,

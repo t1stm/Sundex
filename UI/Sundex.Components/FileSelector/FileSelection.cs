@@ -10,6 +10,7 @@ using Sundex.Components.Panels;
 using Sundex.Components.Scroll;
 using Sundex.Style.DSL;
 using Sundex.Style.DSL.Abstract;
+using IOPath = System.IO.Path;
 
 namespace Sundex.Components.FileSelector;
 
@@ -779,7 +780,7 @@ public sealed class FileSelection : FlexPanel
 
         private static string IconFor(string name)
         {
-            var extension = System.IO.Path.GetExtension(name).ToLowerInvariant();
+            var extension = IOPath.GetExtension(name).ToLowerInvariant();
             return extension switch
             {
                 ".wav" or ".mp3" or ".ogg" or ".flac" => Icons.AudioWaveform,

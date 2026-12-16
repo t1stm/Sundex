@@ -1,4 +1,6 @@
 using OpenTK.Mathematics;
+using SixLabors.ImageSharp;
+using SixLabors.ImageSharp.PixelFormats;
 using Sundex.Components.Abstractions;
 using Sundex.Components.Attributes;
 using Sundex.Core.Renderer.Planes;
@@ -7,7 +9,6 @@ using Sundex.Engine.AssetManagement.Types.Texture;
 using Sundex.Engine.Renderer.Abstract.Extensions;
 using Sundex.Engine.Renderer.Textures;
 using Sundex.Style.DSL;
-using ImageData = SixLabors.ImageSharp.Image<SixLabors.ImageSharp.PixelFormats.Rgba32>;
 
 namespace Sundex.Components.Panels;
 
@@ -75,14 +76,14 @@ public class Image : Panel
     private bool _loadingPlaceholder;
 
     /// <summary>Decoded pixels waiting to be turned into a GPU texture on the update thread.</summary>
-    private ImageData? _pending;
+    private Image<Rgba32>? _pending;
 
     /// <summary>
     ///     The pixels backing <see cref="_texture" />. Held because
     ///     <see cref="GPUTexture.QueueUploadToGPU{TPixel}" /> pins this memory and only reads it
     ///     at the first <c>Bind()</c>, which happens on the render thread some frames later.
     /// </summary>
-    private ImageData? _pixels;
+    private Image<Rgba32>? _pixels;
 
     private string _requestedSrc = string.Empty;
     private StorageLocation _requestedStorage = StorageLocation.Unknown;
@@ -258,7 +259,7 @@ public class Image : Panel
     ///     lands; public so a caller that already holds an image can skip the asset path.
     ///     Must run on the update thread.
     /// </summary>
-    public void ApplyTexture(ImageData pixels)
+    public void ApplyTexture(Image<Rgba32> pixels)
     {
         var texture = new GPUTexture
         {
@@ -275,7 +276,7 @@ public class Image : Panel
     ///     Swaps in an already-built texture, releasing the previous one. Must run on the
     ///     update thread.
     /// </summary>
-    public void SetTexture(GPUTexture texture, ImageData? pixels = null)
+    public void SetTexture(GPUTexture texture, Image<Rgba32>? pixels = null)
     {
         if (ReferenceEquals(_texture, texture)) pixels ??= _pixels;
         else ReleaseTexture(pixels);
@@ -502,7 +503,7 @@ public class Image : Panel
         ReleaseTexture();
     }
 
-    private void ReleaseTexture(ImageData? pixelsToKeep = null)
+    private void ReleaseTexture(Image<Rgba32>? pixelsToKeep = null)
     {
         _texture?.Dispose();
         if (!ReferenceEquals(_pixels, pixelsToKeep)) _pixels?.Dispose();

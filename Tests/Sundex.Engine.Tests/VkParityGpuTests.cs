@@ -7,6 +7,7 @@ using Serilog.Core;
 using Serilog.Events;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
+using Sundex.Core;
 using Sundex.Engine.AssetManagement;
 using Sundex.Engine.Backends.OpenGL;
 using Sundex.Engine.Backends.Vulkan;
@@ -77,7 +78,7 @@ public class VkParityGpuTests
         device.Resize(128, 128);
         using var timer = device.CreateGpuTimer();
 
-        var assets = new AssetProvider(logger, [typeof(Sundex.Core.Renderable).Assembly, typeof(Game).Assembly]);
+        var assets = new AssetProvider(logger, [typeof(Renderable).Assembly, typeof(Game).Assembly]);
         var coloredShader = assets.ShaderPool.GetOrLoad("Assets/Shaders/Planes/Colored/colored");
         var texturedShader = assets.ShaderPool.GetOrLoad("Assets/Shaders/Planes/Textured/textured");
         var kawaseShader = assets.ShaderPool.GetOrLoad("Assets/Shaders/Blur/kawase");

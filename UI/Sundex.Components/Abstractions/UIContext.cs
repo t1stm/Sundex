@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using OpenTK.Mathematics;
 using OpenTK.Windowing.Common;
 using OpenTK.Windowing.GraphicsLibraryFramework;
+using Sundex.Components.Panels;
 using Sundex.Engine.AssetManagement;
 using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.Abstract;
@@ -44,7 +45,7 @@ public class UIContext : IGamePreloadable
     public void MoveFocus(UIElement root, bool backwards)
     {
         UIElement scope = root;
-        Panels.ModalLayer? modal = null;
+        ModalLayer? modal = null;
         FindModal(root, ref modal);
         if (modal != null) scope = modal;
 
@@ -56,11 +57,11 @@ public class UIContext : IGamePreloadable
         Focus(order[next]);
     }
 
-    private static void FindModal(UIElement element, ref Panels.ModalLayer? found)
+    private static void FindModal(UIElement element, ref ModalLayer? found)
     {
         if (!element.Visible) return;
-        if (element is Panels.ModalLayer modal) found = modal;
-        if (element is not Panels.Panel panel) return;
+        if (element is ModalLayer modal) found = modal;
+        if (element is not Panel panel) return;
         foreach (var child in panel.Children) FindModal(child, ref found);
     }
 
@@ -68,7 +69,7 @@ public class UIContext : IGamePreloadable
     {
         if (!element.Visible || element.Disabled) return;
         if (element.Focusable) order.Add(element);
-        if (element is not Panels.Panel panel) return;
+        if (element is not Panel panel) return;
         foreach (var child in panel.Children) CollectFocusable(child, order);
     }
 
@@ -297,7 +298,7 @@ public class UIContext : IGamePreloadable
     ///     of the tree, so a dialog or a popover declared deep in a page is neither clipped by the
     ///     page's scroller nor drawn under the player. The scene makes it; null until then.
     /// </summary>
-    public Panels.Panel? OverlayHost { get; set; }
+    public Panel? OverlayHost { get; set; }
 
     /// <summary>The topmost element under the pointer (or the captured element during a drag).</summary>
     public UIElement? HoverTarget { get; private set; }

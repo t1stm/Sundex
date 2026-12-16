@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Serilog;
 using Sundex.Audio.Miniaudio;
 using Sundex.Audio.Null;
@@ -145,7 +146,7 @@ public abstract class AudioDevice(ILogger logger) : IDisposable
 
     public AudioBuffer CreateBuffer(ReadOnlySpan<float> interleaved, int channels, int sampleRate)
     {
-        return CreateBuffer(System.Runtime.InteropServices.MemoryMarshal.AsBytes(interleaved), SampleFormat.Float32,
+        return CreateBuffer(MemoryMarshal.AsBytes(interleaved), SampleFormat.Float32,
             channels, sampleRate);
     }
 

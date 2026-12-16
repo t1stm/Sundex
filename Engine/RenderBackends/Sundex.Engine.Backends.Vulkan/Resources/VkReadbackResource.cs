@@ -1,5 +1,6 @@
 using OpenTK.Graphics.Vulkan;
 using Sundex.Engine.Renderer.Buffers;
+using SystemBuffer = System.Buffer;
 
 namespace Sundex.Engine.Backends.Vulkan;
 
@@ -51,7 +52,7 @@ internal sealed unsafe class VkReadbackResource : IDisposable, IReadbackBacking
         }
 
         fixed (byte* pDst = destination)
-            System.Buffer.MemoryCopy(_allocation.MappedPtr, pDst, destination.Length, ByteSize);
+            SystemBuffer.MemoryCopy(_allocation.MappedPtr, pDst, destination.Length, ByteSize);
         frame = ReadyFrame;
         return true;
     }

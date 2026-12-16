@@ -46,9 +46,11 @@ public readonly record struct TreeOcclusionStats(
 ///     How finely near trees are built. <paramref name="PixelsPerTri" /> sets bark tessellation, stems thinner than
 ///     <paramref name="MinBarkRadiusPx" /> on screen carry no bark, and leaves thin out beyond
 ///     <paramref name="LeafStartDist" /> metres down to <paramref name="LeafMinKeep" /> of the crown.
+///     Ray-traced trees follow it up to <see cref="High" />.
 /// </summary>
 public readonly record struct TreeDetail(float PixelsPerTri, float MinBarkRadiusPx, float LeafStartDist, float LeafMinKeep)
 {
+    public static readonly TreeDetail Lowest = new(24f, 1f, 5f, 0.025f);
     public static readonly TreeDetail Low = new(16f, 0.8f, 10f, 0.05f);
     public static readonly TreeDetail Medium = new(12f, 0.6f, 14f, 0.06f);
     public static readonly TreeDetail High = new(10f, 0.45f, 18f, 0.08f);
@@ -95,6 +97,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     private const int RtMaxSnagStemTris = 1024;
     internal const float DefaultRtFullDetailRadiusMeters = 24f;
     private const float RtMaxRadiusMeters = 120f;
+    private const float RtCrownReachMeters = 10f;
     private const int MaxTreeBlasBuildsPerFrame = 2;
     private const ulong EstimatedFullTreeScratchBytes = 1024UL * 1024UL;
     private const ulong EstimatedCoarseTreeScratchBytes = 128UL * 1024UL;
@@ -119,7 +122,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         public uint MaxStemTris;
         public uint MaxLeafSlots;
         public float StandCoverage;
-        public uint Pad;
+        public float StemSides, MinTwigRadius, LeafKeep;
     }
 
     private readonly record struct RtBuildWorkItem(int ArchetypeIndex, bool Coarse);
@@ -143,13 +146,18 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         public GpuOnlyBuffer? CoarseLeafVerts;
         public GpuAccelerationStructure? CoarseBlas;
 
-        public void Dispose()
+        public void DisposeFull()
         {
             LeafBlas?.Dispose();
             StemBlas?.Dispose();
             FullLeafVerts?.Dispose();
             FullStemIndices?.Dispose();
             FullStemVerts?.Dispose();
+        }
+
+        public void Dispose()
+        {
+            DisposeFull();
             CoarseBlas?.Dispose();
             CoarseLeafVerts?.Dispose();
             CoarseStemIndices?.Dispose();
@@ -158,7 +166,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     }
 
     private const int StreamRadiusChunks = 15; // ±480 m window around camera chunk
-    private const float StreamRadiusMeters = 475f;
+    internal const float MaxStreamRadiusMeters = 475f;
     internal const float FullDetailRadius = 410f;
     private const float StreamFadeWidth = 64f;
     private const float StreamCrossfadeSeconds = 0.55f;
@@ -316,9 +324,11 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     private RtTreeArchetype[]? _rtArchetypes;
     private RtBuildWorkItem[]? _rtBuildQueue;
     private int _rtBuildCursor;
+    private TreeDetail _rtDetail; // what the archetypes are built for
     private uint _twigLeafMaterialId;
     private int _rtFullInstancesLastFrame;
     private int _rtCoarseInstancesLastFrame;
+    private readonly LightReachGrid _rtLampReach = new();
     private int _rtSnagInstancesLastFrame;
 
     private readonly ShaderPool _shaders;
@@ -370,7 +380,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     private bool _occlusionStatsDirty = true;
 
     private readonly record struct TreeWindow(TreeInstanceGpu[] Trees, float CompleteRadius);
-    private sealed record TreeStream(PlacementRequest Request, Vector2i Center, long LevelRevision, long LevelGeneration, Task<TreeWindow> Work);
+    private sealed record TreeStream(PlacementRequest Request, Vector2i Center, long LevelRevision, long LevelGeneration, float Radius, Task<TreeWindow> Work);
     private readonly record struct TreeGenKey(
         Matrix4 CameraVP,
         Matrix4 CascadeVP0,
@@ -393,6 +403,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     private long _residentGeneration;
     private long _uploadedBarkRevision = -1;
     private float _completeStreamRadius;
+    private float _residentRadius;
     private float[] _arrivals = new float[StreamSide * StreamSide];
     private float[] _nextArrivals = new float[StreamSide * StreamSide];
     private float _handoffClock;
@@ -502,7 +513,8 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         var spawnChunk = new Vector2i(
             (int)MathF.Floor(world.SpawnPosition.X / World.ChunkSize),
             (int)MathF.Floor(world.SpawnPosition.Y / World.ChunkSize));
-        var (initialData, completeRadius) = GatherTreesAround(spawnChunk, world.ActivePlacement);
+        var (initialData, completeRadius) = GatherTreesAround(spawnChunk, world.ActivePlacement, world.NearTreeDistance);
+        _residentRadius = world.NearTreeDistance;
         _residentTrees = initialData;
         _completeStreamRadius = completeRadius;
         var initialCount = initialData.Length;
@@ -521,7 +533,6 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
 
     public int StaticBytes { get; private set; }
     public float WindStrength { get; set; } = 0.35f;
-    public float RtFullDetailRadiusMeters { get; set; } = DefaultRtFullDetailRadiusMeters;
     public GpuTreeStats LastStats { get; private set; }
 
     /// <summary>
@@ -568,6 +579,12 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     {
         if (!_rtSupported) return;
         EnsureRtInitialized(commands);
+        if (_rtDetail != _world.TreeDetail)
+        {
+            // Each archetype stays traced as it was until its turn in the queue.
+            _rtDetail = _world.TreeDetail;
+            _rtBuildCursor = 0;
+        }
 
         if (_rtBuildQueue is null || _rtBuildCursor >= _rtBuildQueue.Length) return;
 
@@ -600,9 +617,10 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         var coarseLeafIdxAddr = _rtCoarseLeafIndices?.DeviceAddress ?? 0UL;
         var camX = context.Camera.Position.X;
         var camZ = context.Camera.Position.Z;
-        var fullRadius = Math.Clamp(RtFullDetailRadiusMeters, 0f, RtMaxRadiusMeters);
+        var fullRadius = Math.Clamp(_world.RtTreeDetailDistance, 0f, RtMaxRadiusMeters);
         var fullRadiusSq = fullRadius * fullRadius;
         const float maxRadiusSq = RtMaxRadiusMeters * RtMaxRadiusMeters;
+        _rtLampReach.Build(context.Scene.Lights.Bounds, context.Camera.Position.Xz, context.LightShadowDistance, RtCrownReachMeters);
 
         var opaqueFullLeaves = !_ommSupported;
         var fullLeafFlags = opaqueFullLeaves
@@ -627,7 +645,13 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             var dx = tree.Position.X - camX;
             var dz = tree.Position.Z - camZ;
             var distSq = dx * dx + dz * dz;
-            if (distSq > maxRadiusSq) continue;
+            // Trees near a lamp are there in full detail for its shadow rays, so its shadows don't change with distance.
+            var bounces = distSq <= maxRadiusSq;
+            var nearLamp = _rtLampReach.Contains(tree.Position.X, tree.Position.Z);
+            if (!bounces && !nearLamp) continue;
+            var wantCoarse = distSq > fullRadiusSq;
+            var lampStem = nearLamp ? RtRayMask.TreeStemDetail : 0;
+            var lampLeaf = nearLamp ? RtRayMask.TreeLeafDetail : 0;
 
             var species = Math.Min(tree.SpeciesFlags & 3u, (uint)(RtSpeciesCount - 1));
             var spInfo = TreeSpecies.All[(int)species];
@@ -669,7 +693,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
                     Row0 = new Vector4(cs, 0f, -ss, tree.Position.X),
                     Row1 = new Vector4(0f, sy, 0f, tree.Position.Y),
                     Row2 = new Vector4(ss, 0f, cs, tree.Position.Z),
-                    CustomIndexAndMask = TlasInstanceData.PackCustomIndexAndMask(0u, RtRayMask.TreeStem),
+                    CustomIndexAndMask = TlasInstanceData.PackCustomIndexAndMask(0u, (byte)((bounces ? RtRayMask.TreeStem : 0) | lampStem)),
                     SbtOffsetAndFlags = TlasInstanceData.PackSbtOffsetAndFlags(0u, GeometryInstanceFlags.ForceOpaque),
                     BlasDeviceAddress = snagBlas.DeviceAddress
                 };
@@ -687,8 +711,6 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
                 continue;
             }
 
-            var wantCoarse = distSq > fullRadiusSq;
-
             // Winter bare deciduous swap: emit stem-only StemBlas so winter sky light passes freely through bare crowns.
             if (species != 2u && Seasons.IsDeciduousBare(effSeason, species))
             {
@@ -702,7 +724,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
                     Row0 = new Vector4(cs, 0f, -ss, tree.Position.X),
                     Row1 = new Vector4(0f, sy, 0f, tree.Position.Y),
                     Row2 = new Vector4(ss, 0f, cs, tree.Position.Z),
-                    CustomIndexAndMask = TlasInstanceData.PackCustomIndexAndMask(0u, RtRayMask.TreeStem),
+                    CustomIndexAndMask = TlasInstanceData.PackCustomIndexAndMask(0u, (byte)((bounces ? RtRayMask.TreeStem : 0) | lampStem)),
                     SbtOffsetAndFlags = TlasInstanceData.PackSbtOffsetAndFlags(0u, GeometryInstanceFlags.ForceOpaque),
                     BlasDeviceAddress = stemBlas.DeviceAddress
                 };
@@ -721,15 +743,13 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
                 continue;
             }
 
-            if (wantCoarse)
+            if (wantCoarse && bounces
+                && arch.CoarseBlas is { DeviceAddress: > 0 } coarseBlas
+                && arch.CoarseStemVerts is { DeviceAddress: > 0 } cStemVerts
+                && arch.CoarseStemIndices is { DeviceAddress: > 0 } cStemIdx
+                && arch.CoarseLeafVerts is { DeviceAddress: > 0 } cLeafVerts
+                && coarseLeafIdxAddr != 0)
             {
-                if (arch.CoarseBlas is not { DeviceAddress: > 0 } coarseBlas
-                    || arch.CoarseStemVerts is not { DeviceAddress: > 0 } cStemVerts
-                    || arch.CoarseStemIndices is not { DeviceAddress: > 0 } cStemIdx
-                    || arch.CoarseLeafVerts is not { DeviceAddress: > 0 } cLeafVerts
-                    || coarseLeafIdxAddr == 0)
-                    continue;
-
                 var inst = new TlasInstanceData
                 {
                     Row0 = new Vector4(cs, 0f, -ss, tree.Position.X),
@@ -761,7 +781,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
                 collector.AddInstance(inst, liveRecords);
                 _rtCoarseInstancesLastFrame++;
             }
-            else
+            if (!wantCoarse || nearLamp)
             {
                 if (arch.StemBlas is not { DeviceAddress: > 0 } stemBlas
                     || arch.LeafBlas is not { DeviceAddress: > 0 } leafBlas
@@ -778,7 +798,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
                     Row0 = new Vector4(cs, 0f, -ss, tree.Position.X),
                     Row1 = new Vector4(0f, sy, 0f, tree.Position.Y),
                     Row2 = new Vector4(ss, 0f, cs, tree.Position.Z),
-                    CustomIndexAndMask = TlasInstanceData.PackCustomIndexAndMask(0u, RtRayMask.TreeStem),
+                    CustomIndexAndMask = TlasInstanceData.PackCustomIndexAndMask(0u, (byte)((wantCoarse ? 0 : RtRayMask.TreeStem) | lampStem)),
                     SbtOffsetAndFlags = TlasInstanceData.PackSbtOffsetAndFlags(0u, GeometryInstanceFlags.ForceOpaque),
                     BlasDeviceAddress = stemBlas.DeviceAddress
                 };
@@ -798,7 +818,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
                     Row0 = new Vector4(cs, 0f, -ss, tree.Position.X),
                     Row1 = new Vector4(0f, sy, 0f, tree.Position.Y),
                     Row2 = new Vector4(ss, 0f, cs, tree.Position.Z),
-                    CustomIndexAndMask = TlasInstanceData.PackCustomIndexAndMask(0u, RtRayMask.TreeLeaf),
+                    CustomIndexAndMask = TlasInstanceData.PackCustomIndexAndMask(0u, (byte)((wantCoarse ? 0 : RtRayMask.TreeLeaf) | lampLeaf)),
                     SbtOffsetAndFlags = TlasInstanceData.PackSbtOffsetAndFlags(0u, fullLeafInstFlags),
                     BlasDeviceAddress = leafBlas.DeviceAddress
                 };
@@ -938,6 +958,10 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         const BufferUsage indexUsage = BufferUsage.Index | BufferUsage.Storage | BufferUsage.AccelerationStructureBuildInput;
         const AccelerationStructureFlags buildFlags = AccelerationStructureFlags.PreferFastTrace | AccelerationStructureFlags.AllowCompaction;
 
+        // The coarse crowns are the same at every detail.
+        if (coarse && arch.CoarseBlas is not null) return;
+        if (!coarse) arch.DisposeFull();
+
         if (arch.IsSnag)
         {
             arch.FullStemVerts = new GpuOnlyBuffer(vertexUsage, RtMaxSnagStemVerts * RtVertexStride);
@@ -950,15 +974,11 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             cmd.SetStorageBuffer(2, arch.FullStemVerts, writable: true);
             cmd.SetStorageBuffer(3, arch.FullStemIndices, writable: true);
             cmd.SetStorageBuffer(4, _rtDummyLeafVerts!, writable: true);
-            cmd.PushConstants(new TreeRtEmitPush
+            cmd.PushConstants(RtEmitPush(arch) with
             {
-                Species = arch.Species,
-                Seed = arch.Seed,
                 Flags = RtFlagSnag,
                 MaxStemVerts = RtMaxSnagStemVerts,
-                MaxStemTris = RtMaxSnagStemTris,
-                MaxLeafSlots = 0u,
-                StandCoverage = 0.55f
+                MaxStemTris = RtMaxSnagStemTris
             });
             cmd.Dispatch(1, 1, 1);
 
@@ -991,15 +1011,12 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             cmd.SetStorageBuffer(2, arch.CoarseStemVerts, writable: true);
             cmd.SetStorageBuffer(3, arch.CoarseStemIndices, writable: true);
             cmd.SetStorageBuffer(4, arch.CoarseLeafVerts, writable: true);
-            cmd.PushConstants(new TreeRtEmitPush
+            cmd.PushConstants(RtEmitPush(arch) with
             {
-                Species = arch.Species,
-                Seed = arch.Seed,
                 Flags = RtFlagCoarse,
                 MaxStemVerts = RtMaxCoarseStemVerts,
                 MaxStemTris = RtMaxCoarseStemTris,
-                MaxLeafSlots = RtMaxCoarseClusters,
-                StandCoverage = 0.55f
+                MaxLeafSlots = RtMaxCoarseClusters
             });
             cmd.Dispatch(1, 1, 1);
 
@@ -1044,15 +1061,12 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         cmd.SetStorageBuffer(2, arch.FullStemVerts, writable: true);
         cmd.SetStorageBuffer(3, arch.FullStemIndices, writable: true);
         cmd.SetStorageBuffer(4, arch.FullLeafVerts, writable: true);
-        cmd.PushConstants(new TreeRtEmitPush
+        cmd.PushConstants(RtEmitPush(arch) with
         {
-            Species = arch.Species,
-            Seed = arch.Seed,
             Flags = opaqueFullLeaves ? RtFlagOpaqueLeaves : 0u,
             MaxStemVerts = RtMaxFullStemVerts,
             MaxStemTris = RtMaxFullStemTris,
-            MaxLeafSlots = RtMaxFullLeafCards,
-            StandCoverage = 0.55f
+            MaxLeafSlots = RtMaxFullLeafCards
         });
         cmd.Dispatch(1, 1, 1);
 
@@ -1083,6 +1097,18 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         cmd.BuildBlas(arch.LeafBlas, [fullLeafGeom], buildFlags);
         cmd.RequestBlasCompaction(arch.LeafBlas);
     }
+
+    // The archetypes' buffers are sized for High, so Ultra traces the same trees.
+    private TreeRtEmitPush RtEmitPush(RtTreeArchetype arch) => new()
+    {
+        Species = arch.Species,
+        Seed = arch.Seed,
+        StandCoverage = 0.55f,
+        StemSides = MathF.Min(1f, TreeDetail.High.PixelsPerTri / _rtDetail.PixelsPerTri),
+        MinTwigRadius = 0.015f * MathF.Max(1f, _rtDetail.MinBarkRadiusPx / TreeDetail.High.MinBarkRadiusPx),
+        // The drawn trees' leaf falloff (tree_level0), next to High's at the same distance.
+        LeafKeep = MathF.Min(1f, MathF.Pow(_rtDetail.LeafStartDist / TreeDetail.High.LeafStartDist, 1.15f))
+    };
 
     private static (float Length, float Radius) ComputeArchetypeDimensions(TreeSpecies sp, uint seed)
     {
@@ -1156,8 +1182,9 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         var features = _world.Vegetation;
         var detail = _world.TreeDetail;
 
+        // Without the upscaler's jitter, which would regenerate every tree each frame under a still camera.
         var key = new TreeGenKey(
-            ctx.ViewProjection,
+            ctx.ViewProjectionNoJitter,
             cascades[0],
             cascades[1],
             cascades[2],
@@ -1181,7 +1208,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
 
         var gen = new TreeGenUniforms
         {
-            CameraVP = ctx.ViewProjection,
+            CameraVP = ctx.ViewProjectionNoJitter,
             CascadeVP0 = cascades[0],
             CascadeVP1 = cascades[1],
             CascadeVP2 = cascades[2],
@@ -1304,7 +1331,9 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     {
         var rev = _world.LevelRevision;
         var gen = _world.LevelGeneration;
-        return new TreeStream(request, center, rev, gen, Task.Run(() => GatherTreesAround(center, request), request.Token));
+        var radius = _world.NearTreeDistance;
+        return new TreeStream(request, center, rev, gen, radius,
+            Task.Run(() => GatherTreesAround(center, request, radius), request.Token));
     }
 
     internal void ResetForLevelSwitch()
@@ -1359,8 +1388,10 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         }
 
         var center = CameraChunk(camXZ);
-        // Request the next window when the camera moves a chunk or any level edit/switch bumps the revision.
-        if (_streamCenter != center || _residentRevision != wantedRev || _residentGeneration != wantedGen)
+        // Request the next window when the camera moves a chunk, the distance changes or any level edit/switch bumps the
+        // revision.
+        if (_streamCenter != center || _residentRevision != wantedRev || _residentGeneration != wantedGen
+            || _residentRadius != _world.NearTreeDistance)
             _stream = StartStream(request, center);
     }
 
@@ -1372,6 +1403,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         _streamCenter = stream.Center;
         _residentRevision = stream.LevelRevision;
         _residentGeneration = stream.LevelGeneration;
+        _residentRadius = stream.Radius;
         _completeStreamRadius = completeRadius;
         _treeCount = data.Length;
         _streamGeneration++;
@@ -1401,10 +1433,10 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         TreeArrivals.SetData(_arrivals);
     }
 
-    private TreeWindow GatherTreesAround(Vector2i centerChunk, PlacementRequest request)
+    private TreeWindow GatherTreesAround(Vector2i centerChunk, PlacementRequest request, float radius)
     {
         var centerWorld = new Vector2((centerChunk.X + 0.5f) * World.ChunkSize, (centerChunk.Y + 0.5f) * World.ChunkSize);
-        var maxDistSq = StreamRadiusMeters * StreamRadiusMeters;
+        var maxDistSq = radius * radius;
 
         // Collect all chunks inside the circular streaming radius in parallel.
         var coords = new List<Vector2i>(StreamSide * StreamSide);
@@ -1415,7 +1447,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             var cz = centerChunk.Y + dz;
             var wx = (cx + 0.5f) * World.ChunkSize - centerWorld.X;
             var wz = (cz + 0.5f) * World.ChunkSize - centerWorld.Y;
-            if (wx * wx + wz * wz > (StreamRadiusMeters + 24f) * (StreamRadiusMeters + 24f)) continue;
+            if (wx * wx + wz * wz > (radius + 24f) * (radius + 24f)) continue;
             coords.Add(new Vector2i(cx, cz));
         }
 

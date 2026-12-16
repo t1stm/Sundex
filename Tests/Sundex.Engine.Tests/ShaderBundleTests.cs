@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using OpenTK.Mathematics;
 using Serilog;
+using Sundex.Core;
 using Sundex.Engine.AssetManagement;
 using Sundex.Engine.Renderer.Cameras;
 using Sundex.Engine.Renderer.Shaders;
@@ -95,7 +96,7 @@ public class ShaderBundleTests
     public void AllSundexShaders_LoadAndValidateSpirvAndGlsl()
     {
         var logger = new LoggerConfiguration().CreateLogger();
-        var assets = new AssetProvider(logger, [typeof(Sundex.Core.Renderable).Assembly, typeof(Game).Assembly]);
+        var assets = new AssetProvider(logger, [typeof(Renderable).Assembly, typeof(Game).Assembly]);
 
         var hasSpirvVal = FindOnPath("spirv-val") is not null;
         var hasGlslang = FindOnPath("glslangValidator") is not null;

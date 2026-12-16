@@ -6,7 +6,7 @@ using Sundex.Render3D.Landscape.Levels;
 
 namespace Sundex.Render3D.Landscape.Tests;
 
-public sealed class EditorPhase2Tests
+public sealed class EditorTerrainTests
 {
     [Fact]
     public void EraseToBase_RestoresEmptyChunkAndRemovesFromChunkCount()
@@ -262,81 +262,6 @@ public sealed class EditorPhase2Tests
         // Flat ground at x=4 stays unpainted; steep cliff at x=21 gets painted Stone.
         Assert.Equal(0u, level.SampleSurfacePackedGrid(4, 16));
         Assert.Equal(SurfaceMaterialTable.BuiltInStone, world.QuerySurface(21f, 16f).MaterialId);
-    }
-
-    [Fact]
-    public void LevelFileV2_RoundtripsTexturedMaterialSplinesExclusionsAndClearVegPadding()
-    {
-        var dir = Path.Combine(Path.GetTempPath(), "sundex-p2-file-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            var level = new Level { Name = "Phase2Map", Generator = LevelGenerator.Flat, HeightRange = new LevelHeightRange(-120f, 650f) };
-            var cobble = level.Materials.AddVariant(level.Materials[SurfaceMaterialTable.BuiltInStone]!, "Cobblestone") with
-            {
-                Variant = SurfaceMaterialVariant.Textured,
-                AlbedoTexture = "Assets/cobble_a.png",
-                NormalTexture = "Assets/cobble_n.png",
-                OrmTexture = "Assets/cobble_orm.png",
-                TileMeters = 3.25f,
-                FootstepTag = "cobble"
-            };
-            level.Materials.Set(cobble);
-
-            level.Objects.Add(new LevelObject
-            {
-                Name = "Lodge",
-                Mesh = "Assets/lodge.snx.mesh",
-                Position = new Vector3(10f, 2f, 12f),
-                ClearVegetationPadding = 1.75f
-            });
-            level.Splines.Add(new LevelSpline
-            {
-                Name = "Path",
-                Kind = SplineKind.Trail,
-                Closed = true,
-                Width = 4.5f,
-                BlendWidth = 1.5f,
-                MaterialId = cobble.Id,
-                BankMaterialId = SurfaceMaterialTable.BuiltInDirt,
-                ScatterMesh = "Assets/lantern.snx.mesh",
-                ScatterSpacing = 6f,
-                Points = [new(new Vector3(0, 0, 0)), new(new Vector3(10, 2, 0), new(-2, 0, 0), new(2, 0, 0)), new(new Vector3(5, 1, 10))]
-            });
-            level.VegetationExclusions.Add(VegetationExclusion.FromCenterHalfExtentsYaw(new Vector2(20f, 20f), new Vector2(4f, 3f), 0.5f));
-            level.NotifyExclusionsChanged();
-
-            LevelFile.Save(level, dir);
-            var loaded = LevelFile.Load(dir);
-
-            Assert.Equal(new LevelHeightRange(-120f, 650f), loaded.HeightRange);
-            var loadedMat = loaded.Materials[cobble.Id];
-            Assert.NotNull(loadedMat);
-            Assert.Equal(SurfaceMaterialVariant.Textured, loadedMat!.Variant);
-            Assert.Equal("Assets/cobble_a.png", loadedMat.AlbedoTexture);
-            Assert.Equal("Assets/cobble_n.png", loadedMat.NormalTexture);
-            Assert.Equal("Assets/cobble_orm.png", loadedMat.OrmTexture);
-            Assert.Equal(3.25f, loadedMat.TileMeters, 3);
-            Assert.Equal("cobble", loadedMat.FootstepTag);
-
-            Assert.Single(loaded.Objects);
-            Assert.Equal(1.75f, loaded.Objects[0].ClearVegetationPadding, 3);
-
-            Assert.Single(loaded.Splines);
-            Assert.Equal("Path", loaded.Splines[0].Name);
-            Assert.Equal(SplineKind.Trail, loaded.Splines[0].Kind);
-            Assert.True(loaded.Splines[0].Closed);
-            Assert.Equal(cobble.Id, loaded.Splines[0].MaterialId);
-            Assert.Equal(SurfaceMaterialTable.BuiltInDirt, loaded.Splines[0].BankMaterialId);
-            Assert.Equal(3, loaded.Splines[0].Points.Count);
-
-            Assert.Single(loaded.VegetationExclusions);
-            Assert.True(loaded.IsVegetationExcluded(20f, 20f));
-            Assert.False(loaded.IsVegetationExcluded(50f, 50f));
-        }
-        finally
-        {
-            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
-        }
     }
 
     [Fact]

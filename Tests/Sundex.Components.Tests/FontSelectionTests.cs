@@ -6,6 +6,7 @@ using Sundex.Components.Labels;
 using Sundex.Components.Panels;
 using Sundex.Engine.Text;
 using Sundex.Engine.Text.Fonts;
+using Sundex.Markup;
 using Sundex.Slug;
 using Sundex.Slug.Fonts;
 
@@ -67,7 +68,7 @@ public class FontSelectionTests
     {
         var (context, icons) = ContextWithIconFont();
 
-        var component = new Sundex.Markup.SundexContext(context).NewComponent("""
+        var component = new SundexContext(context).NewComponent("""
             <sundex version="1.0">
               <layout>
                 <panel id="root">

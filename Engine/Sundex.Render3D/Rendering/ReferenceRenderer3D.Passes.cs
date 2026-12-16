@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using OpenTK.Mathematics;
 using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.Graph;
@@ -29,7 +30,7 @@ public sealed partial class ReferenceRenderer3D
         }
 
         if (_skinningDispatches.Count == 0) return;
-        _jointPaletteBuffer.SetData(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_jointPaletteScratch));
+        _jointPaletteBuffer.SetData(CollectionsMarshal.AsSpan(_jointPaletteScratch));
         cmd.SetStorageBuffer(5, _jointPaletteBuffer, writable: false);
     }
 

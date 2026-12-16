@@ -46,6 +46,7 @@ dotnet add package Sundex.Engine --prerelease
 | `SUNDEX_SLANGC`, `SUNDEX_SPIRV_CROSS`, `SUNDEX_SPIRV_VAL` | path | Shader tools to use instead of the ones on `PATH`. |
 | `SUNDEX_RESOLUTION` | `1280x720` | Window client size. |
 | `SUNDEX_MAXIMIZE` | `0` or `1` | Opens the window maximized, or not. |
+| `SUNDEX_HDR` | `0` or `1` | HDR10 output, where the desktop offers it. Vulkan only, and on Linux only under Wayland. |
 | `SUNDEX_VSYNC` | `on`, `off`, `adaptive` | Overrides the app's vsync. |
 | `SUNDEX_LOG_LEVEL` | Serilog level | Minimum log level, for loggers built with `MinimumLevelFromEnvironment()`. |
 | `SUNDEX_AUDIO` | `off` | Opens a silent audio device. |

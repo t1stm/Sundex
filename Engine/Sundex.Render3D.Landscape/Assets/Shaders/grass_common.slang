@@ -414,7 +414,7 @@ public float lod2BladeBudget(GrassPatch patch, float3 camPos, GrassDrawUniforms 
     float distance = length(patch.centerAndRadius.xyz - camPos);
     // Blades under a pixel wide are wasted, so a frame under 1440 lines thins them sooner. ScreenProj.y is its height.
     float reach = clamp(Frame.ScreenProj.y * (1.0 / 1440.0), 0.52, 1.0);
-    return lerp(32.0, 8.0, smoothstep(112.0 * reach, draw.lodDistances.z * reach, distance));
+    return lerp(32.0, 8.0, smoothstep(min(112.0, draw.lodDistances.z - 20.0) * reach, draw.lodDistances.z * reach, distance));
 }
 
 public uint lod2BladeIndex(uint slot)

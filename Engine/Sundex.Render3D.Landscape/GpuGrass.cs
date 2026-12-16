@@ -77,7 +77,7 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
     public const float MaxLod2Cutoff = 255f;
     // ponytail: static so ChunkProxySystem and GpuTerrain keep reading it as before; one grass system per process.
     public static float Lod2Cutoff { get; set; } = MaxLod2Cutoff;
-    // Stays above 112 m, where lod2BladeBudget in grass_common.slang starts thinning blades.
+    // Stays above Lod1End, where LOD 2 starts.
     public static float Lod2StartFade => Lod2Cutoff - 45f;
     public const float ProxyFadeStart = 320f;
     public const float ProxyFadeEnd = 400f;

@@ -2,13 +2,14 @@ using System.Globalization;
 using OpenTK.Mathematics;
 using OpenTK.Windowing.GraphicsLibraryFramework;
 using Sundex.Components.Panels;
+using Sundex.Cook;
 using Sundex.Editor.Terrain;
 using Sundex.Render3D.Landscape;
 using Sundex.Render3D.Landscape.Levels;
 
 namespace Sundex.Editor;
 
-// Phase 2 authoring: expanded terrain brushes, heightmap/splatmap I/O, complete material workbench,
+// Terrain authoring: brushes, heightmap/splatmap I/O, complete material workbench,
 // tree bark assignments, non-destructive splines, and prop scatter brush.
 public sealed partial class EditorScene
 {
@@ -29,7 +30,7 @@ public sealed partial class EditorScene
 
     private bool _scatterStrokeActive;
 
-    private void WirePhase2Callbacks()
+    private void WireTerrainCallbacks()
     {
         _state.OnAddBarkVariant = AddBarkVariant;
         _state.OnDeleteSelectedMaterial = DeleteSelectedMaterial;
@@ -387,7 +388,7 @@ public sealed partial class EditorScene
                 {
                     var root = _objects.GetAssetsRoot(ActiveLevel);
                     var assetsDir = Path.Combine(root, LevelFile.AssetsDirName);
-                    var cookedFull = Sundex.Cook.SceneCooker.CookTexture(
+                    var cookedFull = SceneCooker.CookTexture(
                         fullPath,
                         assetsDir,
                         srgb: channel == "albedo",
@@ -546,7 +547,7 @@ public sealed partial class EditorScene
         // River water and props along the spline have nothing left to follow, so they go too.
         foreach (var water in ActiveLevel.WaterBodies.Where(w => w.SplineId == sp.Id).ToArray())
             if (_runtime.RemoveWaterBody(water.Id, out var waterIdx) is not null)
-                steps.Add(new WaterBodyEditCommand(_runtime, water, null, waterIdx, () => { SyncPhase3Ui(); SyncUndoAndChunksUi(); }));
+                steps.Add(new WaterBodyEditCommand(_runtime, water, null, waterIdx, () => { SyncMarkersUi(); SyncUndoAndChunksUi(); }));
         var props = ActiveLevel.Objects.FindAll(o => o.SplineLink?.SplineId == sp.Id);
         var propCount = props.Count + ActiveLevel.PrefabInstances.Count(p => p.SplineLink?.SplineId == sp.Id);
         ApplyPrefabs(SplinePrefabs.Remove(ActiveLevel, sp.Id), steps);
@@ -559,7 +560,7 @@ public sealed partial class EditorScene
         _activeSplineId = ActiveLevel.Splines.Count > 0 ? ActiveLevel.Splines[0].Id : null;
         _selectedSplinePoint = -1;
         _undo.Push(new CompositeUndoCommand($"Delete spline {sp.Name}", steps));
-        SyncPhase3Ui();
+        SyncMarkersUi();
         SyncSplineUi();
         SyncSelectionUi();
         SyncUndoAndChunksUi();
@@ -879,7 +880,7 @@ public sealed partial class EditorScene
             ApplyProps(SplineTool.Scatter(_runtime.World, sp, mesh, ActiveLevel.Objects), steps);
         }
         if (steps.Count > 0) _undo.Push(new CompositeUndoCommand($"Scatter along '{sp.Name}'", steps));
-        SyncPhase3Ui();
+        SyncMarkersUi();
         SyncSelectionUi();
         SyncUndoAndChunksUi();
         var count = ActiveLevel.Objects.Count(o => o.SplineLink?.SplineId == sp.Id)

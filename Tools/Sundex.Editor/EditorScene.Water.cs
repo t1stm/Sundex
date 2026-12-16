@@ -44,7 +44,7 @@ public sealed partial class EditorScene
         _selectedSpawnIndex = -1;
         _selectedWaterBodyId = id;
         if (showInspector) _state.RightTab.Value = "water";
-        SyncPhase3Ui();
+        SyncMarkersUi();
         RefreshOutliner();
     }
 
@@ -97,7 +97,7 @@ public sealed partial class EditorScene
         };
         _runtime.AddWaterBody(body);
         var idx = ActiveLevel.WaterBodies.FindIndex(w => w.Id == body.Id);
-        _undo.Push(new WaterBodyEditCommand(_runtime, null, body, idx, () => { SyncPhase3Ui(); SyncUndoAndChunksUi(); }));
+        _undo.Push(new WaterBodyEditCommand(_runtime, null, body, idx, () => { SyncMarkersUi(); SyncUndoAndChunksUi(); }));
         SelectWaterBody(body.Id);
         SyncUndoAndChunksUi();
         _state.StatusMessage.Value = $"Added {body.Name} at Y={body.Elevation:F1}m";
@@ -142,7 +142,7 @@ public sealed partial class EditorScene
         };
         _runtime.AddWaterBody(body);
         var idx = ActiveLevel.WaterBodies.FindIndex(w => w.Id == body.Id);
-        _undo.Push(new WaterBodyEditCommand(_runtime, null, body, idx, () => { SyncPhase3Ui(); SyncUndoAndChunksUi(); }));
+        _undo.Push(new WaterBodyEditCommand(_runtime, null, body, idx, () => { SyncMarkersUi(); SyncUndoAndChunksUi(); }));
         SelectWaterBody(body.Id);
         SyncUndoAndChunksUi();
         _state.StatusMessage.Value = $"Attached water ribbon to '{sp.Name}'";
@@ -172,7 +172,7 @@ public sealed partial class EditorScene
         var after = before with { Polygon = nextPoly };
         var idx = ActiveLevel.WaterBodies.FindIndex(w => w.Id == before.Id);
         _runtime.UpdateWaterBody(after);
-        _undo.Push(new WaterBodyEditCommand(_runtime, before, after, idx, () => { SyncPhase3Ui(); SyncUndoAndChunksUi(); }));
+        _undo.Push(new WaterBodyEditCommand(_runtime, before, after, idx, () => { SyncMarkersUi(); SyncUndoAndChunksUi(); }));
         if (after.Name != before.Name || after.Enabled != before.Enabled || after.Kind != before.Kind)
             SyncWaterBodiesUi();
         else
@@ -207,7 +207,7 @@ public sealed partial class EditorScene
         if (after == before) return;
         var idx = ActiveLevel.WaterBodies.FindIndex(w => w.Id == before.Id);
         _runtime.UpdateWaterBody(after);
-        _undo.Push(new WaterBodyEditCommand(_runtime, before, after, idx, () => { SyncPhase3Ui(); SyncUndoAndChunksUi(); }));
+        _undo.Push(new WaterBodyEditCommand(_runtime, before, after, idx, () => { SyncMarkersUi(); SyncUndoAndChunksUi(); }));
         if (after.Name != before.Name || after.Enabled != before.Enabled || after.Kind != before.Kind)
             SyncWaterBodiesUi();
         else
@@ -221,8 +221,8 @@ public sealed partial class EditorScene
         var removed = _runtime.RemoveWaterBody(before.Id, out var idx);
         if (removed is null) return;
         _selectedWaterBodyId = null;
-        _undo.Push(new WaterBodyEditCommand(_runtime, removed, null, idx, () => { SyncPhase3Ui(); SyncUndoAndChunksUi(); }));
-        SyncPhase3Ui();
+        _undo.Push(new WaterBodyEditCommand(_runtime, removed, null, idx, () => { SyncMarkersUi(); SyncUndoAndChunksUi(); }));
+        SyncMarkersUi();
         SyncUndoAndChunksUi();
         _state.StatusMessage.Value = $"Deleted {removed.Name}";
     }

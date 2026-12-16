@@ -25,10 +25,15 @@ public sealed partial class EditorScene
         int GrassDensity,
         float GrassDistance,
         TreeDetail Trees,
-        float Horizon);
+        float Horizon,
+        float NearTrees = 475f,
+        float SunShadows = 130f,
+        bool LeafEffects = true);
 
     private static readonly (string Name, GraphicsQualityPreset Value)[] QualityPresets =
     [
+        ("Potato", new GraphicsQualityPreset(1, RtGiQuality.Off, 4, VistaFeatures.None, 32f, 180f, true,
+            0, 110f, TreeDetail.Lowest, 1000f, 200f, 0f, false)),
         ("Low", new GraphicsQualityPreset(1, RtGiQuality.Off, 2, VistaFeatures.None, 32f, 180f, true,
             4, 180f, TreeDetail.Low, 2400f)),
         ("Medium", new GraphicsQualityPreset(2, RtGiQuality.CacheOnly, 2, TerrainDetailBits | VistaFeatures.ValleyHaze, 32f, 180f, true,
@@ -41,6 +46,7 @@ public sealed partial class EditorScene
 
     // What the user picked, by option id. Options that were never touched keep the renderer's own defaults.
     private Dictionary<string, string> _graphicsPicks = [];
+    private IDisposable? _sliderApply;
 
     private void SetUpGraphics()
     {
@@ -53,8 +59,8 @@ public sealed partial class EditorScene
         {
             GraphicsOption.Create("vsync", "VSync", () => Runtime.Host.VSync != VSyncMode.Off,
                 on => Runtime.Host.VSync = on ? VSyncMode.On : VSyncMode.Off, ("Off", false), ("On", true)),
-            GraphicsOption.Create("renderScale", "Render scale", () => _renderer.RenderScale,
-                scale => _renderer.RenderScale = scale, ("50%", 0.5f), ("67%", 0.67f), ("75%", 0.75f), ("100%", 1f)),
+            GraphicsOption.CreateSlider("renderScale", "Render scale", () => _renderer.RenderScale,
+                scale => _renderer.RenderScale = scale, 33, 100),
             GraphicsOption.Create("upscaler", "Upscaler", () => _renderer.Upscaler,
                 upscaler => _renderer.Upscaler = upscaler, [.. upscalers]),
             GraphicsOption.Create("upscaleSharpness", "Upscaler sharpness", () => _renderer.UpscaleSharpness,
@@ -67,8 +73,10 @@ public sealed partial class EditorScene
             GraphicsOption.Create("bloom", "Bloom", () => _renderer.BloomIntensity > 0f,
                 on => _renderer.BloomIntensity = on ? MathF.Max(0.5f, ActiveLevel.Environment.BloomIntensity) : 0f,
                 ("Off", false), ("On", true)),
+            GraphicsOption.Create("sunShadows", "Sun shadow distance", () => _renderer.SunShadowDistance,
+                metres => _renderer.SunShadowDistance = metres, ("Off", 0f), ("40 m", 40f), ("80 m", 80f), ("130 m", 130f)),
             GraphicsOption.Create("farShadowUpdates", "Far shadow updates", () => _renderer.LastCascadeUpdateInterval,
-                interval => _renderer.LastCascadeUpdateInterval = interval, ("Every frame", 1), ("Every 2nd", 2)),
+                interval => _renderer.LastCascadeUpdateInterval = interval, ("Every frame", 1), ("Every 2nd", 2), ("Every 4th", 4)),
             GraphicsOption.Create("terrainDetail", "Terrain detail",
                 () => (_runtime.VistaFeatures & TerrainDetailBits) == TerrainDetailBits,
                 on => _runtime.VistaFeatures = on ? _runtime.VistaFeatures | TerrainDetailBits : _runtime.VistaFeatures & ~TerrainDetailBits,
@@ -82,11 +90,13 @@ public sealed partial class EditorScene
                 on => _runtime.VistaFeatures = on ? _runtime.VistaFeatures | VistaFeatures.ValleyHaze : _runtime.VistaFeatures & ~VistaFeatures.ValleyHaze,
                 ("Off", false), ("On", true)),
             GraphicsOption.Create("treeDetail", "Tree detail", () => world.TreeDetail, detail => world.TreeDetail = detail,
-                ("Low", TreeDetail.Low), ("Medium", TreeDetail.Medium), ("High", TreeDetail.High), ("Ultra", TreeDetail.Ultra)),
+                ("Lowest", TreeDetail.Lowest), ("Low", TreeDetail.Low), ("Medium", TreeDetail.Medium), ("High", TreeDetail.High), ("Ultra", TreeDetail.Ultra)),
+            GraphicsOption.Create("nearTrees", "Full tree distance", () => world.NearTreeDistance,
+                metres => world.NearTreeDistance = metres, ("200 m", 200f), ("320 m", 320f), ("475 m", 475f)),
             GraphicsOption.Create("grassDensity", "Near grass", () => world.GrassDetailRanks,
-                ranks => world.GrassDetailRanks = ranks, ("25%", 4), ("50%", 8), ("75%", 12), ("100%", 16)),
+                ranks => world.GrassDetailRanks = ranks, ("0%", 0), ("25%", 4), ("50%", 8), ("75%", 12), ("100%", 16)),
             GraphicsOption.Create("grassDistance", "Grass draw distance", () => GpuGrass.Lod2Cutoff,
-                dist => GpuGrass.Lod2Cutoff = dist, ("180 m", 180f), ("220 m", 220f), ("255 m", GpuGrass.MaxLod2Cutoff)),
+                dist => GpuGrass.Lod2Cutoff = dist, ("110 m", 110f), ("180 m", 180f), ("220 m", 220f), ("255 m", GpuGrass.MaxLod2Cutoff)),
             GraphicsOption.Create("forestDistance", "Forest distance", () => world.ForestHorizon,
                 metres => world.ForestHorizon = metres, ("1 km", 1000f), ("2.4 km", 2400f), ("3 km", 3000f), ("Full", 3820f)),
             GraphicsOption.Create("leafEffects", "Leaf effects",
@@ -109,6 +119,10 @@ public sealed partial class EditorScene
                 dist => _renderer.RtFinalGatherRayMaxDistance = dist, ("90 m", 90f), ("180 m", 180f), ("360 m", 360f)));
             options.Insert(8, GraphicsOption.Create("rtBounceSun", "Sun in bounced light", () => _renderer.RtUseShadowMapForBounceSun,
                 sm => _renderer.RtUseShadowMapForBounceSun = sm, ("Shadow map", true), ("Ray traced", false)));
+            options.Insert(9, GraphicsOption.Create("rtLightShadows", "Light shadows", () => _renderer.RtLightShadows,
+                on => _renderer.RtLightShadows = on, ("Off", false), ("On", true)));
+            options.Insert(10, GraphicsOption.Create("rtTreeDetail", "Detailed trees in bounces", () => world.RtTreeDetailDistance,
+                metres => world.RtTreeDetailDistance = metres, ("24 m", 24f), ("48 m", 48f), ("80 m", 80f), ("120 m", 120f)));
             options.Add(GraphicsOption.Create("rtDebugMode", "Ray tracing view", () => _renderer.RtDebugMode,
                 mode => _renderer.RtDebugMode = mode,
                 ("Off", RtDebugMode.Off), ("Normals", RtDebugMode.PrimaryNormals),
@@ -141,6 +155,9 @@ public sealed partial class EditorScene
                 GpuGrass.Lod2Cutoff = preset.GrassDistance;
                 world.TreeDetail = preset.Trees;
                 world.ForestHorizon = preset.Horizon;
+                world.NearTreeDistance = preset.NearTrees;
+                _renderer.SunShadowDistance = preset.SunShadows;
+                world.Vegetation = preset.LeafEffects ? world.Vegetation | LeafEffectBits : world.Vegetation & ~LeafEffectBits;
                 foreach (var opt in options)
                 {
                     opt.Refresh();
@@ -152,8 +169,19 @@ public sealed partial class EditorScene
 
         _state.OnPickGraphics = (option, choice) =>
         {
+            var slider = option.Range is not null;
+            // The slider also reports the values it is given.
+            if (slider && option.Picked.Peek == choice) return;
             option.Picked.Value = choice;
-            ApplyGraphics($"{option.Label}: {choice}", () =>
+            if (slider)
+            {
+                // It applies where the drag rests: a new render size remakes every target.
+                _sliderApply?.Dispose();
+                _sliderApply = Frame.After(200, Pick);
+            }
+            else Pick();
+
+            void Pick() => ApplyGraphics($"{option.Label}: {choice}", () =>
             {
                 option.Apply(choice);
                 if (option.Id != "rtDebugMode")
@@ -178,7 +206,10 @@ public sealed partial class EditorScene
         _runtime.World.GrassDetailRanks,
         GpuGrass.Lod2Cutoff,
         _runtime.World.TreeDetail,
-        _runtime.World.ForestHorizon);
+        _runtime.World.ForestHorizon,
+        _runtime.World.NearTreeDistance,
+        _renderer.SunShadowDistance,
+        (_runtime.World.Vegetation & LeafEffectBits) == LeafEffectBits);
 
     private GraphicsQualityPreset ForThisGpu(GraphicsQualityPreset preset) =>
         _renderer.SupportsRayTracing ? preset : preset with { Gi = RtGiQuality.Off };
@@ -224,6 +255,7 @@ public sealed partial class EditorScene
             option.Note.Value = option.Id switch
             {
                 "upscaleSharpness" when _renderer.Upscaler == Upscaler.Off => "Only used while the upscaler is on.",
+                "farShadowUpdates" when _renderer.SunShadowDistance <= 0f => "Turn on sun shadows first.",
                 "antiAliasing" when _renderer.Upscaler != Upscaler.Off => "Not used while the upscaler is on.",
                 "ambientOcclusion" when gi != RtGiQuality.Off => "Not used while ray-traced lighting is on.",
                 "rtReach" or "rtRayRange" when !finalGather => "Needs Medium or High ray-traced lighting.",

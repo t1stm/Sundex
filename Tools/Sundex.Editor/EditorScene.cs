@@ -128,7 +128,7 @@ public sealed partial class EditorScene(
             path => GuardUnsaved("open another level", () => OpenLevelFromFolder(path)));
 
         _state.OnBakeLevel = BakeCurrentLevel;
-        WireTrack6Callbacks();
+        WireNavMeshCallbacks();
 
         _state.OnUndo = () =>
         {
@@ -180,17 +180,6 @@ public sealed partial class EditorScene(
 
         _state.OnMaterialSlidersChanged = ApplyCompleteMaterialEdit;
 
-        _state.OnEnvironmentChanged = () => EditEnvironment(ActiveLevel.Environment with
-        {
-            Time = (float)_state.TimeOfDay.Peek,
-            Season = Seasons.Wrap((float)_state.Season.Peek)
-        });
-
-        _state.OnCycleWeather = () => EditEnvironment(ActiveLevel.Environment with
-        {
-            Weather = (WeatherMode)(((int)ActiveLevel.Environment.Weather + 1) % 6)
-        });
-
         _state.OnImportModel = () =>
             EditorDialogs.ShowModelOpen(_ui, _overlay, ActiveLevel.FolderPath, path => ImportModelFile(path));
 
@@ -205,30 +194,21 @@ public sealed partial class EditorScene(
         _state.OnDeleteSelectedObject = DeleteSelection;
         WireObjectCallbacks();
         WireComponentCallbacks();
-        WirePhase2Callbacks();
-        WirePhase3Callbacks();
+        WireTerrainCallbacks();
+        WireEnvironmentCallbacks();
+        WireLightCallbacks();
+        WireVolumeCallbacks();
         WireAudioCallbacks();
         WireWaterCallbacks();
-        WirePhase4Callbacks();
+        WireSpawnCallbacks();
+        WirePrefabCallbacks();
+        WireContentBrowserCallbacks();
+        WireLibraryCallbacks();
+        WireExportCallbacks();
+        WireCameraLinkCallbacks();
     }
 
     private void SyncMaterialsUi() => _state.SyncMaterialsFromLevel(ActiveLevel);
-
-    private void EditEnvironment(LevelEnvironment after)
-    {
-        var before = ActiveLevel.Environment;
-        if (after == before) return;
-        ActiveLevel.Environment = after;
-        _runtime.ApplyEnvironment();
-        _state.SyncEnvironmentFromLevel(ActiveLevel, _runtime.DayNight);
-        RefreshGraphicsUi();
-        _undo.Push(new EnvironmentEditCommand(_runtime, before, after, () =>
-        {
-            _state.SyncEnvironmentFromLevel(ActiveLevel, _runtime.DayNight);
-            RefreshGraphicsUi();
-        }));
-        SyncUndoAndChunksUi();
-    }
 
     public void SwitchLevel(Level level)
     {
@@ -374,7 +354,7 @@ public sealed partial class EditorScene(
     {
         SetSelection(_selection, showInspector: false);
         RefreshLevelMeshesUi();
-        SyncPhase3Ui();
+        SyncMarkersUi();
         SyncUndoAndChunksUi();
     }
 
@@ -407,7 +387,7 @@ public sealed partial class EditorScene(
         RefreshOutliner();
         SyncSplineUi();
         SyncScatterUi();
-        SyncPhase3Ui();
+        SyncMarkersUi();
         RefreshContentBrowser();
         SyncUndoAndChunksUi();
     }
@@ -475,6 +455,7 @@ public sealed partial class EditorScene(
             {
                 Width = size.X,
                 Height = size.Y,
+                Format = Runtime.Device.Capabilities.WindowFormat,
                 Usage = TextureUsage.RenderTarget | TextureUsage.Sampled,
                 MipLevels = 1,
                 MipmapMode = MipmapMode.Disabled

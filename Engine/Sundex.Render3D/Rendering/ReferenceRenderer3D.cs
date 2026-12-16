@@ -4,6 +4,7 @@ using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.Buffers;
 using Sundex.Engine.Renderer.Cameras;
 using Sundex.Engine.Renderer.Graph;
+using Sundex.Engine.Renderer.Scene;
 using Sundex.Engine.Renderer.Textures;
 using Sundex.Reactive;
 
@@ -90,9 +91,9 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private readonly ComputePipeline _clusterDepthBounds;
     private readonly ComputePipeline _skinning;
     private readonly ComputePipeline _particleSim;
-    private readonly GpuBuffer<Sundex.Engine.Renderer.Scene.SkinMatrix3x4> _jointPaletteBuffer =
+    private readonly GpuBuffer<SkinMatrix3x4> _jointPaletteBuffer =
         new(BufferUsage.Storage) { Placement = MemoryPlacement.DeviceMapped };
-    private readonly List<Sundex.Engine.Renderer.Scene.SkinMatrix3x4> _jointPaletteScratch = [];
+    private readonly List<SkinMatrix3x4> _jointPaletteScratch = [];
     private readonly List<(SkinnedInstanceEntry Entry, uint JointOffset)> _skinningDispatches = [];
     private ComputePipeline? _msaaResolve;
     private ComputePipeline? _depthCopy;
@@ -243,8 +244,8 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         _quadIndices.SetData([0, 1, 2, 0, 2, 3]);
     }
 
-    // Off by default for now: the GPU hung with it on (RX 9070 XT, Mesa 26.3.2) and didn't with it off.
-    // The cause isn't known yet, so this may only hide it.
+    // Off by default until the GPU hang on the RX 9070 XT (Mesa 26.3.2) is understood. It isn't the cause: the GPU
+    // hangs with this off too.
     public bool UseAsyncCompute { get; set; }
     public bool UseDepthBoundedClustering { get; set; } = true;
 
@@ -383,6 +384,12 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     /// <summary>The curve that maps the HDR frame to the display.</summary>
     public Tonemapper Tonemapper { get; set; } = Tonemapper.Aces;
 
+    /// <summary>
+    ///     How many times brighter than white the brightest highlights get on an HDR window
+    ///     (<see cref="DeviceCapabilities.HdrOutput" />). Below white the picture is the same as without HDR.
+    /// </summary>
+    public float HdrHeadroom { get; set; } = 4f;
+
     /// <summary>When true, skips exposure/bloom/tonemap/sRGB encode and writes linear HDR radiance directly to the target (for cubemap probe baking).</summary>
     public bool LinearHdrOutput { get; set; }
 
@@ -392,6 +399,20 @@ public sealed partial class ReferenceRenderer3D : IDisposable
 
     /// <summary>Physical sky scattering, volumetric clouds, cloud shadows, and aerial perspective settings.</summary>
     public AtmosphereSettings Atmosphere { get; } = new();
+
+    /// <summary>
+    ///     How far from the camera the sun casts cascaded shadows, in meters, up to 130. A shorter distance draws fewer
+    ///     casters, and 0 turns these shadows off.
+    /// </summary>
+    public float SunShadowDistance
+    {
+        get => _cascades.Distance;
+        set
+        {
+            _cascades.Distance = value;
+            _hasCachedLastCascade = false;
+        }
+    }
 
     public float LastCascadeFadeFraction { get; set; }
     public float LastCascadePlaneBiasMeters { get; set; }
@@ -560,11 +581,13 @@ public sealed partial class ReferenceRenderer3D : IDisposable
 
         // Nothing reads the shadows of a light with no intensity. The map is still rendered once, as passes read it.
         var sunOff = scene.Lights.SunIntensity <= 0f && _shadowMapRendered;
-        if (sunOff) _hasCachedLastCascade = false;
-        _shadowCascadeCount = sunOff ? 0 : _renderLastCascade ? ShadowCascades.CascadeCount : ShadowCascades.CascadeCount - 1;
+        var noCascades = sunOff || (SunShadowDistance <= 0f && _shadowMapRendered);
+        if (noCascades) _hasCachedLastCascade = false;
+        _shadowCascadeCount = noCascades ? 0 : _renderLastCascade ? ShadowCascades.CascadeCount : ShadowCascades.CascadeCount - 1;
         PrepareShadowTiles();
         PrepareContactShadows(width, height, scene.Lights.SunDirection, sunOff);
         PrepareAmbientOcclusion(width, height);
+        PrepareLightShadows(commands, width, height);
         _shadowMapRendered = true;
         _cascades.Update(camera.Position, camera.Front, sunDir, stabilizeLast, _renderLastCascade);
         BuildFrameData(scene, camera, width, height);
@@ -583,6 +606,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             FrameIndex = _frameIndex,
             Samples = MsaaSamples,
             WritesNormalRoughness = RtFinalGatherActive,
+            LightShadowDistance = _lightShadowsActive ? RtLightShadowDistance : 0f,
             Upscaling = Upscaling,
             OcclusionHistory = _customTwoPhase ? _culling.HistoryHiZ : null,
             OcclusionHistoryViewProjection = _culling.HistoryViewProjection,
@@ -691,7 +715,10 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             ProbeClusterCountsAddr = scene.Probes.Count > 0 ? scene.Probes.ClusterCountsBuffer.DeviceAddress : 0UL,
             ProbeClusterIndicesAddr = scene.Probes.Count > 0 ? scene.Probes.ClusterIndicesBuffer.DeviceAddress : 0UL,
             DecalCount = (uint)scene.Decals.Count,
-            ProbeCount = (uint)scene.Probes.Count
+            ProbeCount = (uint)scene.Probes.Count,
+            LightShadowsAddr = _lightShadowsActive ? _lightShadows!.DeviceAddress : 0UL,
+            LightShadowFadeStart = RtLightShadowDistance * 0.8f,
+            LightShadowFadeEnd = RtLightShadowDistance
         };
 
         if (scene.SunShadowHeight is { } macro)
@@ -748,6 +775,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         _cascades.Dispose();
         _shadowTilesRaw?.Dispose();
         _contactShadows?.Dispose();
+        _lightShadows?.Dispose();
         DisposeAmbientOcclusion();
         _shadowTiles?.Dispose();
         _atmosphere.Dispose();

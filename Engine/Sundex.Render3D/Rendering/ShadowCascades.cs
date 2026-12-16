@@ -9,7 +9,22 @@ public sealed class ShadowCascades : IDisposable
     public const int Resolution = 2048;
 
     public readonly Matrix4[] LightViewProjections = new Matrix4[CascadeCount];
-    public readonly float[] SplitDistances = [8f, 22f, 55f, 130f];
+    public const float MaxDistance = 130f;
+
+    private static readonly float[] FullSplits = [8f, 22f, 55f, MaxDistance];
+    public readonly float[] SplitDistances = [.. FullSplits];
+
+    /// <summary>How far the last cascade reaches, with the others in proportion. At 0 the cascades cover nothing.</summary>
+    public float Distance
+    {
+        get;
+        set
+        {
+            field = Math.Clamp(value, 0f, MaxDistance);
+            for (var i = 0; i < CascadeCount; i++)
+                SplitDistances[i] = FullSplits[i] * (field > 0f ? field / MaxDistance : 1f);
+        }
+    } = MaxDistance;
 
     /// <summary>Per-cascade depth bias for the shadow test, about 5 cm in each cascade's depth range.</summary>
     public Vector4 DepthBias { get; private set; }
@@ -44,6 +59,8 @@ public sealed class ShadowCascades : IDisposable
             var radius = SplitDistances[i];
             // Most of a camera-centred cascade would lie behind the camera.
             var center = cameraPosition + cameraForward * (radius * 0.5f);
+            // Far towards the sun, every receiver and caster is past the cascade's far plane.
+            if (Distance <= 0f) center -= lightDir * 1e5f;
 
             // Texel-snap center in light space to reduce shadow swimming
             var lightView = Matrix4.LookAt(center - lightDir * (radius * 2f), center, up);

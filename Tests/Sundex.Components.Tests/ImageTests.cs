@@ -1,7 +1,10 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Net;
 using System.Net.Sockets;
 using OpenTK.Mathematics;
 using Serilog;
+using SixLabors.ImageSharp;
+using SixLabors.ImageSharp.PixelFormats;
 using Sundex.Components.Abstractions;
 using Sundex.Components.Abstractions.Values;
 using Sundex.Components.Panels;
@@ -10,6 +13,7 @@ using Sundex.Engine.AssetManagement;
 using Sundex.Engine.AssetManagement.Types.Asset;
 using Sundex.Engine.Renderer.Textures;
 using Sundex.Style.DSL;
+using Image = Sundex.Components.Panels.Image;
 
 namespace Sundex.Components.Tests;
 
@@ -657,7 +661,7 @@ public class ImageTests
         var image = new Image(context);
 
         var first = new GPUTexture { Width = 8, Height = 8 };
-        using var pixels = new SixLabors.ImageSharp.Image<SixLabors.ImageSharp.PixelFormats.Rgba32>(8, 8);
+        using var pixels = new Image<Rgba32>(8, 8);
         image.SetTexture(first);
         image.SetTexture(first);
         first.QueueUploadToGPU(pixels.Frames.RootFrame);
@@ -705,7 +709,7 @@ public class ImageTests
     /// <summary>A host whose asset loader fails for both the image and its placeholder.</summary>
     private sealed class NoPlaceholderContext : UIContext
     {
-        [System.Diagnostics.CodeAnalysis.SetsRequiredMembers]
+        [SetsRequiredMembers]
         public NoPlaceholderContext()
         {
             InjectForTesting(

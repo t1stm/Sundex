@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Reflection;
 using Sundex.Engine.AssetManagement.Abstract.Loading;
 using Sundex.Engine.AssetManagement.Abstract.Metadata;
@@ -183,7 +184,7 @@ public class AssetLoader : IAssetLoader<AssetStream, AssetInfo>, IMetadataLoader
     ///     Downloaded bytes by URL, shared by every load: a cover shown in five lists is one request,
     ///     and concurrent loads of a URL wait on the same download. A failure isn't kept.
     /// </summary>
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Lazy<byte[]>> Downloads = new();
+    private static readonly ConcurrentDictionary<string, Lazy<byte[]>> Downloads = new();
 
     private static long _downloadedBytes;
 

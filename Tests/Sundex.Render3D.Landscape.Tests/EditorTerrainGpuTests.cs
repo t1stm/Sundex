@@ -24,7 +24,7 @@ using BufferUsage = Sundex.Engine.Renderer.Buffers.BufferUsage;
 namespace Sundex.Render3D.Landscape.Tests;
 
 [Collection("VulkanGpu")]
-public sealed class EditorPhase2GpuTests(ITestOutputHelper output)
+public sealed class EditorTerrainGpuTests(ITestOutputHelper output)
 {
     [StructLayout(LayoutKind.Sequential)]
     private struct ProbePush
@@ -67,7 +67,7 @@ public sealed class EditorPhase2GpuTests(ITestOutputHelper output)
             GLFWProvider.CheckForMainThread = false;
             var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
             var logger = new LoggerConfiguration().MinimumLevel.Debug().WriteTo.Sink(sink).CreateLogger();
-            var nws = new NativeWindowSettings { ClientSize = new Vector2i(128, 128), Title = "Phase2ParityTest", StartVisible = false };
+            var nws = new NativeWindowSettings { ClientSize = new Vector2i(128, 128), Title = "TerrainParityTest", StartVisible = false };
             backend.ConfigureWindow(nws);
             using var window = new NativeWindow(nws);
             using var device = backend.CreateDevice(window, logger);
@@ -156,7 +156,7 @@ public sealed class EditorPhase2GpuTests(ITestOutputHelper output)
                     Assert.Equal(0f, world.GrassDensityAt(p.X, p.Y, features));
                 }
             }
-            output.WriteLine($"Phase2 parity ({excludedChecked} excluded pts): hErr={maxHeightErr:F6}m soilErr={maxSoilErr:F6} rockErr={maxRockErr:F6} covErr={maxCovErr:F6}");
+            output.WriteLine($"Terrain parity ({excludedChecked} excluded pts): hErr={maxHeightErr:F6}m soilErr={maxSoilErr:F6} rockErr={maxRockErr:F6} covErr={maxCovErr:F6}");
             Assert.True(excludedChecked > 10);
             Assert.True(maxHeightErr < 0.001f);
             Assert.True(maxSoilErr < 1f / 255f);
@@ -195,7 +195,7 @@ public sealed class EditorPhase2GpuTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void Phase2Scenario_RoadTexturedCourtyardScatterAndHouseExclusion_SyncValidationClean()
+    public void RoadTexturedCourtyardScatterAndHouseExclusion_SyncValidationClean()
     {
         Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
 
@@ -223,7 +223,7 @@ public sealed class EditorPhase2GpuTests(ITestOutputHelper output)
 
             var level = new Level
             {
-                Name = "Phase2Showcase",
+                Name = "TerrainShowcase",
                 Generator = LevelGenerator.Forest,
                 Seed = 1337,
                 HeightRange = new LevelHeightRange(-100f, 500f),
@@ -245,7 +245,7 @@ public sealed class EditorPhase2GpuTests(ITestOutputHelper output)
             GLFWProvider.CheckForMainThread = false;
             var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
             var logger = new LoggerConfiguration().MinimumLevel.Debug().WriteTo.Sink(sink).CreateLogger();
-            var nws = new NativeWindowSettings { ClientSize = new Vector2i(256, 144), Title = "Phase2Showcase", StartVisible = false };
+            var nws = new NativeWindowSettings { ClientSize = new Vector2i(256, 144), Title = "TerrainShowcase", StartVisible = false };
             backend.ConfigureWindow(nws);
             using var window = new NativeWindow(nws);
             using var device = backend.CreateDevice(window, logger);

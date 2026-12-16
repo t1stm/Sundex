@@ -5,8 +5,9 @@
 
 // Curve: 0 for the ACES fit, 1 for AgX, 2 for AgX with its Punchy look, 3 for Tony McMapface, 4 for none
 // (a debug view, only encoded for the display).
+// HdrHeadroom: how many times brighter than white highlights get, 1 for an SDR display.
 // NightVision: scene luminances where rods start and where they take over fully; zero is off.
-struct TonemapPush { float Exposure; float BloomIntensity; uint Curve; float Pad; float2 NightVision; float2 Pad2; };
+struct TonemapPush { float Exposure; float BloomIntensity; uint Curve; float HdrHeadroom; float2 NightVision; float2 Pad2; };
 [[vk::push_constant]] ConstantBuffer<TonemapPush> Push;
 
 struct FullscreenVertex { float4 Pos : SV_Position; float2 Uv : TEXCOORD0; };
@@ -110,6 +111,14 @@ float4 fragmentMain(FullscreenVertex i) : SV_Target0
     case 4u: color = SrgbOetf(saturate(exposed)); break;
     case 5u: color = exposed; break;
     default: color = pow(AcesFilm(exposed), 1.0 / 2.2); break;
+    }
+    // The curves end at white. For HDR, the light they squeeze in there, from 1 to 16 exposed, scales back up towards the
+    // headroom. Scaling the curve's result keeps its hues, and the encoding's exponent turns the gain into a factor.
+    if (Push.HdrHeadroom > 1.0 && Push.Curve != 5u)
+    {
+        float brightest = max(exposed.r, max(exposed.g, exposed.b));
+        float highlight = smoothstep(0.0, 4.0, log2(max(brightest, 1e-6)));
+        color *= pow(lerp(1.0, Push.HdrHeadroom, highlight), 1.0 / 2.2);
     }
     return float4(color, 1.0);
 }

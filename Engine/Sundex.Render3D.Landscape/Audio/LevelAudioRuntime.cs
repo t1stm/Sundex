@@ -3,6 +3,7 @@ using Serilog;
 using Sundex.Audio;
 using Sundex.Physics;
 using Sundex.Render3D.Landscape.Levels;
+using NVector3 = System.Numerics.Vector3;
 
 namespace Sundex.Render3D.Landscape.Audio;
 
@@ -702,6 +703,6 @@ public sealed class LevelAudioRuntime : IDisposable
         FootstepsBus.Volume = _footstepsVolume;
     }
 
-    private static System.Numerics.Vector3 ToNumerics(Vector3 v) => new(v.X, v.Y, v.Z);
-    private static Vector3 ToOpenTk(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);
+    private static NVector3 ToNumerics(Vector3 v) => new(v.X, v.Y, v.Z);
+    private static Vector3 ToOpenTk(NVector3 v) => new(v.X, v.Y, v.Z);
 }

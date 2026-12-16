@@ -47,7 +47,7 @@ public sealed partial class EditorScene
         _selectedSpawnIndex = -1;
         _selectedAudioEmitterId = id;
         if (showInspector) _state.RightTab.Value = "audio";
-        SyncPhase3Ui();
+        SyncMarkersUi();
         RefreshOutliner();
     }
 
@@ -83,7 +83,7 @@ public sealed partial class EditorScene
         };
         _runtime.AddAudioEmitter(emitter);
         var idx = ActiveLevel.AudioEmitters.FindIndex(e => e.Id == emitter.Id);
-        _undo.Push(new AudioEmitterEditCommand(_runtime, null, emitter, idx, () => { SyncPhase3Ui(); SyncUndoAndChunksUi(); }));
+        _undo.Push(new AudioEmitterEditCommand(_runtime, null, emitter, idx, () => { SyncMarkersUi(); SyncUndoAndChunksUi(); }));
         SelectAudioEmitter(emitter.Id);
         SyncUndoAndChunksUi();
         _state.StatusMessage.Value = $"Placed {emitter.Name}";
@@ -117,8 +117,8 @@ public sealed partial class EditorScene
         if (after == before) return;
         var idx = ActiveLevel.AudioEmitters.FindIndex(e => e.Id == before.Id);
         _runtime.UpdateAudioEmitter(after);
-        _undo.Push(new AudioEmitterEditCommand(_runtime, before, after, idx, () => { SyncPhase3Ui(); SyncUndoAndChunksUi(); }));
-        SyncPhase3Ui();
+        _undo.Push(new AudioEmitterEditCommand(_runtime, before, after, idx, () => { SyncMarkersUi(); SyncUndoAndChunksUi(); }));
+        SyncMarkersUi();
         SyncUndoAndChunksUi();
     }
 
@@ -128,8 +128,8 @@ public sealed partial class EditorScene
         var removed = _runtime.RemoveAudioEmitter(before.Id, out var idx);
         if (removed is null) return;
         _selectedAudioEmitterId = null;
-        _undo.Push(new AudioEmitterEditCommand(_runtime, removed, null, idx, () => { SyncPhase3Ui(); SyncUndoAndChunksUi(); }));
-        SyncPhase3Ui();
+        _undo.Push(new AudioEmitterEditCommand(_runtime, removed, null, idx, () => { SyncMarkersUi(); SyncUndoAndChunksUi(); }));
+        SyncMarkersUi();
         SyncUndoAndChunksUi();
         _state.StatusMessage.Value = $"Deleted {removed.Name}";
     }
@@ -170,8 +170,8 @@ public sealed partial class EditorScene
         var idx = ActiveLevel.Volumes.FindIndex(v => v.Id == before.Id);
         _runtime.UpdateVolume(after);
         RecordPrefabOverrideIfLinked(after);
-        _undo.Push(new VolumeEditCommand(_runtime, before, after, idx, () => { SyncPhase3Ui(); SyncUndoAndChunksUi(); }));
-        SyncPhase3Ui();
+        _undo.Push(new VolumeEditCommand(_runtime, before, after, idx, () => { SyncMarkersUi(); SyncUndoAndChunksUi(); }));
+        SyncMarkersUi();
         SyncUndoAndChunksUi();
     }
 

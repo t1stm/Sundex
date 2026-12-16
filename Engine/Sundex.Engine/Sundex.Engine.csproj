@@ -43,6 +43,7 @@
     <None Include="..\Sundex.ShaderCompiler\bin\$(Configuration)\net10.0\Sundex.ShaderCompiler.runtimeconfig.json" Pack="true" PackagePath="buildTransitive/shader-compiler/"/>
     <None Include="..\Sundex.ShaderCompiler\bin\$(Configuration)\net10.0\Sundex.ShaderCompiler.deps.json" Pack="true" PackagePath="buildTransitive/shader-compiler/"/>
     <EmbeddedResource Include="Assets\Shaders\Text\Batched.slang"/>
+    <EmbeddedResource Include="Assets\Shaders\HdrWindow.slang"/>
   </ItemGroup>
 
   <ItemGroup>
