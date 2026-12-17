@@ -4,7 +4,7 @@ set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 repo=$(cd -- "$here/../../.." && pwd)
-default_proj="$repo/Samples/FlyingMoai.Desktop/FlyingMoai.Desktop.csproj"
+default_proj="$repo/src/Samples/FlyingMoai.Desktop/FlyingMoai.Desktop.csproj"
 
 disp=${SUNDEX_HEADLESS_DISPLAY:-:97}
 size=${SUNDEX_HEADLESS_SIZE:-1280x720}

@@ -1,56 +1,56 @@
 <Solution>
   <Folder Name="/Engine/">
-    <Project Path="Engine/Sundex.Audio/Sundex.Audio.csproj" />
-    <Project Path="Engine/Sundex.Core/Sundex.Core.csproj" />
-    <Project Path="Engine/Sundex.ECS/Sundex.ECS.csproj" />
-    <Project Path="Engine/Sundex.ECS.Generator/Sundex.ECS.Generator.csproj" />
-    <Project Path="Engine/Sundex.Engine/Sundex.Engine.csproj" />
-    <Project Path="Engine/Sundex.Navigation/Sundex.Navigation.csproj" />
-    <Project Path="Engine/Sundex.Physics/Sundex.Physics.csproj" />
-    <Project Path="Engine/Sundex.Render3D.Animation/Sundex.Render3D.Animation.csproj" />
-    <Project Path="Engine/Sundex.Render3D.Landscape/Sundex.Render3D.Landscape.csproj" />
-    <Project Path="Engine/Sundex.Render3D/Sundex.Render3D.csproj" />
-    <Project Path="Engine/Sundex.ShaderCompiler/Sundex.ShaderCompiler.csproj" />
-    <Project Path="Engine/Sundex.Slug/Sundex.Slug.csproj" />
+    <Project Path="src/Engine/Sundex.Audio/Sundex.Audio.csproj" />
+    <Project Path="src/Engine/Sundex.Core/Sundex.Core.csproj" />
+    <Project Path="src/Engine/Sundex.ECS/Sundex.ECS.csproj" />
+    <Project Path="src/Engine/Sundex.ECS.Generator/Sundex.ECS.Generator.csproj" />
+    <Project Path="src/Engine/Sundex.Engine/Sundex.Engine.csproj" />
+    <Project Path="src/Engine/Sundex.Navigation/Sundex.Navigation.csproj" />
+    <Project Path="src/Engine/Sundex.Physics/Sundex.Physics.csproj" />
+    <Project Path="src/Engine/Sundex.Render3D.Animation/Sundex.Render3D.Animation.csproj" />
+    <Project Path="src/Engine/Sundex.Render3D.Landscape/Sundex.Render3D.Landscape.csproj" />
+    <Project Path="src/Engine/Sundex.Render3D/Sundex.Render3D.csproj" />
+    <Project Path="src/Engine/Sundex.ShaderCompiler/Sundex.ShaderCompiler.csproj" />
+    <Project Path="src/Engine/Sundex.Slug/Sundex.Slug.csproj" />
   </Folder>
   <Folder Name="/Engine/Render Backends/">
-    <Project Path="Engine/RenderBackends/Sundex.Engine.Backends.OpenGL/Sundex.Engine.Backends.OpenGL.csproj" />
-    <Project Path="Engine/RenderBackends/Sundex.Engine.Backends.Vulkan/Sundex.Engine.Backends.Vulkan.csproj" />
+    <Project Path="src/Engine/RenderBackends/Sundex.Engine.Backends.OpenGL/Sundex.Engine.Backends.OpenGL.csproj" />
+    <Project Path="src/Engine/RenderBackends/Sundex.Engine.Backends.Vulkan/Sundex.Engine.Backends.Vulkan.csproj" />
   </Folder>
   <Folder Name="/Samples/">
-    <Project Path="Samples/FlyingMoai.Desktop/FlyingMoai.Desktop.csproj" />
-    <Project Path="Samples/FlyingMoai.WASM/FlyingMoai.WASM.csproj">
+    <Project Path="src/Samples/FlyingMoai.Desktop/FlyingMoai.Desktop.csproj" />
+    <Project Path="src/Samples/FlyingMoai.WASM/FlyingMoai.WASM.csproj">
       <Build Project="false" />
     </Project>
-    <Project Path="Samples/FlyingMoai/FlyingMoai.csproj" />
-    <Project Path="Samples/Forest.Components/Forest.Components.csproj" />
-    <Project Path="Samples/LanternGrove/LanternGrove.csproj" />
+    <Project Path="src/Samples/FlyingMoai/FlyingMoai.csproj" />
+    <Project Path="src/Samples/Forest.Components/Forest.Components.csproj" />
+    <Project Path="src/Samples/LanternGrove/LanternGrove.csproj" />
   </Folder>
   <Folder Name="/Tests/">
-    <Project Path="Tests/Sundex.Audio.Tests/Sundex.Audio.Tests.csproj" />
-    <Project Path="Tests/Sundex.Components.Tests/Sundex.Components.Tests.csproj" />
-    <Project Path="Tests/Sundex.ECS.Tests/Sundex.ECS.Tests.csproj" />
-    <Project Path="Tests/Sundex.Engine.Tests/Sundex.Engine.Tests.csproj" />
-    <Project Path="Tests/Sundex.Render3D.Landscape.Tests/Sundex.Render3D.Landscape.Tests.csproj" />
-    <Project Path="Tests/Sundex.Markup.Tests/Sundex.Markup.Tests.csproj" />
-    <Project Path="Tests/Sundex.Navigation.Tests/Sundex.Navigation.Tests.csproj" />
-    <Project Path="Tests/Sundex.Physics.Tests/Sundex.Physics.Tests.csproj" />
-    <Project Path="Tests/Sundex.Reactive.Tests/Sundex.Reactive.Tests.csproj" />
-    <Project Path="Tests/Sundex.Slug.Tests/Sundex.Slug.Tests.csproj" />
-    <Project Path="Tests/Sundex.Style.DSL.Tests/Sundex.Style.DSL.Tests.csproj" />
-    <Project Path="Tests/Sundex.Testing/Sundex.Testing.csproj" />
+    <Project Path="src/Tests/Sundex.Audio.Tests/Sundex.Audio.Tests.csproj" />
+    <Project Path="src/Tests/Sundex.Components.Tests/Sundex.Components.Tests.csproj" />
+    <Project Path="src/Tests/Sundex.ECS.Tests/Sundex.ECS.Tests.csproj" />
+    <Project Path="src/Tests/Sundex.Engine.Tests/Sundex.Engine.Tests.csproj" />
+    <Project Path="src/Tests/Sundex.Render3D.Landscape.Tests/Sundex.Render3D.Landscape.Tests.csproj" />
+    <Project Path="src/Tests/Sundex.Markup.Tests/Sundex.Markup.Tests.csproj" />
+    <Project Path="src/Tests/Sundex.Navigation.Tests/Sundex.Navigation.Tests.csproj" />
+    <Project Path="src/Tests/Sundex.Physics.Tests/Sundex.Physics.Tests.csproj" />
+    <Project Path="src/Tests/Sundex.Reactive.Tests/Sundex.Reactive.Tests.csproj" />
+    <Project Path="src/Tests/Sundex.Slug.Tests/Sundex.Slug.Tests.csproj" />
+    <Project Path="src/Tests/Sundex.Style.DSL.Tests/Sundex.Style.DSL.Tests.csproj" />
+    <Project Path="src/Tests/Sundex.Testing/Sundex.Testing.csproj" />
   </Folder>
   <Folder Name="/UI/">
-    <Project Path="UI/Sundex.Components/Sundex.Components.csproj" />
-    <Project Path="UI/Sundex.Markup/Sundex.Markup.csproj" />
-    <Project Path="UI/Sundex.Markup.Generator/Sundex.Markup.Generator.csproj" />
-    <Project Path="UI/Sundex.Markup.Legacy/Sundex.Markup.Legacy.csproj" />
-    <Project Path="UI/Sundex.Reactive/Sundex.Reactive.csproj" />
-    <Project Path="UI/Sundex.Style.DSL/Sundex.Style.DSL.csproj" />
-    <Project Path="UI/Sundex.Style.LanguageServer/Sundex.Style.LanguageServer.csproj" />
+    <Project Path="src/UI/Sundex.Components/Sundex.Components.csproj" />
+    <Project Path="src/UI/Sundex.Markup/Sundex.Markup.csproj" />
+    <Project Path="src/UI/Sundex.Markup.Generator/Sundex.Markup.Generator.csproj" />
+    <Project Path="src/UI/Sundex.Markup.Legacy/Sundex.Markup.Legacy.csproj" />
+    <Project Path="src/UI/Sundex.Reactive/Sundex.Reactive.csproj" />
+    <Project Path="src/UI/Sundex.Style.DSL/Sundex.Style.DSL.csproj" />
+    <Project Path="src/UI/Sundex.Style.LanguageServer/Sundex.Style.LanguageServer.csproj" />
   </Folder>
   <Folder Name="/Tools/">
-    <Project Path="Tools/Sundex.Cook/Sundex.Cook.csproj" />
-    <Project Path="Tools/Sundex.Editor/Sundex.Editor.csproj" />
+    <Project Path="src/Tools/Sundex.Cook/Sundex.Cook.csproj" />
+    <Project Path="src/Tools/Sundex.Editor/Sundex.Editor.csproj" />
   </Folder>
 </Solution>

@@ -5,18 +5,27 @@
 You need the .NET 10 SDK, `slangc` (`v2026.18.2`), and `spirv-cross` (`vulkan-sdk-1.4.363.0`). Put `slangc` and `spirv-cross` on `PATH`, or pass `-p:SundexSlangc=...` and `-p:SundexSpirvCross=...`. Run these from the repository root.
 
 ```sh
+git submodule update --init
 dotnet build Sundex.slnx
 dotnet test --solution Sundex.slnx
 ```
+
+The code is in `src/`. `deps/` holds the projects Sundex builds from source, as git submodules:
+
+- `box3d` is the physics engine behind `Sundex.Physics`.
+- `miniaudio` plays and decodes audio for `Sundex.Audio`.
+- `fsr4up-vk` builds the optional FSR 4 library for Linux.
+
+Update one to its latest version with `git submodule update --remote deps/box3d`, then commit `deps/box3d`.
 
 `Sundex.Audio` builds its native audio library, miniaudio and the `sundex_audio` shim, for the host machine. On Linux and macOS the build runs `build/audio-native.sh` with `cc`, or `$CC` if set. On Windows the build skips it. Run `sh build/audio-native.sh win-x64 clang` from Git Bash, or take `sundex_audio.dll` from a CI build. Pass `-p:SundexSkipAudioNative=true` to skip the native build.
 
 `Sundex.Physics` builds its native physics library, Box3D and the `sundex_physics` shim, the same way with `build/physics-native.sh`. On Windows, run `sh build/physics-native.sh win-x64 clang` from Git Bash, or take `sundex_physics.dll` from a CI build. Pass `-p:SundexSkipPhysicsNative=true` to skip it.
 
-FSR 4 on Linux needs the library from [fsr4up-vk](https://github.com/auz466/fsr4up-vk). Build it from its checkout into `Sundex.Render3D`, with the path to your Sundex checkout. If you ship an app with the library, include fsr4up-vk's `THIRD_PARTY_NOTICES.md`.
+FSR 4 on Linux needs the library from [fsr4up-vk](https://github.com/auz466/fsr4up-vk). Build it into `Sundex.Render3D`. If you ship an app with the library, include fsr4up-vk's `THIRD_PARTY_NOTICES.md`.
 
 ```sh
-tools/build/linux.sh --install ../Sundex/Engine/Sundex.Render3D/Native/runtimes/linux-x64/native
+deps/fsr4up-vk/tools/build/linux.sh --install "$PWD/src/Engine/Sundex.Render3D/Native/runtimes/linux-x64/native"
 ```
 
 Debug builds need nothing else. Release builds validate the ImageSharp license, so set `SIXLABORS_LICENSE_KEY` in the environment or add a `sixlabors.lic` file.
@@ -27,7 +36,7 @@ To test an app against local changes, pack the libraries to a folder and use it 
 dotnet pack Sundex.slnx -c Release -o artifacts -p:Version=0.0.1-local.1
 ```
 
-A local pack ships only the native libraries present under `Engine/Sundex.Audio/Native/runtimes` and `Engine/Sundex.Physics/Native/runtimes`. Usually that is just the host's.
+A local pack ships only the native libraries present under `src/Engine/Sundex.Audio/Native/runtimes` and `src/Engine/Sundex.Physics/Native/runtimes`. Usually that is just the host's.
 
 ## Start a new app
 
@@ -62,9 +71,9 @@ game.Runtime.Enqueue(runtime => runtime.SceneManager.TransitionTo("main"));
 game.Run();
 ```
 
-`MainScene` derives from `Sundex.Engine.Scenes.Scene`, which takes the window's `GameRuntime`. Build its contents in `Initialize`, and draw them in `Render`. [Flying Moai's scene](Samples/FlyingMoai.Desktop/MoaiScene.cs) is a complete example. Keep textures, fonts and shaders as `EmbeddedResource` items. Add `Sundex.Audio` for sound.
+`MainScene` derives from `Sundex.Engine.Scenes.Scene`, which takes the window's `GameRuntime`. Build its contents in `Initialize`, and draw them in `Render`. [Flying Moai's scene](src/Samples/FlyingMoai.Desktop/MoaiScene.cs) is a complete example. Keep textures, fonts and shaders as `EmbeddedResource` items. Add `Sundex.Audio` for sound.
 
-For 3D, pass `new VulkanBackend(DeviceRequirements.Renderer3D)` and add `Sundex.Render3D`. Work that runs outside the frame pass, such as `ReferenceRenderer3D.RenderFrame`, goes in the scene's `RenderOffscreen`. [Lantern Grove](Samples/LanternGrove/README.md) renders into a texture there and copies it to the window in `Render`.
+For 3D, pass `new VulkanBackend(DeviceRequirements.Renderer3D)` and add `Sundex.Render3D`. Work that runs outside the frame pass, such as `ReferenceRenderer3D.RenderFrame`, goes in the scene's `RenderOffscreen`. [Lantern Grove](src/Samples/LanternGrove/README.md) renders into a texture there and copies it to the window in `Render`.
 
 ### UI and markup
 
@@ -74,22 +83,22 @@ Add the packages for the parts you use. `Sundex.Style.DSL` adds styling. `Sundex
 dotnet add package Sundex.Markup --prerelease
 ```
 
-The generator compiles every `.snx.xml` in the project into a component class in `$(RootNamespace).Markup`. Set `SundexMarkupContext` in the project file to the type the documents bind to. Override the namespace with `SundexMarkupNamespace`. [Flying Moai](Samples/FlyingMoai/FlyingMoai.csproj) has documents with styles and logic under `Markup/`.
+The generator compiles every `.snx.xml` in the project into a component class in `$(RootNamespace).Markup`. Set `SundexMarkupContext` in the project file to the type the documents bind to. Override the namespace with `SundexMarkupNamespace`. [Flying Moai](src/Samples/FlyingMoai/FlyingMoai.csproj) has documents with styles and logic under `Markup/`.
 
 ### Develop against a Sundex checkout
 
 To change Sundex and the app together, reference the projects instead of the packages. Project references don't apply the packages' `buildTransitive` props, so import them yourself. The samples do the same.
 
 ```xml
-<Import Project="../Sundex/Engine/Sundex.Engine/buildTransitive/Sundex.Engine.props"/>
-<Import Project="../Sundex/UI/Sundex.Markup.Generator/buildTransitive/Sundex.Markup.Generator.props"/>
+<Import Project="../Sundex/src/Engine/Sundex.Engine/buildTransitive/Sundex.Engine.props"/>
+<Import Project="../Sundex/src/UI/Sundex.Markup.Generator/buildTransitive/Sundex.Markup.Generator.props"/>
 
 <ItemGroup>
-  <ProjectReference Include="../Sundex/Engine/RenderBackends/Sundex.Engine.Backends.OpenGL/Sundex.Engine.Backends.OpenGL.csproj"/>
-  <ProjectReference Include="../Sundex/UI/Sundex.Markup/Sundex.Markup.csproj"/>
-  <ProjectReference Include="../Sundex/UI/Sundex.Markup.Generator/Sundex.Markup.Generator.csproj"
+  <ProjectReference Include="../Sundex/src/Engine/RenderBackends/Sundex.Engine.Backends.OpenGL/Sundex.Engine.Backends.OpenGL.csproj"/>
+  <ProjectReference Include="../Sundex/src/UI/Sundex.Markup/Sundex.Markup.csproj"/>
+  <ProjectReference Include="../Sundex/src/UI/Sundex.Markup.Generator/Sundex.Markup.Generator.csproj"
                     OutputItemType="Analyzer" ReferenceOutputAssembly="false"/>
 </ItemGroup>
 ```
 
-For a browser build, start from [the WASM sample](Samples/FlyingMoai.WASM/README.md).
+For a browser build, start from [the WASM sample](src/Samples/FlyingMoai.WASM/README.md).

@@ -1,0 +1,10 @@
+<Project>
+  <PropertyGroup>
+    <SundexBrowserAudioSource>$(MSBuildThisFileDirectory)browser/sundex_audio.c</SundexBrowserAudioSource>
+  </PropertyGroup>
+  <!-- The package has miniaudio.h next to the source. In a checkout it's a submodule. -->
+  <PropertyGroup Condition="!Exists('$(SundexBrowserAudioSource)')">
+    <SundexBrowserAudioSource>$(MSBuildThisFileDirectory)../Native/sundex_audio.c</SundexBrowserAudioSource>
+    <EmccExtraCFlags>$(EmccExtraCFlags) -I"$(MSBuildThisFileDirectory)../../../../deps/miniaudio"</EmccExtraCFlags>
+  </PropertyGroup>
+</Project>

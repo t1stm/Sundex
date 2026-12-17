@@ -1,0 +1,15 @@
+[submodule "deps/box3d"]
+	path = deps/box3d
+	url = https://github.com/erincatto/box3d
+	branch = main
+	shallow = true
+[submodule "deps/miniaudio"]
+	path = deps/miniaudio
+	url = https://github.com/mackron/miniaudio
+	branch = master
+	shallow = true
+[submodule "deps/fsr4up-vk"]
+	path = deps/fsr4up-vk
+	url = https://github.com/auz466/fsr4up-vk
+	branch = main
+	shallow = true

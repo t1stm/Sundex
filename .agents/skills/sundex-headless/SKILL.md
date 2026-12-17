@@ -16,9 +16,9 @@ S=.agents/skills/sundex-headless
 
 # Run any test suite or command synchronously on the private GPU display:
 bash $S/sundex-headless.sh run dotnet test --solution Sundex.slnx
-SUNDEX_RENDER_BACKEND=Vulkan bash $S/sundex-headless.sh run dotnet test Tests/Sundex.Components.Tests/Sundex.Components.Tests.csproj
+SUNDEX_RENDER_BACKEND=Vulkan bash $S/sundex-headless.sh run dotnet test src/Tests/Sundex.Components.Tests/Sundex.Components.Tests.csproj
 
-# Launch a sample app in the background (defaults to Samples/FlyingMoai.Desktop/FlyingMoai.Desktop.csproj):
+# Launch a sample app in the background (defaults to src/Samples/FlyingMoai.Desktop/FlyingMoai.Desktop.csproj):
 bash $S/sundex-headless.sh start
 bash $S/sundex-headless.sh shot moai     # -> /tmp/sundex-headless/shots/moai.png
 bash $S/sundex-headless.sh stop           # stops app, VNC, Xwayland, weston

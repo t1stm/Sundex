@@ -1,0 +1,63 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="OpenTK.Mathematics" Version="5.0.0-pre.16"/>
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Sundex.Physics.Tests"/>
+  </ItemGroup>
+
+  <!--
+    The native physics library: Box3D and the sundex_physics shim, one build per RID under
+    Native/runtimes (built by build/physics-native.sh, not committed). The package ships them as
+    runtime assets; project references get them copied to runtimes/<rid>/native next to the app,
+    where the DllImport resolver looks.
+  -->
+  <PropertyGroup>
+    <SundexPhysicsNative>$(MSBuildThisFileDirectory)Native/</SundexPhysicsNative>
+    <_SundexHostOs Condition="$([MSBuild]::IsOSPlatform('Linux'))">linux</_SundexHostOs>
+    <_SundexHostOs Condition="$([MSBuild]::IsOSPlatform('OSX'))">osx</_SundexHostOs>
+    <_SundexHostArch>$([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant())</_SundexHostArch>
+    <_SundexPhysicsLibrary Condition="'$(_SundexHostOs)' == 'linux'">libsundex_physics.so</_SundexPhysicsLibrary>
+    <_SundexPhysicsLibrary Condition="'$(_SundexHostOs)' == 'osx'">libsundex_physics.dylib</_SundexPhysicsLibrary>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Remove="Native/runtimes/**/*"/>
+    <None Include="Native/runtimes/**/*" Pack="true" PackagePath="runtimes/"
+          CopyToOutputDirectory="PreserveNewest" Link="runtimes/%(RecursiveDir)%(Filename)%(Extension)"/>
+  </ItemGroup>
+
+  <!--
+    Builds the library for this machine when it's missing or stale, then re-reads the folder so a
+    first build ships what it just made. Windows needs the library from CI.
+  -->
+  <Target Name="SundexBuildPhysicsNative" BeforeTargets="AssignTargetPaths"
+          Condition="'$(_SundexHostOs)' != '' And '$(SundexSkipPhysicsNative)' != 'true'"
+          Inputs="$(SundexPhysicsNative)sundex_physics.c;@(_SundexBox3DSource)"
+          Outputs="$(SundexPhysicsNative)runtimes/$(_SundexHostOs)-$(_SundexHostArch)/native/$(_SundexPhysicsLibrary)">
+    <Exec Command="sh &quot;$(MSBuildThisFileDirectory)../../../build/physics-native.sh&quot; $(_SundexHostOs)-$(_SundexHostArch)"/>
+    <ItemGroup>
+      <_SundexPhysicsNative Include="Native/runtimes/**/*"/>
+      <None Remove="@(_SundexPhysicsNative)"/>
+      <None Include="@(_SundexPhysicsNative)" Pack="true"
+            PackagePath="runtimes/"
+            CopyToOutputDirectory="PreserveNewest"
+            Link="runtimes/%(_SundexPhysicsNative.RecursiveDir)%(_SundexPhysicsNative.Filename)%(_SundexPhysicsNative.Extension)"/>
+    </ItemGroup>
+  </Target>
+
+  <ItemGroup>
+    <_SundexBox3DSource Include="../../../deps/box3d/src/*;../../../deps/box3d/include/**/*"/>
+  </ItemGroup>
+
+</Project>

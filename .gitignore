@@ -8,9 +8,9 @@ artifacts/
 node_modules/
 *.vsix
 /docs/handover/
-/Engine/Sundex.Audio/Native/runtimes/
-/Engine/Sundex.Physics/Native/runtimes/
-/Engine/Sundex.Render3D/Native/runtimes/
+/src/Engine/Sundex.Audio/Native/runtimes/
+/src/Engine/Sundex.Physics/Native/runtimes/
+/src/Engine/Sundex.Render3D/Native/runtimes/
 Assets3D/
 *plan.md
-/Tools/Sundex.Editor/Debug Project/
+/src/Tools/Sundex.Editor/Debug Project/

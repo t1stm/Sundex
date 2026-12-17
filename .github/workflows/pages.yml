@@ -20,6 +20,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
+          submodules: true
           persist-credentials: false
       - uses: actions/setup-dotnet@v5
         with:
@@ -53,8 +54,8 @@ jobs:
           echo "LD_LIBRARY_PATH=$TOOLS_DIR/lib:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
       - name: Publish Flying Moai for the browser
         run: |
-          (cd Samples/FlyingMoai.WASM && dotnet workload restore)
-          dotnet publish Samples/FlyingMoai.WASM -c Release -o publish \
+          (cd src/Samples/FlyingMoai.WASM && dotnet workload restore)
+          dotnet publish src/Samples/FlyingMoai.WASM -c Release -o publish \
             -p:SundexSkipAudioNative=true -p:CompressionEnabled=false
       - name: Render the README
         env:
@@ -64,7 +65,7 @@ jobs:
         run: |
           mkdir site
           cp -r publish/wwwroot site/play
-          cp Samples/FlyingMoai/Assets/Textures/moai.png site/
+          cp src/Samples/FlyingMoai/Assets/Textures/moai.png site/
           python3 - <<'EOF'
           import os, re
           sha = os.environ['GITHUB_SHA']

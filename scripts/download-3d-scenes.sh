@@ -49,17 +49,17 @@ fi
 
 echo "[sundex] Cooking Sponza..."
 if [ -f "${RAW_DIR}/Sponza/Sponza.gltf" ]; then
-    dotnet run --project "${ROOT_DIR}/Tools/Sundex.Cook/Sundex.Cook.csproj" -- cook scene "${RAW_DIR}/Sponza" "${COOKED_DIR}/Sponza"
+    dotnet run --project "${ROOT_DIR}/src/Tools/Sundex.Cook/Sundex.Cook.csproj" -- cook scene "${RAW_DIR}/Sponza" "${COOKED_DIR}/Sponza"
 fi
 
 echo "[sundex] Cooking Bistro..."
 if [ -d "${RAW_DIR}/Bistro" ] && [ -n "$(ls -A "${RAW_DIR}/Bistro" 2>/dev/null)" ]; then
-    dotnet run --project "${ROOT_DIR}/Tools/Sundex.Cook/Sundex.Cook.csproj" -- cook scene "${RAW_DIR}/Bistro" "${COOKED_DIR}/Bistro"
+    dotnet run --project "${ROOT_DIR}/src/Tools/Sundex.Cook/Sundex.Cook.csproj" -- cook scene "${RAW_DIR}/Bistro" "${COOKED_DIR}/Bistro"
 fi
 
 echo "[sundex] Cooking KayKit..."
 if [ -f "${RAW_DIR}/KayKit/building_home_B_red.gltf" ]; then
-    dotnet run --project "${ROOT_DIR}/Tools/Sundex.Cook/Sundex.Cook.csproj" -- cook scene "${RAW_DIR}/KayKit" "${COOKED_DIR}/KayKit"
+    dotnet run --project "${ROOT_DIR}/src/Tools/Sundex.Cook/Sundex.Cook.csproj" -- cook scene "${RAW_DIR}/KayKit" "${COOKED_DIR}/KayKit"
 fi
 
 echo "[sundex] Done. Cooked assets in ${COOKED_DIR}"

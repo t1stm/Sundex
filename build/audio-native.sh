@@ -2,12 +2,14 @@
 # Builds Sundex.Audio's native audio library (miniaudio and the sundex_audio shim) for one RID.
 #   build/audio-native.sh [rid] [compiler]
 # The RID defaults to this machine's; the compiler defaults to $CC, then cc. The library lands in
-# Engine/Sundex.Audio/Native/runtimes/<rid>/native/, which the Sundex.Audio package ships and its
+# src/Engine/Sundex.Audio/Native/runtimes/<rid>/native/, which the Sundex.Audio package ships and its
 # resolver finds next to the app.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-src=$root/Engine/Sundex.Audio/Native
+src=$root/src/Engine/Sundex.Audio/Native
+miniaudio=$root/deps/miniaudio
+[ -f "$miniaudio/miniaudio.h" ] || { echo "deps/miniaudio is empty; run: git submodule update --init" >&2; exit 1; }
 
 if [ -n "${1:-}" ]; then
     rid=$1
@@ -31,17 +33,17 @@ out=$src/runtimes/$rid/native
 mkdir -p "$out"
 case $rid in
     win-*)
-        "$cc" -O2 -shared -o "$out/sundex_audio.dll" "$src/sundex_audio.c" -lole32
+        "$cc" -O2 -shared -o "$out/sundex_audio.dll" -I"$miniaudio" "$src/sundex_audio.c" -lole32
         # the MSVC linker's import library and export file; nothing loads them at run time
         rm -f "$out/sundex_audio.lib" "$out/sundex_audio.exp"
         ;;
     osx-*)
         case $rid in osx-arm64) march=arm64 ;; *) march=x86_64 ;; esac
-        "$cc" -O2 -shared -fPIC -arch "$march" -o "$out/libsundex_audio.dylib" "$src/sundex_audio.c" \
+        "$cc" -O2 -shared -fPIC -arch "$march" -o "$out/libsundex_audio.dylib" -I"$miniaudio" "$src/sundex_audio.c" \
             -framework CoreFoundation -framework CoreAudio -framework AudioToolbox
         ;;
     *)
-        "$cc" -O2 -shared -fPIC -fvisibility=hidden -o "$out/libsundex_audio.so" "$src/sundex_audio.c" -ldl -lpthread -lm
+        "$cc" -O2 -shared -fPIC -fvisibility=hidden -o "$out/libsundex_audio.so" -I"$miniaudio" "$src/sundex_audio.c" -ldl -lpthread -lm
         ;;
 esac
 echo "$out"

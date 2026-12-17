@@ -2,12 +2,14 @@
 # Builds Sundex.Physics's native physics library (Box3D and the sundex_physics shim) for one RID.
 #   build/physics-native.sh [rid] [compiler]
 # The RID defaults to this machine's; the compiler defaults to $CC, then cc. The library lands in
-# Engine/Sundex.Physics/Native/runtimes/<rid>/native/, which the Sundex.Physics package ships and
+# src/Engine/Sundex.Physics/Native/runtimes/<rid>/native/, which the Sundex.Physics package ships and
 # its resolver finds next to the app.
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-src=$root/Engine/Sundex.Physics/Native
+src=$root/src/Engine/Sundex.Physics/Native
+box3d=$root/deps/box3d
+[ -f "$box3d/include/box3d/box3d.h" ] || { echo "deps/box3d is empty; run: git submodule update --init" >&2; exit 1; }
 
 if [ -n "${1:-}" ]; then
     rid=$1
@@ -30,7 +32,7 @@ cc=${2:-${CC:-cc}}
 out=$src/runtimes/$rid/native
 mkdir -p "$out"
 # -ffp-contract=off keeps Box3D's math deterministic across compilers and machines.
-flags="-std=gnu17 -O2 -DNDEBUG -DBOX3D_DOUBLE_PRECISION -ffp-contract=off -I$src/box3d/include -I$src/box3d/src"
+flags="-std=gnu17 -O2 -DNDEBUG -DBOX3D_DOUBLE_PRECISION -ffp-contract=off -I$box3d/include -I$box3d/src"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
@@ -40,6 +42,9 @@ lflags=""
 outlib=""
 case $rid in
     win-*)
+        # clang 20's <intrin.h> declares _xend without the target attribute its <rtmintrin.h> defines it
+        # with, which is an error. Box3D uses no RTM, so the include guard skips that header.
+        cflags="$flags -D__RTMINTRIN_H"
         outlib="$out/sundex_physics.dll"
         ;;
     osx-*)
@@ -58,7 +63,7 @@ esac
 # Compile each C unit in parallel, then link once.
 running=0
 objs=""
-for f in "$src/sundex_physics.c" "$src"/box3d/src/*.c; do
+for f in "$src/sundex_physics.c" "$box3d"/src/*.c; do
     base=$(basename "$f" .c)
     obj="$tmp/$base.o"
     objs="$objs $obj"
