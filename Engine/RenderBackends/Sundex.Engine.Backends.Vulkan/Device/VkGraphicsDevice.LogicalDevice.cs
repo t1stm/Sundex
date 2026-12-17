@@ -42,6 +42,18 @@ public unsafe partial class VkGraphicsDevice
         if (enableMesh)
             devExts.Add("VK_EXT_mesh_shader");
 
+        // FSR 4's shaders need these. Its library looks at what the GPU supports, so whatever the GPU has must be on.
+        var enableCoopMatrix = EnableFor3D("VK_KHR_cooperative_matrix");
+        var enableFloat8 = EnableFor3D("VK_EXT_shader_float8");
+        var enableDerivatives = EnableFor3D("VK_KHR_compute_shader_derivatives");
+
+        bool EnableFor3D(string extension)
+        {
+            if (!_requirements.HasFlag(DeviceRequirements.Renderer3D) || !candidate.Extensions.Contains(extension)) return false;
+            devExts.Add(extension);
+            return true;
+        }
+
         var extPtrs = devExts.Select(Marshal.StringToHGlobalAnsi).ToArray();
         try
         {
@@ -77,8 +89,52 @@ public unsafe partial class VkGraphicsDevice
             }
 
             var renderer3D = _requirements.HasFlag(DeviceRequirements.Renderer3D) ? 1 : 0;
-            VkPhysicalDeviceFeatures supported10;
-            Vk.GetPhysicalDeviceFeatures(PhysicalDevice, &supported10);
+
+            // Filled with what the GPU supports, then chained into the device as they are.
+            void* fsr4Feats = null;
+            var coopMatrixFeatures = new VkPhysicalDeviceCooperativeMatrixFeaturesKHR
+            {
+                sType = VkStructureType.StructureTypePhysicalDeviceCooperativeMatrixFeaturesKhr
+            };
+            if (enableCoopMatrix) fsr4Feats = &coopMatrixFeatures;
+            var float8Features = new VkPhysicalDeviceShaderFloat8FeaturesEXT
+            {
+                sType = VkStructureType.StructureTypePhysicalDeviceShaderFloat8FeaturesExt,
+                pNext = fsr4Feats
+            };
+            if (enableFloat8) fsr4Feats = &float8Features;
+            var derivativeFeatures = new VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR
+            {
+                sType = VkStructureType.StructureTypePhysicalDeviceComputeShaderDerivativesFeaturesKhr,
+                pNext = fsr4Feats
+            };
+            if (enableDerivatives) fsr4Feats = &derivativeFeatures;
+
+            var supported13 = new VkPhysicalDeviceVulkan13Features
+            {
+                sType = VkStructureType.StructureTypePhysicalDeviceVulkan13Features,
+                pNext = fsr4Feats
+            };
+            var supported12 = new VkPhysicalDeviceVulkan12Features
+            {
+                sType = VkStructureType.StructureTypePhysicalDeviceVulkan12Features,
+                pNext = &supported13
+            };
+            var supported11 = new VkPhysicalDeviceVulkan11Features
+            {
+                sType = VkStructureType.StructureTypePhysicalDeviceVulkan11Features,
+                pNext = &supported12
+            };
+            var supported = new VkPhysicalDeviceFeatures2
+            {
+                sType = VkStructureType.StructureTypePhysicalDeviceFeatures2,
+                pNext = &supported11
+            };
+            Vk.GetPhysicalDeviceFeatures2(PhysicalDevice, &supported);
+            var supported10 = supported.features;
+            var memoryModel = supported12.vulkanMemoryModel & supported12.vulkanMemoryModelDeviceScope & renderer3D;
+            // Only allowed with robustBufferAccess, which stays off.
+            coopMatrixFeatures.cooperativeMatrixRobustBufferAccess = 0;
 
             var features10 = new VkPhysicalDeviceFeatures
             {
@@ -92,6 +148,8 @@ public unsafe partial class VkGraphicsDevice
                 fillModeNonSolid = supported10.fillModeNonSolid,
                 // Storage images in r8, r16f and rg16f, which the upscalers write.
                 shaderStorageImageExtendedFormats = supported10.shaderStorageImageExtendedFormats,
+                shaderStorageImageWriteWithoutFormat = supported10.shaderStorageImageWriteWithoutFormat & renderer3D,
+                shaderInt16 = supported10.shaderInt16 & renderer3D,
                 shaderInt64 = candidate.SupportsInt64 ? 1 : 0
             };
 
@@ -116,7 +174,7 @@ public unsafe partial class VkGraphicsDevice
                 sType = VkStructureType.StructureTypePhysicalDeviceAccelerationStructureFeaturesKhr,
                 accelerationStructure = 1
             };
-            void* extFeatTail = null;
+            var extFeatTail = fsr4Feats;
             if (enableMesh)
             {
                 meshFeatures.pNext = extFeatTail;
@@ -162,7 +220,9 @@ public unsafe partial class VkGraphicsDevice
                 sType = VkStructureType.StructureTypePhysicalDeviceVulkan13Features,
                 pNext = tail,
                 dynamicRendering = 1,
-                synchronization2 = 1
+                synchronization2 = 1,
+                subgroupSizeControl = supported13.subgroupSizeControl & renderer3D,
+                shaderIntegerDotProduct = supported13.shaderIntegerDotProduct & renderer3D
             };
             var vk12 = new VkPhysicalDeviceVulkan12Features
             {
@@ -180,13 +240,21 @@ public unsafe partial class VkGraphicsDevice
                 shaderSampledImageArrayNonUniformIndexing = renderer3D,
                 shaderStorageImageArrayNonUniformIndexing = renderer3D,
                 drawIndirectCount = renderer3D,
-                samplerFilterMinmax = renderer3D
+                samplerFilterMinmax = renderer3D,
+                shaderFloat16 = supported12.shaderFloat16 & renderer3D,
+                shaderInt8 = supported12.shaderInt8 & renderer3D,
+                // The engine's own atomics use device scope, which the memory model only allows with the second feature.
+                vulkanMemoryModel = memoryModel,
+                vulkanMemoryModelDeviceScope = memoryModel
             };
             var vk11 = new VkPhysicalDeviceVulkan11Features
             {
                 sType = VkStructureType.StructureTypePhysicalDeviceVulkan11Features,
                 pNext = &vk12,
-                shaderDrawParameters = 1
+                shaderDrawParameters = 1,
+                storageBuffer16BitAccess = supported11.storageBuffer16BitAccess & renderer3D,
+                variablePointersStorageBuffer = supported11.variablePointersStorageBuffer & renderer3D,
+                variablePointers = supported11.variablePointers & renderer3D
             };
 
             fixed (nint* pExts = extPtrs)

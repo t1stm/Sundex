@@ -13,6 +13,12 @@ dotnet test --solution Sundex.slnx
 
 `Sundex.Physics` builds its native physics library, Box3D and the `sundex_physics` shim, the same way with `build/physics-native.sh`. On Windows, run `sh build/physics-native.sh win-x64 clang` from Git Bash, or take `sundex_physics.dll` from a CI build. Pass `-p:SundexSkipPhysicsNative=true` to skip it.
 
+FSR 4 on Linux needs the library from [fsr4up-vk](https://github.com/auz466/fsr4up-vk). Build it from its checkout into `Sundex.Render3D`, with the path to your Sundex checkout. If you ship an app with the library, include fsr4up-vk's `THIRD_PARTY_NOTICES.md`.
+
+```sh
+tools/build/linux.sh --install ../Sundex/Engine/Sundex.Render3D/Native/runtimes/linux-x64/native
+```
+
 Debug builds need nothing else. Release builds validate the ImageSharp license, so set `SIXLABORS_LICENSE_KEY` in the environment or add a `sixlabors.lic` file.
 
 To test an app against local changes, pack the libraries to a folder and use it as a package source.

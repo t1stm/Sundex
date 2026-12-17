@@ -131,7 +131,7 @@ public static class SundexEnvironment
     [SundexVariable("SUNDEX_RENDER_SCALE", Min = 0.33, Max = 1)]
     public static double? RenderScale { get; set; }
 
-    /// <summary>A library that exports AMD's <c>ffx_api</c> for Vulkan, for FSR 4 where AMD ships none (Linux).</summary>
+    /// <summary>A library that exports AMD's <c>ffx_api</c> for Vulkan, to use for FSR 4 instead of the app's own.</summary>
     [SundexVariable("SUNDEX_FFX_LIBRARY")]
     public static string? FfxLibrary { get; set; }
 

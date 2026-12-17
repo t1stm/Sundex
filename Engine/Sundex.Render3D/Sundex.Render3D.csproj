@@ -31,6 +31,10 @@
     <EmbeddedResource Include="Assets\Luts\*.dds"/>
     <!-- The night sky's sources, credited in Rendering/NightSky.cs. -->
     <EmbeddedResource Include="Assets\Sky\*.png;Assets\Sky\*.gz"/>
+    <!-- FSR 4's library for Linux, if it was built (see BUILDING.md). Not committed and not in the package. -->
+    <None Remove="Native/runtimes/**/*"/>
+    <None Include="Native/runtimes/**/*" CopyToOutputDirectory="PreserveNewest"
+          Link="runtimes/%(RecursiveDir)%(Filename)%(Extension)"/>
   </ItemGroup>
 
 </Project>

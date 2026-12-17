@@ -9,12 +9,14 @@ namespace Sundex.Render3D;
 /// <summary>
 ///     AMD FSR 4 through AMD's <c>ffx_api</c> library (FidelityFX SDK 2.4), on the Vulkan backend. On Windows it loads
 ///     AMD's <c>amd_fidelityfx_loader_vk.dll</c>, which finds <c>amd_fidelityfx_upscaler_vk.dll</c>, next to the
-///     executable. AMD ships no Linux build, so on Linux it loads the library named by <c>SUNDEX_FFX_LIBRARY</c>.
+///     executable. AMD ships no Linux build, so on Linux it loads fsr4up-vk's <c>amd_fidelityfx_upscaler_vk.so</c> from
+///     <c>runtimes/</c> (see BUILDING.md). <c>SUNDEX_FFX_LIBRARY</c> names another library to load instead.
 ///     The structs below mirror <c>ffx_api.h</c>, <c>ffx_api_types.h</c>, <c>ffx_upscale.h</c> and <c>vk/ffx_api_vk.h</c>.
 /// </summary>
 internal sealed unsafe class FfxUpscaler : IUpscaler
 {
     private const string WindowsLibrary = "amd_fidelityfx_loader_vk.dll";
+    private const string LinuxLibrary = "runtimes/linux-x64/native/amd_fidelityfx_upscaler_vk.so";
 
     // ffx_api.h and ffx_upscale.h
     private const ulong QueryGetVersions = 4;
@@ -54,10 +56,9 @@ internal sealed unsafe class FfxUpscaler : IUpscaler
             return;
         }
 
-        var path = OperatingSystem.IsWindows()
-            ? Path.Combine(AppContext.BaseDirectory, WindowsLibrary)
-            : SundexEnvironment.FfxLibrary;
-        if (path is null || !NativeLibrary.TryLoad(path, out _library) ||
+        var path = SundexEnvironment.FfxLibrary ??
+                   Path.Combine(AppContext.BaseDirectory, OperatingSystem.IsWindows() ? WindowsLibrary : LinuxLibrary);
+        if (!NativeLibrary.TryLoad(path, out _library) ||
             !NativeLibrary.TryGetExport(_library, "ffxCreateContext", out var create) ||
             !NativeLibrary.TryGetExport(_library, "ffxDestroyContext", out var destroy) ||
             !NativeLibrary.TryGetExport(_library, "ffxQuery", out var query) ||

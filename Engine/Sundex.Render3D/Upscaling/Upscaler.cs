@@ -23,7 +23,7 @@ internal readonly struct UpscaleInputs
     /// <summary>HDR colour before tonemapping, with every transparent drawn.</summary>
     public required GPUTexture Color { get; init; }
 
-    /// <summary>Reversed-Z depth with an infinite far plane.</summary>
+    /// <summary>Reversed-Z depth with an infinite far plane: a depth buffer for FSR 3, an R32F texture for FSR 4.</summary>
     public required GPUTexture Depth { get; init; }
 
     /// <summary>Current minus previous position in UV units, without jitter.</summary>

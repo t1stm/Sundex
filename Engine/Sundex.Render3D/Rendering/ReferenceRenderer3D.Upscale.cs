@@ -21,7 +21,7 @@ public sealed partial class ReferenceRenderer3D
     private bool _resetHistory = true;
     private Vector2i _outputSize;
     private Vector2 _jitterPixels;
-    private TextureHandle _hOpaqueColor, _hReactive, _hUpscaled, _hPostColor;
+    private TextureHandle _hOpaqueColor, _hReactive, _hUpscaleDepth, _hUpscaled, _hPostColor;
 
     /// <summary>The temporal upscaler that resolves the frame (overridable via <c>SUNDEX_UPSCALER</c>).</summary>
     public Upscaler Upscaler { get; set; }
@@ -135,6 +135,10 @@ public sealed partial class ReferenceRenderer3D
         }
 
         _hReactive = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.R8Unorm, storage));
+        // The FSR 4 library views every input as a colour image, which a depth buffer can't be.
+        _hUpscaleDepth = _upscaler == _fsr4
+            ? _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.R32Float, storage))
+            : _hHiZDepth;
         _hUpscaled = _graph.CreateTexture(new TransientTexture(_outputSize.X, _outputSize.Y, TextureFormat.Rgba16Float, storage));
         _hPostColor = _hUpscaled;
     }
@@ -152,6 +156,7 @@ public sealed partial class ReferenceRenderer3D
                 b.Read(r._hHdrShaded);
                 b.Write(r._hVelocityResolved);
                 b.Write(r._hReactive);
+                if (r._hUpscaleDepth != r._hHiZDepth) b.Write(r._hUpscaleDepth);
             },
             static (cmd, in res, in s) => s.Renderer.DispatchUpscaleInputs(cmd, res));
 
@@ -160,7 +165,7 @@ public sealed partial class ReferenceRenderer3D
             {
                 var r = s.Renderer;
                 b.Read(r._hHdrShaded);
-                b.Read(r._hHiZDepth);
+                b.Read(r._hUpscaleDepth);
                 b.Read(r._hVelocityResolved);
                 b.Read(r._hReactive);
                 b.Write(r._hUpscaled);
@@ -187,6 +192,8 @@ public sealed partial class ReferenceRenderer3D
             Exposure = AppliedExposure
         });
         cmd.Dispatch((size.X + 7) / 8, (size.Y + 7) / 8);
+
+        if (_hUpscaleDepth != _hHiZDepth) CopySceneDepth(cmd, res.GetTexture(_hHiZDepth), res.GetTexture(_hUpscaleDepth));
     }
 
     private void DispatchUpscale(ICommandList cmd, in PassResources res)
@@ -195,7 +202,7 @@ public sealed partial class ReferenceRenderer3D
         _upscaler!.Dispatch(cmd, new UpscaleInputs
         {
             Color = res.GetTexture(_hHdrShaded),
-            Depth = res.GetTexture(_hHiZDepth),
+            Depth = res.GetTexture(_hUpscaleDepth),
             Velocity = res.GetTexture(_hVelocityResolved),
             Reactive = res.GetTexture(_hReactive),
             Output = res.GetTexture(_hUpscaled),

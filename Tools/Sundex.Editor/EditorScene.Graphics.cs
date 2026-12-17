@@ -254,6 +254,7 @@ public sealed partial class EditorScene
             option.Refresh();
             option.Note.Value = option.Id switch
             {
+                "upscaler" when _renderer.UpscalerUnavailableReason(Upscaler.Fsr4) is { } reason => $"{reason}.",
                 "upscaleSharpness" when _renderer.Upscaler == Upscaler.Off => "Only used while the upscaler is on.",
                 "farShadowUpdates" when _renderer.SunShadowDistance <= 0f => "Turn on sun shadows first.",
                 "antiAliasing" when _renderer.Upscaler != Upscaler.Off => "Not used while the upscaler is on.",
