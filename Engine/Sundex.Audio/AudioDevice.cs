@@ -58,9 +58,15 @@ public abstract class AudioDevice(ILogger logger) : IDisposable
     /// <summary>Last reverb settings passed to <see cref="SetReverb" />.</summary>
     public ReverbPreset LastReverb { get; private set; } = ReverbPreset.None;
 
+    /// <summary>The names of the outputs there are now, each one <see cref="Open" /> takes. Asks the system every time.</summary>
+    public static IReadOnlyList<string> Outputs(ILogger logger)
+    {
+        return MiniaudioDevice.Outputs(logger, MiniaudioBackend.Default);
+    }
+
     /// <summary>
-    ///     Opens the output whose name contains <paramref name="device" /> (any case), or the
-    ///     default output without one or when nothing matches. Falls back to a silent device when
+    ///     Opens the output named <paramref name="device" />, else the first whose name contains it (any
+    ///     case), or the default output without one or when nothing matches. Falls back to a silent device when
     ///     no output opens or <paramref name="silent" /> is set.
     /// </summary>
     public static AudioDevice Open(ILogger logger, string? device = null, bool silent = false,

@@ -394,12 +394,14 @@ SUNDEX_API int sundex_device_open(int backend, const char* name, int sample_rate
         {
             for (i = 0; i < count; i++)
             {
-                if (sundex_contains(playback[i].name, name))
+                /* the whole name wins over a part of one: "USB Audio" may come after "USB Audio 2" */
+                int whole = strcmp(playback[i].name, name) == 0;
+                if (whole || (chosen == NULL && sundex_contains(playback[i].name, name)))
                 {
                     id = playback[i].id;
                     chosen = &id;
-                    break;
                 }
+                if (whole) break;
             }
         }
 
@@ -444,6 +446,38 @@ SUNDEX_API int sundex_device_open(int backend, const char* name, int sample_rate
 
     *out = device;
     return MA_SUCCESS;
+}
+
+/*
+    Writes the names of the outputs there are now, each ending in a newline, and a terminating zero.
+    Names past the buffer's size are left out whole.
+*/
+SUNDEX_API int sundex_outputs(int backend, char* names, int size)
+{
+    ma_backend null_backend = ma_backend_null;
+    ma_context context;
+    ma_device_info* playback;
+    ma_uint32 count, i;
+    size_t used = 0;
+    ma_result result;
+
+    names[0] = '\0';
+    result = ma_context_init(backend == 1 ? &null_backend : NULL, backend == 1 ? 1 : 0, NULL, &context);
+    if (result != MA_SUCCESS) return result;
+
+    result = ma_context_get_devices(&context, &playback, &count, NULL, NULL);
+    for (i = 0; result == MA_SUCCESS && i < count; i++)
+    {
+        size_t length = strlen(playback[i].name);
+        if (used + length + 2 > (size_t)size) break;
+        memcpy(names + used, playback[i].name, length);
+        used += length;
+        names[used++] = '\n';
+        names[used] = '\0';
+    }
+
+    ma_context_uninit(&context);
+    return result;
 }
 
 SUNDEX_API void sundex_device_close(sundex_device* device)

@@ -36,6 +36,9 @@ internal static partial class Native
     [LibraryImport(Library, EntryPoint = "sundex_device_open", StringMarshalling = StringMarshalling.Utf8)]
     public static partial int DeviceOpen(int backend, string? name, int sampleRate, out nint device);
 
+    [LibraryImport(Library, EntryPoint = "sundex_outputs")]
+    public static unsafe partial int Outputs(int backend, byte* names, int size);
+
     [LibraryImport(Library, EntryPoint = "sundex_device_close")]
     public static partial void DeviceClose(nint device);
 

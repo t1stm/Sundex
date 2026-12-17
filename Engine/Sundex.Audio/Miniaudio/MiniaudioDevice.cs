@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Text;
 using Serilog;
 
 namespace Sundex.Audio.Miniaudio;
@@ -70,6 +71,26 @@ internal sealed class MiniaudioDevice : AudioDevice
         {
             log.Error(exception, "[Audio] The native audio library is missing; audio is silent");
             return null;
+        }
+    }
+
+    /// <summary>The names of the outputs there are now; none when the library won't load or can't tell, which the log says.</summary>
+    public static unsafe string[] Outputs(ILogger logger, MiniaudioBackend backend)
+    {
+        var log = logger.ForContext<MiniaudioDevice>();
+        try
+        {
+            var names = new byte[16384];
+            int result;
+            fixed (byte* start = names) result = Native.Outputs((int)backend, start, names.Length);
+            if (result != 0) log.Warning("[Audio] miniaudio could not list the outputs (result {Result})", result);
+            return Encoding.UTF8.GetString(names, 0, Array.IndexOf(names, (byte)0))
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        }
+        catch (Exception exception) when (exception is DllNotFoundException or EntryPointNotFoundException)
+        {
+            log.Error(exception, "[Audio] The native audio library is missing; there are no outputs to list");
+            return [];
         }
     }
 

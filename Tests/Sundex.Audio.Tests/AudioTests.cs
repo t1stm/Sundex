@@ -33,6 +33,15 @@ public class AudioTests
         Thread.Sleep(milliseconds);
     }
 
+    /// <summary>Every name on the list opens, and opens that output. miniaudio's null backend has one.</summary>
+    [Fact]
+    public void AListedOutputOpensByItsName()
+    {
+        var name = Assert.Single(MiniaudioDevice.Outputs(Logger.None, MiniaudioBackend.Null));
+        using var device = MiniaudioDevice.TryOpen(Logger.None, MiniaudioBackend.Null, name, Rate);
+        Assert.Equal(name, device?.Name);
+    }
+
     [Theory]
     [MemberData(nameof(Backends))]
     public void StreamPlayheadAdvancesInRealTimeAtTheRate(string backend)
