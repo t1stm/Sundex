@@ -2,9 +2,10 @@
   <PropertyGroup>
     <SundexBrowserAudioSource>$(MSBuildThisFileDirectory)browser/sundex_audio.c</SundexBrowserAudioSource>
   </PropertyGroup>
-  <!-- The package has miniaudio.h next to the source. In a checkout it's a submodule. -->
+  <!-- The package has miniaudio.h next to the source. In a checkout it's a submodule.
+       The SDK compiles a NativeFileReference .c file in the link command, so the include path goes on the link flags. -->
   <PropertyGroup Condition="!Exists('$(SundexBrowserAudioSource)')">
     <SundexBrowserAudioSource>$(MSBuildThisFileDirectory)../Native/sundex_audio.c</SundexBrowserAudioSource>
-    <EmccExtraCFlags>$(EmccExtraCFlags) -I"$(MSBuildThisFileDirectory)../../../../deps/miniaudio"</EmccExtraCFlags>
+    <EmccExtraLDFlags>$(EmccExtraLDFlags) -I"$(MSBuildThisFileDirectory)../../../../deps/miniaudio"</EmccExtraLDFlags>
   </PropertyGroup>
 </Project>
