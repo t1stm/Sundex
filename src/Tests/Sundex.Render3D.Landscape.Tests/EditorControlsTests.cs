@@ -84,6 +84,7 @@ public sealed class EditorControlsTests : IDisposable
     [Fact]
     public void Editor_FollowsTheProfile_AndTheTopDownButtonFollowsTheCamera()
     {
+        Assert.SkipUnless(EditorCpuPerfReproTests.HasDisplay(), "No display server available for Vulkan GPU test.");
         EditorSession.SaveControls(EditorControlsSettings.Default with { Device = InputDeviceMode.Trackpad });
         GLFWProvider.CheckForMainThread = false;
         var backend = new VulkanBackend(DeviceRequirements.Renderer3D);

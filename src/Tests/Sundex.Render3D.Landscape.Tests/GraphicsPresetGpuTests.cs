@@ -21,6 +21,7 @@ public sealed class GraphicsPresetGpuTests(ITestOutputHelper output)
     [Fact]
     public void Potato_DrawsFarLessThanLow()
     {
+        Assert.SkipUnless(EditorCpuPerfReproTests.HasDisplay(), "No display server available for Vulkan GPU test.");
         GLFWProvider.CheckForMainThread = false;
         var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
         var logger = new LoggerConfiguration().MinimumLevel.Warning().CreateLogger();

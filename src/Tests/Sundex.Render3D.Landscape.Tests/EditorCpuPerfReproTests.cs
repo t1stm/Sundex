@@ -22,6 +22,11 @@ namespace Sundex.Render3D.Landscape.Tests;
 [Collection("VulkanGpu")]
 public sealed class EditorCpuPerfReproTests(ITestOutputHelper output)
 {
+    /// <summary>Without one, GLFW fails inside a native callback and takes the whole test host down.</summary>
+    internal static bool HasDisplay() =>
+        !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) ||
+        !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
+
     internal sealed class OffscreenHost(NativeWindow window) : IGameHost
     {
         public Vector2i ClientSize => window.ClientSize;
@@ -39,6 +44,7 @@ public sealed class EditorCpuPerfReproTests(ITestOutputHelper output)
     [Fact]
     public void ProfileEditorFrameBreakdown()
     {
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
         GLFWProvider.CheckForMainThread = false;
         var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
         var logger = new LoggerConfiguration().MinimumLevel.Warning().CreateLogger();

@@ -26,6 +26,7 @@ public sealed class EditorSimulateGpuTests
     [Fact]
     public void Simulate_MovesObjects_WithTheCameraFree_AndPutsThemBack()
     {
+        Assert.SkipUnless(EditorCpuPerfReproTests.HasDisplay(), "No display server available for Vulkan GPU test.");
         var dir = Directory.CreateTempSubdirectory("sundex-simulate-").FullName;
         GLFWProvider.CheckForMainThread = false;
         var backend = new VulkanBackend(DeviceRequirements.Renderer3D);

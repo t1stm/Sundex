@@ -203,6 +203,7 @@ public sealed class EditorViewportGpuTests(ITestOutputHelper output)
     // Renders with sync validation on into the swapchain; the callback renders n frames and reads the last back.
     private void WithRuntime(Level level, Action<LevelRuntime, ReferenceRenderer3D, PerspectiveCamera, Func<int, Rgba32[]>> body)
     {
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
         var previous = SundexEnvironment.VulkanValidation;
         SundexEnvironment.VulkanValidation = new HashSet<string> { "sync" };
         var sink = new CaptureSink();

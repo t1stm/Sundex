@@ -694,6 +694,7 @@ public sealed class LevelRuntimeGpuTests(ITestOutputHelper output)
 
     private void WithRuntime(Level level, Action<LevelRuntime, Action<int>> body, LevelRuntimeOptions? options = null)
     {
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
         GLFWProvider.CheckForMainThread = false;
         var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
         var sink = new CaptureSink();

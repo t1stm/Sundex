@@ -52,6 +52,7 @@ public sealed class LevelGpuParityTests(ITestOutputHelper output)
 
     private static (NativeWindow Window, IGraphicsDevice Device, CaptureSink Sink, ILogger Logger) CreateVulkanDevice(string title)
     {
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
         GLFWProvider.CheckForMainThread = false;
         var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
         var sink = new CaptureSink();

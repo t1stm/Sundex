@@ -20,6 +20,7 @@ public sealed class RtTreeDetailGpuTests(ITestOutputHelper output)
     [Fact]
     public void RayTracedTrees_FollowTheTreeDetail()
     {
+        Assert.SkipUnless(EditorCpuPerfReproTests.HasDisplay(), "No display server available for Vulkan GPU test.");
         GLFWProvider.CheckForMainThread = false;
         var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
         var logger = new LoggerConfiguration().MinimumLevel.Warning().CreateLogger();
