@@ -20,6 +20,10 @@ import r3d_rt_cache_common;
 [[vk::binding(8, 0)]] ConstantBuffer<RtFrameData> Frame;
 [[vk::binding(9, 0)]] RWTexture2D<float4> OutRawGather;
 [[vk::binding(10, 0)]] Sampler2DArrayShadow ShadowMap;
+[[vk::binding(11, 0)]] StructuredBuffer<uint> LightGrid;
+
+// The sun's shadows at ray hits: from the shadow map, or traced.
+[SpecializationConstant] const bool UseShadowMap = false;
 
 struct RtFinalGatherPush
 {
@@ -32,8 +36,8 @@ struct RtFinalGatherPush
     uint     RecordCount;
     uint     AtmosphereEnabled;
     uint     HalfRes;
-    uint     UseShadowMap;
     float    RayTMax;
+    uint     Pad0;
     uint     Pad1;
     uint     Pad2;
 };
@@ -179,7 +183,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
 
         float3 direct = EvaluateDirectHitRadianceWithShadowMap(
             hit, rayDir, Frame, SceneTlas, RtRecords, Push.RecordCount,
-            Materials, LightBounds, LightShades, ShadowMap, Push.UseShadowMap != 0u);
+            Materials, LightBounds, LightShades, LightGrid, ShadowMap, UseShadowMap);
         direct = min(direct, float3(10.0));
 
         // Multi-bounce termination into the Phase 5 world-space radiance cache (stored in E/Pi units).

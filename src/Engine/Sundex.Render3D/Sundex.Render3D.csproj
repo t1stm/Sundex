@@ -35,6 +35,7 @@
     <None Remove="Native/runtimes/**/*"/>
     <None Include="Native/runtimes/**/*" CopyToOutputDirectory="PreserveNewest"
           Link="runtimes/%(RecursiveDir)%(Filename)%(Extension)"/>
+    <InternalsVisibleTo Include="Sundex.Engine.Tests"/>
   </ItemGroup>
 
 </Project>

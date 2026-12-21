@@ -31,11 +31,7 @@ struct LightShadowPush
     uint Width;
     uint Height;
     uint RecordCount;
-    float SourceRadius;
     float MaxDistance;
-    float Pad0;
-    float Pad1;
-    float Pad2;
 };
 [[vk::push_constant]] ConstantBuffer<LightShadowPush> Push;
 
@@ -47,6 +43,60 @@ uint ClusterIndex(float2 fragCoord, float viewDepth)
     float slice = log(max(viewDepth, Frame.CameraPosNear.w) / Frame.CameraPosNear.w) * Frame.Cluster.y * float(ClusterZ);
     uint z = min(uint(max(slice, 0.0)), ClusterZ - 1u);
     return x + y * ClusterX + z * ClusterX * ClusterY;
+}
+
+// The ray stops short of the light, so the bulb and housing around it don't block it. A drawn surface can lie a little
+// inside its traced copy, whose back face it then meets first, so back faces within reach of such self-hits don't count.
+// Past that reach the back faces of closed shapes do, or light would come through at the foot of a trunk or wall.
+bool LightVisible(float3 origin, float3 dir, float tMin, float tMax)
+{
+    if (tMax <= tMin) return true;
+
+    // Most rays end with the first try, which takes any face: either nothing is in the way or what is counts. Only after
+    // a back face that doesn't count do the other two look for front faces and for the closed shapes past the reach.
+    uint flags = RAY_FLAG_NONE;
+    uint mask = LightShadowMask;
+    [loop]
+    for (uint attempt = 0u; attempt < 3u; attempt++)
+    {
+        RayDesc ray;
+        ray.Origin = origin;
+        ray.Direction = dir;
+        ray.TMin = tMin;
+        ray.TMax = tMax;
+        RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> q;
+        q.TraceRayInline(SceneTlas, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | flags, mask, ray);
+        while (q.Proceed())
+        {
+            if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE && EvaluateRtAlphaCandidate(
+                    RtRecords, Push.RecordCount, Materials, q.CandidateInstanceID() + q.CandidateGeometryIndex(),
+                    q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics()))
+                q.CommitNonOpaqueTriangleHit();
+        }
+
+        bool blocked = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+        if (attempt == 0u)
+        {
+            if (!blocked) return true;
+            if (q.CommittedTriangleFrontFace()) return false;
+            uint index = q.CommittedInstanceID() + q.CommittedGeometryIndex();
+            if (index >= Push.RecordCount) return false;
+            RtGeometryRecord rec = RtRecords[index];
+            uint kind = RtRecordKind(rec);
+            bool closed = kind == RT_KIND_MESH_POOL || kind == RT_KIND_TREE_STEM;
+            if (RtRecordHasFlag(rec, RT_FLAG_DOUBLE_SIDED) || (closed && q.CommittedRayT() >= SelfHitReach)) return false;
+            flags = RAY_FLAG_CULL_BACK_FACING_TRIANGLES;
+        }
+        else
+        {
+            if (blocked) return false;
+            flags = RAY_FLAG_NONE;
+            mask = ClosedMask;
+            tMin = SelfHitReach;
+            if (tMax <= tMin) return true;
+        }
+    }
+    return true;
 }
 
 [shader("compute")]
@@ -70,6 +120,13 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
         uint count = viewDistance < Push.MaxDistance
             ? min(min(ClusterCounts[cluster], MaxLightsPerCluster), ShadowedLights) : 0u;
         float bias = lerp(0.005, 0.05, saturate(viewDistance / 40.0));
+        // Leaves and grass let light through, and a pixel of mixed normals (an MSAA edge) can face any way.
+        float3 normal = float3(0.0);
+        if ((Frame.RtGiFlags & 2u) != 0u)
+        {
+            float4 nr = sxTextures[Frame.RtNormalRoughnessTex].Load(int3(int2(tid.xy), 0));
+            if (nr.a <= 1.1 && dot(nr.rgb, nr.rgb) > 0.95) normal = nr.rgb;
+        }
         for (uint i = 0u; i < count; i++)
         {
             uint index = ClusterIndices[cluster * MaxLightsPerCluster + i];
@@ -82,17 +139,9 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
             float4 spot = LightShades[index].SpotDirScale;
             if (dot(-l, spot.xyz) + spot.w <= 0.0) continue;
 
-            // The rays stop short of the light, so the bulb and housing around it don't block it. A drawn surface can
-            // lie a little inside its traced copy, whose back face it then meets first: the first ray ignores those. At
-            // the foot of a trunk or wall that also lets light through it, so past the reach of such self-hits a second
-            // ray takes the back faces of closed shapes too.
-            float tMax = dist - Push.SourceRadius;
-            float visibility = TraceRtVisibility(SceneTlas, RtRecords, Push.RecordCount, Materials,
-                worldPos, l, bias, tMax, LightShadowMask, RAY_FLAG_CULL_BACK_FACING_TRIANGLES);
-            if (visibility > 0.0)
-                visibility = TraceRtVisibility(SceneTlas, RtRecords, Push.RecordCount, Materials,
-                    worldPos, l, SelfHitReach, tMax, ClosedMask);
-            if (visibility <= 0.0) lit &= ~(1u << i);
+            // A light behind the surface can't light it, which the margin leaves to the ray at grazing angles.
+            if (dot(normal, l) < -0.1 || !LightVisible(worldPos, l, bias, dist - Frame.RtLightSourceRadius))
+                lit &= ~(1u << i);
         }
     }
     OutShadows[pixel] = uint2(lit, asuint(depth));

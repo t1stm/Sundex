@@ -230,11 +230,31 @@ public unsafe partial class VkGraphicsDevice
             SupportsAsyncCompute = HasAsyncComputeQueue,
             SupportsAccelerationStructure = SupportsAccelerationStructure,
             SupportsOpacityMicromap = OpacityMicromapEnabled,
+            ComputeSubgroupSize = PickComputeSubgroupSize(),
             HdrOutput = hdr
         };
 
-        _logger.Information("Vulkan device: {Renderer} ({Version}), 1.4={Is14}, divisor={Divisor}, budget={Budget}, taskShaders={TaskShaders}, rayQuery={RayQuery}, omm={Omm}",
-            Capabilities.Renderer, Capabilities.Version, candidate.Is14, SupportsDivisor, SupportsMemoryBudget, Capabilities.SupportsTaskShaders, RayQueryEnabled, OpacityMicromapEnabled);
+        _logger.Information("Vulkan device: {Renderer} ({Version}), 1.4={Is14}, divisor={Divisor}, budget={Budget}, taskShaders={TaskShaders}, rayQuery={RayQuery}, omm={Omm}, wave={Wave}",
+            Capabilities.Renderer, Capabilities.Version, candidate.Is14, SupportsDivisor, SupportsMemoryBudget, Capabilities.SupportsTaskShaders, RayQueryEnabled, OpacityMicromapEnabled, Capabilities.ComputeSubgroupSize);
+    }
+
+    private int PickComputeSubgroupSize()
+    {
+        if (!SubgroupSizeControlEnabled) return 0;
+        var props13 = new VkPhysicalDeviceVulkan13Properties
+        {
+            sType = VkStructureType.StructureTypePhysicalDeviceVulkan13Properties
+        };
+        var props = new VkPhysicalDeviceProperties2
+        {
+            sType = VkStructureType.StructureTypePhysicalDeviceProperties2,
+            pNext = &props13
+        };
+        Vk.GetPhysicalDeviceProperties2(PhysicalDevice, &props);
+        if (!props13.requiredSubgroupSizeStages.HasFlag(VkShaderStageFlagBits.ShaderStageComputeBit)) return 0;
+
+        if (props13.maxSubgroupSize >= 64 && props13.minSubgroupSize <= 64 && !DisabledFeatures.Contains("wave64")) return 64;
+        return props13.maxSubgroupSize >= 32 && props13.minSubgroupSize <= 32 ? 32 : 0;
     }
 
     private void CreateTimelineSemaphores()

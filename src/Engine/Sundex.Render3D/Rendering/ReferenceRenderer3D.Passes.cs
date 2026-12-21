@@ -126,6 +126,7 @@ public sealed partial class ReferenceRenderer3D
             _scene.Materials.Buffer,
             _scene.Lights.BoundsBuffer,
             _scene.Lights.ShadeBuffer,
+            _scene.Lights.GridBuffer,
             _atmosphere.SkyLut,
             res.GetTexture(_hShadow),
             in _frameData,
@@ -144,6 +145,7 @@ public sealed partial class ReferenceRenderer3D
             _scene.Materials.Buffer,
             _scene.Lights.BoundsBuffer,
             _scene.Lights.ShadeBuffer,
+            _scene.Lights.GridBuffer,
             _atmosphere.SkyLut,
             res.GetTexture(_hHiZDepth),
             res.GetTexture(_hShadow),
@@ -250,6 +252,7 @@ public sealed partial class ReferenceRenderer3D
         cmd.SetStorageTexture(6, _rtPathAccum!);
         cmd.SetStorageTexture(7, dst);
         cmd.PushUniforms(8, _frameData);
+        cmd.SetStorageBuffer(9, _scene.Lights.GridBuffer, writable: false);
         cmd.PushConstants(new RtPathPush
         {
             InvViewProj = _unjitteredInvViewProj,

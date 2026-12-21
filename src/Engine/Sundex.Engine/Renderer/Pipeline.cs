@@ -145,4 +145,10 @@ public sealed class ComputePipeline(Shader shader, ShaderConstants constants = d
 {
     public Shader Shader { get; } = shader;
     public ShaderConstants Constants { get; } = constants;
+
+    /// <summary>
+    ///     Whether the shader runs at <see cref="DeviceCapabilities.ComputeSubgroupSize" /> rather than at a size the
+    ///     driver picks.
+    /// </summary>
+    public bool FixedSubgroupSize { get; init; }
 }

@@ -132,6 +132,7 @@ public unsafe partial class VkGraphicsDevice
             };
             Vk.GetPhysicalDeviceFeatures2(PhysicalDevice, &supported);
             var supported10 = supported.features;
+            SubgroupSizeControlEnabled = (supported13.subgroupSizeControl & renderer3D) != 0;
             var memoryModel = supported12.vulkanMemoryModel & supported12.vulkanMemoryModelDeviceScope & renderer3D;
             // Only allowed with robustBufferAccess, which stays off.
             coopMatrixFeatures.cooperativeMatrixRobustBufferAccess = 0;

@@ -15,6 +15,7 @@ import r3d_rt_hit;
 [[vk::binding(6, 0)]] [[vk::image_format("rgba32f")]] RWTexture2D<float4> AccumTex;
 [[vk::binding(7, 0)]] RWTexture2D<float4> OutColor;
 [[vk::binding(8, 0)]] ConstantBuffer<RtFrameData> Frame;
+[[vk::binding(9, 0)]] StructuredBuffer<uint> LightGrid;
 
 struct RtPathPush
 {
@@ -133,7 +134,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
 
         float3 direct = EvaluateDirectHitRadiance(
             hit, rayDir, Frame, SceneTlas, RtRecords, Push.RecordCount,
-            Materials, LightBounds, LightShades);
+            Materials, LightBounds, LightShades, LightGrid);
 
         // Clamp indirect bounce fireflies while preserving full dynamic range on primary hits.
         if (bounce > 0u)

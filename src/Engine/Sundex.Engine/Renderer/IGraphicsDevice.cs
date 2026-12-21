@@ -79,6 +79,12 @@ public sealed record DeviceCapabilities
     public bool SupportsAccelerationStructure { get; init; }
     public bool SupportsOpacityMicromap { get; init; }
 
+    /// <summary>
+    ///     How many threads a <see cref="ComputePipeline.FixedSubgroupSize" /> shader runs together: 64 where the device
+    ///     can, else 32. 0 leaves the size to the driver.
+    /// </summary>
+    public int ComputeSubgroupSize { get; init; }
+
     /// <summary>Whether the window shows HDR: <c>SUNDEX_HDR</c> asks for it and the desktop offers HDR10.</summary>
     public bool HdrOutput { get; init; }
 

@@ -52,12 +52,19 @@ internal sealed unsafe partial class VkPipelineManager(VkGraphicsDevice vk, VkPi
                     dataSize = (nuint)(data.Length * sizeof(uint)),
                     pData = data.Length > 0 ? pData : null
                 };
+                var subgroupSize = pipeline.FixedSubgroupSize ? vk.Capabilities.ComputeSubgroupSize : 0;
+                var subgroupInfo = new VkPipelineShaderStageRequiredSubgroupSizeCreateInfo
+                {
+                    sType = VkStructureType.StructureTypePipelineShaderStageRequiredSubgroupSizeCreateInfo,
+                    requiredSubgroupSize = (uint)subgroupSize
+                };
                 var info = new VkComputePipelineCreateInfo
                 {
                     sType = VkStructureType.StructureTypeComputePipelineCreateInfo,
                     stage = new VkPipelineShaderStageCreateInfo
                     {
                         sType = VkStructureType.StructureTypePipelineShaderStageCreateInfo,
+                        pNext = subgroupSize > 0 ? &subgroupInfo : null,
                         stage = VkShaderStageFlagBits.ShaderStageComputeBit,
                         module = shader.ComputeModule,
                         pName = (byte*)entryPtr,

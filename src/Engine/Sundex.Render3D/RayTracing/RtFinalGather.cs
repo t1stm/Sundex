@@ -16,7 +16,7 @@ namespace Sundex.Render3D;
 /// </summary>
 public sealed class RtFinalGather : IDisposable
 {
-    private readonly ComputePipeline _gatherPipeline;
+    private readonly ComputePipeline _gatherTracedSun, _gatherShadowMapSun;
     private readonly ComputePipeline _temporalPipeline;
     private readonly ComputePipeline _atrousPipeline;
     private readonly ComputePipeline _upsamplePipeline;
@@ -43,7 +43,11 @@ public sealed class RtFinalGather : IDisposable
 
     internal RtFinalGather(Render3DShaders shaders)
     {
-        _gatherPipeline = new ComputePipeline(shaders.RtFinalGather);
+        _gatherTracedSun = new ComputePipeline(shaders.RtFinalGather) { FixedSubgroupSize = true };
+        _gatherShadowMapSun = new ComputePipeline(shaders.RtFinalGather, default(ShaderConstants).With("UseShadowMap", true))
+        {
+            FixedSubgroupSize = true
+        };
         _temporalPipeline = new ComputePipeline(shaders.RtDenoiseTemporal);
         _atrousPipeline = new ComputePipeline(shaders.RtDenoiseAtrous);
         _upsamplePipeline = new ComputePipeline(shaders.RtBilateralUpsample);
@@ -146,6 +150,7 @@ public sealed class RtFinalGather : IDisposable
         GpuBuffer materials,
         GpuBuffer lightBounds,
         GpuBuffer lightShades,
+        GpuBuffer lightGrid,
         GPUTexture skyLut,
         GPUTexture depthTex,
         GPUTexture shadowMap,
@@ -160,7 +165,7 @@ public sealed class RtFinalGather : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        cmd.SetComputePipeline(_gatherPipeline);
+        cmd.SetComputePipeline(useShadowMap ? _gatherShadowMapSun : _gatherTracedSun);
         cmd.SetAccelerationStructure(0, tlas);
         cmd.SetStorageBuffer(1, records, writable: false);
         cmd.SetStorageBuffer(2, materials, writable: false);
@@ -172,6 +177,7 @@ public sealed class RtFinalGather : IDisposable
         cmd.PushUniforms(8, in frameData);
         cmd.SetStorageTexture(9, _rawGather!);
         cmd.SetTexture(10, shadowMap, Sampler.ShadowCompare);
+        cmd.SetStorageBuffer(11, lightGrid, writable: false);
         cmd.PushConstants(new FinalGatherPush
         {
             InvViewProj = invViewProj,
@@ -183,7 +189,6 @@ public sealed class RtFinalGather : IDisposable
             RecordCount = recordCount,
             AtmosphereEnabled = atmosphereEnabled ? 1u : 0u,
             HalfRes = _halfRes ? 1u : 0u,
-            UseShadowMap = useShadowMap ? 1u : 0u,
             RayTMax = rayTMax
         });
         cmd.Dispatch((_traceWidth + 7) / 8, (_traceHeight + 7) / 8);
@@ -358,8 +363,8 @@ public sealed class RtFinalGather : IDisposable
         public uint RecordCount;
         public uint AtmosphereEnabled;
         public uint HalfRes;
-        public uint UseShadowMap;
         public float RayTMax;
+        public uint Pad0;
         public uint Pad1;
         public uint Pad2;
     }

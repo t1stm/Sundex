@@ -23,6 +23,10 @@ import r3d_rt_cache_common;
 [[vk::binding(12, 0)]] StructuredBuffer<uint> ActiveCellList;
 [[vk::binding(13, 0)]] StructuredBuffer<uint> DispatchArgs;
 [[vk::binding(14, 0)]] Sampler2DArrayShadow ShadowMap;
+[[vk::binding(15, 0)]] StructuredBuffer<uint> LightGrid;
+
+// The sun's shadows at ray hits: from the shadow map, or traced.
+[SpecializationConstant] const bool UseShadowMap = false;
 
 struct RtCacheUpdatePush
 {
@@ -31,8 +35,8 @@ struct RtCacheUpdatePush
     uint  AtmosphereEnabled;
     uint  RaysPerCell;
     uint  MaxUpdates;
-    uint  UseShadowMap;
     float AlphaFloor;
+    uint  Pad1;
     uint  Pad2;
 };
 [[vk::push_constant]] ConstantBuffer<RtCacheUpdatePush> Push;
@@ -142,7 +146,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
 
             float3 direct = EvaluateDirectHitRadianceWithShadowMap(
                 hit, rayDir, Frame, SceneTlas, RtRecords, Push.RecordCount,
-                Materials, LightBounds, LightShades, ShadowMap, Push.UseShadowMap != 0u);
+                Materials, LightBounds, LightShades, LightGrid, ShadowMap, UseShadowMap);
             direct = min(direct, float3(10.0));
 
             // Recursive multi-bounce: CellData stores cosine-weighted incoming radiance (Irradiance / Pi),

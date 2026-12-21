@@ -38,8 +38,14 @@ public sealed class LightTable : IDisposable
     public const int TotalClusters = ClusterX * ClusterY * ClusterZ;
     public const int MaxLightsPerCluster = 64;
 
+    // Must match RtLightGrid* in r3d_rt_hit.
+    internal const int GridSize = 32;
+    internal const float GridCellMeters = 16f;
+    internal const int GridHeader = GridSize * GridSize + 1;
+
     private readonly List<Vector4> _bounds = [];
     private readonly List<LightShade> _shades = [];
+    private uint[] _grid = new uint[GridHeader];
     private bool _dirty = true;
     private bool _clusterCountsZeroed;
 
@@ -57,6 +63,14 @@ public sealed class LightTable : IDisposable
     public GpuBuffer<Vector4> BoundsBuffer { get; } =
         new(BufferUsage.Storage) { Placement = MemoryPlacement.DeviceMapped };
     public GpuBuffer<LightShade> ShadeBuffer { get; } =
+        new(BufferUsage.Storage) { Placement = MemoryPlacement.DeviceMapped };
+
+    /// <summary>
+    ///     The lights over each 16 m square of the ground, for ray hits outside the view's clusters. The squares repeat
+    ///     every 512 m, so a list can also hold lights that are far away. It starts with where each square's list begins,
+    ///     then holds the lists.
+    /// </summary>
+    public GpuBuffer<uint> GridBuffer { get; } =
         new(BufferUsage.Storage) { Placement = MemoryPlacement.DeviceMapped };
     public GpuOnlyBuffer ClusterCountsBuffer { get; } =
         new(BufferUsage.Storage, TotalClusters * sizeof(uint));
@@ -138,6 +152,8 @@ public sealed class LightTable : IDisposable
                 BoundsBuffer.SetData(CollectionsMarshal.AsSpan(_bounds));
                 ShadeBuffer.SetData(CollectionsMarshal.AsSpan(_shades));
             }
+            var gridLength = BuildGrid(CollectionsMarshal.AsSpan(_bounds), ref _grid);
+            GridBuffer.SetData(_grid.AsSpan(0, gridLength));
             _dirty = false;
         }
         // Binding uploads the buffers on the main queue, before the async clustering pass reads them.
@@ -145,6 +161,7 @@ public sealed class LightTable : IDisposable
         commands.SetStorageBuffer(3, ShadeBuffer, writable: false);
         commands.SetStorageBuffer(4, ClusterCountsBuffer, writable: true);
         commands.SetStorageBuffer(5, ClusterIndicesBuffer, writable: true);
+        commands.SetStorageBuffer(6, GridBuffer, writable: false);
 
         if (_bounds.Count == 0)
         {
@@ -161,10 +178,49 @@ public sealed class LightTable : IDisposable
         }
     }
 
+    /// <summary>Fills <paramref name="grid" />, growing it if needed, and returns how much of it is used.</summary>
+    internal static int BuildGrid(ReadOnlySpan<Vector4> bounds, ref uint[] grid)
+    {
+        // Count each square's lights, turn the counts into where each list ends, then fill the lists back to front, which
+        // leaves where each one begins.
+        Array.Clear(grid, 0, GridHeader);
+        foreach (var light in bounds)
+        {
+            var (x, z, width, depth) = GridArea(light);
+            for (var dz = 0; dz < depth; dz++)
+            for (var dx = 0; dx < width; dx++)
+                grid[GridCell(x + dx, z + dz)]++;
+        }
+        for (var c = 1; c < GridHeader; c++) grid[c] += grid[c - 1];
+        var length = GridHeader + (int)grid[GridHeader - 1];
+        if (grid.Length < length) Array.Resize(ref grid, Math.Max(length, grid.Length * 2));
+        for (var i = bounds.Length - 1; i >= 0; i--)
+        {
+            var (x, z, width, depth) = GridArea(bounds[i]);
+            for (var dz = 0; dz < depth; dz++)
+            for (var dx = 0; dx < width; dx++)
+                grid[GridHeader + (int)--grid[GridCell(x + dx, z + dz)]] = (uint)i;
+        }
+        return length;
+    }
+
+    private static int GridCell(int x, int z) => (z & (GridSize - 1)) * GridSize + (x & (GridSize - 1));
+
+    // A light wider than the grid still takes each square once.
+    private static (int X, int Z, int Width, int Depth) GridArea(Vector4 light)
+    {
+        var x = (int)MathF.Floor((light.X - light.W) / GridCellMeters);
+        var z = (int)MathF.Floor((light.Z - light.W) / GridCellMeters);
+        var width = (long)MathF.Floor((light.X + light.W) / GridCellMeters) - x + 1;
+        var depth = (long)MathF.Floor((light.Z + light.W) / GridCellMeters) - z + 1;
+        return (x, z, (int)Math.Min(width, GridSize), (int)Math.Min(depth, GridSize));
+    }
+
     public void Dispose()
     {
         BoundsBuffer.Dispose();
         ShadeBuffer.Dispose();
+        GridBuffer.Dispose();
         ClusterCountsBuffer.Dispose();
         ClusterIndicesBuffer.Dispose();
         ClusterDepthBoundsBuffer.Dispose();

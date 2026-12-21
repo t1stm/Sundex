@@ -376,6 +376,7 @@ public sealed partial class ReferenceRenderer3D
                     b.Read(r._hRtTlas);
                     b.Read(r._hRtRecords, BufferAccess.Storage);
                     b.Read(r._hHiZDepth);
+                    if (r.RtFinalGatherActive) b.Read(r._hNormalRoughnessResolved);
                     b.Read(r._hClusterCounts);
                     b.Read(r._hClusterIndices);
                     b.Write(r._hLightShadows);

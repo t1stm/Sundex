@@ -108,6 +108,7 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
     internal bool SupportsAccelerationStructure { get; private set; }
     internal bool RayQueryEnabled { get; private set; }
     internal bool OpacityMicromapEnabled { get; private set; }
+    internal bool SubgroupSizeControlEnabled { get; private set; }
     internal uint MinAsScratchOffsetAlignment { get; private set; }
     internal ulong MaxGeometryCount { get; private set; }
     internal ulong MaxInstanceCount { get; private set; }

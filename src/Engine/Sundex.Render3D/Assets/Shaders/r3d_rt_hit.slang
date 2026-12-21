@@ -16,6 +16,10 @@ public static const uint  RtClampSampler  = 0u; // Sampler.LinearClamp
 public static const uint  RtRepeatSampler = 4u; // Sampler.AnisotropicRepeat
 public static const uint  RtShadowMask    = RT_MASK_MESH_POOL | RT_MASK_TERRAIN | RT_MASK_TREE_STEM | RT_MASK_TREE_LEAF;
 public static const float RtMaxEnergySum  = 0.92;
+// Must match LightTable.Grid*.
+static const uint  RtLightGridSize   = 32u;
+static const float RtLightGridMeters = 16.0;
+static const uint  RtLightGridHeader = RtLightGridSize * RtLightGridSize + 1u;
 
 // Binary-identical to ReferenceRenderer3D.FrameData / r3d_common.FrameData.
 public struct RtFrameData
@@ -59,7 +63,7 @@ public struct RtFrameData
     public uint ContactShadowTexture;
     public uint AmbientOcclusionTexture;
     public float AmbientOcclusionReach;
-    public uint ScreenTermsPad;
+    public float RtLightSourceRadius;
 };
 
 // Binary-identical to MaterialRecord in r3d_common.slang.
@@ -117,7 +121,7 @@ float3 RtSafeNormalize(float3 v, float3 fallback)
     return lenSq > 1e-12 ? v * rsqrt(lenSq) : fallback;
 }
 
-bool EvaluateRtAlphaCandidate(
+public bool EvaluateRtAlphaCandidate(
     StructuredBuffer<RtGeometryRecord> records,
     uint recordCount,
     StructuredBuffer<RtMaterialRecord> materials,
@@ -240,36 +244,6 @@ public float TraceRtVisibility(
     }
 
     return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0 : 1.0;
-}
-
-// Visibility ray toward a local point light that ignores the light's own emissive housing/bulb
-// right around lightPos (e.g. LanternGrove's 0.25 m emissive lantern spheres).
-public float TraceRtLightVisibility(
-    RaytracingAccelerationStructure tlas,
-    StructuredBuffer<RtGeometryRecord> records,
-    uint recordCount,
-    StructuredBuffer<RtMaterialRecord> materials,
-    float3 origin,
-    float3 dir,
-    float tMin,
-    float lightDist,
-    uint mask)
-{
-    float tMax = lightDist - 0.02;
-    if (tMax <= tMin) return 1.0;
-
-    RtClosestHit hit;
-    if (!TraceRtClosestHit(tlas, records, recordCount, materials, origin, dir, tMin, tMax, mask, hit))
-        return 1.0;
-
-    RtGeometryRecord rec = records[hit.RecordIndex];
-    if (RtRecordKind(rec) == RT_KIND_MESH_POOL && (lightDist - hit.T) < 0.65)
-    {
-        RtMaterialRecord mat = materials[rec.MaterialId];
-        if (any(mat.EmissiveAndRoughness.xyz > 0.01))
-            return 1.0;
-    }
-    return 0.0;
 }
 
 // Reconstructs unified surface material properties for any GeometryKind hit.
@@ -560,61 +534,163 @@ public bool TrySampleRtShadowMap(
     return false;
 }
 
-float3 EvaluateDirectLocalLights(
-    RtHitSurface hit,
-    float3 N,
-    float3 geoN,
-    float3 V,
-    bool thinTransmissive,
-    RtFrameData frame,
-    RaytracingAccelerationStructure tlas,
-    StructuredBuffer<RtGeometryRecord> records,
-    uint recordCount,
-    StructuredBuffer<RtMaterialRecord> materials,
-    StructuredBuffer<float4> lightBounds,
-    StructuredBuffer<RtLightShade> lightShades)
+// The sides of a hit surface that face the ray that found it.
+struct RtHitFrame
 {
-    float3 radiance = float3(0.0);
-    uint lightCount = min(frame.Counts.x, 64u);
-    for (uint i = 0u; i < lightCount; i++)
+    float3 V;
+    float3 GeoN;
+    float3 N;
+    bool ThinTransmissive;
+};
+
+// What a light adds at a hit point if the ray to it is free.
+struct RtShadowRay
+{
+    float3 Radiance;
+    float3 Direction;
+    float TMax;
+};
+
+RtHitFrame MakeRtHitFrame(RtHitSurface hit, float3 rayDir)
+{
+    RtHitFrame f;
+    f.V = -rayDir;
+    f.GeoN = dot(hit.GeoNormal, f.V) < 0.0 ? -hit.GeoNormal : hit.GeoNormal;
+    f.N = dot(hit.Normal, f.GeoN) < 0.0 ? -hit.Normal : hit.Normal;
+    f.ThinTransmissive = (hit.Flags & RT_FLAG_THIN_TRANSMISSIVE) != 0u && any(hit.TransmissionAlbedo > 0.0);
+    return f;
+}
+
+// Reflection from the front, or what comes through a thin leaf lit from behind.
+float3 EvalRtHitBrdf(RtHitSurface hit, RtHitFrame f, float3 L)
+{
+    float nl = dot(f.N, L);
+    if (nl > 0.0) return EvalRtBrdf(hit, f.N, f.V, L);
+    return f.ThinTransmissive ? hit.TransmissionAlbedo * (-nl / RtPi) : float3(0.0);
+}
+
+RtShadowRay SampleRtHitSun(RtHitSurface hit, RtHitFrame f, RtFrameData frame)
+{
+    RtShadowRay ray;
+    ray.Radiance = float3(0.0);
+    ray.Direction = -RtSafeNormalize(frame.SunDirIntensity.xyz, float3(0.0, -1.0, 0.0));
+    ray.TMax = 200.0;
+
+    float3 sunRadiance = frame.SunColor.rgb * frame.SunDirIntensity.w;
+    if (all(sunRadiance <= 0.0) || ray.Direction.y <= -0.05) return ray;
+    float3 brdf = EvalRtHitBrdf(hit, f, ray.Direction);
+    if (all(brdf <= 0.0)) return ray;
+
+    float terrainVis = 1.0;
+    float macroVis = 1.0;
+    EvalMacroSunShadow(hit.WorldPos, frame.MacroShadowOrigin, frame.MacroShadowAxes,
+        frame.MacroShadowTexture, terrainVis, macroVis);
+    if (terrainVis <= 0.001) return ray;
+    float cloudShadow = macroVis * EvaluateCloudShadow(
+        hit.WorldPos, ray.Direction, frame.CloudShadowInfo.xy, frame.CloudShadowInfo.z,
+        frame.CloudShadowInfo.w, frame.HorizonColor.w, frame.CloudShadowContrast);
+    ray.Radiance = brdf * sunRadiance * cloudShadow;
+    return ray;
+}
+
+float RtHitRandom(float3 worldPos, uint frameIndex)
+{
+    uint h = asuint(worldPos.x) * 0x9E3779B9u ^ asuint(worldPos.y) * 0xC2B2AE35u ^ asuint(worldPos.z) * 0x85EBCA6Bu
+        ^ frameIndex * 0x27D4EB2Fu;
+    h ^= h >> 16u; h *= 0x7FEB352Du;
+    h ^= h >> 15u; h *= 0x846CA68Bu;
+    h ^= h >> 16u;
+    return float(h >> 8u) / 16777216.0;
+}
+
+// Picks one of the point and spot lights that reach the hit, in proportion to what each would add unshadowed, and scales
+// it up to stand for all of them (weighted reservoir sampling). Averaged over rays, that equals tracing to every light.
+RtShadowRay SampleRtHitLight(
+    RtHitSurface hit,
+    RtHitFrame f,
+    RtFrameData frame,
+    StructuredBuffer<float4> lightBounds,
+    StructuredBuffer<RtLightShade> lightShades,
+    StructuredBuffer<uint> lightGrid)
+{
+    RtShadowRay ray;
+    ray.Radiance = float3(0.0);
+    ray.Direction = float3(0.0, 1.0, 0.0);
+    ray.TMax = 0.0;
+
+    // The 0.04 stands for the highlight, which a black surface has too.
+    float frontAlbedo = RtLuminance(hit.Albedo) + 0.04;
+    float backAlbedo = f.ThinTransmissive ? RtLuminance(hit.TransmissionAlbedo) : 0.0;
+    float xi = RtHitRandom(hit.WorldPos, frame.RtFrameIndex);
+    float weightSum = 0.0;
+    float pickedWeight = 0.0;
+    float3 pickedRadiance = float3(0.0);
+
+    uint2 square = uint2(int2(floor(hit.WorldPos.xz / RtLightGridMeters))) & (RtLightGridSize - 1u);
+    uint cell = square.y * RtLightGridSize + square.x;
+    uint end = lightGrid[cell + 1u];
+    for (uint slot = lightGrid[cell]; slot < end; slot++)
     {
+        uint i = lightGrid[RtLightGridHeader + slot];
         float4 bounds = lightBounds[i];
         float3 toLight = bounds.xyz - hit.WorldPos;
         float d2 = dot(toLight, toLight);
-        float r = bounds.w;
-        if (d2 >= r * r || d2 < 1e-6) continue;
+        float r2 = bounds.w * bounds.w;
+        if (d2 >= r2 || d2 < 1e-6) continue;
 
         float dist = sqrt(d2);
         float3 L = toLight / dist;
-        float nl = dot(N, L);
-        float backNl = thinTransmissive ? dot(-N, L) : 0.0;
-        if (nl <= 0.0 && backNl <= 0.0) continue;
-
+        float nl = dot(f.N, L);
         RtLightShade shade = lightShades[i];
         float spot = saturate(dot(-L, shade.SpotDirScale.xyz) + shade.SpotDirScale.w);
-        if (spot <= 0.0) continue;
-
-        float r2 = r * r;
         float window = saturate(1.0 - (d2 * d2) / (r2 * r2));
         float attenuation = (window * window * spot * spot) / (d2 + 1.0);
         float3 lightRad = shade.ColorIntensity.rgb * (shade.ColorIntensity.w * attenuation);
 
-        if (nl > 0.0)
+        float weight = RtLuminance(lightRad) * (nl > 0.0 ? frontAlbedo * nl : backAlbedo * -nl);
+        if (weight <= 0.0) continue;
+        weightSum += weight;
+        float p = weight / weightSum;
+        if (xi < p)
         {
-            float vis = TraceRtLightVisibility(
-                tlas, records, recordCount, materials,
-                hit.WorldPos + geoN * 0.025, L, 0.005, dist, RtShadowMask);
-            if (vis > 0.0)
-                radiance += vis * lightRad * EvalRtBrdf(hit, N, V, L);
+            xi /= p;
+            pickedWeight = weight;
+            pickedRadiance = lightRad;
+            ray.Direction = L;
+            ray.TMax = dist - frame.RtLightSourceRadius;
         }
-        else if (backNl > 0.0)
+        else
         {
-            float vis = TraceRtLightVisibility(
-                tlas, records, recordCount, materials,
-                hit.WorldPos - geoN * 0.025, L, 0.005, dist, RtShadowMask);
-            if (vis > 0.0)
-                radiance += vis * lightRad * (hit.TransmissionAlbedo * (1.0 / RtPi)) * backNl;
+            xi = (xi - p) / (1.0 - p);
         }
+    }
+
+    if (pickedWeight > 0.0)
+        ray.Radiance = pickedRadiance * (weightSum / pickedWeight) * EvalRtHitBrdf(hit, f, ray.Direction);
+    return ray;
+}
+
+// Both rays go through one trace, as every inlined copy of it makes the shader larger and slower.
+float3 TraceRtShadowRays(
+    RtHitSurface hit,
+    RtHitFrame f,
+    RtShadowRay sun,
+    RtShadowRay light,
+    RaytracingAccelerationStructure tlas,
+    StructuredBuffer<RtGeometryRecord> records,
+    uint recordCount,
+    StructuredBuffer<RtMaterialRecord> materials)
+{
+    float3 radiance = float3(0.0);
+    [loop]
+    for (uint i = 0u; i < 2u; i++)
+    {
+        RtShadowRay ray = i == 0u ? sun : light;
+        if (all(ray.Radiance <= 0.0)) continue;
+        float side = dot(f.N, ray.Direction) > 0.0 ? 0.025 : -0.025;
+        radiance += ray.Radiance * TraceRtVisibility(
+            tlas, records, recordCount, materials,
+            hit.WorldPos + f.GeoN * side, ray.Direction, 0.005, ray.TMax, RtShadowMask);
     }
     return radiance;
 }
@@ -629,63 +705,18 @@ public float3 EvaluateDirectHitRadiance(
     uint recordCount,
     StructuredBuffer<RtMaterialRecord> materials,
     StructuredBuffer<float4> lightBounds,
-    StructuredBuffer<RtLightShade> lightShades)
+    StructuredBuffer<RtLightShade> lightShades,
+    StructuredBuffer<uint> lightGrid)
 {
-    float3 V = -rayDir;
-    float3 geoN = dot(hit.GeoNormal, V) < 0.0 ? -hit.GeoNormal : hit.GeoNormal;
-    float3 N = dot(hit.Normal, geoN) < 0.0 ? -hit.Normal : hit.Normal;
-    bool thinTransmissive = (hit.Flags & RT_FLAG_THIN_TRANSMISSIVE) != 0u && any(hit.TransmissionAlbedo > 0.0);
-
-    float3 radiance = hit.Emissive;
-
-    // 1. Direct Sun (Front-Side + Thin-Leaf Back-Side Transmission).
-    float3 sunL = -RtSafeNormalize(frame.SunDirIntensity.xyz, float3(0.0, -1.0, 0.0));
-    float3 sunRadiance = frame.SunColor.rgb * frame.SunDirIntensity.w;
-    bool sunActive = any(sunRadiance > 0.0) && sunL.y > -0.05;
-    if (sunActive)
-    {
-        float nl = dot(N, sunL);
-        float backNl = thinTransmissive ? dot(-N, sunL) : 0.0;
-        float terrainVis = 1.0;
-        float macroVis = 1.0;
-        if (nl > 0.0 || backNl > 0.0)
-            EvalMacroSunShadow(hit.WorldPos, frame.MacroShadowOrigin, frame.MacroShadowAxes,
-                frame.MacroShadowTexture, terrainVis, macroVis);
-        if (terrainVis > 0.001 && (nl > 0.0 || backNl > 0.0))
-        {
-            float cloudShadow = macroVis * EvaluateCloudShadow(
-                hit.WorldPos, sunL, frame.CloudShadowInfo.xy, frame.CloudShadowInfo.z,
-                frame.CloudShadowInfo.w, frame.HorizonColor.w, frame.CloudShadowContrast);
-
-            if (nl > 0.0)
-            {
-                float sunVis = TraceRtVisibility(
-                    tlas, records, recordCount, materials,
-                    hit.WorldPos + geoN * 0.025, sunL, 0.005, 200.0, RtShadowMask);
-                if (sunVis > 0.0)
-                    radiance += sunVis * cloudShadow * sunRadiance * EvalRtBrdf(hit, N, V, sunL);
-            }
-
-            if (backNl > 0.0)
-            {
-                float backVis = TraceRtVisibility(
-                    tlas, records, recordCount, materials,
-                    hit.WorldPos - geoN * 0.025, sunL, 0.005, 200.0, RtShadowMask);
-                if (backVis > 0.0)
-                    radiance += backVis * cloudShadow * sunRadiance * (hit.TransmissionAlbedo * (1.0 / RtPi)) * backNl;
-            }
-        }
-    }
-
-    // 2. Local Point Lights.
-    radiance += EvaluateDirectLocalLights(
-        hit, N, geoN, V, thinTransmissive, frame, tlas, records, recordCount,
-        materials, lightBounds, lightShades);
-    return radiance;
+    RtHitFrame f = MakeRtHitFrame(hit, rayDir);
+    RtShadowRay sun = SampleRtHitSun(hit, f, frame);
+    RtShadowRay light = SampleRtHitLight(hit, f, frame, lightBounds, lightShades, lightGrid);
+    return hit.Emissive + TraceRtShadowRays(hit, f, sun, light, tlas, records, recordCount, materials);
 }
 
 // Evaluates direct outgoing radiance at a real-time RTGI bounce hit using the 4-cascade ShadowMap
 // for sun visibility (with automatic fallback to TraceRtVisibility outside the cascades).
+// Pass a specialization constant as useShadowMap, so that a pipeline holds only the sun shadows it uses.
 public float3 EvaluateDirectHitRadianceWithShadowMap(
     RtHitSurface hit,
     float3 rayDir,
@@ -696,77 +727,30 @@ public float3 EvaluateDirectHitRadianceWithShadowMap(
     StructuredBuffer<RtMaterialRecord> materials,
     StructuredBuffer<float4> lightBounds,
     StructuredBuffer<RtLightShade> lightShades,
+    StructuredBuffer<uint> lightGrid,
     Sampler2DArrayShadow shadowMap,
     bool useShadowMap)
 {
-    if (!useShadowMap)
-    {
-        return EvaluateDirectHitRadiance(
-            hit, rayDir, frame, tlas, records, recordCount, materials, lightBounds, lightShades);
-    }
-
-    float3 V = -rayDir;
-    float3 geoN = dot(hit.GeoNormal, V) < 0.0 ? -hit.GeoNormal : hit.GeoNormal;
-    float3 N = dot(hit.Normal, geoN) < 0.0 ? -hit.Normal : hit.Normal;
-    bool thinTransmissive = (hit.Flags & RT_FLAG_THIN_TRANSMISSIVE) != 0u && any(hit.TransmissionAlbedo > 0.0);
+    RtHitFrame f = MakeRtHitFrame(hit, rayDir);
+    RtShadowRay sun = SampleRtHitSun(hit, f, frame);
+    RtShadowRay light = SampleRtHitLight(hit, f, frame, lightBounds, lightShades, lightGrid);
 
     float3 radiance = hit.Emissive;
-
-    // 1. Direct Sun via ShadowMap cascades (fallback to TraceRtVisibility outside cascades).
-    float3 sunL = -RtSafeNormalize(frame.SunDirIntensity.xyz, float3(0.0, -1.0, 0.0));
-    float3 sunRadiance = frame.SunColor.rgb * frame.SunDirIntensity.w;
-    bool sunActive = any(sunRadiance > 0.0) && sunL.y > -0.05;
-    if (sunActive)
+    // Static rest-pose RT tree archetypes must not sample wind-swaying rasterized shadow cascades,
+    // which otherwise modulate bounce illumination on the ~2.26 s wind sway cycle.
+    bool tree = hit.Kind == RT_KIND_TREE_LEAF || hit.Kind == RT_KIND_TREE_STEM;
+    if (useShadowMap && !tree && any(sun.Radiance > 0.0))
     {
-        float nl = dot(N, sunL);
-        float backNl = thinTransmissive ? dot(-N, sunL) : 0.0;
-        float terrainVis = 1.0;
-        float macroVis = 1.0;
-        if (nl > 0.0 || backNl > 0.0)
-            EvalMacroSunShadow(hit.WorldPos, frame.MacroShadowOrigin, frame.MacroShadowAxes,
-                frame.MacroShadowTexture, terrainVis, macroVis);
-        if (terrainVis > 0.001 && (nl > 0.0 || backNl > 0.0))
+        // Push toward the sun so thin leaf cards don't self-shadow in the shadow map.
+        float3 samplePos = dot(f.N, sun.Direction) > 0.0
+            ? hit.WorldPos + f.GeoN * 0.06 + sun.Direction * 0.04
+            : hit.WorldPos + sun.Direction * 0.14;
+        float sunVis;
+        if (TrySampleRtShadowMap(shadowMap, frame, samplePos, sunVis))
         {
-            float cloudShadow = macroVis * EvaluateCloudShadow(
-                hit.WorldPos, sunL, frame.CloudShadowInfo.xy, frame.CloudShadowInfo.z,
-                frame.CloudShadowInfo.w, frame.HorizonColor.w, frame.CloudShadowContrast);
-
-            // Static rest-pose RT tree archetypes must not sample wind-swaying rasterized shadow cascades,
-            // which otherwise modulate bounce illumination on the ~2.26 s wind sway cycle.
-            bool traceTreeSunRay = (hit.Kind == RT_KIND_TREE_LEAF || hit.Kind == RT_KIND_TREE_STEM);
-
-            if (nl > 0.0)
-            {
-                float sunVis;
-                if (traceTreeSunRay || !TrySampleRtShadowMap(shadowMap, frame, hit.WorldPos + geoN * 0.06 + sunL * 0.04, sunVis))
-                {
-                    sunVis = TraceRtVisibility(
-                        tlas, records, recordCount, materials,
-                        hit.WorldPos + geoN * 0.025, sunL, 0.005, 200.0, RtShadowMask);
-                }
-                if (sunVis > 0.0)
-                    radiance += sunVis * cloudShadow * sunRadiance * EvalRtBrdf(hit, N, V, sunL);
-            }
-
-            if (backNl > 0.0)
-            {
-                float backVis;
-                // Push toward the sun so thin leaf cards don't self-shadow in the shadow map.
-                if (traceTreeSunRay || !TrySampleRtShadowMap(shadowMap, frame, hit.WorldPos + sunL * 0.14, backVis))
-                {
-                    backVis = TraceRtVisibility(
-                        tlas, records, recordCount, materials,
-                        hit.WorldPos - geoN * 0.025, sunL, 0.005, 200.0, RtShadowMask);
-                }
-                if (backVis > 0.0)
-                    radiance += backVis * cloudShadow * sunRadiance * (hit.TransmissionAlbedo * (1.0 / RtPi)) * backNl;
-            }
+            radiance += sun.Radiance * sunVis;
+            sun.Radiance = float3(0.0);
         }
     }
-
-    // 2. Local Point Lights.
-    radiance += EvaluateDirectLocalLights(
-        hit, N, geoN, V, thinTransmissive, frame, tlas, records, recordCount,
-        materials, lightBounds, lightShades);
-    return radiance;
+    return radiance + TraceRtShadowRays(hit, f, sun, light, tlas, records, recordCount, materials);
 }

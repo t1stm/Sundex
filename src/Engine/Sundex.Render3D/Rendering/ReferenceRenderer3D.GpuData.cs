@@ -44,7 +44,7 @@ public sealed partial class ReferenceRenderer3D
         public ShadowReceivers3D Receivers;
         public uint ContactShadowTexture, AmbientOcclusionTexture;
         public float AmbientOcclusionReach;
-        public uint ScreenTermsPad;
+        public float RtLightSourceRadius;
         public ulong DecalTableAddr;
         public ulong DecalClusterCountsAddr;
         public ulong DecalClusterIndicesAddr;

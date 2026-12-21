@@ -17,7 +17,7 @@ public sealed partial class ReferenceRenderer3D
 
     /// <summary>
     ///     Geometry this close to a point or spot light, in meters, doesn't block it, so a light inside a lantern still
-    ///     shines out of it.
+    ///     shines out of it. Bounced light uses it too.
     /// </summary>
     public float RtLightSourceRadius { get; set; } = 0.3f;
 
@@ -29,7 +29,7 @@ public sealed partial class ReferenceRenderer3D
     {
         public Matrix4 InvViewProj;
         public uint Width, Height, RecordCount;
-        public float SourceRadius, MaxDistance, Pad0, Pad1, Pad2;
+        public float MaxDistance;
     }
 
     // Per pixel, a bit per light of its cluster and the depth they were traced for.
@@ -62,7 +62,7 @@ public sealed partial class ReferenceRenderer3D
     {
         var lights = _scene.Lights;
         var depth = res.GetTexture(_hHiZDepth);
-        cmd.SetComputePipeline(_lightShadowsPipeline ??= new ComputePipeline(_shaders.RtLightShadows));
+        cmd.SetComputePipeline(_lightShadowsPipeline ??= new ComputePipeline(_shaders.RtLightShadows) { FixedSubgroupSize = true });
         cmd.SetAccelerationStructure(0, res.GetAccelerationStructure(_hRtTlas));
         cmd.SetStorageBuffer(1, res.GetBuffer(_hRtRecords), writable: false);
         cmd.SetStorageBuffer(2, _scene.Materials.Buffer, writable: false);
@@ -79,7 +79,6 @@ public sealed partial class ReferenceRenderer3D
             Width = (uint)depth.Width,
             Height = (uint)depth.Height,
             RecordCount = (uint)_rtScene!.RecordCount,
-            SourceRadius = MathF.Max(0.02f, RtLightSourceRadius),
             MaxDistance = RtLightShadowDistance
         });
         cmd.Dispatch((depth.Width + 7) / 8, (depth.Height + 7) / 8);

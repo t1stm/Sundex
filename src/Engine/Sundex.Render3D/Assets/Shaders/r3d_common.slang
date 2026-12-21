@@ -62,7 +62,7 @@ public struct FrameData
     public uint ContactShadowTexture; // bindless index plus one: the sun's screen-space contact shadows (contact_shadows)
     public uint AmbientOcclusionTexture; // bindless index plus one: screen-space ambient occlusion (gtao_denoise)
     public float AmbientOcclusionReach;  // meters of view depth a fragment may be from where the AO was computed
-    public uint ScreenTermsPad;
+    public float RtLightSourceRadius;    // meters around a point or spot light where geometry does not block its rays
     public uint64_t DecalTableAddr;
     public uint64_t DecalClusterCountsAddr;
     public uint64_t DecalClusterIndicesAddr;

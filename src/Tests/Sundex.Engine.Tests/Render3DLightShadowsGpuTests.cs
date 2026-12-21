@@ -29,9 +29,11 @@ public class Render3DLightShadowsGpuTests(ITestOutputHelper output)
     ///     slabs goes dark with the shadows on, and the floor beside them stays as it was.
     /// </summary>
     [Theory]
-    [InlineData(1)]
-    [InlineData(4)]
-    public void PointAndSpotLights_CastRayTracedShadows(int samples)
+    [InlineData(1, RtGiQuality.CacheOnly, "")]
+    [InlineData(4, RtGiQuality.CacheOnly, "")]
+    [InlineData(4, RtGiQuality.FinalGatherHalfRes, "")]
+    [InlineData(4, RtGiQuality.FinalGatherHalfRes, "wave64")]
+    public void PointAndSpotLights_CastRayTracedShadows(int samples, RtGiQuality quality, string disabledFeature)
     {
         Assert.SkipUnless(!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) ||
                           !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")),
@@ -41,7 +43,10 @@ public class Render3DLightShadowsGpuTests(ITestOutputHelper output)
         Assert.SkipUnless(backend.Probe(out var reason), reason ?? "Vulkan device unavailable.");
 
         var previousValidation = SundexEnvironment.VulkanValidation;
+        var previousDisabled = SundexEnvironment.DisabledFeatures;
         SundexEnvironment.VulkanValidation = new HashSet<string> { "sync" };
+        if (disabledFeature.Length > 0)
+            SundexEnvironment.DisabledFeatures = new HashSet<string>(previousDisabled) { disabledFeature };
         try
         {
             var sink = new CaptureSink();
@@ -52,7 +57,7 @@ public class Render3DLightShadowsGpuTests(ITestOutputHelper output)
             using var device = backend.CreateDevice(window, logger);
             using var renderer = new ReferenceRenderer3D(device)
             {
-                Samples = samples, AutoExposure = false, BloomIntensity = 0f, RtGiQuality = RtGiQuality.CacheOnly
+                Samples = samples, AutoExposure = false, BloomIntensity = 0f, RtGiQuality = quality
             };
             Assert.SkipUnless(renderer.SupportsRayTracing, "The device has no ray queries.");
             renderer.Atmosphere.Enabled = false;
@@ -136,6 +141,91 @@ public class Render3DLightShadowsGpuTests(ITestOutputHelper output)
         finally
         {
             SundexEnvironment.VulkanValidation = previousValidation;
+            SundexEnvironment.DisabledFeatures = previousDisabled;
+        }
+    }
+
+    /// <summary>
+    ///     A light bounces off the floor onto the underside of a slab, which it can't reach directly. It has to do so
+    ///     as well when it's the last of many lights as when it's the first.
+    /// </summary>
+    [Fact]
+    public void BouncedLight_DoesNotDependOnTheLightsOrder()
+    {
+        Assert.SkipUnless(!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) ||
+                          !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")),
+            "No display server available for Vulkan GPU test.");
+        GLFWProvider.CheckForMainThread = false;
+        var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
+        Assert.SkipUnless(backend.Probe(out var reason), reason ?? "Vulkan device unavailable.");
+
+        var settings = new NativeWindowSettings { ClientSize = new Vector2i(Size, Size), Title = "BouncedLightTest", StartVisible = false };
+        backend.ConfigureWindow(settings);
+        using var window = new NativeWindow(settings);
+        using var logger = new LoggerConfiguration().CreateLogger();
+        using var device = backend.CreateDevice(window, logger);
+        var first = Render(nearLightFirst: true);
+        var last = Render(nearLightFirst: false);
+        output.WriteLine($"underside with the light first {first:F1}, last {last:F1}");
+        Assert.True(first > 20, "The floor bounces no light onto the slab.");
+        Assert.InRange(last, first * 0.85, first * 1.15);
+        return;
+
+        double Render(bool nearLightFirst)
+        {
+            using var renderer = new ReferenceRenderer3D(device)
+            {
+                Samples = 4, AutoExposure = false, BloomIntensity = 0f, RtGiQuality = RtGiQuality.FinalGatherHalfRes
+            };
+            Assert.SkipUnless(renderer.SupportsRayTracing, "The device has no ray queries.");
+            renderer.Atmosphere.Enabled = false;
+
+            var pool = new MeshPool();
+            var floor = pool.Add(ProceduralSceneBuilder.CreateBoxMesh(20f, 0.4f, 20f));
+            var slab = pool.Add(ProceduralSceneBuilder.CreateBoxMesh(6f, 0.2f, 6f));
+            var opaque = new GpuScene(2);
+            var materials = new MaterialTable();
+            var white = materials.Add(new MaterialRecord
+            {
+                BaseColorFactor = new Vector4(0.8f, 0.8f, 0.8f, 1f), EmissiveAndRoughness = new Vector4(0f, 0f, 0f, 1f)
+            });
+            var floorTransform = Matrix4.CreateTranslation(0f, -0.2f, 0f);
+            var slabTransform = Matrix4.CreateTranslation(0f, 5f, 0f);
+            opaque.AddInstance(in floorTransform, in floor, white);
+            opaque.AddInstance(in slabTransform, in slab, white);
+
+            // The spot light hangs under the slab and points down, so only the floor gets it directly.
+            var lights = new LightTable { SunIntensity = 0f, AmbientIntensity = 0f };
+            if (nearLightFirst) AddNearLight();
+            for (var i = 0; i < 100; i++)
+                lights.AddPointLight(new Vector3(1000f + i * 10f, 2f, 0f), 5f, Vector3.One, 300f);
+            if (!nearLightFirst) AddNearLight();
+            void AddNearLight() => lights.AddSpotLight(new Vector3(0f, 4f, 0f), -Vector3.UnitY, 12f, Vector3.One, 1500f, 40f, 50f);
+
+            using var scene = new Scene3DData
+            {
+                MeshPool = pool, OpaqueScene = opaque, TransparentScene = new GpuScene(1), Materials = materials, Lights = lights, Textures = []
+            };
+            var camera = new PerspectiveCamera(new Vector3(0f, 1f, 6f), new Vector2i(Size, Size))
+            {
+                FieldOfViewY = MathHelper.DegreesToRadians(40f), NearPlane = 0.1f
+            };
+            camera.LookAt(new Vector3(0f, 4.9f, 0f));
+
+            var pixels = new byte[Size * Size * 4];
+            const int frames = 40;
+            for (var f = 0; f < frames; f++)
+            {
+                var commands = device.BeginFrame();
+                renderer.RenderFrame(commands, scene, camera, Size, Size);
+                if (f == frames - 1) device.ReadPixels(new Box2i(0, 0, Size, Size), pixels);
+                device.EndFrame();
+            }
+            var sum = 0;
+            for (var y = Size / 2 - 10; y < Size / 2 + 10; y++)
+            for (var x = Size / 2 - 10; x < Size / 2 + 10; x++)
+                sum += pixels[(y * Size + x) * 4 + 1];
+            return sum / 400.0;
         }
     }
 }

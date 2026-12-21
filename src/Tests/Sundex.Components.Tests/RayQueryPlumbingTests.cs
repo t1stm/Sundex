@@ -150,6 +150,15 @@ public class RayQueryPlumbingTests
                 }
                 AssertNoValidationErrors(sink);
             }
+
+            SundexEnvironment.DisabledFeatures = new HashSet<string> { "wave64" };
+            {
+                var (win, dev, sink) = CreateDevice(new VulkanBackend(DeviceRequirements.Renderer3D), "Wave64Disabled");
+                using (win)
+                using (dev)
+                    Assert.Contains(dev.Capabilities.ComputeSubgroupSize, new[] { 0, 32 });
+                AssertNoValidationErrors(sink);
+            }
         }
         finally
         {

@@ -166,7 +166,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             _rtCache = new RtRadianceCache(_shaders);
             _rtFinalGather = new RtFinalGather(_shaders);
             _rtDebug = new ComputePipeline(_shaders.RtDebug);
-            _rtPathTracer = new ComputePipeline(_shaders.RtPathTracer);
+            _rtPathTracer = new ComputePipeline(_shaders.RtPathTracer) { FixedSubgroupSize = true };
         }
         if (SundexEnvironment.RtGi is { } rtGi) _rtGiQuality = ParseRtGiQualityEnv(rtGi, _rtSupported);
         if (SundexEnvironment.RtGiFinalGatherDistance is { } fgDist) RtFinalGatherMaxDistance = (float)fgDist;
@@ -708,6 +708,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             AmbientOcclusionTexture = _gtaoActive ? (uint)_gtaoFinal!.BindlessIndex + 1u : 0u,
             // XeGTAO looks for occluders this far out, so its occlusion holds about as far.
             AmbientOcclusionReach = AmbientOcclusionRadius,
+            RtLightSourceRadius = MathF.Max(0.02f, RtLightSourceRadius),
             DecalTableAddr = scene.Decals.Count > 0 ? scene.Decals.RecordsBuffer.DeviceAddress : 0UL,
             DecalClusterCountsAddr = scene.Decals.Count > 0 ? scene.Decals.ClusterCountsBuffer.DeviceAddress : 0UL,
             DecalClusterIndicesAddr = scene.Decals.Count > 0 ? scene.Decals.ClusterIndicesBuffer.DeviceAddress : 0UL,

@@ -25,7 +25,7 @@ public sealed class RtRadianceCache : IDisposable
 
     private readonly ComputePipeline _seedPipeline;
     private readonly ComputePipeline _evictPipeline;
-    private readonly ComputePipeline _updatePipeline;
+    private readonly ComputePipeline _updateTracedSun, _updateShadowMapSun;
     private bool _initialized;
     private bool _forceClearNextFrame;
     private bool _disposed;
@@ -37,9 +37,13 @@ public sealed class RtRadianceCache : IDisposable
 
     internal RtRadianceCache(Render3DShaders shaders)
     {
-        _seedPipeline = new ComputePipeline(shaders.RtCacheSeed);
+        _seedPipeline = new ComputePipeline(shaders.RtCacheSeed) { FixedSubgroupSize = true };
         _evictPipeline = new ComputePipeline(shaders.RtCacheEvict);
-        _updatePipeline = new ComputePipeline(shaders.RtCacheUpdate);
+        _updateTracedSun = new ComputePipeline(shaders.RtCacheUpdate) { FixedSubgroupSize = true };
+        _updateShadowMapSun = new ComputePipeline(shaders.RtCacheUpdate, default(ShaderConstants).With("UseShadowMap", true))
+        {
+            FixedSubgroupSize = true
+        };
 
         // Storage | AccelerationStructureBuildInput guarantees SHADER_DEVICE_ADDRESS_BIT in VkBufferResource.
         const BufferUsage bdaStorage = BufferUsage.Storage | BufferUsage.AccelerationStructureBuildInput;
@@ -182,6 +186,7 @@ public sealed class RtRadianceCache : IDisposable
         GpuBuffer materials,
         GpuBuffer lightBounds,
         GpuBuffer lightShades,
+        GpuBuffer lightGrid,
         GPUTexture skyLut,
         GPUTexture shadowMap,
         in TFrameData frameData,
@@ -195,7 +200,7 @@ public sealed class RtRadianceCache : IDisposable
         var maxUpdates = (uint)Math.Clamp(MaxUpdatesPerFrame, 64, MaxActiveListCapacity);
         var alphaFloor = ComputeAlphaFloor(in frameData, recordCount);
 
-        cmd.SetComputePipeline(_updatePipeline);
+        cmd.SetComputePipeline(useShadowMap ? _updateShadowMapSun : _updateTracedSun);
         cmd.SetAccelerationStructure(0, tlas);
         cmd.SetStorageBuffer(1, records, writable: false);
         cmd.SetStorageBuffer(2, materials, writable: false);
@@ -211,6 +216,7 @@ public sealed class RtRadianceCache : IDisposable
         cmd.SetStorageBuffer(12, ActiveCellList, writable: false);
         cmd.SetStorageBuffer(13, DispatchArgs, writable: false);
         cmd.SetTexture(14, shadowMap, Sampler.ShadowCompare);
+        cmd.SetStorageBuffer(15, lightGrid, writable: false);
         cmd.PushConstants(new UpdatePush
         {
             FrameIndex = frameIndex,
@@ -218,7 +224,6 @@ public sealed class RtRadianceCache : IDisposable
             AtmosphereEnabled = atmosphereEnabled ? 1u : 0u,
             RaysPerCell = Math.Clamp(RaysPerCell, 1u, 8u),
             MaxUpdates = maxUpdates,
-            UseShadowMap = useShadowMap ? 1u : 0u,
             AlphaFloor = alphaFloor
         });
         cmd.DispatchIndirect(DispatchArgs, 0);
@@ -321,8 +326,8 @@ public sealed class RtRadianceCache : IDisposable
         public uint AtmosphereEnabled;
         public uint RaysPerCell;
         public uint MaxUpdates;
-        public uint UseShadowMap;
         public float AlphaFloor;
+        public uint Pad1;
         public uint Pad2;
     }
 }
