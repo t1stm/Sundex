@@ -33,7 +33,10 @@ public sealed class SlugFont
     private readonly Font _font;
     private readonly FontMetrics _fontMetrics;
 
+    private readonly Lock _fallbackLock = new();
     private readonly Lazy<SlugFontData> _slugData;
+    private SlugFontFallback? _fallback;
+    private SlugFontData? _builtData;
 
     private SlugFont(FontFamily family)
     {
@@ -50,17 +53,47 @@ public sealed class SlugFont
             _fontMetrics.UnderlinePosition,
             _fontMetrics.UnderlineThickness);
 
-        _slugData = new Lazy<SlugFontData>(() => SlugFontData.Build(this));
+        _slugData = new Lazy<SlugFontData>(() =>
+        {
+            var built = SlugFontData.Build(this);
+            lock (_fallbackLock)
+            {
+                _builtData = built;
+                built.Fallback = _fallback;
+            }
+
+            return built;
+        });
     }
 
     /// <summary>Font-wide vertical metrics, in raw font units.</summary>
     public SlugFontMetrics Metrics { get; }
 
     /// <summary>
+    ///     Optional fallback chain consulted on demand when a requested codepoint is not mapped by
+    ///     this font. Safe to change before, during, or after <see cref="SlugData" /> is built.
+    /// </summary>
+    public SlugFontFallback? Fallback
+    {
+        get { lock (_fallbackLock) return _fallback; }
+        set
+        {
+            lock (_fallbackLock)
+            {
+                _fallback = value;
+                if (_builtData is not null) _builtData.Fallback = value;
+            }
+        }
+    }
+
+    /// <summary>
     ///     The font's Slug curve and band data, built in full on first access and shared by every
     ///     caller from then on. Thread-safe.
     /// </summary>
     public SlugFontData SlugData => _slugData.Value;
+
+    /// <summary>Wraps an already-loaded <see cref="FontFamily" /> (e.g. from <see cref="SystemFonts" />).</summary>
+    internal static SlugFont FromFamily(FontFamily family) => new(family);
 
     /// <summary>Parses a font from a TrueType or OpenType stream. The stream is read in full here.</summary>
     public static SlugFont Load(Stream stream)
@@ -115,6 +148,20 @@ public sealed class SlugFont
 
         AnchorToBaseline(shape, glyphMetrics);
         return true;
+    }
+
+    internal bool TryBuildShape(int codePoint, Shape shape, out double advance)
+    {
+        if (!Rune.TryCreate(codePoint, out var rune))
+        {
+            shape.Clear();
+            advance = 0;
+            return false;
+        }
+
+        Span<char> characters = stackalloc char[2];
+        var length = rune.EncodeToUtf16(characters);
+        return TryBuildShape(characters[..length], shape, out advance);
     }
 
     /// <summary>Every codepoint the font maps to a glyph.</summary>

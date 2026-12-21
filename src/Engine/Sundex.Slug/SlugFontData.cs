@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
@@ -44,33 +45,39 @@ public sealed class SlugFontData
     private const int FloatsPerTexel = 4;
     private const int FloatsPerRow = TextureWidth * FloatsPerTexel;
 
-    private readonly Dictionary<int, SlugGlyph> _glyphs;
+    private readonly Lock _lock = new();
+    private readonly Builder _builder;
+    private readonly ConcurrentDictionary<int, SlugGlyph> _glyphs;
+    private readonly ConcurrentDictionary<int, byte> _missing = new();
+    private SlugFontFallback? _fallback;
 
-    private SlugFontData(float[] curves, float[] bands, float[] glyphTable, Dictionary<int, SlugGlyph> glyphs,
-        SlugGlyph notDef)
+    private SlugFontData(Builder builder, Dictionary<int, SlugGlyph> glyphs, SlugGlyph notDef,
+        SlugFontFallback? fallback)
     {
-        Curves = curves;
-        Bands = bands;
-        Glyphs = glyphTable;
-        _glyphs = glyphs;
+        _builder = builder;
+        _glyphs = new ConcurrentDictionary<int, SlugGlyph>(glyphs);
+        _fallback = fallback;
         NotDef = notDef;
+        Curves = builder.CurveData;
+        Bands = builder.BandData;
+        Glyphs = builder.GlyphData;
     }
 
     /// <summary>
     ///     The curve texture: each quadratic is two texels, <c>(p1, p2)</c> then <c>(p3, –)</c>, and
     ///     consecutive curves of a contour share the texel in between.
     /// </summary>
-    public float[] Curves { get; }
+    public float[] Curves { get; private set; }
 
     /// <summary>The band texture: per glyph, its band headers then its curve lists. Only <c>.xy</c> is used.</summary>
-    public float[] Bands { get; }
+    public float[] Bands { get; private set; }
 
     /// <summary>
     ///     The glyph table: <see cref="TexelsPerGlyph" /> texels per glyph at
     ///     <see cref="SlugGlyph.Index" /> × <see cref="TexelsPerGlyph" />, flowing across rows:
     ///     <c>EmRect</c>, <c>Banding</c>, <c>GlyphData</c>.
     /// </summary>
-    public float[] Glyphs { get; }
+    public float[] Glyphs { get; private set; }
 
     public int CurveRows => Curves.Length / FloatsPerRow;
     public int BandRows => Bands.Length / FloatsPerRow;
@@ -82,8 +89,32 @@ public sealed class SlugFontData
     /// <summary>The font's <c>.notdef</c> glyph, which every codepoint the font lacks draws as.</summary>
     public SlugGlyph NotDef { get; }
 
+    /// <summary>Raised whenever a missing glyph is resolved through <see cref="Fallback" /> and appended.</summary>
+    public event Action? GlyphAdded;
+
+    /// <summary>Optional fallback chain consulted on demand when a codepoint is missing from this font.</summary>
+    public SlugFontFallback? Fallback
+    {
+        get => _fallback;
+        set
+        {
+            lock (_lock)
+            {
+                _fallback = value;
+                _missing.Clear();
+            }
+        }
+    }
+
+    /// <summary>Invokes <paramref name="reader" /> with a consistent snapshot of all three texture buffers.</summary>
+    public void ReadTextures(Action<float[], int, float[], int, float[], int> reader)
+    {
+        lock (_lock)
+            reader(Curves, CurveRows, Bands, BandRows, Glyphs, GlyphRows);
+    }
+
     /// <summary>Builds every codepoint <paramref name="font" /> maps, plus its <c>.notdef</c>.</summary>
-    public static SlugFontData Build(SlugFont font)
+    public static SlugFontData Build(SlugFont font, SlugFontFallback? fallback = null)
     {
         var runes = new List<Rune>();
         foreach (var codePoint in font.GetAvailableCodePoints().Span)
@@ -119,20 +150,49 @@ public sealed class SlugFontData
                 glyphs[runes[index].Value] = builder.Add(shape, advances[index]);
 
         var notDef = builder.Add(shapes[^1] ?? new Shape(), shapes[^1] is null ? 0 : advances[^1]);
-        return builder.Finish(glyphs, notDef);
+        return builder.Finish(glyphs, notDef, fallback);
     }
 
     /// <summary>
     ///     The glyph for the first codepoint in <paramref name="characters" /> (a surrogate pair
-    ///     counts as one; NUL padding is ignored), or <see cref="NotDef" /> when the font lacks it
-    ///     or the input decodes to nothing.
+    ///     counts as one; NUL padding is ignored), resolving through <see cref="Fallback" /> on demand
+    ///     or returning <see cref="NotDef" /> when neither this font nor any fallback maps it.
     /// </summary>
     public SlugGlyph GetGlyph(ReadOnlySpan<char> characters)
     {
-        return SlugFont.TryFirstCodePoint(characters, out var codePoint, out _) &&
-               _glyphs.TryGetValue(codePoint.Value, out var glyph)
-            ? glyph
-            : NotDef;
+        if (!SlugFont.TryFirstCodePoint(characters, out var codePoint, out _))
+            return NotDef;
+
+        if (_glyphs.TryGetValue(codePoint.Value, out var glyph))
+            return glyph;
+
+        if (_fallback is null || _missing.ContainsKey(codePoint.Value))
+            return NotDef;
+
+        SlugGlyph resolved;
+        lock (_lock)
+        {
+            if (_glyphs.TryGetValue(codePoint.Value, out resolved))
+                return resolved;
+            if (_fallback is not { } fallback || _missing.ContainsKey(codePoint.Value))
+                return NotDef;
+
+            var shape = new Shape();
+            if (!fallback.TryBuildShape(codePoint.Value, shape, out var advance))
+            {
+                _missing[codePoint.Value] = 0;
+                return NotDef;
+            }
+
+            resolved = _builder.Add(shape, advance);
+            Curves = _builder.CurveData;
+            Bands = _builder.BandData;
+            Glyphs = _builder.GlyphData;
+            _glyphs[codePoint.Value] = resolved;
+        }
+
+        GlyphAdded?.Invoke();
+        return resolved;
     }
 
     /// <summary>One quadratic as stored, and where its first texel sits in the curve texture.</summary>
@@ -153,9 +213,9 @@ public sealed class SlugFontData
     /// </summary>
     internal sealed class Builder
     {
-        private readonly List<float> _bands = [];
-        private readonly List<float> _curves = [];
-        private readonly List<float> _glyphTable = [];
+        private readonly TexelBuffer _bands = new();
+        private readonly TexelBuffer _curves = new();
+        private readonly TexelBuffer _glyphTable = new();
         private readonly List<Curve> _glyphCurves = [];
         private readonly List<int>[] _lists = new List<int>[MaxBands];
 
@@ -166,6 +226,10 @@ public sealed class SlugFontData
         private readonly List<Vector2> _run = [];
 
         private Vector2 _runEnd;
+
+        public float[] CurveData => _curves.Data;
+        public float[] BandData => _bands.Data;
+        public float[] GlyphData => _glyphTable.Data;
 
         public Builder()
         {
@@ -211,10 +275,14 @@ public sealed class SlugFontData
                 new Vector4(loc.X, loc.Y, verticalBands - 1, horizontalBands - 1)));
         }
 
-        /// <summary>Pads the textures out to whole rows and hands them over.</summary>
-        public SlugFontData Finish(Dictionary<int, SlugGlyph> glyphs, SlugGlyph notDef)
+        /// <summary>Trims the buffers to exact whole rows and hands them over, keeping the builder live for fallback appends.</summary>
+        public SlugFontData Finish(Dictionary<int, SlugGlyph> glyphs, SlugGlyph notDef,
+            SlugFontFallback? fallback = null)
         {
-            return new SlugFontData(ToRows(_curves), ToRows(_bands), ToRows(_glyphTable), glyphs, notDef);
+            _curves.TrimToRows();
+            _bands.TrimToRows();
+            _glyphTable.TrimToRows();
+            return new SlugFontData(this, glyphs, notDef, fallback);
         }
 
         /// <summary>Appends <paramref name="glyph" /> to the glyph table and returns it with its row.</summary>
@@ -483,35 +551,73 @@ public sealed class SlugFontData
         ///     Moves to the next row if <paramref name="length" /> texels would not fit in the rest of
         ///     this one, and returns the texel index the run starts at.
         /// </summary>
-        private static int StartRun(List<float> texture, int length)
+        private static int StartRun(TexelBuffer texture, int length)
         {
             var start = texture.Count / FloatsPerTexel;
             if (start % TextureWidth + length <= TextureWidth) return start;
 
             var nextRow = (start / TextureWidth + 1) * TextureWidth;
-            for (var index = start; index < nextRow; index++) AddTexel(texture, 0, 0, 0, 0);
+            texture.PadTo(nextRow * FloatsPerTexel);
             return nextRow;
         }
 
-        private static void AddTexel(List<float> texture, float x, float y, float z, float w)
-        {
-            texture.Add(x);
-            texture.Add(y);
-            texture.Add(z);
-            texture.Add(w);
-        }
-
-        private static float[] ToRows(List<float> texture)
-        {
-            var rows = Math.Max(1, (texture.Count + FloatsPerRow - 1) / FloatsPerRow);
-            var data = new float[rows * FloatsPerRow];
-            texture.CopyTo(data);
-            return data;
-        }
+        private static void AddTexel(TexelBuffer texture, float x, float y, float z, float w) =>
+            texture.AddTexel(x, y, z, w);
 
         private static Vector2 ToFloat(Vector2d point)
         {
             return new Vector2((float)point.X, (float)point.Y);
+        }
+
+        /// <summary>Row-aligned <c>float[]</c> backing a Slug texture; grows by whole rows so it can be uploaded directly.</summary>
+        private sealed class TexelBuffer
+        {
+            public float[] Data { get; private set; } = new float[FloatsPerRow];
+            public int Count { get; private set; }
+
+            public float this[int index]
+            {
+                get => Data[index];
+                set => Data[index] = value;
+            }
+
+            public void AddTexel(float x, float y, float z, float w)
+            {
+                Ensure(Count + FloatsPerTexel);
+                Data[Count++] = x;
+                Data[Count++] = y;
+                Data[Count++] = z;
+                Data[Count++] = w;
+            }
+
+            public void PadTo(int targetCount)
+            {
+                if (targetCount <= Count) return;
+                Ensure(targetCount);
+                Array.Clear(Data, Count, targetCount - Count);
+                Count = targetCount;
+            }
+
+            public void TrimToRows()
+            {
+                var exactLength = Math.Max(1, (Count + FloatsPerRow - 1) / FloatsPerRow) * FloatsPerRow;
+                if (Data.Length == exactLength) return;
+                var trimmed = new float[exactLength];
+                Array.Copy(Data, trimmed, Count);
+                Data = trimmed;
+            }
+
+            private void Ensure(int needed)
+            {
+                if (needed <= Data.Length) return;
+                var neededRows = (needed + FloatsPerRow - 1) / FloatsPerRow;
+                var currentRows = Data.Length / FloatsPerRow;
+                // Double during bulk initial build; once trimmed, grow gently so single fallback glyphs stay compact.
+                var nextRows = Math.Max(neededRows, currentRows < 8 ? currentRows * 2 : currentRows + Math.Max(1, currentRows / 4));
+                var resized = new float[nextRows * FloatsPerRow];
+                Array.Copy(Data, resized, Count);
+                Data = resized;
+            }
         }
     }
 }

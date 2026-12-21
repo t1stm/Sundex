@@ -27,6 +27,8 @@ public class FontProvider : IFontProvider
     /// <summary>Every bundled font, parsed at construction and kept for the process lifetime.</summary>
     private Dictionary<string, SlugFont> LoadedFonts { get; } = new();
 
+    private SlugFontFallback? _fallback;
+
     public SlugFont GetFont(ReadOnlySpan<char> fontName)
     {
         var lookup = LoadedFonts.GetAlternateLookup<ReadOnlySpan<char>>();
@@ -37,12 +39,26 @@ public class FontProvider : IFontProvider
     }
 
     /// <summary>
+    ///     Sets the fallback chain used when a loaded font lacks a glyph, applying it to every font
+    ///     already registered and any added afterwards. Pass null to disable fallback.
+    /// </summary>
+    public void SetFallback(SlugFontFallback? fallback)
+    {
+        _fallback = fallback;
+        foreach (var font in LoadedFonts.Values) font.Fallback = fallback;
+    }
+
+    /// <summary>Enables on-demand glyph fallback using installed system fonts.</summary>
+    public void EnableSystemFallbacks() => SetFallback(SlugFontFallback.System);
+
+    /// <summary>
     ///     Adds a font the app bundles, by the name labels ask for it by (<c>font = "Golos-500"</c>).
     ///     The glyph data is built on a worker straight away, so the first label in it doesn't wait.
     /// </summary>
     public void AddFont(string fontName, Stream stream)
     {
         var font = SlugFont.Load(stream);
+        if (_fallback is not null) font.Fallback = _fallback;
         LoadedFonts[fontName] = font;
         Task.Run(() => _ = font.SlugData);
     }

@@ -165,6 +165,64 @@ public class SlugDataTests(ITestOutputHelper output)
         }
     }
 
+    [Fact]
+    public void FallbackAppendsMissingGlyphOnDemandAndNotifiesOnce()
+    {
+        using var lucideStream = TestFonts.Open(TestFonts.Lucide);
+        using var latoStream = TestFonts.Open(TestFonts.LatoRegular);
+        var primary = SlugFont.Load(lucideStream);
+        var secondary = SlugFont.Load(latoStream);
+
+        // Lucide is an icon font and lacks Latin letters; Lato supplies "A".
+        const string probe = "A";
+        var data = primary.SlugData;
+        Assert.Equal(data.NotDef.Index, data.GetGlyph(probe).Index);
+
+        var addedCount = 0;
+        data.GlyphAdded += () => addedCount++;
+        primary.Fallback = new SlugFontFallback(useSystemFonts: false, secondary);
+
+        var countBefore = data.GlyphCount;
+        var resolved = data.GetGlyph(probe);
+        Assert.NotEqual(data.NotDef.Index, resolved.Index);
+        Assert.Equal(countBefore + 1, data.GlyphCount);
+        Assert.Equal(1, addedCount);
+
+        // Shader table row and decoded curves must be valid for the dynamically appended glyph.
+        Assert.True(resolved.EmRect == GlyphTexel(data, resolved, 0));
+        Assert.True(resolved.Banding == GlyphTexel(data, resolved, 1));
+        Assert.True(resolved.GlyphData == GlyphTexel(data, resolved, 2));
+        Assert.True(Decode(data, resolved).CurveCount > 0);
+
+        // Repeat lookup hits cache without re-notifying.
+        var again = data.GetGlyph(probe);
+        Assert.Equal(resolved.Index, again.Index);
+        Assert.Equal(1, addedCount);
+
+        // Unmapped codepoint returns NotDef and does not notify.
+        Assert.Equal(data.NotDef.Index, data.GetGlyph("\uE999").Index);
+        Assert.Equal(1, addedCount);
+    }
+
+    [Fact]
+    public void SystemFallbackResolvesMusicalNoteWhenSystemFontProvidesIt()
+    {
+        using var latoStream = TestFonts.Open(TestFonts.LatoRegular);
+        var primary = SlugFont.Load(latoStream);
+        primary.Fallback = SlugFontFallback.System;
+
+        var data = primary.SlugData;
+        var glyph = data.GetGlyph("♪");
+        if (SixLabors.Fonts.SystemFonts.Collection.Families.Any())
+        {
+            Assert.NotEqual(data.NotDef.Index, glyph.Index);
+            Assert.True(Decode(data, glyph).CurveCount > 0);
+        }
+
+        // Private-use codepoints must never fall back to random system fonts.
+        Assert.Equal(data.NotDef.Index, data.GetGlyph("\uE123").Index);
+    }
+
     private static IEnumerable<(string Label, SlugGlyph Glyph, SlugFontData Data)> AllGlyphs(string fontName)
     {
         var font = TestFonts.Shared(fontName);
