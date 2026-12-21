@@ -50,6 +50,27 @@ public class MultilineInputTests
     }
 
     [Fact]
+    public void TheTextScrolledAboveTheBox_DoesNotTakeAPress()
+    {
+        var context = new TestUIContext();
+        var root = new Panel(context) { Width = 800, Height = 600 };
+        var input = new TextInput(context)
+        {
+            Y = 300, Width = 300, Height = 100, Multiline = true,
+            Value = string.Join("\n", Enumerable.Range(0, 40).Select(i => $"line {i}"))
+        };
+        root.Children = [input];
+        root.Layout();
+        input.ScrollY = 400;
+        root.Layout();
+        Assert.True(input.Children[0].ContainsPoint(10, 250), "the scrolled label should reach above the box");
+
+        Assert.Same(root, root.HitTest(10, 250));
+        var inside = root.HitTest(10, 310);
+        Assert.True(inside == input || inside?.Parent == input, "a press inside the box should still reach the input");
+    }
+
+    [Fact]
     public void AnOwnerKeyComesFirst()
     {
         var (context, input) = Focused("x");

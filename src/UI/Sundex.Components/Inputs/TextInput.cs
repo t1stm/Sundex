@@ -355,6 +355,13 @@ public class TextInput : Panel
         }
     }
 
+    /// <summary>
+    ///     Only the box takes the pointer. The text scrolled out of it is clipped, not gone:
+    ///     a scrolled multiline label reaches above the box, so a press there would land on
+    ///     it and drag-select up to the top of the text.
+    /// </summary>
+    public override UIElement? HitTest(float x, float y) => ContainsPoint(x, y) ? base.HitTest(x, y) : null;
+
     public override bool HandlePress(float x, float y)
     {
         _suppressDragSelection = false;
