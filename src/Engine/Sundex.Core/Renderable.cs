@@ -1,12 +1,13 @@
 using OpenTK.Mathematics;
 using Sundex.Core.Animations;
+using Sundex.Core.Renderer.Planes;
 using Sundex.Engine.Renderer.Abstract;
 using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.Shaders;
 
 namespace Sundex.Core;
 
-public abstract class Renderable : IRenderable, IPositionable, IClippable
+public abstract class Renderable : IRenderable, IPositionable, IClippable, ITransformable
 {
     public readonly List<Renderable> Children = [];
 
@@ -54,6 +55,9 @@ public abstract class Renderable : IRenderable, IPositionable, IClippable
     /// <inheritdoc />
     public Vector4i? ClipRect { get; set; }
 
+    /// <inheritdoc />
+    public Matrix4? RenderTransform { get; set; }
+
     /// <summary>
     ///     The position of the current renderable.
     /// </summary>
@@ -89,22 +93,39 @@ public abstract class Renderable : IRenderable, IPositionable, IClippable
         var tempTranslation = Vector3.Zero;
         var tempScale = Vector3.One;
         var tempRotation = Vector3.Zero;
+        Vector2? activeOrigin = null;
 
         foreach (var animation in animations)
             if ((IsChild && animation.AffectsChildren) || !IsChild)
+            {
                 ComputeAnimation(animation, ref tempTranslation, ref tempScale, ref tempRotation);
+                if (animation.ScaleOrigin is { } origin) activeOrigin = origin;
+            }
 
         var finalTranslation = position + translation + tempTranslation;
         var finalScale = scale * tempScale;
         var finalRotation = Rotation + tempRotation;
 
-        model *= Matrix4.CreateScale(finalScale);
+        if (activeOrigin is { } pivot)
+        {
+            var pivotOffset = new Vector3(pivot.X * scale.X, pivot.Y * scale.Y, 0);
+            model *= Matrix4.CreateTranslation(-pivot.X, -pivot.Y, 0);
+            model *= Matrix4.CreateScale(finalScale);
+            model *= Matrix4.CreateRotationX(finalRotation.X) *
+                     Matrix4.CreateRotationY(finalRotation.Y) *
+                     Matrix4.CreateRotationZ(finalRotation.Z);
+            model *= Matrix4.CreateTranslation(finalTranslation + pivotOffset);
+        }
+        else
+        {
+            model *= Matrix4.CreateScale(finalScale);
 
-        model *= Matrix4.CreateRotationX(finalRotation.X) *
-                 Matrix4.CreateRotationY(finalRotation.Y) *
-                 Matrix4.CreateRotationZ(finalRotation.Z);
+            model *= Matrix4.CreateRotationX(finalRotation.X) *
+                     Matrix4.CreateRotationY(finalRotation.Y) *
+                     Matrix4.CreateRotationZ(finalRotation.Z);
 
-        model *= Matrix4.CreateTranslation(finalTranslation);
+            model *= Matrix4.CreateTranslation(finalTranslation);
+        }
 
         foreach (var renderable in Children) renderable.UpdateModel(true, animations);
 
@@ -133,7 +154,7 @@ public abstract class Renderable : IRenderable, IPositionable, IClippable
         if (bitStack.IsEnabled(AnimationFeature.TransformAdd))
         {
             var transformAdd = animation.GetTransform_Add(this);
-            if (transformAdd != Vector3.One)
+            if (transformAdd != Vector3.Zero)
                 finalTranslation += transformAdd;
         }
 
@@ -149,7 +170,7 @@ public abstract class Renderable : IRenderable, IPositionable, IClippable
         {
             var scale = animation.GetScale_Add(this);
 
-            if (scale != Vector3.One)
+            if (scale != Vector3.Zero)
                 finalScale += scale;
         }
 
@@ -167,6 +188,14 @@ public abstract class Renderable : IRenderable, IPositionable, IClippable
             if (colorChange != Vector4.Zero)
                 Color = colorChange;
         }
+
+        if (bitStack.IsEnabled(AnimationFeature.BorderRadius) && this is IBorderRadius rounded &&
+            animation.GetBorderRadius(this) is { } radius)
+            rounded.BorderRadius = radius;
+
+        if (bitStack.IsEnabled(AnimationFeature.Blur) && this is BoxPlane box &&
+            animation.GetBlur(this) is { } blur)
+            box.BackgroundBlur = box.BackgroundBlur with { Strength = (int)MathF.Round(blur) };
 
         if (!bitStack.IsEnabled(AnimationFeature.DeltaAlpha)) return;
         InverseAlpha = animation.GetAlphaDelta_Value(this);

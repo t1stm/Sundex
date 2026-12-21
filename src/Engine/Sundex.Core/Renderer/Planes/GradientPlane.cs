@@ -21,6 +21,18 @@ public class GradientPlane : Renderable, IGamePreloadable, IBorderRadius
     public List<Vector4> GradientColors { get; set; } = [];
     public List<float> GradientStops { get; set; } = [];
 
+    /// <summary>CSS linear gradient angle in degrees: 0 = up, 90 = right (default), 180 = down, 270 = left.</summary>
+    public float AngleDegrees { get; set; } = 90f;
+
+    /// <summary>Radial gradient center in box fractions (0–1); defaults to center (0.5, 0.5).</summary>
+    public Vector2 RadialCenter { get; set; } = new(0.5f, 0.5f);
+
+    /// <summary>Radial gradient horizontal and vertical radii in box fractions; defaults to (0.5, 0.5).</summary>
+    public Vector2 RadialRadii { get; set; } = new(0.5f, 0.5f);
+
+    /// <summary>Overall opacity multiplier (0–1).</summary>
+    public float Opacity { get; set; } = 1f;
+
     public override Vector3 Position
     {
         get => base.Position;
@@ -72,7 +84,17 @@ public class GradientPlane : Renderable, IGamePreloadable, IBorderRadius
     private void PushUniforms(ICommandList commands)
     {
         _uniform.Model = Model;
-        _uniform.ScaleAndBorderPx = new Vector4(Scale.X, Scale.Y, BorderRadius, 0);
+        _uniform.ScaleAndBorderPx = new Vector4(Scale.X, Scale.Y, BorderRadius, Opacity);
+        if (GradientType == Type.Linear)
+        {
+            var rad = MathHelper.DegreesToRadians(AngleDegrees);
+            _uniform.Params = new Vector4(MathF.Sin(rad), -MathF.Cos(rad), 0, 0);
+        }
+        else
+        {
+            _uniform.Params = new Vector4(RadialCenter.X, RadialCenter.Y, RadialRadii.X, RadialRadii.Y);
+        }
+
         _uniform.GradientType = GradientType;
         _uniform.GradientStopCount = Math.Min(GradientColors.Count, 8);
 
@@ -131,30 +153,31 @@ public class GradientPlane : Renderable, IGamePreloadable, IBorderRadius
         Conical = 3
     }
 
-    [StructLayout(LayoutKind.Explicit, Size = 352)]
+    [StructLayout(LayoutKind.Explicit, Size = 368)]
     public struct Uniform
     {
         [FieldOffset(0)] public Matrix4 Model;
         [FieldOffset(64)] public Vector4 ScaleAndBorderPx;
-        [FieldOffset(80)] public Type GradientType;
-        [FieldOffset(84)] public int GradientStopCount;
+        [FieldOffset(80)] public Vector4 Params;
+        [FieldOffset(96)] public Type GradientType;
+        [FieldOffset(100)] public int GradientStopCount;
 
-        [FieldOffset(96)] public Vector4 Color0;
-        [FieldOffset(112)] public Vector4 Color1;
-        [FieldOffset(128)] public Vector4 Color2;
-        [FieldOffset(144)] public Vector4 Color3;
-        [FieldOffset(160)] public Vector4 Color4;
-        [FieldOffset(176)] public Vector4 Color5;
-        [FieldOffset(192)] public Vector4 Color6;
-        [FieldOffset(208)] public Vector4 Color7;
+        [FieldOffset(112)] public Vector4 Color0;
+        [FieldOffset(128)] public Vector4 Color1;
+        [FieldOffset(144)] public Vector4 Color2;
+        [FieldOffset(160)] public Vector4 Color3;
+        [FieldOffset(176)] public Vector4 Color4;
+        [FieldOffset(192)] public Vector4 Color5;
+        [FieldOffset(208)] public Vector4 Color6;
+        [FieldOffset(224)] public Vector4 Color7;
 
-        [FieldOffset(224)] public float Stop0;
-        [FieldOffset(240)] public float Stop1;
-        [FieldOffset(256)] public float Stop2;
-        [FieldOffset(272)] public float Stop3;
-        [FieldOffset(288)] public float Stop4;
-        [FieldOffset(304)] public float Stop5;
-        [FieldOffset(320)] public float Stop6;
-        [FieldOffset(336)] public float Stop7;
+        [FieldOffset(240)] public float Stop0;
+        [FieldOffset(256)] public float Stop1;
+        [FieldOffset(272)] public float Stop2;
+        [FieldOffset(288)] public float Stop3;
+        [FieldOffset(304)] public float Stop4;
+        [FieldOffset(320)] public float Stop5;
+        [FieldOffset(336)] public float Stop6;
+        [FieldOffset(352)] public float Stop7;
     }
 }

@@ -118,7 +118,7 @@ public sealed class ReorderList : FlexPanel
                 return at;
         return _from;
 
-        float Middle(UIElement row) => row.Computed.AbsoluteY - (ReferenceEquals(row, _row) ? row.TranslateY : 0) + row.Computed.Height / 2;
+        float Middle(UIElement row) => row.Computed.AbsoluteY - (ReferenceEquals(row, _row) ? row.ShownTranslateY : 0) + row.Computed.Height / 2;
     }
 
     public override bool HandlePointerRelease(float x, float y)

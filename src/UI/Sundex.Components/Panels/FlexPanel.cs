@@ -3,6 +3,7 @@ using OpenTK.Mathematics;
 using Sundex.Components.Abstractions;
 using Sundex.Components.Abstractions.Values;
 using Sundex.Components.Attributes;
+using Sundex.Components.Scroll;
 using Sundex.Core.Renderer.Planes;
 using Sundex.Engine.Renderer.Abstract.Extensions;
 using Sundex.Style.DSL;
@@ -51,6 +52,8 @@ public class FlexPanel : Panel, IPositioningElement
     private bool _justifySet, _itemsSet;
     private float _scrollX, _scrollY;
     private BoxPlane? _thumb;
+    private BoxPlane? _arrowUp;
+    private BoxPlane? _arrowDown;
     private bool _thumbDrag;
     private float _thumbGrab;
 
@@ -95,7 +98,7 @@ public class FlexPanel : Panel, IPositioningElement
     // Where content starts from each edge: the padding plus the border, which takes layout space
     // as a CSS border does, so a bordered box sized by its content is the border's width larger.
     protected float InsetTop => PaddingTop + BorderTop;
-    protected float InsetRight => PaddingRight + BorderRight;
+    protected float InsetRight => PaddingRight + BorderRight + (_gutter ? ScrollbarWidth : 0);
     protected float InsetBottom => PaddingBottom + BorderBottom;
     protected float InsetLeft => PaddingLeft + BorderLeft;
 
@@ -193,6 +196,17 @@ public class FlexPanel : Panel, IPositioningElement
         set => UpdateSetDirty(ref field, value);
     }
 
+    /// <summary>
+    ///     Single-line one-run truncation: gives each horizontal child its natural width in order, puts an
+    ///     ellipsis on the part that reaches the end, and hides every part after it (S12).
+    /// </summary>
+    [NamedSetting("truncate-run")]
+    public bool TruncateRun
+    {
+        get;
+        set => UpdateSetDirty(ref field, value);
+    }
+
     [NamedSetting("overflow-x")]
     public Overflow OverflowX
     {
@@ -218,6 +232,21 @@ public class FlexPanel : Panel, IPositioningElement
     [NamedSetting("scrollbar")]
     public bool ShowScrollbar { get; set; } = true;
 
+    /// <summary>
+    ///     The classic scrollbar's width: while the content overflows downwards, the bar takes this much from
+    ///     the right, between the border and the padding, as Chrome's does (15 px on Linux and Windows). It
+    ///     draws Chrome's thumb there: a pill 3 px in from every side of the track, which leaves room for an
+    ///     arrow button at each end. 0, the default, lays a thin thumb over the content and reserves nothing.
+    /// </summary>
+    [NamedSetting("scrollbar-width")]
+    public float ScrollbarWidth
+    {
+        get;
+        set => UpdateSetDirty(ref field, value);
+    }
+
+    private bool _gutter;
+
     /// <summary>Requires Shift for horizontal wheel input and keeps that input in this panel while held.</summary>
     [NamedSetting("scroll-x-requires-shift")]
     public bool ScrollXRequiresShift { get; set; }
@@ -230,6 +259,8 @@ public class FlexPanel : Panel, IPositioningElement
         {
             field = value;
             _thumb?.Color = value;
+            _arrowUp?.Color = value;
+            _arrowDown?.Color = value;
         }
     } = new(1, 1, 1, 0.3f);
 
@@ -247,29 +278,67 @@ public class FlexPanel : Panel, IPositioningElement
 
     #region Scrolling
 
+    /// <summary>Whether a wheel notch, <see cref="CenterOn" /> and <see cref="ScrollIntoView" /> glide or jump.</summary>
+    [NamedSetting("scroll-behavior")]
+    public ScrollBehavior ScrollBehavior { get; set; }
+
+    /// <summary>The vertical scroll. Setting it jumps there, and stops a glide on the way.</summary>
     public float ScrollY
     {
         get => _scrollY;
         set
         {
-            var clamped = Math.Clamp(value, 0, MaxScrollY);
-            if (Math.Abs(_scrollY - clamped) < 0.01f) return;
-            _scrollY = clamped;
-            InvalidateLayout();
+            _smoothY?.Stop();
+            SetScrollY(value);
         }
     }
 
+    /// <inheritdoc cref="ScrollY" />
     public float ScrollX
     {
         get => _scrollX;
         set
         {
-            var clamped = Math.Clamp(value, 0, MaxScrollX);
-            if (Math.Abs(_scrollX - clamped) < 0.01f) return;
-            _scrollX = clamped;
-            InvalidateLayout();
+            _smoothX?.Stop();
+            SetScrollX(value);
         }
     }
+
+    private SmoothScroll? _smoothY, _smoothX;
+
+    private SmoothScroll SmoothY => _smoothY ??= new SmoothScroll(() => _scrollY, SetScrollY, () => MaxScrollY);
+    private SmoothScroll SmoothX => _smoothX ??= new SmoothScroll(() => _scrollX, SetScrollX, () => MaxScrollX);
+
+    private void SetScrollY(float value)
+    {
+        if (IsDisposed) return;
+        var clamped = Math.Clamp(value, 0, MaxScrollY);
+        if (_scrollY == clamped) return;
+        _scrollY = clamped;
+        InvalidateLayout();
+    }
+
+    private void SetScrollX(float value)
+    {
+        if (IsDisposed) return;
+        var clamped = Math.Clamp(value, 0, MaxScrollX);
+        if (_scrollX == clamped) return;
+        _scrollX = clamped;
+        InvalidateLayout();
+    }
+
+    /// <summary>
+    ///     Scrolls to <paramref name="y" />, gliding when <paramref name="smooth" /> (or, left out,
+    ///     <see cref="ScrollBehavior" />) says so, unless <see cref="UIContext.ReducedMotion" /> is on.
+    /// </summary>
+    public void ScrollTo(float y, bool? smooth = null)
+    {
+        if ((smooth ?? ScrollBehavior == ScrollBehavior.Smooth) && !Context.ReducedMotion) SmoothY.To(y);
+        else ScrollY = y;
+    }
+
+    /// <summary>Where the vertical scroll is going: a glide's end, or where it is.</summary>
+    public float ScrollTargetY => _smoothY?.Destination ?? _scrollY;
 
     public float MaxScrollY => Math.Max(0, _contentH - InnerHeight);
     public float MaxScrollX => Math.Max(0, _contentW - InnerWidth);
@@ -279,50 +348,75 @@ public class FlexPanel : Panel, IPositioningElement
     public float InnerHeight => Math.Max(0, Computed.Height - InsetTop - InsetBottom);
 
     /// <summary>Scrolls so <paramref name="child" /> sits in the middle (<c>scrollIntoView({block: 'center'})</c>).</summary>
-    public void CenterOn(UIElement child)
+    public void CenterOn(UIElement child, bool? smooth = null)
     {
         var y = child.Computed.AbsoluteY - Computed.AbsoluteY + _scrollY;
-        ScrollY = y - InnerHeight / 2 + child.Computed.Height / 2;
+        ScrollTo(y - InnerHeight / 2 + child.Computed.Height / 2, smooth);
     }
 
     /// <summary>Scrolls the least that brings <paramref name="child" /> fully into view.</summary>
-    public void ScrollIntoView(UIElement child, float margin = 0)
+    public void ScrollIntoView(UIElement child, float margin = 0, bool? smooth = null)
     {
         var y = child.Computed.AbsoluteY - Computed.AbsoluteY + _scrollY;
-        if (y - margin < _scrollY) ScrollY = y - margin;
+        if (y - margin < _scrollY) ScrollTo(y - margin, smooth);
         else if (y + child.Computed.Height + margin > _scrollY + InnerHeight)
-            ScrollY = y + child.Computed.Height + margin - InnerHeight;
+            ScrollTo(y + child.Computed.Height + margin - InnerHeight, smooth);
+    }
+
+    /// <summary>A wheel's notches glide when <see cref="ScrollBehavior" /> is smooth; a touchpad's deltas apply directly.</summary>
+    private void Wheel(SmoothScroll axis, Func<float> position, Action<float> jump, float delta)
+    {
+        if (ScrollBehavior == ScrollBehavior.Smooth && SmoothScroll.IsNotch(delta)) axis.Wheel(axis.Destination - delta * 96);
+        else jump(position() - delta * 96);
     }
 
     public override bool HandleScroll(Vector2 scrollDelta)
     {
         // Shift owns the gesture even at an edge or when all the content fits.
+        var deltaX = scrollDelta.X != 0 ? scrollDelta.X : scrollDelta.Y;
         if (ScrollsX && ScrollXRequiresShift && Context.ShiftDown)
         {
-            ScrollX -= (scrollDelta.X != 0 ? scrollDelta.X : scrollDelta.Y) * 96;
+            Wheel(SmoothX, () => _scrollX, value => ScrollX = value, deltaX);
             return true;
         }
 
         if (ScrollsY && MaxScrollY > 0)
         {
-            var before = _scrollY;
-            ScrollY -= scrollDelta.Y * 96;
-            if (Math.Abs(before - _scrollY) > 0.01f) return true;
+            // Took it when it moves, or will: a glide is under way toward the new target.
+            var before = ScrollTargetY;
+            Wheel(SmoothY, () => _scrollY, value => ScrollY = value, scrollDelta.Y);
+            if (Math.Abs(before - ScrollTargetY) > 0.01f) return true;
         }
 
         if (!ScrollsX || MaxScrollX <= 0 || (ScrollXRequiresShift && !Context.ShiftDown)) return false;
-        var beforeX = _scrollX;
-        ScrollX -= (scrollDelta.X != 0 ? scrollDelta.X : scrollDelta.Y) * 96;
-        return Math.Abs(beforeX - _scrollX) > 0.01f;
+        var beforeX = _smoothX?.Destination ?? _scrollX;
+        Wheel(SmoothX, () => _scrollX, value => ScrollX = value, deltaX);
+        return Math.Abs(beforeX - (_smoothX?.Destination ?? _scrollX)) > 0.01f;
     }
 
     public override bool HandlePress(float x, float y)
     {
         if (!ThumbHit(x, y)) return false;
+        if (_gutter && ScrollsY && MaxScrollY > 0)
+        {
+            var localY = y - Computed.AbsoluteY;
+            if (localY <= BorderTop + ScrollbarWidth)
+            {
+                ScrollTo(ScrollY - 40f, smooth: ScrollBehavior == ScrollBehavior.Smooth);
+                return true;
+            }
+
+            if (localY >= Computed.Height - BorderBottom - ScrollbarWidth)
+            {
+                ScrollTo(ScrollY + 40f, smooth: ScrollBehavior == ScrollBehavior.Smooth);
+                return true;
+            }
+        }
+
         _thumbDrag = true;
         if (ScrollsY && MaxScrollY > 0)
         {
-            var (top, length) = ThumbRangeY();
+            var (top, length, _, _) = ThumbRangeY();
             _thumbGrab = y - Computed.AbsoluteY - top;
             if (_thumbGrab < 0 || _thumbGrab > length) _thumbGrab = length / 2;
         }
@@ -342,9 +436,8 @@ public class FlexPanel : Panel, IPositioningElement
 
         if (ScrollsY && MaxScrollY > 0)
         {
-            var (_, length) = ThumbRangeY();
-            var travel = Computed.Height - length;
-            if (travel > 0) ScrollY = (y - Computed.AbsoluteY - _thumbGrab) / travel * MaxScrollY;
+            var (_, _, start, travel) = ThumbRangeY();
+            if (travel > 0) ScrollY = (y - Computed.AbsoluteY - _thumbGrab - start) / travel * MaxScrollY;
         }
         else if (ScrollsX && MaxScrollX > 0)
         {
@@ -358,19 +451,27 @@ public class FlexPanel : Panel, IPositioningElement
     {
         if (!ShowScrollbar) return false;
         if (ScrollsY && MaxScrollY > 0)
-            return x >= Computed.AbsoluteX + Computed.Width - ThumbWidth - 3 && x <= Computed.AbsoluteX + Computed.Width;
+            return x >= Computed.AbsoluteX + Computed.Width - BorderRight - (_gutter ? ScrollbarWidth : ThumbWidth + 3) &&
+                   x <= Computed.AbsoluteX + Computed.Width;
         if (ScrollsX && MaxScrollX > 0)
             return y >= Computed.AbsoluteY + Computed.Height - ThumbWidth - 3 && y <= Computed.AbsoluteY + Computed.Height;
         return false;
     }
 
-    private (float Top, float Length) ThumbRangeY()
+    /// <summary>Chrome's inset of the thumb in its track, on every side: 3 px of a 15 px bar.</summary>
+    private float GutterInset => MathF.Round(ScrollbarWidth / 5);
+
+    /// <summary>The vertical thumb, from the panel's top: where it is, how long, where it starts at no scroll, and how far it travels.</summary>
+    private (float Top, float Length, float Start, float Travel) ThumbRangeY()
     {
         var view = Computed.Height;
         var content = _contentH + InsetTop + InsetBottom;
-        var length = Math.Max(ThumbMinLength, view * view / Math.Max(content, 1));
-        var top = MaxScrollY > 0 ? _scrollY / MaxScrollY * (view - length) : 0;
-        return (top, length);
+        // A gutter's track runs between the arrow buttons, and the thumb keeps its inset from both ends.
+        var start = _gutter ? BorderTop + ScrollbarWidth + GutterInset : 0;
+        var room = _gutter ? Math.Max(0, view - BorderTop - BorderBottom - 2 * (ScrollbarWidth + GutterInset)) : view;
+        var length = Math.Min(room, Math.Max(ThumbMinLength, room * view / Math.Max(content, 1)));
+        var travel = room - length;
+        return (start + (MaxScrollY > 0 ? _scrollY / MaxScrollY * travel : 0), length, start, travel);
     }
 
     private float ThumbLengthX() =>
@@ -383,6 +484,8 @@ public class FlexPanel : Panel, IPositioningElement
         if ((!vertical && !horizontal) || !ShowScrollbar)
         {
             _thumb?.IsVisible = false;
+            _arrowUp?.IsVisible = false;
+            _arrowDown?.IsVisible = false;
             return;
         }
 
@@ -394,14 +497,60 @@ public class FlexPanel : Panel, IPositioningElement
 
         _thumb.IsVisible = true;
         _thumb.PixelScale = Context.PixelScale;
+        _thumb.RenderTransform = EffectiveTransform;
         if (vertical)
         {
-            var (top, length) = ThumbRangeY();
-            _thumb.SetPosition((Computed.AbsoluteX + Computed.Width - ThumbWidth, Computed.AbsoluteY + top, 0));
-            _thumb.Scale = (ThumbWidth, length, 1);
+            var (top, length, _, _) = ThumbRangeY();
+            var width = _gutter ? ScrollbarWidth - 2 * GutterInset : ThumbWidth;
+            var right = _gutter ? BorderRight + GutterInset : 0;
+            _thumb.BorderRadius = width / 2;
+            _thumb.SetPosition((Computed.AbsoluteX + Computed.Width - right - width, Computed.AbsoluteY + top, 0));
+            _thumb.Scale = (width, length, 1);
+
+            if (_gutter && Computed.Height >= 2 * ScrollbarWidth)
+            {
+                if (_arrowUp == null)
+                {
+                    _arrowUp = new BoxPlane { Color = ScrollbarColor, TriangleDirection = -1 };
+                    if (Drawn) Context.QueueRender(_arrowUp, Index + ThumbDepth);
+                }
+
+                if (_arrowDown == null)
+                {
+                    _arrowDown = new BoxPlane { Color = ScrollbarColor, TriangleDirection = 1 };
+                    if (Drawn) Context.QueueRender(_arrowDown, Index + ThumbDepth);
+                }
+
+                // Chrome's 15 px classic gutter arrow buttons hold 9x7 triangles centered in each button.
+                var arrowW = MathF.Round(ScrollbarWidth * 0.6f);
+                var arrowH = MathF.Round(ScrollbarWidth * 0.467f);
+                var gutterX = Computed.AbsoluteX + Computed.Width - BorderRight - ScrollbarWidth;
+                var ax = gutterX + (ScrollbarWidth - arrowW) * 0.5f;
+
+                _arrowUp.IsVisible = true;
+                _arrowUp.Color = ScrollbarColor;
+                _arrowUp.PixelScale = Context.PixelScale;
+                _arrowUp.RenderTransform = EffectiveTransform;
+                _arrowUp.SetPosition((ax, Computed.AbsoluteY + BorderTop + (ScrollbarWidth - arrowH) * 0.5f, 0));
+                _arrowUp.Scale = (arrowW, arrowH, 1);
+
+                _arrowDown.IsVisible = true;
+                _arrowDown.Color = ScrollbarColor;
+                _arrowDown.PixelScale = Context.PixelScale;
+                _arrowDown.RenderTransform = EffectiveTransform;
+                _arrowDown.SetPosition((ax, Computed.AbsoluteY + Computed.Height - BorderBottom - ScrollbarWidth + (ScrollbarWidth - arrowH) * 0.5f, 0));
+                _arrowDown.Scale = (arrowW, arrowH, 1);
+            }
+            else
+            {
+                _arrowUp?.IsVisible = false;
+                _arrowDown?.IsVisible = false;
+            }
         }
         else
         {
+            _arrowUp?.IsVisible = false;
+            _arrowDown?.IsVisible = false;
             var length = ThumbLengthX();
             var left = MaxScrollX > 0 ? _scrollX / MaxScrollX * (Computed.Width - length) : 0;
             _thumb.SetPosition((Computed.AbsoluteX + left, Computed.AbsoluteY + Computed.Height - ThumbWidth, 0));
@@ -456,6 +605,18 @@ public class FlexPanel : Panel, IPositioningElement
         var (contentWidth, contentHeight) = Arrange(Computed.Width, Computed.Height, true);
         _contentW = contentWidth;
         _contentH = contentHeight;
+        // A classic bar comes with overflow and goes with it. Neither flip can undo itself: narrower content
+        // only grows taller, and content that fits beside the bar fits without it.
+        var gutter = ScrollbarWidth > 0 && ScrollsY && ShowScrollbar && MaxScrollY > 0.5f;
+        if (gutter != _gutter)
+        {
+            _gutter = gutter;
+            _measures.Clear();
+            (contentWidth, contentHeight) = Arrange(Computed.Width, Computed.Height, true);
+            _contentW = contentWidth;
+            _contentH = contentHeight;
+        }
+
         // The content shrank under the offset: the children were just placed from the old one.
         var scrollY = Math.Clamp(_scrollY, 0, MaxScrollY);
         var scrollX = Math.Clamp(_scrollX, 0, MaxScrollX);
@@ -560,6 +721,60 @@ public class FlexPanel : Panel, IPositioningElement
         return Math.Max(value, Math.Max(min, 0));
     }
 
+    /// <summary>
+    ///     CSS's loop for flexible lengths: shares <paramref name="free" /> among the items by their grow, or
+    ///     by their shrink scaled by their size, and clamps each to its min and max. Then it freezes the items
+    ///     on the side that clamped, and shares again what they left among the rest, until nothing clamps. An
+    ///     item that hits its minimum this way passes its share of the overflow on, instead of leaving it
+    ///     unspent. Shrinking only touches what may collapse. Returns how much the items grew in all.
+    /// </summary>
+    private static float Flex(List<UIElement> items, Span<float> sizes, bool row, float free, float reference, bool shrink)
+    {
+        var count = items.Count;
+        Span<float> bases = count <= 64 ? stackalloc float[count] : new float[count];
+        Span<float> targets = count <= 64 ? stackalloc float[count] : new float[count];
+        Span<bool> frozen = count <= 64 ? stackalloc bool[count] : new bool[count];
+        sizes[..count].CopyTo(bases);
+        for (var index = 0; index < count; index++)
+        {
+            var child = items[index];
+            frozen[index] = shrink ? child.Shrink <= 0 || !(row ? child.CanCollapseX : child.CanCollapseY) : child.Grow <= 0;
+        }
+
+        while (true)
+        {
+            float remaining = free, weight = 0;
+            for (var index = 0; index < count; index++)
+                if (frozen[index]) remaining -= sizes[index] - bases[index];
+                else weight += shrink ? items[index].Shrink * bases[index] : items[index].Grow;
+            if (weight <= 0) break;
+
+            float violation = 0;
+            for (var index = 0; index < count; index++)
+            {
+                if (frozen[index]) continue;
+                var child = items[index];
+                var target = bases[index] + remaining * (shrink ? child.Shrink * bases[index] : child.Grow) / weight;
+                var clamped = row
+                    ? Clamp(target, child.MinWidth, child.MaxWidth, reference)
+                    : Clamp(target, child.MinHeight, child.MaxHeight, reference);
+                targets[index] = target;
+                sizes[index] = clamped;
+                violation += clamped - target;
+            }
+
+            if (Math.Abs(violation) < 0.001f) break;
+            // Over the minimums: those stay put. Under the maximums: those do.
+            for (var index = 0; index < count; index++)
+                if (!frozen[index] && (violation > 0 ? sizes[index] > targets[index] : sizes[index] < targets[index]))
+                    frozen[index] = true;
+        }
+
+        float change = 0;
+        for (var index = 0; index < count; index++) change += sizes[index] - bases[index];
+        return change;
+    }
+
     private static (float Width, float Height) Size(UIElement child, float availableW, float availableH) =>
         child.Measure(availableW, float.IsInfinity(availableH) ? 100000f : availableH);
 
@@ -611,43 +826,85 @@ public class FlexPanel : Panel, IPositioningElement
         // a flex container. Growing fills a width the row was given; it doesn't ask for one.
         var natural = used;
         var free = scrolls ? Math.Max(0, innerW - used) : capW - used;
-        switch (free)
+        if (TruncateRun && !scrolls && !float.IsInfinity(capW))
         {
-            case > 0 when growth > 0:
+            // Measure unconstrained natural widths so each part is placed in order up to the cut point.
+            var remaining = capW;
+            var truncated = false;
+            var lastLabelIndex = -1;
+            used = 0;
+            natural = 0;
+
+            for (var index = 0; index < itemCount; index++)
             {
-                for (var index = 0; index < itemCount; index++)
+                var child = items[index];
+                var childLabel = FindSingleLabel(child);
+                childLabel?.SetRunTruncate(false, false);
+
+                var natW = !child.Basis.Auto ? child.Basis.Resolve(innerW)
+                    : Sized(child.Width) ? child.Width.Resolve(innerW)
+                    : Size(child, 100000f, innerH).Width;
+                natW = Clamp(natW, child.MinWidth, child.MaxWidth, innerW);
+                var margin = ResolveMargin(child.MarginLeft, innerW) + ResolveMargin(child.MarginRight, innerW);
+                natural += (index == 0 ? 0 : ColumnGap) + margin + natW;
+
+                if (truncated)
                 {
-                    var child = items[index];
-                    if (child.Grow <= 0) continue;
-                    var grown = sizes[index] + free * child.Grow / growth;
-                    var clamped = Clamp(grown, child.MinWidth, child.MaxWidth, innerW);
-                    used += clamped - sizes[index];
-                    sizes[index] = clamped;
+                    sizes[index] = 0;
+                    childLabel?.SetRunTruncate(true, false);
+                    continue;
                 }
 
-                free = capW - used;
-                break;
-            }
-            case < 0 when !scrolls:
-            {
-                // Only what may collapse gives way, the way min-width: auto keeps everything else whole.
-                float weight = 0;
-                for (var index = 0; index < itemCount; index++)
-                    if (items[index].CanCollapseX)
-                        weight += items[index].Shrink * sizes[index];
-                if (weight > 0)
-                    for (var index = 0; index < itemCount; index++)
+                var gap = used > 0 ? ColumnGap : 0;
+                if (gap + margin + natW <= remaining + 0.5f)
+                {
+                    sizes[index] = natW;
+                    used += gap + margin + natW;
+                    remaining -= gap + margin + natW;
+                    if (childLabel is not null) lastLabelIndex = index;
+                }
+                else
+                {
+                    truncated = true;
+                    var room = MathF.Max(0f, remaining - gap - margin);
+                    if (childLabel is not null && room >= childLabel.EllipsisWidth)
                     {
-                        var child = items[index];
-                        if (!child.CanCollapseX) continue;
-                        var cut = -free * child.Shrink * sizes[index] / weight;
-                        var next = Math.Max(sizes[index] - cut, Math.Max(child.MinWidth, 0));
-                        used += next - sizes[index];
-                        sizes[index] = next;
+                        childLabel.SetRunTruncate(true, false);
+                        sizes[index] = room;
+                        used += gap + margin + room;
+                    }
+                    else
+                    {
+                        childLabel?.SetRunTruncate(true, false);
+                        sizes[index] = 0;
+                        // Ensure the last visible part shows "…" when a trailing part didn't fit at all.
+                        if (lastLabelIndex >= 0 && FindSingleLabel(items[lastLabelIndex]) is { } prevLbl)
+                        {
+                            var availForPrev = sizes[lastLabelIndex] + remaining;
+                            prevLbl.SetRunTruncate(true, forceEllipsis: true);
+                            sizes[lastLabelIndex] = MathF.Min(availForPrev, MathF.Max(sizes[lastLabelIndex], prevLbl.EllipsisWidth));
+                        }
                     }
 
-                free = capW - used;
-                break;
+                    remaining = 0;
+                }
+            }
+
+            free = capW - used;
+        }
+        else
+        {
+            switch (free)
+            {
+                case > 0 when growth > 0:
+                    used += Flex(items, sizes, true, free, innerW, false);
+                    free = capW - used;
+                    break;
+                case < 0 when !scrolls:
+                    // Only what may collapse gives way, the way min-width: auto keeps everything else whole.
+                    used += Flex(items, sizes, true, free, innerW, true);
+                    free = capW - used;
+                    break;
             }
         }
 
@@ -682,6 +939,12 @@ public class FlexPanel : Panel, IPositioningElement
         for (var index = 0; index < itemCount; index++)
         {
             var child = items[index];
+            if (TruncateRun && sizes[index] <= 0)
+            {
+                PlaceChild(child, x, InsetTop - _scrollY, 0, 0);
+                continue;
+            }
+
             var marginTop = ResolveMargin(child.MarginTop, innerW);
             var marginBottom = ResolveMargin(child.MarginBottom, innerW);
             if (child.MarginLeft.Auto) x += share;
@@ -698,12 +961,19 @@ public class FlexPanel : Panel, IPositioningElement
                 _ => 0
             };
 
-            PlaceChild(child, x + child.TranslateX, y + child.TranslateY, sizes[index], height);
+            PlaceChild(child, x + child.ShownTranslateX, y + child.ShownTranslateY, sizes[index], height);
             x += sizes[index] + ResolveMargin(child.MarginRight, innerW) + ColumnGap + between;
             if (child.MarginRight.Auto) x += share;
         }
 
         return (used, lineH);
+    }
+
+    private static Labels.Label? FindSingleLabel(UIElement element)
+    {
+        if (element is Labels.Label label) return label;
+        if (element is Panel { Children.Count: 1 } panel) return FindSingleLabel(panel.Children[0]);
+        return null;
     }
 
     /// <summary>
@@ -794,8 +1064,8 @@ public class FlexPanel : Panel, IPositioningElement
                         Align.End => lineH - height - marginTop - marginBottom,
                         _ => 0
                     };
-                    PlaceChild(child, InsetLeft + x - _scrollX + child.TranslateX,
-                        InsetTop + y + marginTop + offset - _scrollY + child.TranslateY, widths[at + index], height);
+                    PlaceChild(child, InsetLeft + x - _scrollX + child.ShownTranslateX,
+                        InsetTop + y + marginTop + offset - _scrollY + child.ShownTranslateY, widths[at + index], height);
                     x += widths[at + index] + ResolveMargin(child.MarginRight, innerW) + ColumnGap + between;
                 }
             }
@@ -857,8 +1127,8 @@ public class FlexPanel : Panel, IPositioningElement
 
             y += gap;
             if (commit)
-                PlaceChild(child, InsetLeft + x - _scrollX + child.TranslateX,
-                    InsetTop + y - _scrollY + child.TranslateY, width, height);
+                PlaceChild(child, InsetLeft + x - _scrollX + child.ShownTranslateX,
+                    InsetTop + y - _scrollY + child.ShownTranslateY, width, height);
             y += height;
             maxH = Math.Max(maxH, y);
             columnW = Math.Max(columnW, width);
@@ -913,37 +1183,12 @@ public class FlexPanel : Panel, IPositioningElement
         switch (free)
         {
             case > 0 when growth > 0:
-            {
-                for (var index = 0; index < itemCount; index++)
-                {
-                    var child = items[index];
-                    if (child.Grow <= 0) continue;
-                    var grown = sizes[index] + free * child.Grow / growth;
-                    var clamped = Clamp(grown, child.MinHeight, child.MaxHeight, mainRef);
-                    used += clamped - sizes[index];
-                    sizes[index] = clamped;
-                }
+                used += Flex(items, sizes, false, free, mainRef, false);
                 break;
-            }
             case < 0:
-            {
                 // A column squeezes what scrolls or may collapse: the pane between two fixed rows.
-                float weight = 0;
-                for (var index = 0; index < itemCount; index++)
-                    if (items[index].CanCollapseY)
-                        weight += items[index].Shrink * sizes[index];
-                if (weight > 0)
-                    for (var index = 0; index < itemCount; index++)
-                    {
-                        var child = items[index];
-                        if (!child.CanCollapseY) continue;
-                        var cut = -free * child.Shrink * sizes[index] / weight;
-                        var next = Math.Max(sizes[index] - cut, Math.Max(child.MinHeight, 0));
-                        used += next - sizes[index];
-                        sizes[index] = next;
-                    }
+                used += Flex(items, sizes, false, free, mainRef, true);
                 break;
-            }
         }
 
         if (!commit) return (maxW, used);
@@ -980,7 +1225,7 @@ public class FlexPanel : Panel, IPositioningElement
                 }
             };
 
-            PlaceChild(child, x + child.TranslateX, y + child.TranslateY, widths[index], sizes[index]);
+            PlaceChild(child, x + child.ShownTranslateX, y + child.ShownTranslateY, widths[index], sizes[index]);
             y += sizes[index] + ResolveMargin(child.MarginBottom, innerW) + RowGap + between;
             if (child.MarginBottom.Auto) y += share;
         }
@@ -1023,18 +1268,28 @@ public class FlexPanel : Panel, IPositioningElement
             x += (width - child.Left.Resolve(width) - child.Right.Resolve(width) - childWidth) / 2;
         if (!child.Top.Auto && !child.Bottom.Auto && child.MarginTop.Auto && child.MarginBottom.Auto)
             y += (height - child.Top.Resolve(height) - child.Bottom.Resolve(height) - childHeight) / 2;
-        PlaceChild(child, x + child.TranslateX, y + child.TranslateY, childWidth, childHeight);
+        PlaceChild(child, x + child.ShownTranslateX, y + child.ShownTranslateY, childWidth, childHeight);
     }
 
     #endregion
 
     #region Drawing, clipping and hit testing
 
+    protected override void OnTransformChanged()
+    {
+        base.OnTransformChanged();
+        if (_thumb != null) _thumb.RenderTransform = EffectiveTransform;
+        if (_arrowUp != null) _arrowUp.RenderTransform = EffectiveTransform;
+        if (_arrowDown != null) _arrowDown.RenderTransform = EffectiveTransform;
+    }
+
     public override void ApplyClip(Vector4i? clip)
     {
         _inheritedClip = clip;
         Background?.ClipRect = clip;
         _thumb?.ClipRect = clip;
+        _arrowUp?.ClipRect = clip;
+        _arrowDown?.ClipRect = clip;
 
         var own = clip;
         if (Clips)
@@ -1077,41 +1332,65 @@ public class FlexPanel : Panel, IPositioningElement
         if (Clips && !inside) return null;
         if (ThumbHit(x, y)) return this;
 
-        // Raised children first, highest first; then the rest, last drawn first.
-        var raised = false;
-        foreach (var child in Children)
-            if (child.ZIndex > 0)
-            {
-                raised = true;
-                break;
-            }
+        return HitTestChildren(x, y) ?? (inside && PointerEvents == PointerEvents.Auto ? this : null);
+    }
 
-        if (raised)
-            // Reversed, then a stable sort: the highest first, and the later of two equals first.
-            foreach (var child in Enumerable.Reverse(Children).Where(child => child.ZIndex > 0).OrderByDescending(child => child.ZIndex))
-                if (child.HitTest(x, y) is { } hit)
-                    return hit;
-
+    /// <summary>
+    ///     Hit-tests children in reverse draw order, letting a raised descendant inside an earlier
+    ///     non-raised container (e.g. a z-300 dock sheet inside a z-0 page frame) win over a lower
+    ///     raised sibling (e.g. a z-200 full-screen player), while keeping later-sibling priority
+    ///     when effective z-indices tie.
+    /// </summary>
+    protected UIElement? HitTestChildren(float x, float y)
+    {
+        UIElement? best = null;
+        var bestZ = int.MinValue;
         for (var index = Children.Count - 1; index >= 0; index--)
         {
-            if (Children[index].ZIndex > 0) continue;
             var hit = Children[index].HitTest(x, y);
-            if (hit != null) return hit;
+            if (hit is null) continue;
+            var z = RelativeZIndex(hit, this);
+            if (best is null || z > bestZ)
+            {
+                best = hit;
+                bestZ = z;
+            }
         }
 
-        return inside && PointerEvents == PointerEvents.Auto ? this : null;
+        return best;
+    }
+
+    private static int RelativeZIndex(UIElement element, UIElement ancestor)
+    {
+        var sum = 0;
+        for (var current = element; current is not null && !ReferenceEquals(current, ancestor); current = current.Parent)
+            sum += current.ZIndex;
+        return sum;
     }
 
     protected override void DrawSelf(UIContext ctx)
     {
         base.DrawSelf(ctx);
         if (_thumb != null) ctx.QueueRender(_thumb, Index + ThumbDepth);
+        if (_arrowUp != null) ctx.QueueRender(_arrowUp, Index + ThumbDepth);
+        if (_arrowDown != null) ctx.QueueRender(_arrowDown, Index + ThumbDepth);
     }
 
     public override void StopRendering()
     {
         base.StopRendering();
         if (_thumb != null) Context.DequeueRender(_thumb, Index + ThumbDepth);
+        if (_arrowUp != null) Context.DequeueRender(_arrowUp, Index + ThumbDepth);
+        if (_arrowDown != null) Context.DequeueRender(_arrowDown, Index + ThumbDepth);
+    }
+
+    internal override void CollectRenderables(HashSet<Sundex.Engine.Renderer.Abstract.IRenderable> set, bool stopAtNamed = false)
+    {
+        base.CollectRenderables(set, stopAtNamed);
+        if (!Visible) return;
+        if (_thumb != null) set.Add(_thumb);
+        if (_arrowUp != null) set.Add(_arrowUp);
+        if (_arrowDown != null) set.Add(_arrowDown);
     }
 
     #endregion

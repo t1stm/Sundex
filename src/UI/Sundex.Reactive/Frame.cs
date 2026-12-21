@@ -25,8 +25,56 @@ public static class Frame
     public static double LastFlushMs { get; private set; }
     public static int PostedCount => Posted.Count;
 
+    /// <summary>Whether the last <see cref="Pump" /> ran any posted action, timer, ticker, or reactive flush.</summary>
+    public static bool LastPumpActive { get; private set; }
+
+    /// <summary>
+    ///     Called when work is posted from any thread so an event-driven host can wake its wait loop.
+    ///     Must be thread-safe.
+    /// </summary>
+    public static Action? Wake { get; set; }
+
+    /// <summary>
+    ///     Earliest <see cref="Now" /> reading at which an active timer is due, or
+    ///     <see cref="double.PositiveInfinity" /> when no active timers exist.
+    /// </summary>
+    public static double NextDue
+    {
+        get
+        {
+            var next = double.PositiveInfinity;
+            foreach (var timer in Timers)
+                if (!timer.Disposed && timer.Due < next)
+                    next = timer.Due;
+            return next;
+        }
+    }
+
     /// <summary>Milliseconds since start.</summary>
     public static double Now => Clock.Elapsed.TotalMilliseconds;
+
+    /// <summary>
+    ///     How fast <see cref="AnimationNow" /> runs against <see cref="Now" />: 0.1 plays every tween,
+    ///     transition and keyframe ten times slower, 0 holds them. Timers keep real time.
+    /// </summary>
+    public static double TimeScale
+    {
+        get => _anchor.Scale;
+        set => _anchor = new ClockAnchor(AnimationNow, Now, Math.Max(0, value));
+    }
+
+    /// <summary>Milliseconds on the animation clock: <see cref="Now" /> at <see cref="TimeScale" />.</summary>
+    public static double AnimationNow
+    {
+        get
+        {
+            // One read: a scale set from another thread swaps the whole anchor.
+            var anchor = _anchor;
+            return anchor.Animation + (Now - anchor.Real) * anchor.Scale;
+        }
+    }
+
+    private static ClockAnchor _anchor = new(0, 0, 1);
 
     /// <summary>How long the posted actions of one <see cref="Pump" /> may take before the rest wait a frame.</summary>
     public static double PostedBudgetMs { get; set; } = 8;
@@ -56,7 +104,11 @@ public static class Frame
     }
 
     /// <summary>Runs <paramref name="action" /> on the UI thread at the next <see cref="Pump" />. Safe from any thread.</summary>
-    public static void Post(Action action) => Posted.Enqueue(action);
+    public static void Post(Action action)
+    {
+        Posted.Enqueue(action);
+        Wake?.Invoke();
+    }
 
     /// <summary><c>setTimeout</c>, ended with the current scope.</summary>
     public static IDisposable After(double milliseconds, Action action)
@@ -87,8 +139,11 @@ public static class Frame
     public static void Pump()
     {
         var budget = Stopwatch.StartNew();
+        var active = false;
         // A burst of worker results must not take a whole frame: the rest wait for the next one.
         while (budget.Elapsed.TotalMilliseconds < PostedBudgetMs && Posted.TryDequeue(out var action))
+        {
+            active = true;
             try
             {
                 action();
@@ -97,6 +152,7 @@ public static class Frame
             {
                 Rx.OnError(exception, "a posted action");
             }
+        }
 
         var now = Now;
         for (var index = Timers.Count - 1; index >= 0; index--)
@@ -109,6 +165,7 @@ public static class Frame
             }
 
             if (now < timer.Due) continue;
+            active = true;
             if (timer.Interval > 0) timer.Due = now + timer.Interval;
             else Timers.RemoveAt(index);
             try
@@ -123,6 +180,7 @@ public static class Frame
 
         for (var index = Tickers.Count - 1; index >= 0; index--)
         {
+            active = true;
             bool keep;
             try
             {
@@ -138,10 +196,15 @@ public static class Frame
         }
 
         var flushing = budget.Elapsed.TotalMilliseconds;
+        if (Rx.PendingCount > 0) active = true;
         Rx.Flush();
+        LastPumpActive = active;
         LastPumpMs = budget.Elapsed.TotalMilliseconds;
         LastFlushMs = LastPumpMs - flushing;
     }
+
+    /// <summary>Where the animation clock last changed speed: its reading then, the real one, and the new speed.</summary>
+    private sealed record ClockAnchor(double Animation, double Real, double Scale);
 
     private sealed class Timer(double due, double interval, Action action) : IDisposable
     {
@@ -154,7 +217,7 @@ public static class Frame
 
     private sealed class FrameContext : SynchronizationContext
     {
-        public override void Post(SendOrPostCallback d, object? state) => Posted.Enqueue(() => d(state));
+        public override void Post(SendOrPostCallback d, object? state) => Frame.Post(() => d(state));
 
         public override void Send(SendOrPostCallback d, object? state) =>
             throw new NotSupportedException("Nothing waits on the UI thread.");

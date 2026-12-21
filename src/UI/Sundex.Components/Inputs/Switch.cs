@@ -135,6 +135,9 @@ public sealed class Switch : FlexPanel
         if (!IsHovered) Context.UnregisterUpdate(this);
     }
 
+    /// <inheritdoc />
+    public override bool NeedsFrame => base.NeedsFrame || _slide.IsRunning;
+
     protected override void HoverChanged(bool hovered)
     {
         base.HoverChanged(hovered);

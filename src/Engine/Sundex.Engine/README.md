@@ -9,7 +9,7 @@ dotnet add package Sundex.Engine --prerelease
 
 ## Game and scenes
 
-- `Game` opens an OpenTK window and runs the scene loop, input, the frame tick and the clipboard. Alt+Enter, or Ctrl+Cmd+F on macOS, toggles fullscreen.
+- `Game` opens an OpenTK window and runs the scene loop, input, the frame tick and the clipboard. Alt+Enter, or Ctrl+Cmd+F on macOS, toggles fullscreen. Set `RenderOnDemand` and `Busy` to skip idle frames and wait on window events.
 - `Scenes/` holds `Scene`, the base class an app's screens derive from, and `SceneManager`, which loads them and switches between them.
 - `Threading/ThreadRunner` runs work on threads and tasks, and rethrows their exceptions on the main thread at `Update`.
 
@@ -50,6 +50,7 @@ dotnet add package Sundex.Engine --prerelease
 | `SUNDEX_VSYNC` | `on`, `off`, `adaptive` | Overrides the app's vsync. |
 | `SUNDEX_LOG_LEVEL` | Serilog level | Minimum log level, for loggers built with `MinimumLevelFromEnvironment()`. |
 | `SUNDEX_AUDIO` | `off` | Opens a silent audio device. |
+| `SUNDEX_REDUCED_MOTION` | `0` or `1` | Overrides the desktop's reduced-motion setting. |
 | `SUNDEX_FIXED_DT` | seconds | Fixed frame delta for updates and rendering. |
 | `SUNDEX_EXIT_AFTER` | frames | Closes the window after that many frames. |
 | `SUNDEX_CAPTURE` | `frame:path.png` | Saves that frame as a PNG, then closes unless `SUNDEX_EXIT_AFTER` is set. |

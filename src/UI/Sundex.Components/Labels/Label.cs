@@ -26,6 +26,14 @@ public enum TextTransform
     Lowercase
 }
 
+/// <summary>CSS <c>text-wrap</c>: greedy wrapping, balanced lines, or orphan-avoiding pretty wrapping.</summary>
+public enum TextWrap
+{
+    Normal,
+    Balance,
+    Pretty
+}
+
 /// <summary>
 ///     Text. Content-sized by default: it measures to its longest line. With <see cref="Wrap" /> it
 ///     breaks to the width its parent gives it, with <see cref="Truncate" /> it ends in an ellipsis
@@ -128,6 +136,52 @@ public class Label : UIElement
         }
     } = 16;
 
+    private Vector4 _colorShown = Vector4.One;
+    private float? _textFillProgress;
+    private Vector4 _textFillColor = Vector4.One;
+    private float _textFillSoftEm = 0.5f;
+
+    /// <summary>
+    ///     Optional horizontal wipe progress (0–1) from <see cref="TextFillColor" /> on the left into
+    ///     <see cref="Color" /> on the right, with a soft edge of <see cref="TextFillSoftEm" /> ems
+    ///     (word-timed lyrics gradient fill). Null draws uniform <see cref="Color" />.
+    /// </summary>
+    [NamedSetting("text-fill-progress")]
+    public float? TextFillProgress
+    {
+        get => _textFillProgress;
+        set
+        {
+            if (_textFillProgress == value) return;
+            _textFillProgress = value;
+            ApplyColor();
+        }
+    }
+
+    /// <summary>Leading colour swept across the glyphs as <see cref="TextFillProgress" /> advances from 0 to 1.</summary>
+    [NamedSetting("text-fill-color")]
+    public Vector4 TextFillColor
+    {
+        get => _textFillColor;
+        set
+        {
+            if (_textFillColor == value) return;
+            _textFillColor = value;
+            if (_textFillProgress.HasValue) ApplyColor();
+        }
+    }
+
+    /// <summary>Width of the soft transition front in ems for <see cref="TextFillProgress" /> (default 0.5em).</summary>
+    public float TextFillSoftEm
+    {
+        get => _textFillSoftEm;
+        set
+        {
+            _textFillSoftEm = MathF.Max(0f, value);
+            if (_textFillProgress.HasValue) ApplyColor();
+        }
+    }
+
     [NamedSetting("font-color")]
     public Vector4 Color
     {
@@ -135,7 +189,11 @@ public class Label : UIElement
         set
         {
             field = value;
-            ApplyColor();
+            Transit("font-color", _colorShown, value, shown =>
+            {
+                _colorShown = shown;
+                ApplyColor();
+            });
         }
     } = Vector4.One;
 
@@ -245,10 +303,39 @@ public class Label : UIElement
         }
     }
 
+    /// <summary>Line-wrapping strategy: <see cref="TextWrap.Normal" />, <see cref="TextWrap.Balance" /> or <see cref="TextWrap.Pretty" />.</summary>
+    [NamedSetting("text-wrap")]
+    public TextWrap TextWrap
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            Changed();
+        }
+    } = TextWrap.Normal;
+
+    private bool _runTruncate;
+    private bool _runForceEllipsis;
+
+    /// <summary>Width of a single ellipsis glyph at this label's current font and size.</summary>
+    internal float EllipsisWidth => TextBuffer == null ? 0f : Advance("…");
+
+    /// <summary>Called by a <see cref="Panels.FlexPanel" /> with <c>truncate-run = true</c> to cut this part cleanly.</summary>
+    internal void SetRunTruncate(bool truncate, bool forceEllipsis = false)
+    {
+        if (_runTruncate == truncate && _runForceEllipsis == forceEllipsis) return;
+        _runTruncate = truncate;
+        _runForceEllipsis = forceEllipsis;
+        _key = null;
+    }
+
     /// <summary>Lines of text as drawn.</summary>
     public int LineCount => _lineStarts.Length;
 
-    private bool Constrained => Wrap || Truncate || LineClamp > 0;
+    private bool EffectiveTruncate => Truncate || _runTruncate;
+    private bool Constrained => Wrap || EffectiveTruncate || LineClamp > 0;
     private float Size => FontSizePx.Resolve(ReferenceFontSize);
 
     /// <summary>The font's own line height for the current size.</summary>
@@ -327,7 +414,8 @@ public class Label : UIElement
     {
         if (TextBuffer == null) return;
         if (WrapWidth > 0) width = Math.Min(width, WrapWidth);
-        var mode = (Wrap ? 1 : 0) | (Truncate ? 2 : 0) | (LineClamp << 2) | (WrapWidth > 0 ? 1 << 20 : 0);
+        var mode = (Wrap ? 1 : 0) | (EffectiveTruncate ? 2 : 0) | (LineClamp << 2) |
+                   (WrapWidth > 0 ? 1 << 20 : 0) | ((int)TextWrap << 21) | (_runForceEllipsis ? 1 << 23 : 0);
         var key = (width, Size, LetterSpacing, _font, mode);
         if (_key == key) return;
         _key = key;
@@ -335,16 +423,33 @@ public class Label : UIElement
         var breaks = Wrap || LineClamp > 0 || WrapWidth > 0;
         // Half a pixel of slack: a parent hands a label back the width it measured, rounded or
         // summed a little differently, and a line exactly that wide must not break over it.
-        var room = width + 0.5f;
+        var room = width <= 0.01f ? 0f : width + 0.5f;
         var transformed = TextTransform switch
         {
             TextTransform.Uppercase => Text.ToUpperInvariant(),
             TextTransform.Lowercase => Text.ToLowerInvariant(),
             _ => null
         };
-        if (Truncate && !breaks) _formattedLayout = Fit((transformed ?? Text).Replace('\n', ' '), room);
-        else if (breaks) _formattedLayout = Break(transformed ?? Text, room, LineClamp > 0 ? LineClamp : int.MaxValue);
-        else _formattedLayout = transformed;
+        if (EffectiveTruncate && !breaks)
+        {
+            var flat = (transformed ?? Text).Replace('\n', ' ');
+            _formattedLayout = _runForceEllipsis ? FitForceEllipsis(flat, room) : Fit(flat, room);
+        }
+        else if (breaks)
+        {
+            var source = transformed ?? Text;
+            var maxLines = LineClamp > 0 ? LineClamp : int.MaxValue;
+            _formattedLayout = TextWrap switch
+            {
+                TextWrap.Balance => BreakBalanced(source, room, maxLines),
+                TextWrap.Pretty => BreakPretty(source, room, maxLines),
+                _ => Break(source, room, maxLines)
+            };
+        }
+        else
+        {
+            _formattedLayout = transformed;
+        }
 
         MeasureLines();
     }
@@ -367,8 +472,10 @@ public class Label : UIElement
 
     private string Fit(string text, float width)
     {
+        if (width <= 0.5f) return string.Empty;
         if (WidthOf(text) <= width + 0.5f) return text;
         var ellipsis = Advance("…");
+        if (ellipsis > width + 0.5f) return string.Empty;
         float used = 0;
         for (var index = 0; index < text.Length; index++)
         {
@@ -380,6 +487,92 @@ public class Label : UIElement
         }
 
         return text;
+    }
+
+    private string FitForceEllipsis(string text, float width)
+    {
+        if (width <= 0.5f) return string.Empty;
+        var ellipsis = Advance("…");
+        if (ellipsis > width + 0.5f) return string.Empty;
+        if (WidthOf(text) + ellipsis <= width + 0.5f) return text.TrimEnd() + "…";
+        float used = 0;
+        for (var index = 0; index < text.Length; index++)
+        {
+            var step = char.IsHighSurrogate(text[index]) && index + 1 < text.Length ? 2 : 1;
+            var advance = Advance(text.AsSpan(index, step));
+            if (used + advance + ellipsis > width) return text[..index].TrimEnd() + "…";
+            used += advance;
+            index += step - 1;
+        }
+
+        return text.TrimEnd() + "…";
+    }
+
+    private string BreakBalanced(string text, float width, int maxLines)
+    {
+        var greedy = Break(text, width, maxLines);
+        var targetLines = CountLines(greedy);
+        if (targetLines < 2 || targetLines > 6 || text.Contains('\n') || greedy.EndsWith('…'))
+            return greedy;
+
+        float longestWord = 0;
+        foreach (var word in text.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            longestWord = MathF.Max(longestWord, WidthOf(word));
+
+        var lo = MathF.Min(longestWord, width);
+        var hi = width;
+        var best = greedy;
+        for (var iter = 0; iter < 8; iter++)
+        {
+            var mid = (lo + hi) * 0.5f;
+            var candidate = Break(text, mid, maxLines);
+            if (CountLines(candidate) <= targetLines && !candidate.EndsWith('…'))
+            {
+                best = candidate;
+                hi = mid;
+            }
+            else
+            {
+                lo = mid;
+            }
+        }
+
+        return best;
+    }
+
+    private string BreakPretty(string text, float width, int maxLines)
+    {
+        var greedy = Break(text, width, maxLines);
+        if (text.Contains('\n') || greedy.EndsWith('…')) return greedy;
+        var lines = greedy.Split('\n');
+        if (lines.Length < 2) return greedy;
+
+        var lastLine = lines[^1];
+        // Pull the final word of the penultimate line down to avoid a lonely single-word orphan.
+        if (lastLine.Contains(' ') || WidthOf(lastLine) >= width * 0.35f) return greedy;
+
+        var prevLine = lines[^2];
+        var lastSpace = prevLine.LastIndexOf(' ');
+        if (lastSpace <= 0) return greedy;
+        var movedWord = prevLine[(lastSpace + 1)..];
+        var newPrev = prevLine[..lastSpace];
+        if (!newPrev.Contains(' ')) return greedy;
+
+        var newLast = movedWord + " " + lastLine;
+        if (WidthOf(newLast) > width) return greedy;
+
+        lines[^2] = newPrev;
+        lines[^1] = newLast;
+        return string.Join('\n', lines);
+    }
+
+    private static int CountLines(string text)
+    {
+        var count = 1;
+        foreach (var ch in text)
+            if (ch == '\n')
+                count++;
+        return count;
     }
 
     /// <summary>Greedy, breaking at spaces, and inside a word only when the word is wider than the line.</summary>
@@ -543,7 +736,7 @@ public class Label : UIElement
         PlaceGlyphs();
     }
 
-    private Vector4 Rendered => Color with { W = Color.W * EffectiveOpacity };
+    private Vector4 Rendered => _colorShown with { W = _colorShown.W * EffectiveOpacity };
 
     private void ApplyColor()
     {
@@ -570,7 +763,8 @@ public class Label : UIElement
         var buffer = TextBuffer;
         if (slice == null || buffer == null) return;
         var align = TextAlign switch { TextAlign.Center => 0.5f, TextAlign.End => 1f, _ => 0f };
-        var moves = align > 0 || LetterSpacing != 0 || LineHeight > 0;
+        var hasFillGradient = _textFillProgress.HasValue;
+        var moves = align > 0 || LetterSpacing != 0 || LineHeight > 0 || hasFillGradient;
 
         // A newline takes no glyph slot, so a slot past the last glyph can still hold one a longer
         // text left there, drawn where it was. The slice clears only what trailing NULs reach.
@@ -592,6 +786,11 @@ public class Label : UIElement
         var perLine = LineHeight > 0 ? line - natural : 0;
         var spacing = LetterSpacing * Size;
         var box = Computed.Width;
+        var baseX = Computed.AbsoluteX;
+        var softPx = MathF.Max(_textFillSoftEm * Size, 1f);
+        var frontPx = hasFillGradient ? Math.Clamp(_textFillProgress!.Value, 0f, 1f) * (MathF.Max(box, _measuredW) + softPx) : 0f;
+        var sungColor = _textFillColor with { W = _textFillColor.W * EffectiveOpacity };
+        var unsungColor = Rendered;
 
         var slot = 0;
         var row = 0;
@@ -613,8 +812,15 @@ public class Label : UIElement
             {
                 var character = buffer.Characters[slice.Offset + slot];
                 var position = character.Position;
-                character.Position = new Vector3(position.X + shift + spacing * column,
-                    position.Y + firstOffset + perLine * row, position.Z);
+                var x = position.X + shift + spacing * column;
+                character.Position = new Vector3(x, position.Y + firstOffset + perLine * row, position.Z);
+                if (hasFillGradient)
+                {
+                    var centerX = x - baseX + character.Scale.X * 0.5f;
+                    var t = Math.Clamp((frontPx - centerX) / softPx, 0f, 1f);
+                    character.Color = Vector4.Lerp(unsungColor, sungColor, t);
+                }
+
                 buffer.Characters[slice.Offset + slot] = character;
             }
 
@@ -659,7 +865,7 @@ public class Label : UIElement
         if (drawn) Context.DequeueRender(TextBuffer, Index);
         TextBuffer.Dispose();
 
-        TextBuffer = new TextBuffer(ProviderFor(_font)) { ClipRect = ClipRect };
+        TextBuffer = new TextBuffer(ProviderFor(_font)) { ClipRect = ClipRect, RenderTransform = EffectiveTransform };
         TextSlice = TextBuffer.GetTextSlice(shown);
         TextSlice.FontSize = Size;
         TextSlice.Color = Rendered;
@@ -678,10 +884,26 @@ public class Label : UIElement
         _underline?.ClipRect = clip;
     }
 
+    protected override void OnTransformChanged()
+    {
+        base.OnTransformChanged();
+        if (TextBuffer != null) TextBuffer.RenderTransform = EffectiveTransform;
+        if (_underline != null) _underline.RenderTransform = EffectiveTransform;
+    }
+
     protected override void DrawSelf(UIContext context)
     {
-        if (TextBuffer != null) context.QueueRender(TextBuffer, Index);
-        if (_underline != null) context.QueueRender(_underline, Index);
+        if (TextBuffer != null)
+        {
+            TextBuffer.RenderTransform = EffectiveTransform;
+            context.QueueRender(TextBuffer, Index);
+        }
+
+        if (_underline != null)
+        {
+            _underline.RenderTransform = EffectiveTransform;
+            context.QueueRender(_underline, Index);
+        }
     }
 
     public override void StopRendering()
@@ -689,6 +911,13 @@ public class Label : UIElement
         base.StopRendering();
         if (TextBuffer != null) Context.DequeueRender(TextBuffer, Index);
         if (_underline != null) Context.DequeueRender(_underline, Index);
+    }
+
+    internal override void CollectRenderables(HashSet<Sundex.Engine.Renderer.Abstract.IRenderable> set, bool stopAtNamed = false)
+    {
+        if (!Visible) return;
+        if (TextBuffer != null) set.Add(TextBuffer);
+        if (_underline != null) set.Add(_underline);
     }
 
     /// <summary>Frees the text buffer's GPU memory. The label draws nothing afterwards.</summary>

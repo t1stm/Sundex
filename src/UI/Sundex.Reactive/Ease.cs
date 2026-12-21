@@ -17,14 +17,14 @@ public static class Ease
     public static IDisposable To(double milliseconds, Action<double> apply, Action? done = null, Func<double, double>? curve = null)
     {
         curve ??= Out;
-        var start = Frame.Now;
+        var start = Frame.AnimationNow;
         var cancelled = new Cancel();
         Scope.Current?.OnDispose(cancelled.Dispose);
         apply(0);
         Frame.Tick(() =>
         {
             if (cancelled.Done) return false;
-            var progress = milliseconds <= 0 ? 1 : Math.Clamp((Frame.Now - start) / milliseconds, 0, 1);
+            var progress = milliseconds <= 0 ? 1 : Math.Clamp((Frame.AnimationNow - start) / milliseconds, 0, 1);
             apply(curve(progress));
             if (progress < 1) return true;
             done?.Invoke();

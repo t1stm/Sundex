@@ -114,6 +114,21 @@ public sealed class GameRuntime(ILogger logger, Assembly[] assemblies, IGraphics
         Device.Resize(width, height);
     }
 
+    /// <summary>Whether any deferred work is waiting in <see cref="Enqueue" />.</summary>
+    public bool HasEnqueued
+    {
+        get
+        {
+            lock (_enqueuedEvents)
+            {
+                return _enqueuedEvents.Count > 0;
+            }
+        }
+    }
+
+    /// <summary>Whether the last <see cref="Update" /> ran a deferred action from <see cref="Enqueue" />.</summary>
+    public bool LastUpdateDequeued { get; private set; }
+
     /// <summary>Runs <paramref name="action" /> on the frame thread at the start of a later update.</summary>
     public void Enqueue(Action<GameRuntime> action)
     {
@@ -121,6 +136,8 @@ public sealed class GameRuntime(ILogger logger, Assembly[] assemblies, IGraphics
         {
             _enqueuedEvents.Enqueue(action);
         }
+
+        Frame.Wake?.Invoke();
     }
 
     public void Update(double delta, PointerInput pointer, KeyboardInput keyboard, GamepadInput gamepad = default)
@@ -142,6 +159,7 @@ public sealed class GameRuntime(ILogger logger, Assembly[] assemblies, IGraphics
             Capabilities = Device.Capabilities
         };
 
+        LastUpdateDequeued = false;
         lock (_enqueuedEvents)
         {
             // One per frame, not the whole queue: an enqueued event is typically a scene
@@ -149,6 +167,7 @@ public sealed class GameRuntime(ILogger logger, Assembly[] assemblies, IGraphics
             // them at once.
             if (_enqueuedEvents.TryDequeue(out var action))
             {
+                LastUpdateDequeued = true;
                 action(this);
                 // initialize scenes enqueued using Enqueue() before anything else runs.
                 SceneManager.Initialize(initArguments);

@@ -9,6 +9,8 @@ namespace Sundex.Components.Abstractions;
 /// </summary>
 public abstract partial class UIElement
 {
+    private float _opacityShown = 1;
+
     [NamedSetting("opacity")]
     public float Opacity
     {
@@ -17,7 +19,11 @@ public abstract partial class UIElement
         {
             if (Math.Abs(field - value) < 0.0001f) return;
             field = value;
-            UpdateEffectiveOpacity();
+            Transit("opacity", _opacityShown, value, shown =>
+            {
+                _opacityShown = shown;
+                UpdateEffectiveOpacity();
+            });
         }
     } = 1;
 
@@ -26,7 +32,7 @@ public abstract partial class UIElement
 
     internal void UpdateEffectiveOpacity()
     {
-        var effective = (Parent?.EffectiveOpacity ?? 1) * Opacity;
+        var effective = (Parent?.EffectiveOpacity ?? 1) * _opacityShown;
         if (Math.Abs(effective - EffectiveOpacity) < 0.0001f) return;
         EffectiveOpacity = effective;
         OnOpacityChanged();

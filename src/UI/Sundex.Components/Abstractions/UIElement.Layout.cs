@@ -207,12 +207,19 @@ public abstract partial class UIElement
         set => UpdateSetDirty(ref field, value);
     }
 
+    private float _translateXShown, _translateYShown;
+
     /// <summary>An offset from where layout put this, that moves nothing else (CSS <c>translate</c>).</summary>
     [NamedSetting("translate-x")]
     public float TranslateX
     {
         get;
-        set => UpdateSetPosition(ref field, value);
+        set
+        {
+            if (field == value) return;
+            field = value;
+            Transit("translate-x", _translateXShown, value, shown => UpdateSetPosition(ref _translateXShown, shown));
+        }
     }
 
     /// <inheritdoc cref="TranslateX" />
@@ -220,8 +227,19 @@ public abstract partial class UIElement
     public float TranslateY
     {
         get;
-        set => UpdateSetPosition(ref field, value);
+        set
+        {
+            if (field == value) return;
+            field = value;
+            Transit("translate-y", _translateYShown, value, shown => UpdateSetPosition(ref _translateYShown, shown));
+        }
     }
+
+    /// <summary>The offset drawn now: <see cref="TranslateX" /> part-way through its transition.</summary>
+    public float ShownTranslateX => _translateXShown;
+
+    /// <inheritdoc cref="ShownTranslateX" />
+    public float ShownTranslateY => _translateYShown;
 
     [NamedSetting("pointer-events")]
     public PointerEvents PointerEvents { get; set; } = PointerEvents.Auto;

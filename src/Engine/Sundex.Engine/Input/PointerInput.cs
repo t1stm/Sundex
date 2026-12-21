@@ -25,6 +25,7 @@ public readonly struct PointerInput(Vector2 position, Vector2 delta, Vector2 scr
     public float X => Position.X;
     public float Y => Position.Y;
     public bool IsAnyButtonDown => _buttons != 0;
+    public bool HasButtonActivity => (_buttons | _previousButtons | _pressed | _released) != 0;
 
     public bool IsButtonDown(MouseButton button) => HasButton(_buttons, button);
     public bool WasButtonDown(MouseButton button) => HasButton(_previousButtons, button);

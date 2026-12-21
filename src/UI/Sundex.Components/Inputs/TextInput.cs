@@ -676,6 +676,15 @@ public class TextInput : Panel
         if (Background != null) Background.ClipRect = clip;
     }
 
+    protected override void OnTransformChanged()
+    {
+        base.OnTransformChanged();
+        _caretPlane.RenderTransform = EffectiveTransform;
+        _selectionPlane.RenderTransform = EffectiveTransform;
+        _selectionMiddle.RenderTransform = EffectiveTransform;
+        _selectionLast.RenderTransform = EffectiveTransform;
+    }
+
     protected override void FocusGained()
     {
         InvalidateLayout();
@@ -718,6 +727,16 @@ public class TextInput : Panel
         Context.DequeueRender(_selectionMiddle, Index);
         Context.DequeueRender(_selectionLast, Index);
         Context.DequeueRender(_caretPlane, Index + 2);
+    }
+
+    internal override void CollectRenderables(HashSet<Sundex.Engine.Renderer.Abstract.IRenderable> set, bool stopAtNamed = false)
+    {
+        base.CollectRenderables(set, stopAtNamed);
+        if (!Visible) return;
+        set.Add(_selectionPlane);
+        set.Add(_selectionMiddle);
+        set.Add(_selectionLast);
+        set.Add(_caretPlane);
     }
 
     #endregion

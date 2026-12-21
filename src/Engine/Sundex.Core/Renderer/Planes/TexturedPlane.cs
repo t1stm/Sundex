@@ -15,6 +15,7 @@ namespace Sundex.Core.Renderer.Planes;
 public sealed class TexturedPlane : Renderable, IGamePreloadable, IBorderRadius
 {
     private static Pipeline _pipeline = null!;
+    private static Pipeline _premultipliedPipeline = null!;
 
     private Uniform _uniform;
 
@@ -27,6 +28,9 @@ public sealed class TexturedPlane : Renderable, IGamePreloadable, IBorderRadius
     }
 
     public GPUTexture? Texture { get; set; }
+
+    /// <summary>Whether <see cref="Texture" /> holds premultiplied alpha (e.g. an offscreen UI render target).</summary>
+    public bool Premultiplied { get; set; }
 
     public override Vector3 Position
     {
@@ -51,7 +55,12 @@ public sealed class TexturedPlane : Renderable, IGamePreloadable, IBorderRadius
     public override Shader Shader
     {
         get => _pipeline.Shader;
-        set => _pipeline = CreatePipeline(value ?? throw new ArgumentNullException(nameof(value)));
+        set
+        {
+            var shader = value ?? throw new ArgumentNullException(nameof(value));
+            _pipeline = CreatePipeline(shader, BlendMode.Alpha);
+            _premultipliedPipeline = CreatePipeline(shader, BlendMode.Premultiplied);
+        }
     }
 
     public float BorderRadius { get; set; }
@@ -59,16 +68,18 @@ public sealed class TexturedPlane : Renderable, IGamePreloadable, IBorderRadius
     [UsedImplicitly]
     public static void Preload(AssetProvider assetProvider)
     {
-        _pipeline = CreatePipeline(assetProvider.ShaderPool.GetOrLoad("Assets/Shaders/Planes/Textured/textured"));
+        var shader = assetProvider.ShaderPool.GetOrLoad("Assets/Shaders/Planes/Textured/textured");
+        _pipeline = CreatePipeline(shader, BlendMode.Alpha);
+        _premultipliedPipeline = CreatePipeline(shader, BlendMode.Premultiplied);
     }
 
-    private static Pipeline CreatePipeline(Shader shader) =>
-        new(new PipelineDescription(shader, [new VertexBufferLayout().Push(VertexFormat.Float, 3).Push(VertexFormat.Float, 2)]));
+    private static Pipeline CreatePipeline(Shader shader, BlendMode blend) =>
+        new(new PipelineDescription(shader, [new VertexBufferLayout().Push(VertexFormat.Float, 3).Push(VertexFormat.Float, 2)], blend));
 
     public override void Render(in RenderContext context)
     {
         var commands = context.Commands;
-        commands.SetPipeline(_pipeline);
+        commands.SetPipeline(Premultiplied ? _premultipliedPipeline : _pipeline);
         commands.SetVertexBuffer(0, UnitQuad.PositionsWithUV);
         commands.SetIndexBuffer(UnitQuad.Indices);
         if (Texture is { } texture) commands.SetTexture(2, texture, texture.DefaultSampler);
@@ -82,7 +93,7 @@ public sealed class TexturedPlane : Renderable, IGamePreloadable, IBorderRadius
 
     private void PushUniforms(ICommandList commands)
     {
-        _uniform.ScaleAndBorderPx = new Vector4(Scale.X, Scale.Y, BorderRadius, 0);
+        _uniform.ScaleAndBorderPx = new Vector4(Scale.X, Scale.Y, BorderRadius, Premultiplied ? 1f : 0f);
         _uniform.Color = Color;
         _uniform.UvRect = UvRect;
 

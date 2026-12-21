@@ -8,6 +8,7 @@ using Sundex.Engine.AssetManagement.Types.Asset;
 using Sundex.Engine.AssetManagement.Types.Texture;
 using Sundex.Engine.Renderer.Abstract.Extensions;
 using Sundex.Engine.Renderer.Textures;
+using Sundex.Reactive;
 using Sundex.Style.DSL;
 
 namespace Sundex.Components.Panels;
@@ -64,7 +65,7 @@ public class Image : Panel
 
     private bool _loadDeferred;
 
-    // A blurred image's load, waiting for the box whose pixels the blur is measured in.
+    // A blurred image's load, waiting for a settled layout box (checked on Update after root.Layout()).
     private bool _blurAwaitsBox;
 
     /// <summary>A worker's failure, waiting to be handled on the update thread. Same hand-off as <see cref="_pending" />.</summary>
@@ -87,6 +88,9 @@ public class Image : Panel
 
     private string _requestedSrc = string.Empty;
     private StorageLocation _requestedStorage = StorageLocation.Unknown;
+    private float _requestedBlur;
+    private float _requestedBlurBoxWidth;
+    private float _requestedBlurBoxHeight;
     private GPUTexture? _texture;
 
     public Image(UIContext context) : base(context)
@@ -158,11 +162,21 @@ public class Image : Panel
 
     /// <summary>
     ///     Blurs the picture, as a Gaussian sigma in the element's own pixels (CSS <c>filter: blur()</c>);
-    ///     0 for none. Set before <see cref="Src" />. A blurred image waits for its first layout to
-    ///     load, since the blur on the decoded pixels depends on the size they are shown at.
+    ///     0 for none. A blurred image waits for a settled layout box on <see cref="Update" /> before
+    ///     loading, and re-loads if the box size changes, since the blur sigma depends on the rendered size.
     /// </summary>
     [NamedSetting("blur")]
-    public float Blur { get; set; }
+    public override float Blur
+    {
+        get;
+        set
+        {
+            var clamped = MathF.Max(0f, value);
+            if (MathF.Abs(field - clamped) < 1e-4f) return;
+            field = clamped;
+            RequestLoad();
+        }
+    }
 
     /// <summary>
     ///     Called on the update thread when a load fails, once per failed load: <see cref="Src" />,
@@ -187,6 +201,10 @@ public class Image : Panel
 
     /// <summary>True once <see cref="Src" /> has been fetched, decoded and queued for the graphics device.</summary>
     public bool IsLoaded => _texture is not null && !ShowsPlaceholder;
+
+    /// <inheritdoc />
+    public override bool NeedsFrame =>
+        base.NeedsFrame || NeedsBlurFetch() || Volatile.Read(ref _pending) is not null || Volatile.Read(ref _failure) is not null;
 
     /// <summary>
     ///     Keeps this element in the update set unconditionally. The base implementation drops
@@ -245,6 +263,10 @@ public class Image : Panel
     public override void Update(UIContext uiContext)
     {
         base.Update(uiContext);
+
+        // Start (or restart after a layout/resize) a blurred fetch once the frame's root layout has
+        // settled Computed.Width/Height — never from an unsettled DrawTo intermediate box.
+        if (NeedsBlurFetch()) StartLoad(fromUpdate: true);
 
         // Exchange, not read-then-clear: a worker publishing between the two would be lost.
         if (Interlocked.Exchange(ref _pending, null) is { } pixels) ApplyTexture(pixels);
@@ -332,7 +354,7 @@ public class Image : Panel
     {
         // Lays the plane out over the whole box, which is exactly Stretch.
         base.DoLayout();
-        if (_blurAwaitsBox && Computed is { Width: > 0, Height: > 0 }) StartLoad();
+        if (NeedsBlurFetch()) Frame.Wake?.Invoke();
         _plane.UvRect = new Vector4(0, 0, 1, 1);
 
         // Cover keeps the plane on the box, rounded corners included, and draws a centred part of
@@ -395,18 +417,50 @@ public class Image : Panel
         _loadDeferred = false;
     }
 
-    private void StartLoad()
+    private bool NeedsBlurFetch()
+    {
+        if (Blur <= 0 || string.IsNullOrEmpty(Src) || _deferLoad) return false;
+        if (Computed.Width <= 0 || Computed.Height <= 0) return false;
+        return _blurAwaitsBox ||
+               Src != _requestedSrc ||
+               Storage != _requestedStorage ||
+               MathF.Abs(Blur - _requestedBlur) > 1e-3f ||
+               MathF.Abs(Computed.Width - _requestedBlurBoxWidth) > 2f ||
+               MathF.Abs(Computed.Height - _requestedBlurBoxHeight) > 2f;
+    }
+
+    private void StartLoad(bool fromUpdate = false)
     {
         _loadDeferred = false;
-        _blurAwaitsBox = Blur > 0 && !string.IsNullOrEmpty(Src) && (Computed.Width <= 0 || Computed.Height <= 0);
-        if (_blurAwaitsBox) return;
-
         var src = Src;
         var storage = Storage;
-        if (src == _requestedSrc && storage == _requestedStorage) return;
+        var blur = Blur;
+
+        if (blur > 0 && !string.IsNullOrEmpty(src) && (!fromUpdate || Computed.Width <= 0 || Computed.Height <= 0))
+        {
+            // Defer blurred loads to Update() so root.Layout() settles the real box first; an
+            // early DrawTo pass before the parent flex container sizes itself can produce a bogus
+            // narrow/enormous box whose scaled sigma collapses below 0.5 and skips blurring.
+            _blurAwaitsBox = true;
+            Frame.Wake?.Invoke();
+            return;
+        }
+
+        _blurAwaitsBox = false;
+        var boxWidth = blur > 0 ? Computed.Width : 0f;
+        var boxHeight = blur > 0 ? Computed.Height : 0f;
+        if (src == _requestedSrc &&
+            storage == _requestedStorage &&
+            MathF.Abs(blur - _requestedBlur) <= 1e-3f &&
+            (blur <= 0 || (MathF.Abs(boxWidth - _requestedBlurBoxWidth) <= 2f &&
+                           MathF.Abs(boxHeight - _requestedBlurBoxHeight) <= 2f)))
+            return;
 
         _requestedSrc = src;
         _requestedStorage = storage;
+        _requestedBlur = blur;
+        _requestedBlurBoxWidth = boxWidth;
+        _requestedBlurBoxHeight = boxHeight;
         _loadingPlaceholder = false;
 
         // Invalidates any fetch already running, whether or not a new one starts.
@@ -451,10 +505,12 @@ public class Image : Panel
 
                 // Superseding a decode that hasn't been picked up yet - drop it, not this one.
                 Interlocked.Exchange(ref _pending, holder.Texture)?.Dispose();
+                Frame.Wake?.Invoke();
             }
             catch (Exception exception)
             {
                 Interlocked.Exchange(ref _failure, new LoadFailure(exception, generation));
+                Frame.Wake?.Invoke();
             }
         });
     }

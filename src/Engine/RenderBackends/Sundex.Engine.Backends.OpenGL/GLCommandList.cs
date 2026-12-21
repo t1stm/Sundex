@@ -276,8 +276,27 @@ internal sealed class GLCommandList(GLGraphicsDevice device, ILogger logger) : I
 
         if (_blend == _pipeline!.Blend) return;
         _blend = _pipeline.Blend;
-        if (_blend == BlendMode.Alpha) GL.Enable(EnableCap.Blend);
-        else GL.Disable(EnableCap.Blend);
+        switch (_blend)
+        {
+            case BlendMode.Alpha:
+                GL.Enable(EnableCap.Blend);
+                GL.BlendFuncSeparate(BlendingFactor.SrcAlpha, BlendingFactor.OneMinusSrcAlpha,
+                    BlendingFactor.One, BlendingFactor.OneMinusSrcAlpha);
+                break;
+            case BlendMode.Premultiplied:
+                GL.Enable(EnableCap.Blend);
+                GL.BlendFuncSeparate(BlendingFactor.One, BlendingFactor.OneMinusSrcAlpha,
+                    BlendingFactor.One, BlendingFactor.OneMinusSrcAlpha);
+                break;
+            case BlendMode.Additive:
+                GL.Enable(EnableCap.Blend);
+                GL.BlendFuncSeparate(BlendingFactor.SrcAlpha, BlendingFactor.One,
+                    BlendingFactor.One, BlendingFactor.One);
+                break;
+            default:
+                GL.Disable(EnableCap.Blend);
+                break;
+        }
     }
 
     public void SetView(in Matrix4 viewProjection)

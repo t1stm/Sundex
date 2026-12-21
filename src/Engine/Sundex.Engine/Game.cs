@@ -15,6 +15,7 @@ using Sundex.Engine.Renderer;
 using Sundex.Reactive;
 using Rgba32 = SixLabors.ImageSharp.PixelFormats.Rgba32;
 using MILogger = Microsoft.Extensions.Logging.ILogger;
+using WakeTimer = System.Threading.Timer;
 
 namespace Sundex.Engine;
 
@@ -24,6 +25,7 @@ public class Game : GameWindow, IGameHost
     private readonly string _id;
     private readonly IGraphicsDevice _device;
     private readonly Action _afterRenderPass;
+    private readonly Action _wake;
 
     private static readonly (MouseButton Button, string Name)[] TracedButtons =
         [(MouseButton.Left, "left"), (MouseButton.Middle, "middle"), (MouseButton.Right, "right")];
@@ -59,6 +61,14 @@ public class Game : GameWindow, IGameHost
     private KeySet _previousKeys;
     private readonly uint[] _previousGamepadButtons = new uint[GamepadInput.MaxGamepads];
 
+    private const int QuietFramesBeforeSleep = 3;
+    private int _quietFrames;
+    private bool _skipRender;
+    private int _waiting;
+    private bool _eventActivity;
+    private Vector2 _lastPointer = new(float.NaN);
+    private WakeTimer? _wakeTimer;
+
     /// <summary>
     ///     Opens the window with the first of <paramref name="backends" /> this machine runs, or the one
     ///     <see cref="SundexEnvironment.RenderBackend" /> names.
@@ -84,6 +94,7 @@ public class Game : GameWindow, IGameHost
 
         Runtime = new GameRuntime(Logger, assemblies, _device, this);
         _afterRenderPass = AfterRenderPass;
+        _wake = Wake;
 
         if (!SundexDevelopment.Enabled) return;
         // The IDE callback and file watcher run on their own threads. Rebuilding the UI
@@ -133,6 +144,21 @@ public class Game : GameWindow, IGameHost
     /// <summary>What the context supports; filled in once it exists, before any scene initializes.</summary>
     public IGraphicsDevice Device => _device;
 
+    /// <summary>
+    ///     Skips drawing and waits on window events when nothing is moving or waiting to run. Opt-in:
+    ///     games that redraw every frame leave it off; UI apps turn it on and wire <see cref="Busy" />.
+    /// </summary>
+    public bool RenderOnDemand { get; set; }
+
+    /// <summary>Returns true while the scene still needs frames (e.g. a <c>UIContext.IsBusy</c> check).</summary>
+    public Func<bool>? Busy { get; set; }
+
+    /// <summary>Wakes an event-driven wait from any thread. Safe to call when already awake.</summary>
+    public void Wake()
+    {
+        if (Interlocked.Exchange(ref _waiting, 0) == 1) GLFW.PostEmptyEvent();
+    }
+
     /// <inheritdoc cref="GameRuntime.TryGetScreenScale" />
     public bool TryGetScreenScale(out float horizontalScale, out float verticalScale) =>
         Runtime.TryGetScreenScale(out horizontalScale, out verticalScale);
@@ -172,6 +198,8 @@ public class Game : GameWindow, IGameHost
         }
 
         RenderMarker.Debug("Game Window Initialized");
+        Frame.Wake = _wake;
+        _wakeTimer = new WakeTimer(_ => Wake(), null, Timeout.Infinite, Timeout.Infinite);
         Runtime.Initialize();
 
         AppDomain.CurrentDomain.UnhandledException +=
@@ -226,11 +254,13 @@ public class Game : GameWindow, IGameHost
     protected override void OnFramebufferResize(FramebufferResizeEventArgs e)
     {
         base.OnFramebufferResize(e);
+        _eventActivity = true;
         Runtime.Resize((e.Width, e.Height));
     }
 
     protected override void OnRenderFrame(FrameEventArgs args)
     {
+        if (_skipRender) return;
         _frame++;
         Runtime.Render(SundexEnvironment.FixedDelta ?? args.Time, _afterRenderPass);
         if (SundexDevelopment.Enabled) LogInput();
@@ -297,14 +327,91 @@ public class Game : GameWindow, IGameHost
     protected override void OnUpdateFrame(FrameEventArgs args)
     {
         base.OnUpdateFrame(args);
+        var woke = IsEventDriven;
+        if (woke)
+        {
+            IsEventDriven = false;
+            Interlocked.Exchange(ref _waiting, 0);
+            _wakeTimer?.Change(Timeout.Infinite, Timeout.Infinite);
+        }
+
         // A window without a GL context has nothing to bind.
         Context?.MakeCurrent();
 
         CursorState = CursorCaptured ? CursorState.Grabbed : CursorState.Normal;
-        Runtime.Update(SundexEnvironment.FixedDelta ?? args.Time, ReadPointer(), ReadKeyboard(), ReadGamepads());
+        var pointer = ReadPointer();
+        var keyboard = ReadKeyboard();
+        Runtime.Update(SundexEnvironment.FixedDelta ?? args.Time, pointer, keyboard, ReadGamepads());
 
         if (QuitShortcut && KeyboardState.IsKeyDown(Keys.LeftControl) && KeyboardState.IsKeyDown(Keys.Q))
             Close();
+
+        UpdateDemandState(woke, pointer, keyboard);
+    }
+
+    private void UpdateDemandState(bool woke, PointerInput pointer, KeyboardInput keyboard)
+    {
+        var eventActivity = _eventActivity;
+        _eventActivity = false;
+        var pointerActive = pointer.Position != _lastPointer || pointer.Delta != Vector2.Zero ||
+                            pointer.ScrollDelta != Vector2.Zero || pointer.HasButtonActivity;
+        _lastPointer = pointer.Position;
+
+        if (!RenderOnDemand || SundexEnvironment.ExitAfter is not null || SundexEnvironment.Capture is not null)
+        {
+            _quietFrames = 0;
+            _skipRender = false;
+            return;
+        }
+
+        var keyboardActive = !keyboard.Held.IsEmpty || !keyboard.Pressed.IsEmpty || !keyboard.Released.IsEmpty;
+        var active = woke || eventActivity || pointerActive || keyboardActive ||
+                     Frame.LastPumpActive || Frame.TickerCount > 0 || Frame.PostedCount > 0 ||
+                     Rx.PendingCount > 0 || Runtime.LastUpdateDequeued || Runtime.HasEnqueued ||
+                     Busy?.Invoke() == true;
+
+        if (active)
+        {
+            _quietFrames = 0;
+            _skipRender = false;
+            return;
+        }
+
+        _quietFrames++;
+        if (_quietFrames < QuietFramesBeforeSleep)
+        {
+            _skipRender = false;
+            return;
+        }
+
+        // Publish waiting before re-checking async queues so a post from another thread either sees
+        // _waiting == 1 and posts an empty GLFW event, or lands before our check below.
+        Interlocked.Exchange(ref _waiting, 1);
+        if (Frame.PostedCount > 0 || Runtime.HasEnqueued || Busy?.Invoke() == true)
+        {
+            Interlocked.Exchange(ref _waiting, 0);
+            _quietFrames = 0;
+            _skipRender = false;
+            return;
+        }
+
+        var nextDue = Frame.NextDue;
+        if (!double.IsPositiveInfinity(nextDue))
+        {
+            var delayMs = nextDue - Frame.Now;
+            if (delayMs <= 0)
+            {
+                Interlocked.Exchange(ref _waiting, 0);
+                _quietFrames = 0;
+                _skipRender = false;
+                return;
+            }
+
+            _wakeTimer?.Change(Math.Clamp((int)Math.Ceiling(delayMs), 1, int.MaxValue - 1), Timeout.Infinite);
+        }
+
+        _skipRender = true;
+        IsEventDriven = true;
     }
 
     private PointerInput ReadPointer()
@@ -394,18 +501,21 @@ public class Game : GameWindow, IGameHost
     protected override void OnMouseEnter()
     {
         base.OnMouseEnter();
+        _eventActivity = true;
         IsCursorInWindow = true;
     }
 
     protected override void OnMouseLeave()
     {
         base.OnMouseLeave();
+        _eventActivity = true;
         IsCursorInWindow = false;
     }
 
     protected override void OnTextInput(TextInputEventArgs e)
     {
         base.OnTextInput(e);
+        _eventActivity = true;
         Runtime.SceneManager.TextInput(e);
         LogTextInput(e);
     }
@@ -460,6 +570,7 @@ public class Game : GameWindow, IGameHost
     protected override void OnKeyDown(KeyboardKeyEventArgs e)
     {
         base.OnKeyDown(e);
+        _eventActivity = true;
 
         if (FullscreenShortcut && !e.IsRepeat && IsFullscreenShortcut(e))
         {
@@ -468,6 +579,24 @@ public class Game : GameWindow, IGameHost
         }
 
         Runtime.SceneManager.KeyDown(e);
+    }
+
+    protected override void OnKeyUp(KeyboardKeyEventArgs e)
+    {
+        base.OnKeyUp(e);
+        _eventActivity = true;
+    }
+
+    protected override void OnFocusedChanged(FocusedChangedEventArgs e)
+    {
+        base.OnFocusedChanged(e);
+        _eventActivity = true;
+    }
+
+    protected override void OnRefresh()
+    {
+        base.OnRefresh();
+        _eventActivity = true;
     }
 
     /// <summary>
@@ -511,6 +640,7 @@ public class Game : GameWindow, IGameHost
     protected override void OnFileDrop(FileDropEventArgs e)
     {
         base.OnFileDrop(e);
+        _eventActivity = true;
         if (e.FileNames.Length < 1) return;
 
         Runtime.SceneManager.FileDropped(e.FileNames);
@@ -525,6 +655,9 @@ public class Game : GameWindow, IGameHost
         }
 
         base.OnClosing(e);
+        if (ReferenceEquals(Frame.Wake, _wake)) Frame.Wake = null;
+        _wakeTimer?.Dispose();
+        _wakeTimer = null;
         CloseGpuTimings();
         Runtime.SceneManager.Shutdown();
         if (_sourceWatcher == null) return;

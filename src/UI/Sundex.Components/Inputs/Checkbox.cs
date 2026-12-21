@@ -114,9 +114,21 @@ public sealed class Checkbox : StackPanel
         Context.DequeueRender(_check, Index + 2);
     }
 
+    internal override void CollectRenderables(HashSet<Sundex.Engine.Renderer.Abstract.IRenderable> set, bool stopAtNamed = false)
+    {
+        base.CollectRenderables(set, stopAtNamed);
+        if (Visible) set.Add(_check);
+    }
+
     public override void ApplyClip(Vector4i? clip)
     {
         base.ApplyClip(clip);
         _check.ClipRect = clip;
+    }
+
+    protected override void OnTransformChanged()
+    {
+        base.OnTransformChanged();
+        _check.RenderTransform = EffectiveTransform;
     }
 }

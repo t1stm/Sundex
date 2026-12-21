@@ -3,6 +3,7 @@ using System.Runtime.InteropServices;
 using OpenTK.Mathematics;
 using OpenTK.Windowing.Common;
 using OpenTK.Windowing.GraphicsLibraryFramework;
+using Sundex.Components.Abstractions.Values;
 using Sundex.Components.Panels;
 using Sundex.Engine.AssetManagement;
 using Sundex.Engine.Renderer;
@@ -10,6 +11,7 @@ using Sundex.Engine.Renderer.Abstract;
 using Sundex.Engine.Renderer.Attributes;
 using Sundex.Engine.Renderer.Cameras;
 using Sundex.Engine.Renderer.Debug;
+using Sundex.Engine.Renderer.Textures;
 using Sundex.Engine.Text;
 using Sundex.Engine.Text.Fonts;
 using Sundex.Reactive;
@@ -34,6 +36,22 @@ public class UIContext : IGamePreloadable
     public float ViewportWidth => Camera.Width;
     public float ViewportHeight => Camera.Height;
 
+    /// <summary>
+    ///     The reader asked for less motion (CSS <c>prefers-reduced-motion</c>): transitions show their
+    ///     end value at once, smooth scrolls jump, and <c>media[reduced-motion]</c> blocks apply. Starts
+    ///     as the desktop's setting (<see cref="Motion.SystemPrefersReduced" />).
+    /// </summary>
+    public bool ReducedMotion
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            foreach (var element in _mediaWatchers.ToArray()) element.RefreshMedia();
+        }
+    } = Motion.SystemPrefersReduced();
+
     private readonly HashSet<UIElement> _mediaWatchers = [];
     private (float Width, float Height) _mediaViewport;
 
@@ -44,6 +62,33 @@ public class UIContext : IGamePreloadable
     /// </summary>
     public void MoveFocus(UIElement root, bool backwards)
     {
+        var order = CollectFocusableElements(root);
+        if (order.Count == 0) return;
+        var at = FocusedElement == null ? -1 : order.IndexOf(FocusedElement);
+        var next = backwards ? at <= 0 ? order.Count - 1 : at - 1 : (at + 1) % order.Count;
+        Focus(order[next]);
+    }
+
+    /// <summary>
+    ///     Lists every visible, enabled, focusable element under <paramref name="root" /> (scoped to the
+    ///     topmost active <see cref="ModalLayer" />, if any) along with its UI-space bounding rectangle
+    ///     <c>(x, y, width, height)</c>, for spatial arrow-key focus navigation.
+    /// </summary>
+    public IReadOnlyList<(UIElement Element, Vector4 Bounds)> GetFocusableElements(UIElement root)
+    {
+        var list = CollectFocusableElements(root);
+        var result = new (UIElement, Vector4)[list.Count];
+        for (var i = 0; i < list.Count; i++)
+        {
+            var el = list[i];
+            result[i] = (el, new Vector4(el.Computed.AbsoluteX, el.Computed.AbsoluteY, el.Computed.Width, el.Computed.Height));
+        }
+
+        return result;
+    }
+
+    private static List<UIElement> CollectFocusableElements(UIElement root)
+    {
         UIElement scope = root;
         ModalLayer? modal = null;
         FindModal(root, ref modal);
@@ -51,10 +96,7 @@ public class UIContext : IGamePreloadable
 
         var order = new List<UIElement>();
         CollectFocusable(scope, order);
-        if (order.Count == 0) return;
-        var at = FocusedElement == null ? -1 : order.IndexOf(FocusedElement);
-        var next = backwards ? at <= 0 ? order.Count - 1 : at - 1 : (at + 1) % order.Count;
-        Focus(order[next]);
+        return order;
     }
 
     private static void FindModal(UIElement element, ref ModalLayer? found)
@@ -114,6 +156,8 @@ public class UIContext : IGamePreloadable
         _createTextProvider = name => new TextProvider(_assetProvider, _fontProvider, name);
         TextProviders.Clear();
         _textProvider = TextProviders.GetOrAdd(DefaultFont, _createTextProvider);
+        ViewTransitionManager.ClearPool();
+        OffscreenEffectManager.ClearPool();
 
         // A font's glyph data takes a few hundred ms to build, on first use. Started here, the
         // build overlaps the rest of the boot instead of stalling the first label drawn.
@@ -216,49 +260,212 @@ public class UIContext : IGamePreloadable
         _updatingElements.Remove(element);
     }
 
+    private ViewTransitionManager? _viewTransitions;
+    private ViewTransitionManager ViewTransitions => _viewTransitions ??= new(this);
+    private OffscreenEffectManager? _offscreenEffects;
+    private OffscreenEffectManager OffscreenEffects => _offscreenEffects ??= new(this);
+
+    internal void RegisterOffscreenPanel(Panel panel) => OffscreenEffects.Register(panel);
+    internal void UnregisterOffscreenPanel(Panel panel) => _offscreenEffects?.Unregister(panel);
+
+    /// <summary>
+    ///     Starts a shared-element View Transition over <paramref name="root" />: snapshots every visible
+    ///     element with a <see cref="UIElement.ViewTransitionName" />, runs <paramref name="update" />, lays
+    ///     out the new state, and animates each named group's box and snapshot crossfade. Under
+    ///     <see cref="ReducedMotion" />, runs <paramref name="update" /> immediately without animation.
+    /// </summary>
+    public void StartViewTransition(UIElement root, Action update, ViewTransitionOptions? options = null) =>
+        ViewTransitions.Start(root, update, options);
+
+    /// <summary>Cancels any pending or active View Transition and restores live rendering immediately.</summary>
+    public void CancelViewTransition() => _viewTransitions?.Cancel();
+
+    /// <summary>True while a View Transition is animating.</summary>
+    public bool HasActiveViewTransition => _viewTransitions?.IsActive == true;
+
+    /// <summary>Interpolated state of every active View Transition group in draw order.</summary>
+    public IReadOnlyList<ViewTransitionGroupState> ActiveViewTransitionGroups =>
+        _viewTransitions?.GetActiveStates() ?? [];
+
+    /// <summary>
+    ///     Advances pending/active View Transitions without a GPU command list, for headless unit tests
+    ///     that do not call <see cref="Render" />.
+    /// </summary>
+    public void StepViewTransitions() => _viewTransitions?.PrepareFrame(null);
+
+    /// <summary>Whether any registered element or active View Transition needs another frame right now (for render-on-demand hosts).</summary>
+    public bool IsBusy
+    {
+        get
+        {
+            if (_viewTransitions is { IsBusy: true }) return true;
+            foreach (var element in _updatingElements)
+                if (element.NeedsFrame)
+                    return true;
+            return false;
+        }
+    }
+
     public void Render(ICommandList commands)
     {
         foreach (var element in _updatingElements) element.Update(this);
 
-        var context = commands.WithCamera(Camera);
+        _viewTransitions?.PrepareFrame(commands);
+        _offscreenEffects?.Prepare(commands, LayeredRenderQueue);
+
+        try
+        {
+            var context = commands.WithCamera(Camera);
+            var baseViewProjection = Camera.GetVPMatrix();
+            Matrix4? activeTransform = null;
+            var scissorOn = false;
+            var layerIndex = 0;
+            var hasTransition = _viewTransitions is { IsActive: true };
+            var hasOffscreen = _offscreenEffects is { HasActiveReplacements: true };
+            foreach (var queue in CollectionsMarshal.AsSpan(LayeredRenderQueue))
+            {
+                // Position in LayeredRenderQueue is the UIElement.Index depth layer - an
+                // outsized count here pinpoints which nesting depth a draw-call spike lives
+                // at (e.g. a still-unbatched fixed pool queued at that layer).
+                if (RenderMarker.Enabled && queue.Count > 0)
+                    RenderMarker.Debug("UI render layer ", $"{layerIndex} ({queue.Count} renderables)",
+                        MarkerType.Hidden);
+                layerIndex++;
+
+                if (queue.Count == 0) continue;
+                var count = 0;
+
+                foreach (var queued in queue)
+                {
+                    if (hasTransition && _viewTransitions!.ShouldSkipInMainPass(queued)) continue;
+
+                    var renderable = queued;
+                    if (hasOffscreen && _offscreenEffects!.TryResolve(queued, out var resolved))
+                    {
+                        if (resolved is null) continue;
+                        renderable = resolved;
+                    }
+
+                    // Pooled elements are "hidden" by zeroing scale rather than dequeuing (see
+                    // Panel-pool patterns like TrackEditorView's NoteBlockPool) - cull those,
+                    // anything that has flagged itself invisible (a fully transparent fill) and
+                    // anything fully clipped away before it costs a bind/upload/draw.
+                    switch (renderable)
+                    {
+                        case Renderable { IsVisible: false }:
+                        case Renderable { Scale: var scale } when scale.X <= 0 || scale.Y <= 0:
+                            continue;
+                    }
+
+                    if ((renderable as IClippable)?.ClipRect is { } clip)
+                    {
+                        if (clip.Z <= clip.X || clip.W <= clip.Y) continue;
+
+                        scissorOn = true;
+                        var left = (int)(clip.X * PixelScale.X);
+                        var top = (int)(clip.Y * PixelScale.Y);
+                        var width = (int)((clip.Z - clip.X) * PixelScale.X);
+                        var height = (int)((clip.W - clip.Y) * PixelScale.Y);
+                        commands.SetScissor(new Box2i(left, top, left + width, top + height));
+                    }
+                    else if (scissorOn)
+                    {
+                        commands.SetScissor(null);
+                        scissorOn = false;
+                    }
+
+                    var transform = (renderable as ITransformable)?.RenderTransform;
+                    if (transform != activeTransform)
+                    {
+                        activeTransform = transform;
+                        commands.SetView(transform is { } matrix ? matrix * baseViewProjection : baseViewProjection);
+                    }
+
+                    renderable.Render(context);
+                    count++;
+                }
+
+                if (RenderMarker.Enabled)
+                    RenderMarker.Debug("UI layer ", $"{layerIndex - 1} rendered {count} renderables",
+                        MarkerType.Hidden);
+            }
+
+            if (activeTransform is not null) commands.SetView(baseViewProjection);
+            if (scissorOn) commands.SetScissor(null);
+
+            if (hasTransition)
+                _viewTransitions!.RenderOverlay(commands, baseViewProjection);
+        }
+        finally
+        {
+            _offscreenEffects?.ReleaseFrame();
+        }
+    }
+
+    internal void RenderSubtreeToTarget(
+        ICommandList commands,
+        HashSet<IRenderable> renderables,
+        GPUTexture target,
+        float originX,
+        float originY,
+        float logicalWidth,
+        float logicalHeight,
+        HashSet<IRenderable>? redirected = null,
+        Dictionary<IRenderable, IRenderable>? replacements = null,
+        Matrix4? cancelTransform = null)
+    {
+        if (renderables.Count == 0 || logicalWidth <= 0 || logicalHeight <= 0) return;
+
+        var vp = Matrix4.CreateOrthographicOffCenter(
+            originX, originX + logicalWidth, originY + logicalHeight, originY, -1f, 1f);
+        vp.M33 = -0.5f;
+        vp.M43 = 0.5f;
+
+        Matrix4? invCancel = null;
+        if (cancelTransform is { } ownTransform)
+        {
+            var det = ownTransform.M11 * ownTransform.M22 - ownTransform.M12 * ownTransform.M21;
+            if (MathF.Abs(det) > 1e-8f) invCancel = ownTransform.Inverted();
+        }
+
+        commands.BeginPass(new PassDescription(target, Vector4.Zero));
+        commands.SetView(vp);
+        var context = new RenderContext(commands, Camera);
+        Matrix4? activeTransform = null;
         var scissorOn = false;
-        var layerIndex = 0;
+        var scale = PixelScale;
+
         foreach (var queue in CollectionsMarshal.AsSpan(LayeredRenderQueue))
         {
-            // Position in LayeredRenderQueue is the UIElement.Index depth layer - an
-            // outsized count here pinpoints which nesting depth a draw-call spike lives
-            // at (e.g. a still-unbatched fixed pool queued at that layer).
-            if (RenderMarker.Enabled && queue.Count > 0)
-                RenderMarker.Debug("UI render layer ", $"{layerIndex} ({queue.Count} renderables)",
-                    MarkerType.Hidden);
-            layerIndex++;
-
             if (queue.Count == 0) continue;
-            var count = 0;
-
-            foreach (var renderable in queue)
+            foreach (var queued in queue)
             {
-                // Pooled elements are "hidden" by zeroing scale rather than dequeuing (see
-                // Panel-pool patterns like TrackEditorView's NoteBlockPool) - cull those,
-                // anything that has flagged itself invisible (a fully transparent fill) and
-                // anything fully clipped away before it costs a bind/upload/draw.
+                if (!renderables.Contains(queued)) continue;
+
+                var renderable = queued;
+                if (replacements is not null && replacements.TryGetValue(queued, out var replaced))
+                    renderable = replaced;
+                else if (redirected is not null && redirected.Contains(queued))
+                    continue;
+
                 switch (renderable)
                 {
                     case Renderable { IsVisible: false }:
-                    case Renderable { Scale: var scale } when scale.X <= 0 || scale.Y <= 0:
+                    case Renderable { Scale: var rScale } when rScale.X <= 0 || rScale.Y <= 0:
                         continue;
                 }
 
                 if ((renderable as IClippable)?.ClipRect is { } clip)
                 {
                     if (clip.Z <= clip.X || clip.W <= clip.Y) continue;
+                    var left = Math.Clamp((int)((clip.X - originX) * scale.X), 0, target.Width);
+                    var top = Math.Clamp((int)((clip.Y - originY) * scale.Y), 0, target.Height);
+                    var right = Math.Clamp((int)((clip.Z - originX) * scale.X), left, target.Width);
+                    var bottom = Math.Clamp((int)((clip.W - originY) * scale.Y), top, target.Height);
+                    if (right <= left || bottom <= top) continue;
 
+                    commands.SetScissor(new Box2i(left, top, right, bottom));
                     scissorOn = true;
-                    var left = (int)(clip.X * PixelScale.X);
-                    var top = (int)(clip.Y * PixelScale.Y);
-                    var width = (int)((clip.Z - clip.X) * PixelScale.X);
-                    var height = (int)((clip.W - clip.Y) * PixelScale.Y);
-                    commands.SetScissor(new Box2i(left, top, left + width, top + height));
                 }
                 else if (scissorOn)
                 {
@@ -266,16 +473,22 @@ public class UIContext : IGamePreloadable
                     scissorOn = false;
                 }
 
-                renderable.Render(context);
-                count++;
-            }
+                var transform = (renderable as ITransformable)?.RenderTransform;
+                if (invCancel is { } inv)
+                    transform = transform is { } t ? t * inv : inv;
 
-            if (RenderMarker.Enabled)
-                RenderMarker.Debug("UI layer ", $"{layerIndex - 1} rendered {count} renderables",
-                    MarkerType.Hidden);
+                if (transform != activeTransform)
+                {
+                    activeTransform = transform;
+                    commands.SetView(transform is { } matrix ? matrix * vp : vp);
+                }
+
+                renderable.Render(context);
+            }
         }
 
         if (scissorOn) commands.SetScissor(null);
+        commands.EndPass();
     }
 
     #region Pointer routing / focus

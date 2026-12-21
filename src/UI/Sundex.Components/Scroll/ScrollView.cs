@@ -50,16 +50,30 @@ public class ScrollView : Panel
     /// <summary>Pixels scrolled per wheel notch.</summary>
     public float WheelSpeed { get; set; } = 48;
 
+    /// <summary>Whether a wheel notch glides or jumps.</summary>
+    [NamedSetting("scroll-behavior")]
+    public ScrollBehavior ScrollBehavior { get; set; }
+
+    /// <summary>The scroll. Setting it jumps there, and stops a glide on the way.</summary>
     public float ScrollY
     {
         get => _scrollY;
         set
         {
-            var clamped = Math.Clamp(value, 0, MaxScroll);
-            if (Math.Abs(_scrollY - clamped) < 0.0001f) return;
-            _scrollY = clamped;
-            InvalidateLayout();
+            _smooth?.Stop();
+            SetScrollY(value);
         }
+    }
+
+    private SmoothScroll? _smooth;
+
+    private void SetScrollY(float value)
+    {
+        if (IsDisposed) return;
+        var clamped = Math.Clamp(value, 0, MaxScroll);
+        if (Math.Abs(_scrollY - clamped) < 0.0001f) return;
+        _scrollY = clamped;
+        InvalidateLayout();
     }
 
     /// <summary>
@@ -75,7 +89,16 @@ public class ScrollView : Panel
     public override bool HandleScroll(Vector2 scrollDelta)
     {
         if (MaxScroll <= 0) return false;
-        ScrollY -= scrollDelta.Y * WheelSpeed;
+        if (ScrollBehavior == ScrollBehavior.Smooth && SmoothScroll.IsNotch(scrollDelta.Y))
+        {
+            _smooth ??= new SmoothScroll(() => _scrollY, SetScrollY, () => MaxScroll);
+            _smooth.Wheel(_smooth.Destination - scrollDelta.Y * WheelSpeed);
+        }
+        else
+        {
+            ScrollY -= scrollDelta.Y * WheelSpeed;
+        }
+
         return true;
     }
 
@@ -170,6 +193,12 @@ public class ScrollView : Panel
         foreach (var child in Children) child.ApplyClip(own);
         if (Background != null) Background.ClipRect = clip;
         _bar.ApplyClip(clip);
+    }
+
+    protected override void OnTransformChanged()
+    {
+        base.OnTransformChanged();
+        _bar.UpdateTransform();
     }
 
     public override UIElement? HitTest(float x, float y)

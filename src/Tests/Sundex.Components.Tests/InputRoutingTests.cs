@@ -380,6 +380,64 @@ public class InputRoutingTests
     }
 
     [Fact]
+    public void FlexHitTest_HigherZIndexDescendantWinsOverLowerZIndexLaterSibling()
+    {
+        var ctx = new TestUIContext();
+        var shell = new FlexPanel(ctx) { Width = 800, Height = 600 };
+
+        // Earlier z=0 container holding a z=300 sheet (like page-frame -> dock-sheet).
+        var frame = new FlexPanel(ctx) { Width = 800, Height = 600 };
+        var sheet = new FlexPanel(ctx)
+        {
+            Position = Placement.Absolute,
+            Right = 0,
+            Top = 0,
+            Width = 300,
+            Height = 600,
+            ZIndex = 300
+        };
+        var tab = new Panel(ctx) { Width = 150, Height = 44, Focusable = true };
+        var tabClicks = 0;
+        tab.OnClick = _ => tabClicks++;
+        sheet.AddChild(tab);
+        frame.AddChild(sheet);
+
+        // Later z=200 full-screen sibling (like player-layer -> player-full).
+        var playerLayer = new FlexPanel(ctx)
+        {
+            Position = Placement.Absolute,
+            Left = 0,
+            Top = 0,
+            Right = 0,
+            Bottom = 0,
+            ZIndex = 200
+        };
+        var playerFull = new FlexPanel(ctx)
+        {
+            Position = Placement.Absolute,
+            Left = 0,
+            Top = 0,
+            Right = 0,
+            Bottom = 0
+        };
+        playerLayer.AddChild(playerFull);
+
+        shell.AddChild(frame);
+        shell.AddChild(playerLayer);
+        shell.Layout();
+
+        // Point over the sheet's tab hits the z=300 tab, not the z=200 full-screen sibling.
+        Assert.Same(tab, shell.HitTest(550, 20));
+        Press(ctx, shell, 550, 20);
+        Release(ctx, shell, 550, 20);
+        Assert.Equal(1, tabClicks);
+        Assert.Same(tab, ctx.FocusedElement);
+
+        // Point outside the sheet still hits the z=200 full-screen sibling.
+        Assert.Same(playerFull, shell.HitTest(200, 200));
+    }
+
+    [Fact]
     public void Focus_EscapeBlursAndKeysRouteToFocused()
     {
         var (ctx, root) = NewTree();

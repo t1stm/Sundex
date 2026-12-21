@@ -1,4 +1,5 @@
 using OpenTK.Mathematics;
+using Sundex.Components.Abstractions.Values;
 using Sundex.Components.Panels;
 using Sundex.Core.Renderer.Planes;
 using Sundex.Reactive;
@@ -15,7 +16,11 @@ public class FillTransitionTests
     public void AFillChangedAgainPartWay_StillReachesItsColour()
     {
         var ctx = new TestUIContext();
-        var panel = new Panel(ctx) { Width = 10, Height = 10, Fill = Off, TransitionMs = 300 };
+        var panel = new Panel(ctx)
+        {
+            Width = 10, Height = 10, Fill = Off,
+            Transition = new Transitions(new Dictionary<string, Transitions.Spec> { ["fill"] = new(300, 0, progress => progress) })
+        };
         panel.DrawTo(ctx);
         var on = Rx.State(false);
         var scope = Scope.Root();

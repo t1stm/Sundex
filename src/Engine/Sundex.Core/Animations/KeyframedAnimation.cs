@@ -9,7 +9,8 @@ public class KeyframedAnimation : Animation
     {
         Keyframes = keyframes;
         Features = AnimationFeature.TransformAdd | AnimationFeature.ScaleMultiply | AnimationFeature.RotationAdd |
-                   AnimationFeature.DeltaAlpha | AnimationFeature.ColorValue;
+                   AnimationFeature.DeltaAlpha | AnimationFeature.ColorValue | AnimationFeature.BorderRadius |
+                   AnimationFeature.Blur;
     }
 
     public IReadOnlyList<Keyframe> Keyframes { get; }
@@ -27,13 +28,17 @@ public class KeyframedAnimation : Animation
         {
             Features = Features,
             AffectsChildren = AffectsChildren,
-            LoopingMode = LoopingMode
+            LoopingMode = LoopingMode,
+            DelayMs = DelayMs,
+            ScaleOrigin = ScaleOrigin
         };
     }
 
     private (Keyframe Current, Keyframe? Next, float Progress) GetCurrentState()
     {
-        var elapsed = (float)TimingStopwatch.ElapsedMilliseconds;
+        var elapsed = (float)TimingStopwatch.ElapsedMilliseconds - DelayMs;
+        if (elapsed < 0)
+            return Keyframes.Count == 0 ? (default, null, 0f) : (Keyframes[0], null, 0f);
         var totalLength = (float)AnimationLength.TotalMilliseconds;
 
         var loopStartIndex = -1;
@@ -119,7 +124,9 @@ public class KeyframedAnimation : Animation
             if (elapsed < currentStart + data.LengthMs)
             {
                 var progress = (elapsed - currentStart) / data.LengthMs;
-                progress = SteppingFunctions.Apply(data.SteppingFunction, progress);
+                progress = data.CustomCurve is { } curve
+                    ? (float)curve(progress)
+                    : SteppingFunctions.Apply(data.SteppingFunction, progress);
                 return (data, index + 1 < Keyframes.Count ? Keyframes[index + 1] : null, progress);
             }
 
@@ -134,18 +141,25 @@ public class KeyframedAnimation : Animation
     public override Vector3 GetTransform_Add(Renderable renderable)
     {
         var (current, next, progress) = GetCurrentState();
-        if (next == null) return current.Position;
+        var currentPos = ResolveTranslate(current, renderable);
+        if (next == null) return currentPos;
 
-        if (!current.BezierP1.HasValue) return Vector3.Lerp(current.Position, next.Value.Position, progress);
+        var nextPos = ResolveTranslate(next.Value, renderable);
+        if (!current.BezierP1.HasValue) return Vector3.Lerp(currentPos, nextPos, progress);
         return current.BezierP2.HasValue
             ?
             // Cubic Bezier
-            CalculateCubicBezier(current.Position, current.BezierP1.Value, current.BezierP2.Value, next.Value.Position,
-                progress)
+            CalculateCubicBezier(currentPos, current.BezierP1.Value, current.BezierP2.Value, nextPos, progress)
             :
             // Quadratic Bezier
-            CalculateQuadraticBezier(current.Position, current.BezierP1.Value, next.Value.Position, progress);
+            CalculateQuadraticBezier(currentPos, current.BezierP1.Value, nextPos, progress);
     }
+
+    private static Vector3 ResolveTranslate(in Keyframe frame, Renderable renderable) =>
+        frame.Position + new Vector3(
+            frame.TranslatePercent.X * renderable.Scale.X,
+            frame.TranslatePercent.Y * renderable.Scale.Y,
+            0);
 
     private static Vector3 CalculateQuadraticBezier(Vector3 start, Vector3 control, Vector3 end, float progress)
     {
@@ -199,5 +213,31 @@ public class KeyframedAnimation : Animation
 
         var nextColor = next.Value.Color ?? Vector4.One;
         return Vector4.Lerp(currentColor, nextColor, progress);
+    }
+
+    public override float? GetBorderRadius(Renderable renderable)
+    {
+        var (current, next, progress) = GetCurrentState();
+        if (current.BorderRadius == null && next?.BorderRadius == null) return null;
+        var a = ResolveRadius(current, renderable);
+        if (next == null) return a;
+        var b = ResolveRadius(next.Value, renderable);
+        return MathHelper.Lerp(a, b, progress);
+    }
+
+    private static float ResolveRadius(in Keyframe frame, Renderable renderable)
+    {
+        if (frame.BorderRadius is not { } radius) return 0f;
+        return frame.BorderRadiusIsPercent ? radius * renderable.Scale.Y : radius;
+    }
+
+    public override float? GetBlur(Renderable renderable)
+    {
+        var (current, next, progress) = GetCurrentState();
+        if (current.Blur == null && next?.Blur == null) return null;
+        var a = current.Blur ?? 0f;
+        if (next == null) return a;
+        var b = next.Value.Blur ?? 0f;
+        return MathHelper.Lerp(a, b, progress);
     }
 }

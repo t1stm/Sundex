@@ -14,11 +14,20 @@ public abstract class Animation(TimeSpan timespan)
     public bool AffectsChildren { get; set; } = true;
     public AnimationLoopingMode LoopingMode { get; set; } = AnimationLoopingMode.None;
 
+    /// <summary>Start delay in milliseconds before the animation begins advancing.</summary>
+    public float DelayMs { get; set; }
+
+    /// <summary>Normalized (0–1) pivot on the renderable's box for animated scale and rotation; null for top-left.</summary>
+    public Vector2? ScaleOrigin { get; set; }
+
     protected internal ISeekableStopwatch TimingStopwatch { get; } = new SeekableStopwatch();
     protected TimeSpan AnimationLength { get; set; } = timespan;
     protected Action? CallbackOnFinish { get; set; }
 
     public bool IsRunning => TimingStopwatch.IsRunning || (IsReset && !(IsReset = false));
+
+    /// <summary>Side-effect-free check for whether this animation still needs frames to draw.</summary>
+    public bool IsActive => TimingStopwatch.IsRunning || IsReset;
 
     /// <summary>
     ///     Gets the current position multiplication transform of this animation.
@@ -90,6 +99,12 @@ public abstract class Animation(TimeSpan timespan)
         return 0;
     }
 
+    /// <summary>Animated border radius in pixels for <see cref="Renderer.Planes.IBorderRadius" /> renderables, or null to keep the element's own.</summary>
+    public virtual float? GetBorderRadius(Renderable renderable) => null;
+
+    /// <summary>Animated backdrop blur strength, or null to keep the element's own.</summary>
+    public virtual float? GetBlur(Renderable renderable) => null;
+
     /// <summary>
     ///     Executes a given animation.
     /// </summary>
@@ -102,5 +117,12 @@ public abstract class Animation(TimeSpan timespan)
     {
         TimingStopwatch.Reset();
         IsReset = true;
+    }
+
+    /// <summary>Jumps to the end of the animation and stops its clock (used under reduced motion).</summary>
+    public virtual void Finish()
+    {
+        TimingStopwatch.Stop();
+        TimingStopwatch.Seek((long)Math.Ceiling(DelayMs + AnimationLength.TotalMilliseconds));
     }
 }

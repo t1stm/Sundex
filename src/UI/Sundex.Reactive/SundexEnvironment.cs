@@ -91,6 +91,10 @@ public static class SundexEnvironment
     [SundexVariable("SUNDEX_AUDIO")]
     public static bool? Audio { get; set; }
 
+    /// <summary>Overrides the desktop's reduced-motion setting.</summary>
+    [SundexVariable("SUNDEX_REDUCED_MOTION")]
+    public static bool? ReducedMotion { get; set; }
+
     /// <summary>Seconds passed to every update and render instead of the measured frame time.</summary>
     [SundexVariable("SUNDEX_FIXED_DT", Min = 1e-4, Max = 1)]
     public static double? FixedDelta { get; set; }

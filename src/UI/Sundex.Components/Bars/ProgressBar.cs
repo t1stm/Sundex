@@ -132,6 +132,13 @@ public class ProgressBar : UIElement
         ForegroundPanel.StopRendering();
     }
 
+    internal override void CollectRenderables(HashSet<Sundex.Engine.Renderer.Abstract.IRenderable> set, bool stopAtNamed = false)
+    {
+        if (!Visible) return;
+        BackgroundPanel.CollectRenderables(set, stopAtNamed);
+        ForegroundPanel.CollectRenderables(set, stopAtNamed);
+    }
+
     public override void ApplyStyleSheet(StyleSheet styleSheet)
     {
         base.ApplyStyleSheet(styleSheet);
@@ -203,6 +210,13 @@ public class ProgressBar : UIElement
     {
         BackgroundPanel.ApplyClip(clip);
         ForegroundPanel.ApplyClip(clip);
+    }
+
+    protected override void OnTransformChanged()
+    {
+        base.OnTransformChanged();
+        BackgroundPanel.UpdateTransform();
+        ForegroundPanel.UpdateTransform();
     }
 
     protected override void ApplyStyleValue(StyleSheet styleSheet, IStyleValue? styleValue, PropertyInfo propertyInfo)

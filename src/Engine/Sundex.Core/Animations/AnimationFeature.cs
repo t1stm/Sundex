@@ -14,5 +14,7 @@ public enum AnimationFeature
     ScaleAdd = 1 << 3,
     RotationAdd = 1 << 4,
     ColorValue = 1 << 5,
-    DeltaAlpha = 1 << 6
+    DeltaAlpha = 1 << 6,
+    BorderRadius = 1 << 7,
+    Blur = 1 << 8
 }

@@ -55,7 +55,8 @@ float4 fragmentMain(VertexOut input) : SV_Target0
         float dist = roundedBoxSDF(input.vLocalPos, Draw.u_ScaleAndBorderPx.xy * 0.5, borderRadius);
         float pixel = length(float2(ddx(dist), ddy(dist)));
         float alpha = clamp(0.5 - dist / max(pixel, 1e-4), 0.0, 1.0);
-        color.a *= alpha;
+        if (Draw.u_ScaleAndBorderPx.w > 0.5) color *= alpha;
+        else color.a *= alpha;
     }
 
     return color;

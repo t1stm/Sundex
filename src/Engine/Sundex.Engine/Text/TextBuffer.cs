@@ -5,7 +5,7 @@ using Sundex.Engine.Renderer.Buffers;
 
 namespace Sundex.Engine.Text;
 
-public class TextBuffer(ITextProvider provider) : IRenderable, IClippable, IDisposable
+public class TextBuffer(ITextProvider provider) : IRenderable, IClippable, ITransformable, IDisposable
 {
     public readonly GpuBuffer<TextCharacter>.WithCPUCache Characters = new(BufferUsage.Vertex);
     public readonly ITextProvider TextProvider = provider;
@@ -20,6 +20,9 @@ public class TextBuffer(ITextProvider provider) : IRenderable, IClippable, IDisp
 
     /// <inheritdoc />
     public Vector4i? ClipRect { get; set; }
+
+    /// <inheritdoc />
+    public Matrix4? RenderTransform { get; set; }
 
     public void Dispose()
     {

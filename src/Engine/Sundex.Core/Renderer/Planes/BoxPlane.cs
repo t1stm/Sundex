@@ -32,6 +32,27 @@ public sealed class BoxPlane : Renderable, IGamePreloadable, IBorderRadius
     public Vector4 GlowColor;
     public Vector4 Glow = new(0.5f, 0.5f, 1, 1);
 
+    /// <summary>Box shadow colour (alpha 0 disables the shadow).</summary>
+    public Vector4 ShadowColor;
+
+    /// <summary>Box shadow parameters: (offsetX, offsetY, blur, spread) in logical pixels.</summary>
+    public Vector4 ShadowParams;
+
+    /// <summary>True for an inset box-shadow drawn inside the box; false for an outer drop shadow.</summary>
+    public bool ShadowInset;
+
+    /// <summary>Focus ring / outline colour (alpha 0 disables the outline).</summary>
+    public Vector4 OutlineColor;
+
+    /// <summary>Focus ring / outline width in logical pixels.</summary>
+    public float OutlineWidth;
+
+    /// <summary>Focus ring / outline offset from the box border (positive = outside, negative = inside).</summary>
+    public float OutlineOffset;
+
+    /// <summary>Optional triangle shape mode: 0 = rounded box (default), -1 = up triangle, +1 = down triangle.</summary>
+    public int TriangleDirection;
+
     /// <summary>The blur of what's behind the fill; a strength of 0 draws no backdrop.</summary>
     public BackgroundBlur BackgroundBlur;
 
@@ -87,16 +108,33 @@ public sealed class BoxPlane : Renderable, IGamePreloadable, IBorderRadius
         commands.SetIndexBuffer(UnitQuad.Indices);
         if (backdrop is { } blurred) commands.SetTexture(2, blurred.Texture, Sampler.LinearClamp);
 
+        var shadowPad = !ShadowInset && ShadowColor.W > 0
+            ? MathF.Max(MathF.Abs(ShadowParams.X), MathF.Abs(ShadowParams.Y)) + MathF.Max(0f, ShadowParams.W) + ShadowParams.Z * 2.5f + 2f
+            : 0f;
+        var outlinePad = OutlineColor.W > 0 && OutlineWidth > 0
+            ? MathF.Max(0f, OutlineOffset + OutlineWidth) + 2f
+            : 0f;
+        var pad = MathF.Max(shadowPad, outlinePad);
+        var drawModel = pad > 0
+            ? Matrix4.CreateScale(Scale.X + pad * 2f, Scale.Y + pad * 2f, 1f) *
+              Matrix4.CreateTranslation(Position.X - pad, Position.Y - pad, Position.Z)
+            : Model;
+
         var uniforms = new Uniform
         {
-            Model = Model,
+            Model = drawModel,
             Color = Color,
             BorderColor = BorderColor,
             Border = BorderWidths,
-            ScaleRadiusBackdrop = new Vector4(Scale.X, Scale.Y, BorderRadius, backdrop is null ? -1 : 1),
+            ScaleRadiusBackdrop = new Vector4(Scale.X, Scale.Y, BorderRadius,
+                TriangleDirection < 0 ? -2f : TriangleDirection > 0 ? -3f : (backdrop is null ? -1f : 1f)),
             GlowColor = GlowColor,
             Glow = Glow,
-            UvRect = backdrop?.UvRect ?? new Vector4(0, 0, 1, 1)
+            UvRect = backdrop?.UvRect ?? new Vector4(0, 0, 1, 1),
+            ShadowColor = ShadowColor,
+            ShadowParams = ShadowParams,
+            OutlineColor = OutlineColor,
+            Extra = new Vector4(pad, ShadowInset ? 1f : 0f, OutlineWidth, OutlineOffset)
         };
         commands.PushUniforms(1, uniforms);
         commands.DrawIndexed(UnitQuad.IndexCount);
@@ -135,7 +173,7 @@ public sealed class BoxPlane : Renderable, IGamePreloadable, IBorderRadius
         static int RoundUp(int pixels) => (pixels + BackdropStep - 1) / BackdropStep * BackdropStep;
     }
 
-    [StructLayout(LayoutKind.Explicit, Size = 176)]
+    [StructLayout(LayoutKind.Explicit, Size = 240)]
     public struct Uniform
     {
         [FieldOffset(0)] public Matrix4 Model;
@@ -146,5 +184,9 @@ public sealed class BoxPlane : Renderable, IGamePreloadable, IBorderRadius
         [FieldOffset(128)] public Vector4 GlowColor;
         [FieldOffset(144)] public Vector4 Glow;
         [FieldOffset(160)] public Vector4 UvRect;
+        [FieldOffset(176)] public Vector4 ShadowColor;
+        [FieldOffset(192)] public Vector4 ShadowParams;
+        [FieldOffset(208)] public Vector4 OutlineColor;
+        [FieldOffset(224)] public Vector4 Extra;
     }
 }

@@ -697,6 +697,41 @@ public class ImageTests
         }));
     }
 
+    [Fact]
+    public async Task BlurredImage_WaitsForSettledBoxOnUpdate_AndReloadsWhenBoxChanges()
+    {
+        var context = new TestUIContext();
+        var image = new Image(context)
+        {
+            Blur = 24,
+            Src = Wide,
+            Width = 128,
+            Height = 30000
+        };
+
+        // Premature layout (e.g. during DrawTo before parent settles) must not lock in a bogus fetch.
+        image.Layout();
+        Assert.Equal(0, image.LoadCount);
+
+        // Once the real layout settles and Update runs, it loads once at the settled box.
+        image.Width = 1408;
+        image.Height = 880;
+        image.Layout();
+        image.Update(context);
+        Assert.Equal(1, image.LoadCount);
+        await Settle(image, context);
+        Assert.True(image.IsLoaded);
+
+        // Resizing the box reloads with the new box dimensions.
+        image.Width = 2112;
+        image.Height = 1188;
+        image.Layout();
+        image.Update(context);
+        Assert.Equal(2, image.LoadCount);
+        await Settle(image, context);
+        Assert.True(image.IsLoaded);
+    }
+
     private static async Task ServeNotFound(TcpListener server)
     {
         var cancel = TestContext.Current.CancellationToken;

@@ -128,11 +128,23 @@ public partial class Panel(UIContext context) : UIElement(context), IColoredBack
     public override void StopRendering()
     {
         base.StopRendering();
+        Context.UnregisterOffscreenPanel(this);
         if (Background != null)
             Context.DequeueRender(Background, Index);
 
         // Cascade so removing a subtree (e.g. closing a modal) dequeues everything in it.
         foreach (var child in Children) child.StopRendering();
+    }
+
+    internal override void CollectRenderables(HashSet<Sundex.Engine.Renderer.Abstract.IRenderable> set, bool stopAtNamed = false)
+    {
+        if (!Visible) return;
+        if (Background != null) set.Add(Background);
+        foreach (var child in Children)
+        {
+            if (stopAtNamed && ViewTransitionManager.NormalizeName(child.ViewTransitionName) is not null) continue;
+            child.CollectRenderables(set, stopAtNamed);
+        }
     }
 
     public override void Test(PointerInput mouse, Vector2 scale)
@@ -146,7 +158,7 @@ public partial class Panel(UIContext context) : UIElement(context), IColoredBack
 
     public override UIElement? HitTest(float x, float y)
     {
-        if (!Visible) return null;
+        if (!Visible || PointerEvents == PointerEvents.None) return null;
         var best = base.HitTest(x, y);
         foreach (var child in Children)
         {
@@ -172,14 +184,36 @@ public partial class Panel(UIContext context) : UIElement(context), IColoredBack
 
     public override void ApplyClip(Vector4i? clip)
     {
+        PanelClipRect = clip;
         Background?.ClipRect = clip;
         foreach (var child in Children) child.ApplyClip(clip);
     }
+
+    protected override void OnTransformChanged()
+    {
+        base.OnTransformChanged();
+        if (Background != null) Background.RenderTransform = EffectiveTransform;
+        foreach (var child in Children) child.UpdateTransform();
+    }
+
+    private (float Width, float Height) _lastContainerSize;
 
     protected override void DoLayout()
     {
         PlaceBackground();
         foreach (var child in Children) child.Layout();
+    }
+
+    private static void NotifyContainerDescendants(Panel container)
+    {
+        foreach (var child in container.Children)
+        {
+            if (child.UsesContainerUnits) child.RefreshContainerUnits();
+            if (child is Panel inner &&
+                (string.IsNullOrEmpty(inner.ContainerType) ||
+                 string.Equals(inner.ContainerType, "normal", StringComparison.OrdinalIgnoreCase)))
+                NotifyContainerDescendants(inner);
+        }
     }
 
     /// <summary>Puts the viewport and the background where this panel now is.</summary>
@@ -194,6 +228,20 @@ public partial class Panel(UIContext context) : UIElement(context), IColoredBack
 
         Background?.SetPosition((x, y, 0));
         Background?.Scale = (Computed.Width, Computed.Height, 1);
+        if (Background != null) Background.RenderTransform = EffectiveTransform;
+        if (_gradientPlane != null) RefreshGradient();
+
+        if (!string.IsNullOrEmpty(ContainerType) &&
+            !string.Equals(ContainerType, "normal", StringComparison.OrdinalIgnoreCase))
+        {
+            var size = (Computed.Width, Computed.Height);
+            if (MathF.Abs(size.Width - _lastContainerSize.Width) > 0.5f ||
+                MathF.Abs(size.Height - _lastContainerSize.Height) > 0.5f)
+            {
+                _lastContainerSize = size;
+                NotifyContainerDescendants(this);
+            }
+        }
     }
 
     /// <summary>Makes this panel a group: its descendants apply <c>state[group-hovered]</c> while it is hovered.</summary>
@@ -217,6 +265,7 @@ public partial class Panel(UIContext context) : UIElement(context), IColoredBack
 
     protected override void OnDispose()
     {
+        Context.UnregisterOffscreenPanel(this);
         base.OnDispose();
         foreach (var child in _children.ToArray()) child.Dispose();
     }
@@ -263,6 +312,7 @@ public partial class Panel(UIContext context) : UIElement(context), IColoredBack
         // A panel that isn't drawn itself must not queue its children either - they
         // queue with the whole subtree once this panel gets its DrawTo.
         if (Drawn) child.DrawTo(Context);
+        child.UpdateTransform();
         child.InvalidateCoordinates();
         InvalidateMeasure();
     }
@@ -280,6 +330,7 @@ public partial class Panel(UIContext context) : UIElement(context), IColoredBack
     {
         if (!Visible) return;
         base.DrawTo(ctx);
+        SyncOffscreenRegistration();
         Background?.Update();
         foreach (var child in _children)
             child.DrawTo(ctx);

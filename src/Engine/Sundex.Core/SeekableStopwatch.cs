@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Sundex.Reactive;
 
 namespace Sundex.Core;
 
@@ -77,7 +78,7 @@ public class SeekableStopwatch : ISeekableStopwatch
         Lock.Wait();
 
         Running = false;
-        StopTime = Stopwatch.GetTimestamp();
+        StopTime = GetCurrentTime();
 
         Lock.Release();
     }
@@ -101,8 +102,9 @@ public class SeekableStopwatch : ISeekableStopwatch
         Lock.Release();
     }
 
+    /// <summary>The animation clock (<see cref="Frame.AnimationNow" />) in stopwatch ticks, so a time scale slows keyframes too.</summary>
     protected static long GetCurrentTime()
     {
-        return Stopwatch.GetTimestamp();
+        return (long)(Frame.AnimationNow * Stopwatch.Frequency / 1000);
     }
 }

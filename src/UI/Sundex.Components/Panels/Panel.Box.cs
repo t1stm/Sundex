@@ -1,5 +1,6 @@
 using OpenTK.Mathematics;
 using Sundex.Components.Abstractions;
+using Sundex.Components.Abstractions.Values;
 using Sundex.Components.Attributes;
 using Sundex.Core.Renderer.Planes;
 using Sundex.Reactive;
@@ -14,16 +15,15 @@ namespace Sundex.Components.Panels;
 /// </summary>
 public partial class Panel
 {
-    // Never ended. A fill changes inside a style binding's effect, whose scope ends when the binding next changes and
-    // would stop the transition part-way.
-    private static readonly Scope TransitionScope = Scope.Root();
-
     private BoxPlane? _box;
-    private Vector4 _fill, _fillShown, _borderColor, _glowColor;
+    private Vector4 _fill, _fillShown, _borderColor, _borderColorShown, _glowColor, _glowColorShown;
     private Vector4 _glow = new(0.5f, 0.5f, 1, 1);
     private float _borderTop, _borderRight, _borderBottom, _borderLeft;
     private BackgroundBlur _blur;
-    private bool _fillTicking;
+    private BoxShadow _boxShadow;
+    private float _outlineWidth;
+    private float _outlineOffset;
+    private Vector4 _outlineColor, _outlineColorShown;
 
     /// <summary>
     ///     The box's colour. Unlike <see cref="Panel.Background" />, which swaps in a plane of its
@@ -37,15 +37,13 @@ public partial class Panel
         {
             if (_fill == value) return;
             _fill = value;
-            if (TransitionMs > 0 && _box != null && Drawn) StartFillTransition();
-            else _fillShown = value;
-            RefreshBox();
+            Transit("fill", _fillShown, value, shown =>
+            {
+                _fillShown = shown;
+                RefreshBox();
+            });
         }
     }
-
-    /// <summary>How long a change of <see cref="Fill" /> takes, in ms: a CSS colour transition.</summary>
-    [NamedSetting("transition")]
-    public float TransitionMs { get; set; }
 
     [NamedSetting("border-color")]
     public Vector4 BorderColor
@@ -54,7 +52,11 @@ public partial class Panel
         set
         {
             _borderColor = value;
-            RefreshBox();
+            Transit("border-color", _borderColorShown, value, shown =>
+            {
+                _borderColorShown = shown;
+                RefreshBox();
+            });
         }
     }
 
@@ -133,7 +135,11 @@ public partial class Panel
         set
         {
             _glowColor = value;
-            RefreshBox();
+            Transit("glow-color", _glowColorShown, value, shown =>
+            {
+                _glowColorShown = shown;
+                RefreshBox();
+            });
         }
     }
 
@@ -177,14 +183,88 @@ public partial class Panel
         }
     } = 1;
 
+    /// <summary>Outer or inset box shadow drawn by the box plane (CSS <c>box-shadow</c>).</summary>
+    [NamedSetting("box-shadow")]
+    public BoxShadow BoxShadow
+    {
+        get => _boxShadow;
+        set
+        {
+            if (_boxShadow == value) return;
+            _boxShadow = value;
+            RefreshBox();
+        }
+    }
+
+    /// <summary>Focus ring / outline shorthand (<c>2px solid #fff</c> or <c>none</c>); does not affect layout.</summary>
+    [NamedSetting("outline")]
+    public OutlineSpec Outline
+    {
+        get => new(_outlineWidth, _outlineColor);
+        set
+        {
+            _outlineWidth = value.Width;
+            OutlineColor = value.Color;
+            RefreshBox();
+        }
+    }
+
+    /// <summary>Focus ring / outline width in logical pixels.</summary>
+    [NamedSetting("outline-width")]
+    public float OutlineWidth
+    {
+        get => _outlineWidth;
+        set
+        {
+            var clamped = MathF.Max(0f, value);
+            if (MathF.Abs(_outlineWidth - clamped) < 1e-4f) return;
+            _outlineWidth = clamped;
+            RefreshBox();
+        }
+    }
+
+    /// <summary>Focus ring / outline colour, transitionable via <c>outline-color</c>.</summary>
+    [NamedSetting("outline-color")]
+    public Vector4 OutlineColor
+    {
+        get => _outlineColor;
+        set
+        {
+            if (_outlineColor == value) return;
+            _outlineColor = value;
+            Transit("outline-color", _outlineColorShown, value, shown =>
+            {
+                _outlineColorShown = shown;
+                RefreshBox();
+            });
+        }
+    }
+
+    /// <summary>Distance from the box border to the outline (positive = outside, negative = inside).</summary>
+    [NamedSetting("outline-offset")]
+    public float OutlineOffset
+    {
+        get => _outlineOffset;
+        set
+        {
+            if (MathF.Abs(_outlineOffset - value) < 1e-4f) return;
+            _outlineOffset = value;
+            RefreshBox();
+        }
+    }
+
     private bool WantsBox => _fill.W > 0 || _fillShown.W > 0 ||
-                             (_borderColor.W > 0 && (_borderTop > 0 || _borderRight > 0 || _borderBottom > 0 || _borderLeft > 0)) ||
-                             _glowColor.W > 0 || _blur.Strength > 0;
+                             (Math.Max(_borderColor.W, _borderColorShown.W) > 0 &&
+                              (_borderTop > 0 || _borderRight > 0 || _borderBottom > 0 || _borderLeft > 0)) ||
+                             _glowColor.W > 0 || _glowColorShown.W > 0 || _blur.Strength > 0 ||
+                             _boxShadow.IsVisible ||
+                             (_outlineWidth > 0 && Math.Max(_outlineColor.W, _outlineColorShown.W) > 0);
 
     protected override void OnOpacityChanged()
     {
         base.OnOpacityChanged();
         RefreshBox();
+        RefreshGradient();
         foreach (var child in Children) child.UpdateEffectiveOpacity();
     }
 
@@ -207,38 +287,18 @@ public partial class Panel
         var brightness = CurrentState == UIState.Pressed ? PressBrightness : 1;
         var fill = new Vector4(_fillShown.Xyz * brightness, _fillShown.W * alpha);
         _box.Color = fill;
-        _box.BorderColor = _borderColor with { W = _borderColor.W * alpha };
+        _box.BorderColor = _borderColorShown with { W = _borderColorShown.W * alpha };
         _box.BorderWidths = new Vector4(_borderTop, _borderRight, _borderBottom, _borderLeft);
-        _box.GlowColor = _glowColor with { W = _glowColor.W * alpha };
+        _box.GlowColor = _glowColorShown with { W = _glowColorShown.W * alpha };
         _box.Glow = _glow;
         _box.BackgroundBlur = _blur;
+        _box.ShadowColor = _boxShadow.Color with { W = _boxShadow.Color.W * alpha };
+        _box.ShadowParams = new Vector4(_boxShadow.OffsetX, _boxShadow.OffsetY, _boxShadow.Blur, _boxShadow.Spread);
+        _box.ShadowInset = _boxShadow.Inset;
+        _box.OutlineColor = _outlineColorShown with { W = _outlineColorShown.W * alpha };
+        _box.OutlineWidth = _outlineWidth;
+        _box.OutlineOffset = _outlineOffset;
         _box.PixelScale = Context.PixelScale;
         _box.IsVisible = WantsBox && alpha > 0;
-    }
-
-    private void StartFillTransition()
-    {
-        var from = _fillShown;
-        var to = _fill;
-        var start = Frame.Now;
-        if (_fillTicking) return;
-        _fillTicking = true;
-        TransitionScope.Run(() => Frame.Tick(() =>
-        {
-            if (IsDisposed) return false;
-            if (to != _fill)
-            {
-                from = _fillShown;
-                to = _fill;
-                start = Frame.Now;
-            }
-
-            var progress = (float)Math.Clamp((Frame.Now - start) / Math.Max(TransitionMs, 1), 0, 1);
-            _fillShown = Vector4.Lerp(from, to, progress);
-            RefreshBox();
-            if (progress < 1) return true;
-            _fillTicking = false;
-            return false;
-        }));
     }
 }

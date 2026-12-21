@@ -180,6 +180,63 @@ public class FlexLayoutTests
     }
 
     [Fact]
+    public void AnItemThatShrinksToNothing_PassesTheRestOfItsShareOn()
+    {
+        // 220 px in 150: the first item's share (35) is more than it has (20), so the other two give
+        // the 15 it can't, as CSS's freeze loop has them. One pass would leave the row 15 px over.
+        var context = new TestUIContext();
+        var row = Panel(context, 150, 20, LayoutDirection.Horizontal);
+        var small = new Block(context) { Width = 20, Height = 10, Shrink = 10, MinWidth = 0 };
+        var first = new Block(context) { Width = 100, Height = 10, MinWidth = 0 };
+        var second = new Block(context) { Width = 100, Height = 10, MinWidth = 0 };
+        row.Children = [small, first, second];
+
+        row.Layout();
+
+        Assert.Equal(0, small.Computed.Width, 2);
+        Assert.Equal(75, first.Computed.Width, 2);
+        Assert.Equal(75, second.Computed.Width, 2);
+    }
+
+    [Fact]
+    public void AnItemThatGrowsToItsMax_PassesTheRestOn()
+    {
+        var context = new TestUIContext();
+        var row = Panel(context, 300, 20, LayoutDirection.Horizontal);
+        var capped = new Block(context) { Width = 0, Height = 10, Grow = 1, MaxWidth = 50 };
+        var free = new Block(context) { Width = 0, Height = 10, Grow = 1 };
+        row.Children = [capped, free];
+
+        row.Layout();
+
+        Assert.Equal(50, capped.Computed.Width, 2);
+        Assert.Equal(250, free.Computed.Width, 2);
+    }
+
+    [Fact]
+    public void AClassicScrollbar_TakesItsWidthOnlyWhileTheContentOverflows()
+    {
+        var context = new TestUIContext();
+        var column = Panel(context, 100, 50, LayoutDirection.Vertical);
+        column.OverflowY = Overflow.Scroll;
+        column.ScrollbarWidth = 15;
+        column.PaddingRight = 4;
+        var row = Fixed(context, 10, 20);
+        column.Children = [row];
+        column.Layout();
+        Assert.Equal(96, column.InnerWidth);
+
+        column.Children = [row, Fixed(context, 10, 20), Fixed(context, 10, 20)];
+        column.Layout();
+        Assert.Equal(81, column.InnerWidth);
+        Assert.Equal(10, column.MaxScrollY);
+
+        column.Children = [row];
+        column.Layout();
+        Assert.Equal(96, column.InnerWidth);
+    }
+
+    [Fact]
     public void ARegionsChildrenAreLaidOutAsItsParentsOwn()
     {
         var context = new TestUIContext();

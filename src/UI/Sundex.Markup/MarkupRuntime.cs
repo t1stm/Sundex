@@ -59,13 +59,30 @@ public static class MarkupRuntime
         if (!keep)
         {
             // The effect reruns only when the computed's answer changes, and each run's own scope
-            // is what the branch is built in, so the old branch ends before the new one starts.
+            // is what the branch is built in. Each branch lives in its own holder so an exiting
+            // branch can stay drawn and inert while its replacement enters.
             Rx.Effect(() =>
             {
                 var index = picked.Value;
-                Rx.OnCleanup(region.Clear);
+                Region? holder = null;
+                Rx.OnCleanup(() =>
+                {
+                    if (holder == null) return;
+                    var leaving = holder;
+                    leaving.Leave(() =>
+                    {
+                        if (!leaving.IsDisposed) leaving.Dispose();
+                    });
+                });
                 if (index < 0 || index >= branches.Length) return;
-                Rx.Untrack(() => branches[index](region));
+                holder = new Region(parent.Context);
+                region.AddChild(holder);
+                var current = holder;
+                Rx.Untrack(() =>
+                {
+                    branches[index](current);
+                    current.PlayEnterChildren();
+                });
             });
             return region;
         }
@@ -105,6 +122,7 @@ public static class MarkupRuntime
         parent.AddChild(region);
         var owner = Scope.Current;
         var rows = new Dictionary<object, Row<T>>();
+        var exiting = new List<Region>();
         var count = new State<int>(-1);
         // The empty branch lives in a holder of its own, kept after the rows.
         Region? emptyHolder = null;
@@ -112,6 +130,12 @@ public static class MarkupRuntime
         {
             emptyHolder = new Region(parent.Context);
             region.AddChild(emptyHolder);
+        }
+
+        void EndRow(Row<T> old)
+        {
+            if (!old.End(() => exiting.Remove(old.Holder))) return;
+            exiting.Add(old.Holder);
         }
 
         Rx.Effect(() =>
@@ -134,19 +158,23 @@ public static class MarkupRuntime
                     }
                     else
                     {
-                        row?.End();
+                        if (row != null) EndRow(row);
                         row = new Row<T>(item, new State<int>(index), new Region(parent.Context), Scope.ChildOf(owner));
                         var current = row;
                         region.AddChild(current.Holder);
                         current.Scope.Run(() => build(current.Holder, current.Item, current.Index));
+                        current.Holder.PlayEnterChildren();
                     }
 
                     next[id] = row;
                     order.Add(row.Holder);
                 }
 
-                foreach (var row in rows.Values) row.End();
+                foreach (var row in rows.Values) EndRow(row);
                 rows = next;
+                foreach (var leaving in exiting)
+                    if (!leaving.IsDisposed)
+                        order.Add(leaving);
                 if (emptyHolder != null) order.Add(emptyHolder);
                 region.Order(order);
                 count.Value = list.Count;
@@ -201,10 +229,22 @@ public static class MarkupRuntime
         public Region Holder { get; } = holder;
         public Scope Scope { get; } = scope;
 
-        public void End()
+        public bool End(Action onDisposed)
         {
             Scope.Dispose();
+            if (Holder.HasActiveExit)
+            {
+                Holder.Leave(() =>
+                {
+                    if (!Holder.IsDisposed) Holder.Dispose();
+                    onDisposed();
+                });
+                return true;
+            }
+
             Holder.Dispose();
+            onDisposed();
+            return false;
         }
     }
 

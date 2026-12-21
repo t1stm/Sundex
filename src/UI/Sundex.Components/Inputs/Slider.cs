@@ -165,13 +165,13 @@ public class Slider : ProgressBar
 
     public override bool HandlePress(float x, float y)
     {
-        SetFromPointer(x);
+        SetFromPointer(x, y);
         return true;
     }
 
     public override void HandlePointerDrag(float x, float y)
     {
-        SetFromPointer(x);
+        SetFromPointer(x, y);
     }
 
     public override bool HandleScroll(Vector2 scrollDelta)
@@ -185,7 +185,8 @@ public class Slider : ProgressBar
 
     public override UIElement? HitTest(float x, float y)
     {
-        if (!Visible || PointerEvents == PointerEvents.None) return null;
+        if (!Visible || PointerEvents == PointerEvents.None || IsTransformSingular) return null;
+        (x, y) = ToLocalPoint(x, y);
         var box = Computed;
         return x >= box.AbsoluteX && x <= box.AbsoluteX + box.Width &&
                y >= box.AbsoluteY - HitSlop && y <= box.AbsoluteY + box.Height + HitSlop
@@ -193,12 +194,13 @@ public class Slider : ProgressBar
             : null;
     }
 
-    private void SetFromPointer(float x)
+    private void SetFromPointer(float x, float y)
     {
         var width = Computed.Width;
         if (width <= 0) return;
 
-        var fraction = Math.Clamp((x - Computed.AbsoluteX) / width, 0, 1);
+        var (localX, _) = ToLocalPoint(x, y);
+        var fraction = Math.Clamp((localX - Computed.AbsoluteX) / width, 0, 1);
         var before = Value;
         Value = Min + fraction * (Max - Min);
         if (!before.Equals(Value)) OnInput?.Invoke(this);
@@ -274,6 +276,14 @@ public class Slider : ProgressBar
         ThumbPanel.StopRendering();
     }
 
+    internal override void CollectRenderables(HashSet<Sundex.Engine.Renderer.Abstract.IRenderable> set, bool stopAtNamed = false)
+    {
+        base.CollectRenderables(set, stopAtNamed);
+        if (!Visible) return;
+        SecondaryPanel.CollectRenderables(set, stopAtNamed);
+        ThumbPanel.CollectRenderables(set, stopAtNamed);
+    }
+
     public override void ApplyStyleSheet(StyleSheet styleSheet)
     {
         base.ApplyStyleSheet(styleSheet);
@@ -301,6 +311,13 @@ public class Slider : ProgressBar
         base.ApplyClip(clip);
         SecondaryPanel.ApplyClip(clip);
         ThumbPanel.ApplyClip(clip);
+    }
+
+    protected override void OnTransformChanged()
+    {
+        base.OnTransformChanged();
+        SecondaryPanel.UpdateTransform();
+        ThumbPanel.UpdateTransform();
     }
 
     protected override void OnDispose()

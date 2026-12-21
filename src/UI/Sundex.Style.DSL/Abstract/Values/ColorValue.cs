@@ -16,8 +16,17 @@ public record ColorValue(string Value) : IStyleValue
     internal static Vector4 ParseColorFromHex(ReadOnlySpan<char> hex)
     {
         var hexTrimmed = hex.TrimStart('#');
+        if (hexTrimmed.Length is 3 or 4)
+        {
+            var r = byte.Parse(hexTrimmed[..1], NumberStyles.HexNumber) * 17;
+            var g = byte.Parse(hexTrimmed[1..2], NumberStyles.HexNumber) * 17;
+            var b = byte.Parse(hexTrimmed[2..3], NumberStyles.HexNumber) * 17;
+            var a = hexTrimmed.Length == 4 ? byte.Parse(hexTrimmed[3..4], NumberStyles.HexNumber) * 17 : 255;
+            return new Vector4(r / 255.0f, g / 255.0f, b / 255.0f, a / 255.0f);
+        }
+
         if (hexTrimmed.Length is not (6 or 8))
-            throw new ArgumentException("Invalid hex color format, expected #RRGGBB(AA)");
+            throw new ArgumentException("Invalid hex color format, expected #RGB(A) or #RRGGBB(AA)");
 
         var red = byte.Parse(hexTrimmed[..2], NumberStyles.HexNumber);
         var green = byte.Parse(hexTrimmed[2..4], NumberStyles.HexNumber);

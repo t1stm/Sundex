@@ -63,6 +63,23 @@ public abstract partial class UIElement
         };
     }
 
+    /// <summary>
+    ///     Identifies this element across a <see cref="UIContext.StartViewTransition" /> call (CSS
+    ///     <c>view-transition-name</c>). Named elements are snapshotted before and after the state update
+    ///     and morphed between their old and new boxes.
+    /// </summary>
+    [NamedSetting("view-transition-name")]
+    public string? ViewTransitionName { get; set; }
+
+    /// <summary>
+    ///     Collects every renderable owned by this element and its subtree for offscreen capture (View
+    ///     Transitions, panel blur, alpha masks). When <paramref name="stopAtNamed" /> is true, skips
+    ///     descendants that declare their own <see cref="ViewTransitionName" />.
+    /// </summary>
+    internal virtual void CollectRenderables(HashSet<IRenderable> set, bool stopAtNamed = false)
+    {
+    }
+
     public abstract string Tag { get; }
     public UIContext Context { get; }
 
@@ -321,6 +338,7 @@ public abstract partial class UIElement
     public Action<UIElement>? OnBlur { get; set; }
 
     /// <summary>Whether clicking this element gives it keyboard focus.</summary>
+    [NamedSetting("focusable")]
     public bool Focusable { get; set; }
 
     /// <summary>
@@ -338,14 +356,18 @@ public abstract partial class UIElement
     internal void NotifyFocusGained()
     {
         FocusGained();
+        var before = CurrentState;
         SyncPointerState();
+        if (CurrentState == before) InvalidateStyle();
         OnFocus?.Invoke(this);
     }
 
     internal void NotifyFocusLost()
     {
         FocusLost();
+        var before = CurrentState;
         SyncPointerState();
+        if (CurrentState == before) InvalidateStyle();
         OnBlur?.Invoke(this);
     }
 
@@ -460,7 +482,11 @@ public abstract partial class UIElement
         UpdateAnimationRegistrationState();
         // Appending bypasses the Animations setter, so an already-drawn element has to
         // start this one here. Before the first draw, DrawTo starts it.
-        if (_animationsStarted) animation.Start();
+        if (_animationsStarted)
+        {
+            if (Context.ReducedMotion) animation.Finish();
+            else animation.Start();
+        }
     }
 
     public void RemoveAnimation(Animation animation)
@@ -473,6 +499,18 @@ public abstract partial class UIElement
     {
         if (Animations.Count == 0) Context.UnregisterUpdate(this);
         else Context.RegisterUpdate(this);
+    }
+
+    /// <summary>Whether this element needs another frame right now (for render-on-demand hosts).</summary>
+    public virtual bool NeedsFrame
+    {
+        get
+        {
+            foreach (var animation in Animations)
+                if (animation.IsActive)
+                    return true;
+            return false;
+        }
     }
 
     /// <summary>Sets a property that can change what this element measures.</summary>
@@ -533,6 +571,8 @@ public abstract partial class UIElement
     /// <summary>Whether the point (in UI coordinates) lies inside this element's bounds.</summary>
     public bool ContainsPoint(float x, float y)
     {
+        if (_transformSingular) return false;
+        (x, y) = ToLocalPoint(x, y);
         var absX = Computed.AbsoluteX;
         var absY = Computed.AbsoluteY;
         return x >= absX && x <= absX + Computed.Width &&
@@ -546,7 +586,7 @@ public abstract partial class UIElement
     /// </summary>
     public virtual UIElement? HitTest(float x, float y)
     {
-        if (!Visible) return null;
+        if (!Visible || PointerEvents != PointerEvents.Auto) return null;
         return ContainsPoint(x, y) ? this : null;
     }
 
@@ -607,6 +647,7 @@ public abstract partial class UIElement
         try
         {
             Computed.UpdateAbsoluteBasedOnParent(this, Parent);
+            UpdateTransform();
             DoLayout();
         }
         finally
@@ -674,7 +715,9 @@ public abstract partial class UIElement
         // own, and must not then be restarted by a later DrawTo.
         if (_animationsStarted) return;
         _animationsStarted = true;
-        foreach (var animation in Animations) animation.Start();
+        foreach (var animation in Animations)
+            if (Context.ReducedMotion) animation.Finish();
+            else animation.Start();
     }
 
     /// <summary>
@@ -894,6 +937,8 @@ public abstract partial class UIElement
             _ => null
         };
 
+        if (IsFocused && !Disabled && !Errored && stateName != "focused")
+            ApplyStateOverride(StoredStyleSheet, "focused");
         if (stateName is not null)
             ApplyStateOverride(StoredStyleSheet, stateName);
         if (GroupHovered)
@@ -1026,6 +1071,62 @@ public abstract partial class UIElement
                 break;
             }
 
+            case not null when propertyInfo.PropertyType == typeof(Transitions):
+            {
+                propertyInfo.SetValue(this, Transitions.Parse(styleValue));
+                break;
+            }
+
+            case not null when propertyInfo.PropertyType == typeof(TransformOrigin):
+            {
+                propertyInfo.SetValue(this, TransformOrigin.Parse(styleValue));
+                break;
+            }
+
+            case not null when propertyInfo.PropertyType == typeof(PresenceTransition?):
+            {
+                propertyInfo.SetValue(this, PresenceTransition.Parse(styleValue));
+                break;
+            }
+
+            case not null when propertyInfo.PropertyType == typeof(AlphaMask):
+            {
+                propertyInfo.SetValue(this, AlphaMask.Parse(styleValue));
+                break;
+            }
+
+            case not null when propertyInfo.PropertyType == typeof(BoxShadow):
+            {
+                propertyInfo.SetValue(this, BoxShadow.Parse(styleValue));
+                break;
+            }
+
+            case not null when propertyInfo.PropertyType == typeof(OutlineSpec):
+            {
+                propertyInfo.SetValue(this, OutlineSpec.Parse(styleValue));
+                break;
+            }
+
+            case not null when propertyInfo.PropertyType == typeof(GradientSpec):
+            {
+                propertyInfo.SetValue(this, GradientSpec.Parse(styleValue));
+                break;
+            }
+
+            case FunctionValue fn when propertyInfo.PropertyType == typeof(Sundex.Core.Renderable) &&
+                                       GradientSpec.IsGradientFunction(fn) && this is Panels.Panel gradientPanel:
+            {
+                gradientPanel.BackgroundGradient = GradientSpec.Parse(fn);
+                break;
+            }
+
+            case ArrayValue { Values: [NumberValue sx, NumberValue sy, ..] } when propertyInfo.Name == nameof(Scale):
+            {
+                ScaleX = sx.Value;
+                ScaleY = sy.Value;
+                break;
+            }
+
             case ArrayValue arrayValue when propertyInfo.PropertyType == typeof(Vector4[]):
             {
                 propertyInfo.SetValue(this, arrayValue.Values.OfType<ColorValue>().Select(color => color.Vector).ToArray());
@@ -1034,7 +1135,30 @@ public abstract partial class UIElement
 
             case NumberValue numberValue when propertyInfo.PropertyType == typeof(LiteralOrComputable):
             {
-                var newValue = new LiteralOrComputable(numberValue.Value, numberValue.Unit is "%");
+                LiteralOrComputable newValue;
+                if (CssMath.IsRelativeUnit(numberValue.Unit))
+                {
+                    if (CssMath.UsesViewportUnits(numberValue)) MarkUsesViewportUnits();
+                    if (CssMath.UsesContainerUnits(numberValue)) MarkUsesContainerUnits();
+                    newValue = CssMath.Evaluate(numberValue, BuildLengthContext());
+                }
+                else
+                {
+                    newValue = new LiteralOrComputable(numberValue.Value, numberValue.Unit is "%");
+                }
+
+                propertyInfo.SetValue(this, newValue);
+                HandleRenderableSwap(oldValue, newValue, propertyInfo.Name);
+                break;
+            }
+
+            case FunctionValue mathFn when propertyInfo.PropertyType == typeof(LiteralOrComputable) && CssMath.IsMathFunction(mathFn):
+            {
+                if (CssMath.UsesViewportUnits(mathFn)) MarkUsesViewportUnits();
+                if (CssMath.UsesContainerUnits(mathFn)) MarkUsesContainerUnits();
+                LiteralOrComputable newValue = CssMath.UsesPercentage(mathFn)
+                    ? LiteralOrComputable.Dynamic(reference => CssMath.Evaluate(mathFn, BuildLengthContext(reference)))
+                    : CssMath.Evaluate(mathFn, BuildLengthContext());
                 propertyInfo.SetValue(this, newValue);
                 HandleRenderableSwap(oldValue, newValue, propertyInfo.Name);
                 break;
@@ -1049,20 +1173,49 @@ public abstract partial class UIElement
 
             case NumberValue numberValue when propertyInfo.PropertyType == typeof(int):
             {
-                propertyInfo.SetValue(this, (int)numberValue.Value);
+                var numeric = CssMath.IsRelativeUnit(numberValue.Unit)
+                    ? EvaluateRelative(numberValue)
+                    : numberValue.Value;
+                propertyInfo.SetValue(this, (int)MathF.Round(numeric));
                 break;
             }
 
             case NumberValue numberValue when propertyInfo.PropertyType == typeof(double):
             {
-                propertyInfo.SetValue(this, (double)numberValue.Value);
+                var numeric = CssMath.IsRelativeUnit(numberValue.Unit)
+                    ? EvaluateRelative(numberValue)
+                    : numberValue.Value;
+                propertyInfo.SetValue(this, (double)numeric);
                 break;
             }
 
             case NumberValue numberValue when propertyInfo.PropertyType == typeof(float):
             {
-                propertyInfo.SetValue(this, numberValue.Value);
-                HandleRenderableSwap(oldValue, numberValue.Value, propertyInfo.Name);
+                float numeric;
+                if (CssMath.IsRelativeUnit(numberValue.Unit))
+                {
+                    numeric = EvaluateRelative(numberValue);
+                }
+                else
+                {
+                    numeric = numberValue.Unit switch
+                    {
+                        "rad" => MathHelper.RadiansToDegrees(numberValue.Value),
+                        "turn" => numberValue.Value * 360f,
+                        _ => numberValue.Value
+                    };
+                }
+
+                propertyInfo.SetValue(this, numeric);
+                HandleRenderableSwap(oldValue, numeric, propertyInfo.Name);
+                break;
+            }
+
+            case FunctionValue mathFn when propertyInfo.PropertyType == typeof(float) && CssMath.IsMathFunction(mathFn):
+            {
+                var numeric = EvaluateRelative(mathFn);
+                propertyInfo.SetValue(this, numeric);
+                HandleRenderableSwap(oldValue, numeric, propertyInfo.Name);
                 break;
             }
 
@@ -1106,6 +1259,13 @@ public abstract partial class UIElement
         }
     }
 
+    private float EvaluateRelative(IStyleValue styleValue)
+    {
+        if (CssMath.UsesViewportUnits(styleValue)) MarkUsesViewportUnits();
+        if (CssMath.UsesContainerUnits(styleValue)) MarkUsesContainerUnits();
+        return CssMath.Evaluate(styleValue, BuildLengthContext());
+    }
+
     /// <summary>
     ///     Generic hook to keep render queue consistent when a property of type IRenderable changes.
     ///     Swaps the old renderable with the new one while preserving order within the same render layer (Index).
@@ -1117,6 +1277,7 @@ public abstract partial class UIElement
             queueIndex = Context.DequeueRender(oldRenderable, Index);
 
         if (newValue is not IRenderable newRenderable) return;
+        if (newRenderable is ITransformable transformable) transformable.RenderTransform = EffectiveTransform;
 
         // Only an element that is currently rendering may put a renderable into the queue;
         // a swap on a detached or stopped element would otherwise resurrect its plane and

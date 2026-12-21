@@ -25,6 +25,8 @@ public class TestUIContext : UIContext
     [SetsRequiredMembers]
     public TestUIContext(ILogger logger, Assembly[] assetAssemblies)
     {
+        // The same on every desktop: what the desktop says about motion is for apps, not tests.
+        ReducedMotion = false;
         InjectForTesting(
             new AssetProvider(logger, [.. assetAssemblies, ComponentsAssembly.Assembly]),
             new MockFontProvider(),

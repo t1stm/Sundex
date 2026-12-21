@@ -42,7 +42,7 @@ internal partial class VkPipelineManager
             srcColorBlendFactor = VkBlendFactor.BlendFactorSrcAlpha,
             dstColorBlendFactor = VkBlendFactor.BlendFactorOneMinusSrcAlpha,
             colorBlendOp = VkBlendOp.BlendOpAdd,
-            srcAlphaBlendFactor = VkBlendFactor.BlendFactorSrcAlpha,
+            srcAlphaBlendFactor = VkBlendFactor.BlendFactorOne,
             dstAlphaBlendFactor = VkBlendFactor.BlendFactorOneMinusSrcAlpha,
             alphaBlendOp = VkBlendOp.BlendOpAdd,
             colorWriteMask = VkColorComponentFlagBits.ColorComponentRBit | VkColorComponentFlagBits.ColorComponentGBit |

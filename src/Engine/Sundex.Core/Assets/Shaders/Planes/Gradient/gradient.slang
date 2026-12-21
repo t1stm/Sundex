@@ -6,7 +6,8 @@ import sundex;
 struct DrawData
 {
     float4x4 u_Model;
-    float4 u_ScaleAndBorderPx;
+    float4 u_ScaleAndBorderPx; // width, height, radius, opacity
+    float4 u_Params;           // linear: (dirX, dirY, 0, 0); radial: (cx, cy, rx, ry)
 
     int u_GradientType;
     int u_GradientStopCount;
@@ -70,7 +71,7 @@ float4 getGradientColor(float t)
 float roundedBoxSDF(float2 p, float2 b, float r)
 {
     float2 d = abs(p) - b + r;
-    return length(max(d, 0.0)) - r;
+    return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r;
 }
 
 /* Gradient noise from Jorge Jimenez's presentation: */
@@ -94,15 +95,18 @@ float4 fragmentMain(VertexOut input) : SV_Target0
     {
         if (Draw.u_GradientType == 1)
         {
-            // linear
-            t = input.vUV.x;
+            // CSS linear gradient along direction vector u_Params.xy across the box.
+            float2 dir = Draw.u_Params.xy;
+            float2 size = Draw.u_ScaleAndBorderPx.xy;
+            float span = abs(size.x * dir.x) + abs(size.y * dir.y);
+            t = dot(input.vLocalPos, dir) / max(span, 1e-4) + 0.5;
         }
         else if (Draw.u_GradientType == 2)
         {
-            // radial
-            float2 halfSize = Draw.u_ScaleAndBorderPx.xy * 0.5;
-            float2 normalized = input.vLocalPos / halfSize;
-            t = length(normalized);
+            // CSS radial gradient with center (cx, cy) and radii (rx, ry) in box fractions.
+            float2 center = Draw.u_Params.xy;
+            float2 radii = max(Draw.u_Params.zw, float2(1e-4));
+            t = length((input.vUV - center) / radii);
         }
         else if (Draw.u_GradientType == 3)
         {
@@ -112,8 +116,8 @@ float4 fragmentMain(VertexOut input) : SV_Target0
         color = getGradientColor(t);
     }
 
-    // Rounded corners
-    // As CSS does, and box.slang: a radius past half the shorter side would flatten the ends.
+    color.a *= Draw.u_ScaleAndBorderPx.w;
+
     float borderRadius = min(Draw.u_ScaleAndBorderPx.z, min(Draw.u_ScaleAndBorderPx.x, Draw.u_ScaleAndBorderPx.y) * 0.5);
     if (borderRadius > 0.0)
     {

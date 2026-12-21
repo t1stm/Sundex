@@ -128,7 +128,7 @@ public class StyleParser(
                     var key = ReadIdentifier();
                     SkipWhitespaceAndComments();
                     Consume('=');
-                    var value = ParseValue();
+                    var value = ParseSequence();
                     properties[key] = value;
                     break;
                 }
@@ -161,7 +161,13 @@ public class StyleParser(
             return new StringValue(text);
         }
 
-        if (char.IsDigit(Peek()) || Peek() == '-') return ParseNumber();
+        if (char.IsDigit(Peek()) || (Peek() == '-' && (char.IsDigit(PeekNext()) || PeekNext() == '.'))) return ParseNumber();
+        if (Peek() is '+' or '-' or '*' or '/')
+        {
+            var op = Peek();
+            Advance();
+            return new StringValue(op.ToString());
+        }
         if (Peek() == '$') return ParseVariableReference();
         if (Peek() == '#') return Color(start, ReadHexColor());
         if (Peek() == '!') return ParseKeyword();
@@ -174,8 +180,67 @@ public class StyleParser(
             "vec2" => ParseVector(2),
             "vec3" => ParseVector(3),
             "vec4" => ParseVector(4),
+            _ when Check('(') => ParseFunction(identifier),
             _ => new StringValue(identifier)
         };
+    }
+
+    /// <summary>
+    ///     A property's value: one value, or several separated by spaces on one line (<c>150ms ease</c>)
+    ///     as an <see cref="ArrayValue" />. The line's end closes it, as do <c>;</c> and a closing bracket,
+    ///     since the semicolon is optional.
+    /// </summary>
+    private IStyleValue ParseSequence()
+    {
+        var first = ParseValue();
+        List<IStyleValue>? values = null;
+        while (true)
+        {
+            while (!IsAtEnd() && Peek() is ' ' or '\t') Advance();
+            if (IsAtEnd() || Peek() is ';' or '}' or ']' or ',' or ')' or '\r' or '\n' || (Peek() == '/' && PeekNext() == '/')) break;
+            var at = _pos;
+            (values ??= [first]).Add(ParseValue());
+            if (_pos == at) throw CreateException($"Unexpected character '{Peek()}' in a value");
+        }
+
+        return values == null ? first : new ArrayValue(values);
+    }
+
+    private FunctionValue ParseFunction(string name)
+    {
+        Consume('(');
+        var arguments = new List<IStyleValue>();
+        SkipWhitespaceAndComments();
+        while (!Check(')'))
+        {
+            arguments.Add(ParseFunctionArgument());
+            SkipWhitespaceAndComments();
+            if (Check(',')) Advance();
+            SkipWhitespaceAndComments();
+        }
+
+        Consume(')');
+        return new FunctionValue(name, arguments);
+    }
+
+    /// <summary>
+    ///     One comma-separated argument inside a function call, allowing space-separated tokens such as
+    ///     <c>to bottom</c>, <c>#000 48px</c>, or <c>100% - 48px</c>.
+    /// </summary>
+    private IStyleValue ParseFunctionArgument()
+    {
+        var first = ParseValue();
+        List<IStyleValue>? values = null;
+        while (true)
+        {
+            SkipWhitespaceAndComments();
+            if (IsAtEnd() || Peek() is ',' or ')') break;
+            var at = _pos;
+            (values ??= [first]).Add(ParseValue());
+            if (_pos == at) throw CreateException($"Unexpected character '{Peek()}' in function argument");
+        }
+
+        return values == null ? first : new ArrayValue(values);
     }
 
     /// <summary>A colour, with a malformed one reported where it is written.</summary>
@@ -199,7 +264,7 @@ public class StyleParser(
         var name = ReadIdentifier();
         SkipWhitespaceAndComments();
         Consume('=');
-        var value = ParseValue();
+        var value = ParseSequence();
         SkipWhitespaceAndComments();
         if (Check(';')) Advance();
 
@@ -289,7 +354,7 @@ public class StyleParser(
             var key = ReadIdentifier();
             SkipWhitespaceAndComments();
             Consume('=');
-            var value = ParseValue();
+            var value = ParseSequence();
             properties[key] = value;
             SkipWhitespaceAndComments();
             // Allow either ';' or ',' as a property separator inside nested blocks

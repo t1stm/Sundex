@@ -86,6 +86,10 @@ public class Tooltip : FlexPanel
         Show();
     }
 
+    /// <inheritdoc />
+    public override bool NeedsFrame =>
+        base.NeedsFrame || (IsHovered && !IsPressed && _bubble == null && Text.Length > 0);
+
     private void Show()
     {
         if (Context.OverlayHost is not { } host) return;

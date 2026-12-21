@@ -115,6 +115,12 @@ public class Link : Label
         _underline.ClipRect = clip;
     }
 
+    protected override void OnTransformChanged()
+    {
+        base.OnTransformChanged();
+        _underline.RenderTransform = EffectiveTransform;
+    }
+
     protected override void DrawSelf(UIContext context)
     {
         base.DrawSelf(context);
@@ -125,5 +131,11 @@ public class Link : Label
     {
         base.StopRendering();
         Context.DequeueRender(_underline, Index);
+    }
+
+    internal override void CollectRenderables(HashSet<Sundex.Engine.Renderer.Abstract.IRenderable> set, bool stopAtNamed = false)
+    {
+        base.CollectRenderables(set, stopAtNamed);
+        if (Visible) set.Add(_underline);
     }
 }

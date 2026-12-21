@@ -24,6 +24,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\UI\Sundex.Markup\Sundex.Markup.csproj"/>
+    <ProjectReference Include="..\Sundex.Testing\Sundex.Testing.csproj"/>
   </ItemGroup>
 
 </Project>
