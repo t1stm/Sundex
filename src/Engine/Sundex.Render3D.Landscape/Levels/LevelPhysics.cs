@@ -1,6 +1,7 @@
 using OpenTK.Mathematics;
 using Sundex.Engine.Renderer.Assets;
 using Sundex.Physics;
+using Sundex.Render3D.Landscape.Roads;
 using Sundex.Render3D.Landscape.Water;
 
 namespace Sundex.Render3D.Landscape.Levels;
@@ -46,6 +47,8 @@ public sealed class LevelPhysics : IDisposable
         public Matrix4 Pose;
     }
 
+    private readonly record struct RoadBody(BodyId Body, List<PhysicsMesh> Meshes);
+
     private readonly record struct VolumeEntry(BodyId Body, LevelVolumeKind Kind, LevelVolumeShape Shape, Vector3 Extents, int PolygonCount, PhysicsHull? Hull);
 
     private readonly Func<string, Stream> _openAsset;
@@ -60,6 +63,8 @@ public sealed class LevelPhysics : IDisposable
     private readonly List<MovingObject> _moving = [];
     // Objects that are part of a moving one's body, and their shapes on it.
     private readonly Dictionary<Guid, ShapeId> _attached = [];
+    private readonly Dictionary<Road, RoadBody> _roads = [];
+    private readonly List<Road> _goneRoads = [];
     private Vector3[] _points = [];
     private float _accumulator;
 
@@ -108,6 +113,7 @@ public sealed class LevelPhysics : IDisposable
     public void Update(float dt, ReadOnlySpan<Vector3> points)
     {
         _triggerEvents.Clear();
+        SyncRoads();
         Landscape.Update(WithMovingObjects(points));
         _accumulator = MathF.Min(_accumulator + dt, TimeStep * MaxStepsPerUpdate);
         while (_accumulator >= TimeStep)
@@ -127,6 +133,46 @@ public sealed class LevelPhysics : IDisposable
         for (var i = _moving.Count - 1; i >= 0; i--)
             if (_moving[i].To.Y < lowest)
                 RemoveObject(_moving[i].Id);
+    }
+
+    // The world's roads collide as they're drawn, potholes and curbs included.
+    private void SyncRoads()
+    {
+        var roads = Landscape.World.Roads.Roads;
+        foreach (var road in _roads.Keys)
+            if (!roads.Contains(road))
+                _goneRoads.Add(road);
+        foreach (var road in _goneRoads)
+            if (_roads.Remove(road, out var gone))
+                DestroyRoad(gone);
+        _goneRoads.Clear();
+
+        for (var i = 0; i < roads.Count; i++)
+        {
+            var road = roads[i];
+            if (_roads.ContainsKey(road)) continue;
+            var userData = LandscapeColliders.UserData(ColliderKind.Terrain);
+            var body = Physics.CreateBody(BodyType.Static, Vector3d.Zero, Quaternion.Identity, userData);
+            var options = new ShapeOptions { Category = CollisionLayers.Terrain, UserData = userData };
+            var meshes = new List<PhysicsMesh>(road.Mesh.Chunks.Count);
+            foreach (var chunk in road.Mesh.Chunks)
+            {
+                var vertices = new Vector3[chunk.VertexCount];
+                for (var v = 0; v < vertices.Length; v++) vertices[v] = road.Mesh.Vertices[chunk.FirstVertex + v].Position;
+                var indices = new int[chunk.IndexCount];
+                for (var n = 0; n < indices.Length; n++) indices[n] = road.Mesh.Indices[chunk.FirstIndex + n] - chunk.FirstVertex;
+                if (PhysicsMesh.Create(vertices, indices) is not { } mesh) continue;
+                meshes.Add(mesh);
+                Physics.AddMesh(body, mesh, Vector3.One, options);
+            }
+            _roads[road] = new RoadBody(body, meshes);
+        }
+    }
+
+    private void DestroyRoad(in RoadBody road)
+    {
+        Physics.DestroyBody(road.Body);
+        foreach (var mesh in road.Meshes) mesh.Dispose();
     }
 
     // Every moving object keeps the ground under it, resting ones too, or it would fall through.
@@ -442,6 +488,8 @@ public sealed class LevelPhysics : IDisposable
         }
         _volumeBodies.Clear();
         _volumes.Clear();
+        foreach (var road in _roads.Values) DestroyRoad(road);
+        _roads.Clear();
         _triggerEvents.Clear();
         foreach (var asset in _assets.Values) asset.Dispose();
         _assets.Clear();

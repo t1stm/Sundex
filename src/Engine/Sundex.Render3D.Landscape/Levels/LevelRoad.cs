@@ -1,0 +1,191 @@
+using OpenTK.Mathematics;
+
+namespace Sundex.Render3D.Landscape.Levels;
+
+/// <summary>A paving that comes with the engine.</summary>
+public enum RoadTexture : byte
+{
+    Asphalt = 0,
+    Concrete = 1,
+    Cobblestone = 2,
+    Slabs = 3,
+    Bricks = 4,
+    Gravel = 5
+}
+
+/// <summary>What a part of a road is paved with: one of the engine's textures, or a textured material of the level.</summary>
+public readonly record struct RoadSurface(RoadTexture Texture, byte? MaterialId = null);
+
+/// <summary>The line down the middle of a road.</summary>
+public enum RoadCentreLine : byte
+{
+    None = 0,
+    Dashed = 1,
+    Solid = 2,
+    Double = 3
+}
+
+/// <summary>Something placed on a road.</summary>
+public enum RoadDetailKind : byte
+{
+    Pothole = 0,
+    Patch = 1,
+    Cracks = 2,
+    Stain = 3,
+    Manhole = 4,
+    Drain = 5,
+    Crosswalk = 6
+}
+
+/// <summary>
+///     A pothole, a crosswalk or another <see cref="RoadDetailKind" /> on a road, <see cref="Along" /> metres from its
+///     start and <see cref="Side" /> metres right of its middle.
+/// </summary>
+// ponytail: placed by distance from the road's start, so lengthening the road before a detail moves it along. Keep the
+// segment and the place in it instead if that gets in the way.
+public readonly record struct RoadDetail(
+    Guid Id,
+    RoadDetailKind Kind,
+    float Along,
+    float Side,
+    float Size,
+    float Depth = 0f,
+    float Rotation = 0f,
+    float Stretch = 1f,
+    bool Scattered = false)
+{
+    /// <summary>A detail of <paramref name="kind" /> at its usual size.</summary>
+    public static RoadDetail Create(RoadDetailKind kind, float along, float side) => new(Guid.NewGuid(), kind, along, side, kind switch
+    {
+        RoadDetailKind.Pothole => 0.45f,
+        RoadDetailKind.Patch => 0.9f,
+        RoadDetailKind.Cracks => 1.8f,
+        RoadDetailKind.Stain => 0.6f,
+        RoadDetailKind.Manhole => 0.4f,
+        RoadDetailKind.Drain => 0.32f,
+        _ => 1.8f
+    }, kind == RoadDetailKind.Pothole ? 0.08f : 0f);
+
+    /// <summary>How far from its middle a detail reaches along the road, in metres, whichever way it's turned.</summary>
+    internal float Reach => Size * MathF.Max(1f, Stretch) * (Kind is RoadDetailKind.Patch or RoadDetailKind.Drain ? 1.5f : 1.3f)
+                            + (Kind == RoadDetailKind.Crosswalk ? 2f : 0f);
+}
+
+/// <summary>
+///     Other sidewalks from <see cref="From" /> to <see cref="To" /> metres along a road: a width of 0 leaves the sidewalk
+///     out there, null keeps the road's own.
+/// </summary>
+public readonly record struct RoadStretch(float From, float To, float? LeftSidewalk, float? RightSidewalk);
+
+/// <summary>What a <see cref="LevelSpline" /> is built as when it's a paved road rather than paint on the ground.</summary>
+public sealed record RoadProfile
+{
+    public const float CurbWidth = 0.15f;
+
+    /// <summary>How far above the graded ground the edge of the road lies.</summary>
+    public const float Lift = 0.03f;
+
+    /// <summary>How far below the road the ground is dug out, so that potholes and distant terrain stay below it.</summary>
+    public const float BedDepth = 0.35f;
+
+    public RoadSurface Surface { get; init; } = new(RoadTexture.Asphalt);
+    public RoadSurface SidewalkSurface { get; init; } = new(RoadTexture.Slabs);
+    public RoadSurface CurbSurface { get; init; } = new(RoadTexture.Concrete);
+
+    public int Lanes { get; init; } = 2;
+    public RoadCentreLine CentreLine { get; init; } = RoadCentreLine.Dashed;
+    public bool EdgeLines { get; init; } = true;
+    public bool YellowCentreLine { get; init; }
+
+    /// <summary>Widths of the sidewalks without their curb, in metres; 0 for none.</summary>
+    public float LeftSidewalk { get; init; }
+
+    public float RightSidewalk { get; init; }
+    public float CurbHeight { get; init; } = 0.14f;
+
+    /// <summary>Width of the gravel beside the road where it has no sidewalk, in metres.</summary>
+    public float Shoulder { get; init; } = 0.6f;
+
+    /// <summary>How old the road looks: 0 is new, 1 is badly cracked with most of its paint gone.</summary>
+    public float Wear { get; init; } = 0.35f;
+
+    public IReadOnlyList<RoadDetail> Details { get; init; } = [];
+    public IReadOnlyList<RoadStretch> Stretches { get; init; } = [];
+
+    /// <summary>A two-lane road between fields.</summary>
+    public static RoadProfile Country { get; } = new();
+
+    /// <summary>A street with a sidewalk on each side.</summary>
+    public static RoadProfile Street { get; } = new() { LeftSidewalk = 2f, RightSidewalk = 2f, EdgeLines = false, Wear = 0.25f };
+
+    /// <summary>A narrow gravel track.</summary>
+    public static RoadProfile Track { get; } = new()
+    {
+        Surface = new RoadSurface(RoadTexture.Gravel), Lanes = 1, CentreLine = RoadCentreLine.None, EdgeLines = false, Wear = 0.6f
+    };
+
+    /// <summary>Whether two roads of the same width need the ground under them shaped the same.</summary>
+    public static bool ShareGround(RoadProfile? a, RoadProfile? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null || a.LeftSidewalk != b.LeftSidewalk || a.RightSidewalk != b.RightSidewalk ||
+            a.CurbHeight != b.CurbHeight || a.Shoulder != b.Shoulder || !a.Stretches.SequenceEqual(b.Stretches)) return false;
+        // Curbs are lower at crosswalks.
+        var (i, j) = (0, 0);
+        while (true)
+        {
+            while (i < a.Details.Count && a.Details[i].Kind != RoadDetailKind.Crosswalk) i++;
+            while (j < b.Details.Count && b.Details[j].Kind != RoadDetailKind.Crosswalk) j++;
+            if (i == a.Details.Count || j == b.Details.Count) return i == a.Details.Count && j == b.Details.Count;
+            if (a.Details[i].Along != b.Details[j].Along || a.Details[i].Size != b.Details[j].Size) return false;
+            i++;
+            j++;
+        }
+    }
+
+    /// <summary>The road with the engine's own paving wherever it was paved with material <paramref name="id" />.</summary>
+    public RoadProfile WithoutMaterial(byte id)
+    {
+        if (Surface.MaterialId != id && SidewalkSurface.MaterialId != id && CurbSurface.MaterialId != id) return this;
+        return this with { Surface = Own(Surface), SidewalkSurface = Own(SidewalkSurface), CurbSurface = Own(CurbSurface) };
+
+        RoadSurface Own(RoadSurface surface) => surface.MaterialId == id ? surface with { MaterialId = null } : surface;
+    }
+
+    /// <summary>Width of the sidewalk on the right (or left) of the road <paramref name="along" /> metres from its start.</summary>
+    public float SidewalkAt(bool right, float along)
+    {
+        const float taper = 1.5f;
+        var width = MathF.Max(0f, right ? RightSidewalk : LeftSidewalk);
+        for (var i = 0; i < Stretches.Count; i++)
+        {
+            var stretch = Stretches[i];
+            if ((right ? stretch.RightSidewalk : stretch.LeftSidewalk) is not { } other) continue;
+            var inside = MathF.Min(along - stretch.From, stretch.To - along) / taper + 0.5f;
+            width = float.Lerp(width, MathF.Max(0f, other), Smooth(inside));
+        }
+        return width;
+    }
+
+    /// <summary>
+    ///     Height of the curb above the road's edge <paramref name="along" /> metres from its start: lower at crosswalks and
+    ///     where the sidewalk narrows to nothing.
+    /// </summary>
+    public float CurbAt(bool right, float along)
+    {
+        var height = MathF.Max(0f, CurbHeight);
+        for (var i = 0; i < Details.Count; i++)
+        {
+            var detail = Details[i];
+            if (detail.Kind != RoadDetailKind.Crosswalk) continue;
+            height = float.Lerp(MathF.Min(height, 0.02f), height, Smooth((MathF.Abs(along - detail.Along) - detail.Size) / 1.2f));
+        }
+        return height * Math.Clamp(SidewalkAt(right, along) / 0.5f, 0f, 1f);
+    }
+
+    internal static float Smooth(float t)
+    {
+        t = Math.Clamp(t, 0f, 1f);
+        return t * t * (3f - 2f * t);
+    }
+}

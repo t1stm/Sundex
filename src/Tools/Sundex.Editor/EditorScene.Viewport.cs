@@ -91,6 +91,7 @@ public sealed partial class EditorScene
         {
             if (!uiBlockingKeys) walk.Update(_keys, dt);
             walk.ApplyTo(_camera);
+            if (walk.FlashlightOn) _runtime.SyncLights();
             if (_runtime.Physics is { TriggerEvents.Count: > 0 } phys)
             {
                 var last = phys.TriggerEvents[^1];
@@ -98,7 +99,7 @@ public sealed partial class EditorScene
                 _state.StatusMessage.Value = $"{(last.Entered ? "Entered" : "Exited")} trigger '{volName}'";
             }
             _state.HudText.Value = string.Create(CultureInfo.InvariantCulture,
-                $"Walking  {walk.Speed:F1} m/s{(walk.Grounded ? "" : "  in the air")}   Tab or Esc to stop");
+                $"Walking  {walk.Speed:F1} m/s{(walk.Grounded ? "" : "  in the air")}   {EditorKeys.Flashlight.Label} for the flashlight   Tab or Esc to stop");
         }
         else
         {
@@ -460,6 +461,8 @@ public sealed partial class EditorScene
                     _sculptPropOriginals.Clear();
                     _sculptPrefabs = new PrefabChanges();
                     _brush.BeginStroke(desc, _cursorHit.Y);
+                    if (tool == EditorTool.Sculpt && _runtime.World.Roads.Find(_cursorHit.X, _cursorHit.Z, out _, out _) is not null)
+                        ShowHud("Paved roads hold their height. Shift+drag a point with the Spline tool to raise or lower one", 4f);
                     _lmbStrokeActive = true;
                 }
             }
@@ -551,6 +554,7 @@ public sealed partial class EditorScene
         if (mouseState.IsButtonDown(MouseButton.Left))
         {
             if (_draggingSpline) HandleSplineDrag(pointer, rayOrigin, rayDir);
+            else if (_draggingRoadDetail) DragRoadDetail(pointer);
             else if (_volumeResize.IsDragging)
             {
                 var snapStep = IsControlDown(_modifiers) ? SnapSteps.Move : 0f;
@@ -588,6 +592,7 @@ public sealed partial class EditorScene
         if (!mouseState.IsButtonDown(MouseButton.Left) || mouseState.IsButtonReleased(MouseButton.Left))
         {
             _draggingSpline = false;
+            _draggingRoadDetail = false;
             if (_volumeResize.IsDragging)
             {
                 var before = _volumeResize.End();
@@ -799,7 +804,7 @@ public sealed partial class EditorScene
         // The overlay gets no pointer while walking. Take it off whatever it was on, or a hover and its hint stay.
         _ui.UpdatePointer(_overlay, -1, -1, false, false, false, Vector2.Zero, false);
         _state.Walking.Value = true;
-        _state.StatusMessage.Value = "Walking: WASD, Shift to run, Space to jump, Ctrl to crouch";
+        _state.StatusMessage.Value = "Walking: WASD, Shift to run, Space to jump, Ctrl to crouch, F for the flashlight";
     }
 
     private void StopWalking()
@@ -810,6 +815,7 @@ public sealed partial class EditorScene
         _editorCamera.Yaw = walk.Yaw;
         _editorCamera.Pitch = walk.Pitch;
         walk.Dispose();
+        if (walk.FlashlightOn) _runtime.SyncLights();
         _runtime.MoveObjects = _simulating;
         Runtime.Host.CursorCaptured = false;
         _state.Walking.Value = false;
@@ -879,6 +885,11 @@ public sealed partial class EditorScene
         if (_walk is not null)
         {
             if (args.Key is Keys.Tab or Keys.Escape && !args.IsRepeat) StopWalking();
+            else if (EditorKeys.Flashlight.Matches(args) && !args.IsRepeat)
+            {
+                _walk.ToggleFlashlight();
+                _runtime.SyncLights();
+            }
             return;
         }
 
@@ -913,10 +924,10 @@ public sealed partial class EditorScene
         else HandleOtherKey(args);
     }
 
-    /// <summary>Deletes the selected spline point, else the selected light, volume, emitter or water body, else the selected objects.</summary>
+    /// <summary>Deletes the selected road detail or spline point, else the selected light, volume, emitter or water body, else the selected objects.</summary>
     private void DeleteSelected()
     {
-        if (!DeleteSelectedSplinePoint() && !DeleteSelectedMarker()) DeleteSelection();
+        if (!DeleteSelectedRoadDetail() && !DeleteSelectedSplinePoint() && !DeleteSelectedMarker()) DeleteSelection();
     }
 
     private bool HandleCtrlKey(KeyboardKeyEventArgs args)
@@ -949,6 +960,9 @@ public sealed partial class EditorScene
                 _state.BrushRadius.Value = Math.Clamp(_state.BrushRadius.Peek + 1.0, 1.0, 40.0);
                 return;
             case Keys.Escape when _dragStart is null && !IsMarkerGizmoDragging && !_volumeResize.IsDragging:
+                _state.PlacingRoadDetail.Value = null;
+                _selectedSplinePoint = -1;
+                SelectRoadDetail(null);
                 SetSelection([]);
                 ClearMarkerSelection();
                 return;

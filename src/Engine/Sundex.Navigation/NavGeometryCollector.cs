@@ -96,7 +96,7 @@ public static class NavGeometryCollector
             {
                 float wx = ox + gx;
                 float wz = oz + gz;
-                var wy = world.EvalHeight(wx, wz);
+                var wy = world.Roads.Raise(wx, wz, world.EvalHeight(wx, wz));
                 verts.Add(wx);
                 verts.Add(wy);
                 verts.Add(wz);
@@ -278,6 +278,7 @@ public static class NavGeometryCollector
             if (spline.Points.Count < 2) continue;
 
             var halfW = MathF.Max(0.5f, spline.Width * 0.5f);
+            if (spline.Road is { } road) halfW += MathF.Max(road.LeftSidewalk, road.RightSidewalk);
             var halfWSq = halfW * halfW;
             var samples = LevelSplineMath.SampleBySpacing(spline, 2.0f);
             if (samples.Count < 2) continue;

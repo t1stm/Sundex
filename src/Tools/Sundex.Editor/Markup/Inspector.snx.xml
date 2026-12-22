@@ -620,6 +620,167 @@
                   <button class="mode-btn" class.active="{Context.ActiveSplineClearVeg.Value}"
                           on.click="{() => { Context.ActiveSplineClearVeg.Value = !Context.ActiveSplineClearVeg.Value; Context.OnSplinePropertiesChanged?.Invoke(); }}"><label class="btn-small" value="Clear veg"/></button>
                 </flex>
+                <if condition="{Context.ActiveSplineKind.Value is global::Sundex.Render3D.Landscape.Levels.SplineKind.Road or global::Sundex.Render3D.Landscape.Levels.SplineKind.Trail}">
+                  <label class="section-title" value="Paving"/>
+                  <flex class="mode-row">
+                    <button class="mode-btn" class.active="{Context.ActiveRoad.Value is null}" on.click="{() => Context.OnPaveSpline?.Invoke(&quot;&quot;)}"><label class="btn-small" value="Painted"/></button>
+                    <button class="mode-btn" on.click="{() => Context.OnPaveSpline?.Invoke(&quot;country&quot;)}"><label class="btn-small" value="Country"/></button>
+                    <button class="mode-btn" on.click="{() => Context.OnPaveSpline?.Invoke(&quot;street&quot;)}"><label class="btn-small" value="Street"/></button>
+                    <button class="mode-btn" on.click="{() => Context.OnPaveSpline?.Invoke(&quot;track&quot;)}"><label class="btn-small" value="Track"/></button>
+                  </flex>
+                </if>
+                <if condition="{Context.ActiveRoad.Value is not null}">
+                  <flex class="prop-row">
+                    <label class="prop-label" value="Surface"/>
+                    <button class="mode-btn" on.click="{b => Context.OnRoadSurfaceMenu?.Invoke(global::Sundex.Render3D.Landscape.Roads.RoadPart.Roadway, b)}">
+                      <label class="btn-small" value="{Context.RoadSurfaceName.Value}"/>
+                      <label class="icon hud-chevron" value="{EditorIcons.ChevronDown}"/>
+                    </button>
+                  </flex>
+                  <flex class="prop-row">
+                    <label class="prop-label" value="Sidewalk"/>
+                    <button class="mode-btn" on.click="{b => Context.OnRoadSurfaceMenu?.Invoke(global::Sundex.Render3D.Landscape.Roads.RoadPart.Sidewalk, b)}">
+                      <label class="btn-small" value="{Context.RoadSidewalkName.Value}"/>
+                      <label class="icon hud-chevron" value="{EditorIcons.ChevronDown}"/>
+                    </button>
+                  </flex>
+                  <flex class="prop-row">
+                    <label class="prop-label" value="Curb"/>
+                    <button class="mode-btn" on.click="{b => Context.OnRoadSurfaceMenu?.Invoke(global::Sundex.Render3D.Landscape.Roads.RoadPart.Curb, b)}">
+                      <label class="btn-small" value="{Context.RoadCurbName.Value}"/>
+                      <label class="icon hud-chevron" value="{EditorIcons.ChevronDown}"/>
+                    </button>
+                  </flex>
+                  <flex class="prop-row">
+                    <label class="prop-label" value="Lanes"/>
+                    <scrub-field class="prop-num" min="1" max="8" step="1" value="{(double)Context.ActiveRoad.Value!.Lanes}"
+                                 on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) Context.OnEditRoad?.Invoke(r => r with { Lanes = (int)System.Math.Round(v) }); }}"/>
+                  </flex>
+                  <label class="hint" value="Centre line"/>
+                  <flex class="mode-row">
+                    <button class="mode-btn" class.active="{Context.ActiveRoad.Value!.CentreLine == global::Sundex.Render3D.Landscape.Levels.RoadCentreLine.None}" on.click="{() => Context.OnEditRoad?.Invoke(r => r with { CentreLine = global::Sundex.Render3D.Landscape.Levels.RoadCentreLine.None })}"><label class="btn-small" value="None"/></button>
+                    <button class="mode-btn" class.active="{Context.ActiveRoad.Value!.CentreLine == global::Sundex.Render3D.Landscape.Levels.RoadCentreLine.Dashed}" on.click="{() => Context.OnEditRoad?.Invoke(r => r with { CentreLine = global::Sundex.Render3D.Landscape.Levels.RoadCentreLine.Dashed })}"><label class="btn-small" value="Dashed"/></button>
+                    <button class="mode-btn" class.active="{Context.ActiveRoad.Value!.CentreLine == global::Sundex.Render3D.Landscape.Levels.RoadCentreLine.Solid}" on.click="{() => Context.OnEditRoad?.Invoke(r => r with { CentreLine = global::Sundex.Render3D.Landscape.Levels.RoadCentreLine.Solid })}"><label class="btn-small" value="Solid"/></button>
+                    <button class="mode-btn" class.active="{Context.ActiveRoad.Value!.CentreLine == global::Sundex.Render3D.Landscape.Levels.RoadCentreLine.Double}" on.click="{() => Context.OnEditRoad?.Invoke(r => r with { CentreLine = global::Sundex.Render3D.Landscape.Levels.RoadCentreLine.Double })}"><label class="btn-small" value="Double"/></button>
+                  </flex>
+                  <flex class="mode-row">
+                    <button class="mode-btn" class.active="{Context.ActiveRoad.Value!.EdgeLines}" on.click="{() => Context.OnEditRoad?.Invoke(r => r with { EdgeLines = !r.EdgeLines })}"><label class="btn-small" value="Edge lines"/></button>
+                    <button class="mode-btn" class.active="{Context.ActiveRoad.Value!.YellowCentreLine}" on.click="{() => Context.OnEditRoad?.Invoke(r => r with { YellowCentreLine = !r.YellowCentreLine })}"><label class="btn-small" value="Yellow centre"/></button>
+                  </flex>
+                  <flex class="prop-row">
+                    <label class="prop-label" value="Left walk (m)"/>
+                    <scrub-field class="prop-num" min="0" max="12" step="0.1" value="{System.Math.Round(Context.ActiveRoad.Value!.LeftSidewalk, 3)}"
+                                 on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) Context.OnEditRoad?.Invoke(r => r with { LeftSidewalk = (float)v }); }}"/>
+                  </flex>
+                  <flex class="prop-row">
+                    <label class="prop-label" value="Right walk (m)"/>
+                    <scrub-field class="prop-num" min="0" max="12" step="0.1" value="{System.Math.Round(Context.ActiveRoad.Value!.RightSidewalk, 3)}"
+                                 on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) Context.OnEditRoad?.Invoke(r => r with { RightSidewalk = (float)v }); }}"/>
+                  </flex>
+                  <flex class="prop-row">
+                    <label class="prop-label" value="Curb (m)"/>
+                    <scrub-field class="prop-num" min="0" max="0.4" step="0.01" value="{System.Math.Round(Context.ActiveRoad.Value!.CurbHeight, 3)}"
+                                 on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) Context.OnEditRoad?.Invoke(r => r with { CurbHeight = (float)v }); }}"/>
+                  </flex>
+                  <flex class="prop-row">
+                    <label class="prop-label" value="Shoulder (m)"/>
+                    <scrub-field class="prop-num" min="0" max="4" step="0.1" value="{System.Math.Round(Context.ActiveRoad.Value!.Shoulder, 3)}"
+                                 on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) Context.OnEditRoad?.Invoke(r => r with { Shoulder = (float)v }); }}"/>
+                  </flex>
+                  <flex class="prop-row">
+                    <label class="prop-label" value="Wear"/>
+                    <scrub-field class="prop-num" min="0" max="1" step="0.01" value="{System.Math.Round(Context.ActiveRoad.Value!.Wear, 3)}"
+                                 on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) Context.OnEditRoad?.Invoke(r => r with { Wear = (float)v }); }}"/>
+                  </flex>
+                  <button class="full-btn" on.click="{() => Context.OnScatterRoadWear?.Invoke()}">
+                    <label class="btn-small" value="Scatter wear"/>
+                  </button>
+                  <label class="hint" value="Adds potholes, patches, cracks and stains to match the wear. Scatter again to replace them. What you place or change stays."/>
+                  <label class="section-title" value="Place on road"/>
+                  <flex class="mode-row">
+                    <button class="mode-btn" class.active="{Context.PlacingRoadDetail.Value == global::Sundex.Render3D.Landscape.Levels.RoadDetailKind.Pothole}" on.click="{() => Context.OnPlaceRoadDetail?.Invoke(global::Sundex.Render3D.Landscape.Levels.RoadDetailKind.Pothole)}"><label class="btn-small" value="Pothole"/></button>
+                    <button class="mode-btn" class.active="{Context.PlacingRoadDetail.Value == global::Sundex.Render3D.Landscape.Levels.RoadDetailKind.Patch}" on.click="{() => Context.OnPlaceRoadDetail?.Invoke(global::Sundex.Render3D.Landscape.Levels.RoadDetailKind.Patch)}"><label class="btn-small" value="Patch"/></button>
+                    <button class="mode-btn" class.active="{Context.PlacingRoadDetail.Value == global::Sundex.Render3D.Landscape.Levels.RoadDetailKind.Cracks}" on.click="{() => Context.OnPlaceRoadDetail?.Invoke(global::Sundex.Render3D.Landscape.Levels.RoadDetailKind.Cracks)}"><label class="btn-small" value="Cracks"/></button>
+                    <button class="mode-btn" class.active="{Context.PlacingRoadDetail.Value == global::Sundex.Render3D.Landscape.Levels.RoadDetailKind.Stain}" on.click="{() => Context.OnPlaceRoadDetail?.Invoke(global::Sundex.Render3D.Landscape.Levels.RoadDetailKind.Stain)}"><label class="btn-small" value="Stain"/></button>
+                    <button class="mode-btn" class.active="{Context.PlacingRoadDetail.Value == global::Sundex.Render3D.Landscape.Levels.RoadDetailKind.Manhole}" on.click="{() => Context.OnPlaceRoadDetail?.Invoke(global::Sundex.Render3D.Landscape.Levels.RoadDetailKind.Manhole)}"><label class="btn-small" value="Manhole"/></button>
+                    <button class="mode-btn" class.active="{Context.PlacingRoadDetail.Value == global::Sundex.Render3D.Landscape.Levels.RoadDetailKind.Drain}" on.click="{() => Context.OnPlaceRoadDetail?.Invoke(global::Sundex.Render3D.Landscape.Levels.RoadDetailKind.Drain)}"><label class="btn-small" value="Drain"/></button>
+                    <button class="mode-btn" class.active="{Context.PlacingRoadDetail.Value == global::Sundex.Render3D.Landscape.Levels.RoadDetailKind.Crosswalk}" on.click="{() => Context.OnPlaceRoadDetail?.Invoke(global::Sundex.Render3D.Landscape.Levels.RoadDetailKind.Crosswalk)}"><label class="btn-small" value="Crosswalk"/></button>
+                  </flex>
+                  <label class="hint" value="Click the road to place it. Without one chosen, click a detail to select it and drag to move it."/>
+                  <if condition="{Context.SelectedRoadDetail.Value is not null}">
+                    <label class="section-title" value="{EditorState.RoadDetailName(Context.SelectedRoadDetail.Value!.Value.Kind)}"/>
+                  <flex class="prop-row">
+                    <label class="prop-label" value="Size (m)"/>
+                    <scrub-field class="prop-num" min="0.05" max="20" step="0.05" value="{System.Math.Round(Context.SelectedRoadDetail.Value!.Value.Size, 3)}"
+                                 on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) Context.OnEditRoadDetail?.Invoke(d => d with { Size = (float)v }); }}"/>
+                  </flex>
+                    <if condition="{Context.SelectedRoadDetail.Value!.Value.Kind == global::Sundex.Render3D.Landscape.Levels.RoadDetailKind.Pothole}">
+                  <flex class="prop-row">
+                    <label class="prop-label" value="Depth (m)"/>
+                    <scrub-field class="prop-num" min="0" max="0.3" step="0.01" value="{System.Math.Round(Context.SelectedRoadDetail.Value!.Value.Depth, 3)}"
+                                 on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) Context.OnEditRoadDetail?.Invoke(d => d with { Depth = (float)v }); }}"/>
+                  </flex>
+                    </if>
+                    <if condition="{Context.SelectedRoadDetail.Value!.Value.Kind != global::Sundex.Render3D.Landscape.Levels.RoadDetailKind.Crosswalk}">
+                  <flex class="prop-row">
+                    <label class="prop-label" value="Turn (°)"/>
+                    <scrub-field class="prop-num" min="-360" max="360" step="1" value="{System.Math.Round(Context.SelectedRoadDetail.Value!.Value.Rotation, 3)}"
+                                 on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) Context.OnEditRoadDetail?.Invoke(d => d with { Rotation = (float)v }); }}"/>
+                  </flex>
+                  <flex class="prop-row">
+                    <label class="prop-label" value="Stretch"/>
+                    <scrub-field class="prop-num" min="0.1" max="10" step="0.05" value="{System.Math.Round(Context.SelectedRoadDetail.Value!.Value.Stretch, 3)}"
+                                 on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) Context.OnEditRoadDetail?.Invoke(d => d with { Stretch = (float)v }); }}"/>
+                  </flex>
+                    </if>
+                    <button class="full-btn danger-btn" on.click="{() => Context.OnDeleteRoadDetail?.Invoke()}">
+                      <label class="btn-small" value="Delete detail"/>
+                    </button>
+                  </if>
+                  <label class="section-title" value="Sidewalk stretches"/>
+                  <each items="{System.Linq.Enumerable.Range(0, Context.ActiveRoad.Value!.Stretches.Count)}" as="index" key="{index}">
+                    <flex class="prop-row">
+                      <label class="prop-label" value="From, to (m)"/>
+                      <flex class="vec3">
+                        <scrub-field class="axis-x" min="0" max="100000" step="0.5" value="{System.Math.Round(Context.RoadStretchAt(index).From, 3)}"
+                                     on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) Context.EditRoadStretch(index, s => s with { From = (float)v }); }}"/>
+                        <scrub-field class="axis-x" min="0" max="100000" step="0.5" value="{System.Math.Round(Context.RoadStretchAt(index).To, 3)}"
+                                     on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) Context.EditRoadStretch(index, s => s with { To = (float)v }); }}"/>
+                      </flex>
+                    </flex>
+                    <flex class="prop-row">
+                      <label class="prop-label" value="Left, right (m)"/>
+                      <flex class="vec3">
+                        <scrub-field class="axis-x" min="0" max="12" step="0.1" value="{System.Math.Round(Context.RoadStretchAt(index).LeftSidewalk ?? Context.ActiveRoad.Value!.LeftSidewalk, 3)}"
+                                     on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) Context.EditRoadStretch(index, s => s with { LeftSidewalk = (float)v }); }}"/>
+                        <scrub-field class="axis-x" min="0" max="12" step="0.1" value="{System.Math.Round(Context.RoadStretchAt(index).RightSidewalk ?? Context.ActiveRoad.Value!.RightSidewalk, 3)}"
+                                     on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) Context.EditRoadStretch(index, s => s with { RightSidewalk = (float)v }); }}"/>
+                      </flex>
+                      <button class="tree-flag" on.click="{() => Context.EditRoadStretch(index, null)}">
+                        <label class="btn-small" value="x"/>
+                      </button>
+                    </flex>
+                  </each>
+                  <button class="full-btn" on.click="{() => Context.OnAddRoadStretch?.Invoke()}">
+                    <label class="btn-small" value="+ Stretch in view"/>
+                  </button>
+                  <label class="hint" value="Gives a part of the road other sidewalks. 0 leaves one out."/>
+                </if>
+                <label class="section-title" value="Shape"/>
+                <flex class="mode-row">
+                  <button class="mode-btn" on.click="{() => Context.OnSmoothSpline?.Invoke()}"><label class="btn-small" value="Smooth curve"/></button>
+                  <button class="mode-btn" on.click="{() => Context.OnSoftenSpline?.Invoke()}"><label class="btn-small" value="Soften slopes"/></button>
+                </flex>
+                <if condition="{Context.HasSplinePoint.Value}">
+                  <flex class="prop-row">
+                    <label class="prop-label" value="Point height"/>
+                    <scrub-field class="prop-num" step="0.05" value="{Context.SplinePointHeight.Value}"
+                                 on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) Context.OnSplinePointHeight?.Invoke((float)v); }}"/>
+                  </flex>
+                  <button class="full-btn" on.click="{() => Context.OnSplinePointToGround?.Invoke()}">
+                    <label class="btn-small" value="Point to ground"/>
+                  </button>
+                </if>
                 <flex class="prop-row">
                   <label class="prop-label" value="Road mat"/>
                   <button class="mode-btn" on.click="{b => Context.OnSplineRoadMatMenu?.Invoke(b)}">
@@ -651,7 +812,7 @@
                   <label class="btn-small" value="{Context.ActiveSplineStamped.Value ? &quot;Stamp again&quot; : Context.ActiveSplineKind.Value == global::Sundex.Render3D.Landscape.Levels.SplineKind.River ? &quot;Carve river channel&quot; : &quot;Stamp to terrain&quot;}"/>
                 </button>
                 <if condition="{Context.ActiveSplineStamped.Value}">
-                  <label class="hint" value="The terrain follows this spline and keeps sculpting done on top. Stamp again grades over that and over splines it crosses."/>
+                  <label class="hint" value="The terrain follows this spline and keeps sculpting done on top. Stamp again grades over that and paints over splines it crosses. Where splines meet, the later one takes the height of the earlier one or of a paved road."/>
                   <button class="full-btn" on.click="{() => Context.OnUnstampSpline?.Invoke()}">
                     <label class="btn-small" value="Remove from terrain"/>
                   </button>
@@ -686,13 +847,13 @@
                   <label class="btn-small" value="Scatter along spline"/>
                 </button>
                 <label class="hint" value="They follow the spline. Scatter the same one again on the same side to give its row a new spacing or offset."/>
-                <label class="hint" value="Click ground to extend, Shift+Click to insert, Del to remove point"/>
+                <label class="hint" value="Click an end, then the ground, to extend it, or the other end to close it. Esc stops. Shift+click adds a point, Shift+drag raises or lowers one, Del removes it."/>
                 <button class="full-btn danger-btn" on.click="{() => Context.OnDeleteSpline?.Invoke()}">
                   <label class="btn-small" value="Delete spline"/>
                 </button>
               </if>
               <else>
-                <label class="hint" value="Click + New spline or click terrain with Spline tool."/>
+                <label class="hint" value="Click the ground with the Spline tool to start one."/>
               </else>
             </if>
 

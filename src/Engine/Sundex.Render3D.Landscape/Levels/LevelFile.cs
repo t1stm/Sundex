@@ -720,11 +720,14 @@ public static class LevelFile
                     BankMaterialId = sp.BankMaterialId,
                     ClearVegetation = sp.ClearVegetation,
                     ChannelDepth = sp.Kind == SplineKind.River ? sp.ChannelDepth : null,
+                    Road = sp.Road is { } road ? RoadDto.From(road) : null,
                     ScatterMesh = sp.ScatterMesh.Length > 0 ? sp.ScatterMesh.Replace('\\', '/') : null,
                     ScatterSpacing = sp.ScatterSpacing,
                     ScatterOffset = OffsetToJson(sp.ScatterOffset),
                     ScatterAlignTangent = sp.ScatterAlignTangent ? null : false,
                     Points = pts,
+                    Even = sp.Even ? true : null,
+                    Joins = sp.Joins.Count > 0 ? [.. sp.Joins.SelectMany(j => (float[])[j.At, j.Height])] : null,
                     Stamp = sp.Stamp?.Encode()
                 });
             }
@@ -1164,6 +1167,7 @@ public static class LevelFile
                 float? stampedDepth = null;
                 var stamp = sp.Stamp is { Length: > 0 } text ? SplineStamp.Decode(text, out stampedDepth) : null;
                 var channelDepth = sp.ChannelDepth ?? stampedDepth;
+                var road = sp.Road?.ToProfile($"Spline '{sp.Name}'", level.Materials);
                 level.Splines.Add(new LevelSpline
                 {
                     Id = id,
@@ -1176,11 +1180,14 @@ public static class LevelFile
                     BankMaterialId = bankMatId,
                     ClearVegetation = sp.ClearVegetation ?? true,
                     ChannelDepth = channelDepth is { } depth && float.IsFinite(depth) ? Math.Clamp(depth, 0f, 64f) : 1.6f,
+                    Road = road,
                     ScatterMesh = scatterMesh,
                     ScatterSpacing = Math.Clamp(sp.ScatterSpacing ?? 4.0f, 0.5f, 100f),
                     ScatterOffset = ReadOffset(sp.ScatterOffset),
                     ScatterAlignTangent = sp.ScatterAlignTangent ?? true,
                     Points = pts,
+                    Even = sp.Even ?? stamp is null,
+                    Joins = ReadJoins(sp),
                     Stamp = stamp
                 });
             }
@@ -1539,6 +1546,17 @@ public static class LevelFile
         }
 
         return level;
+    }
+
+    private static SplineJoin[] ReadJoins(SplineDto spline)
+    {
+        if (spline.Joins is not { Length: > 0 } numbers) return [];
+        if (numbers.Length % 2 != 0 || !Array.TrueForAll(numbers, float.IsFinite))
+            throw new InvalidDataException($"Spline '{spline.Name}' has invalid joins.");
+        var joins = new SplineJoin[numbers.Length / 2];
+        for (var i = 0; i < joins.Length; i++) joins[i] = new SplineJoin(numbers[i * 2], numbers[i * 2 + 1]);
+        Array.Sort(joins, static (a, b) => a.At.CompareTo(b.At));
+        return joins;
     }
 
     // A link to a spline that's gone is dropped, which leaves the prop where it stands.
@@ -2033,11 +2051,16 @@ public static class LevelFile
         public int? BankMaterialId { get; set; }
         public bool? ClearVegetation { get; set; }
         public float? ChannelDepth { get; set; }
+        public RoadDto? Road { get; set; }
         public string? ScatterMesh { get; set; }
         public float? ScatterSpacing { get; set; }
         public JsonElement? ScatterOffset { get; set; }
         public bool? ScatterAlignTangent { get; set; }
         public List<SplinePointDto>? Points { get; set; }
+        public bool? Even { get; set; }
+
+        /// <summary>Place and height of every <see cref="SplineJoin" />, one after another.</summary>
+        public float[]? Joins { get; set; }
 
         /// <summary><see cref="SplineStamp.Encode" />'s base64, while the spline is stamped into the terrain.</summary>
         // ponytail: about 32 bytes of JSON per square metre a stamp touched (a 1 km road is ~0.4 MB); move stamps to

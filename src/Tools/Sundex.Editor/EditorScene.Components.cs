@@ -85,10 +85,11 @@ public sealed partial class EditorScene
     private LightEmitter ReadLightEmitter(LevelComponentData component) => _lightEmitters.GetValue(component,
         static c => new StrongBox<LightEmitter>(BuiltInComponentProvider.ReadLightEmitter(c.Data))).Value;
 
-    // Lights that objects carry as Light Emitter components, lit in the editor as the game's EcsToLightSystem lights
+    // The flashlight of Walk mode, and lights that objects carry as Light Emitter components, lit in the editor as the game's EcsToLightSystem lights
     // them. Hidden objects give no light.
     private void AppendComponentLights(LightTable lights, float sunAltitude)
     {
+        _walk?.AddFlashlight(lights);
         foreach (var live in _runtime.Objects)
         {
             if (live.Hidden) continue;

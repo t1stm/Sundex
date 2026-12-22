@@ -25,6 +25,8 @@ public sealed partial class EditorScene
     private int _selectedSplinePoint = -1;
     private SplineHandleKind _dragSplineHandle;
     private bool _draggingSpline;
+    private bool _splineDragLifts;
+    private Vector3 _measuredAt;
     private bool _splineHandleMoved;
     private Vector3 _splineDragRay;
 
@@ -190,6 +192,13 @@ public sealed partial class EditorScene
             CommitSplineEdit(sp, sp with { BankMaterialId = next });
         };
         _state.OnStampSpline = StampActiveSpline;
+        _state.OnSmoothSpline = () => { if (ActiveSpline() is { } sp) CommitSplineEdit(sp, SplineTool.SmoothCurve(sp)); };
+        _state.OnSoftenSpline = () => { if (ActiveSpline() is { } sp) CommitSplineEdit(sp, SplineTool.SoftenSlopes(sp)); };
+        _state.OnSplinePointHeight = height => EditSplinePoint(point =>
+            // The field shows a rounded height and hands it back when a drag changes it.
+            MathF.Abs(point.Position.Y - height) < 0.006f ? point : point with { Position = point.Position with { Y = height } });
+        _state.OnSplinePointToGround = () => DropSplinePointToGround();
+        WireRoads();
         _state.OnUnstampSpline = UnstampActiveSpline;
         _state.OnScatterSpline = ScatterAlongActiveSpline;
         _state.OnPickSplineModel = ShowSplineModelMenu;
@@ -585,6 +594,7 @@ public sealed partial class EditorScene
     {
         if (_undo.OpenCommand is not SplineChangeCommand change || change.SplineId != spline.Id) return spline;
         change.TakeBack();
+        _runtime.World.Roads.Sync(ActiveLevel);
         return ActiveLevel.FindSpline(spline.Id) ?? spline;
     }
 
@@ -594,9 +604,13 @@ public sealed partial class EditorScene
         var steps = new List<IUndoCommand>();
         var touched = new List<Guid>();
         after = after with { Stamp = before.Stamp };
-        if (before.Stamp is not null && ChangesStamp(before, after))
+        if (!ReferenceEquals(before.Points, after.Points) || before.Closed != after.Closed) after = RoadTool.KeepInPlace(before, after);
+        // A paved road needs its bed, so it's stamped as soon as it's there.
+        var paves = before.Stamp is null && after is { Road: not null, Points.Count: >= 2 } && (before.Road is null || before.Points.Count < 2);
+        if (paves || before.Stamp is not null && ChangesStamp(before, after))
         {
-            SplineLayers.Change(_runtime.World, ActiveLevel, before, after, SplineStampPlace.Keep, steps, touched);
+            var place = paves ? SplineStampPlace.Top : SplineStampPlace.Keep;
+            SplineLayers.Change(_runtime.World, ActiveLevel, before, after, place, steps, touched);
         }
         else
         {
@@ -606,7 +620,7 @@ public sealed partial class EditorScene
             steps.Add(new SplineEditCommand(ActiveLevel, before, after, idx, () => { }));
             touched.Add(after.Id);
         }
-        if (before.Closed != after.Closed || before.Stamp is not null || !before.Points.SequenceEqual(after.Points))
+        if (paves || before.Closed != after.Closed || before.Stamp is not null || !before.Points.SequenceEqual(after.Points))
             FollowSplines(touched, steps);
 
         var id = after.Id;
@@ -628,13 +642,13 @@ public sealed partial class EditorScene
     {
         foreach (var id in splineIds)
         {
-            NotifyRiverMoved(id);
             if (ActiveLevel.FindSpline(id) is not { } spline) continue;
+            if (_sculptSplineOriginals.TryGetValue(id, out var before) && !ReferenceEquals(before.Points, spline.Points)) NotifyRiverMoved(id);
             var plan = SplineTool.FollowSpline(_runtime.World, spline, ActiveLevel.Objects);
-            foreach (var (before, after) in plan)
+            foreach (var (prop, after) in plan)
             {
-                if (before is null || after is null) continue;
-                _sculptPropOriginals.TryAdd(before.Id, before);
+                if (prop is null || after is null) continue;
+                _sculptPropOriginals.TryAdd(prop.Id, prop);
                 _runtime.UpdateObject(after);
             }
             var prefabs = SplinePrefabs.Follow(_runtime.World, spline, ActiveLevel, TryLoadPrefab);
@@ -739,6 +753,7 @@ public sealed partial class EditorScene
     /// <summary>Moves the props of splines that were reshaped, or whose ground changed, to where they belong now.</summary>
     private void FollowSplines(List<Guid> splineIds, List<IUndoCommand> steps)
     {
+        _runtime.World.Roads.Sync(ActiveLevel);
         foreach (var id in splineIds)
         {
             if (ActiveLevel.FindSpline(id) is not { } spline) continue;
@@ -800,7 +815,7 @@ public sealed partial class EditorScene
         before.Kind != after.Kind || before.Closed != after.Closed || before.Width != after.Width ||
         before.BlendWidth != after.BlendWidth || before.MaterialId != after.MaterialId ||
         before.BankMaterialId != after.BankMaterialId || before.ClearVegetation != after.ClearVegetation ||
-        after.Kind == SplineKind.River && before.ChannelDepth != after.ChannelDepth ||
+        !RoadProfile.ShareGround(before.Road, after.Road) || after.Kind == SplineKind.River && before.ChannelDepth != after.ChannelDepth ||
         !before.Points.SequenceEqual(after.Points);
 
     private void ApplySplineProperties()
@@ -811,6 +826,7 @@ public sealed partial class EditorScene
         {
             Name = name.Length > 0 ? name : sp.Name,
             Kind = _state.ActiveSplineKind.Peek,
+            Road = _state.ActiveSplineKind.Peek is SplineKind.Road or SplineKind.Trail ? sp.Road : null,
             Closed = _state.ActiveSplineClosed.Peek,
             Width = (float)_state.ActiveSplineWidth.Peek,
             BlendWidth = (float)_state.ActiveSplineBlend.Peek,
@@ -920,7 +936,16 @@ public sealed partial class EditorScene
 
         var active = ActiveSpline();
         _state.HasActiveSpline.Value = active is not null;
-        if (active is null) return;
+        if (active is null)
+        {
+            _state.PlacingRoadDetail.Value = null;
+            _state.SelectedRoadDetail.Value = null;
+            _state.HasSplinePoint.Value = false;
+            return;
+        }
+        SyncRoadUi(active);
+        _state.HasSplinePoint.Value = _selectedSplinePoint >= 0 && _selectedSplinePoint < active.Points.Count;
+        if (_state.HasSplinePoint.Peek) _state.SplinePointHeight.Value = Math.Round(active.Points[_selectedSplinePoint].Position.Y, 2);
 
         _state.ActiveSplineName.Value = active.Name;
         _state.ActiveSplineKind.Value = active.Kind;
@@ -943,77 +968,149 @@ public sealed partial class EditorScene
 
     private void HandleSplinePress(Vector3 rayOrigin, Vector3 rayDir, bool shiftDown)
     {
+        if (_state.PlacingRoadDetail.Peek is not null && HandleRoadPress()) return;
+        // From one end onto the other closes the loop.
+        if (!shiftDown && ActiveSpline() is { Closed: false, Points.Count: >= 3 } open && ExtendsSpline(open) &&
+            SplineTool.PickHandle([open], null, -1, rayOrigin, rayDir, 0.7f, out _, out var end, out _) &&
+            end == (AtSplineStart(open) ? open.Points.Count - 1 : 0))
+        {
+            _selectedSplinePoint = -1;
+            CommitSplineEdit(open, open with { Closed = true });
+            return;
+        }
         if (SplineTool.PickHandle(ActiveLevel.Splines, _activeSplineId, _selectedSplinePoint,
                 rayOrigin, rayDir, 0.7f, out var hitSpline, out var hitPoint, out var kind))
         {
             _activeSplineId = hitSpline;
             _selectedSplinePoint = hitPoint;
             _dragSplineHandle = kind;
+            _splineDragLifts = shiftDown && kind == SplineHandleKind.Point;
             _draggingSpline = true;
             _splineHandleMoved = false;
             _splineDragRay = rayDir;
+            _selectedRoadDetail = null;
             SyncSplineUi();
             return;
         }
 
         if (!_hasCursorHit) return;
         var sp = ActiveSpline();
-        if (sp is null)
-        {
-            CreateNewSpline();
-            sp = ActiveSpline()!;
-        }
-
-        if (shiftDown && sp.Points.Count >= 2)
+        if (shiftDown && sp is { Points.Count: >= 2 })
         {
             var updated = SplineTool.InsertPointOnClosestSegment(sp, _cursorHit, out var inserted);
+            _selectedRoadDetail = null;
             _selectedSplinePoint = inserted;
             CommitSplineEdit(sp, updated);
             return;
         }
 
-        var pts = new List<LevelSplinePoint>(sp.Points) { new(_cursorHit) };
-        // Seed smooth Catmull-Rom tangents on newly added points so tangent handles are immediately visible and draggable.
-        if (pts.Count >= 2)
+        if (sp is null && SplineTool.SplineAt(ActiveLevel.Splines, _cursorHit.Xz) is { } first)
         {
-            var last = pts.Count - 1;
-            var dir = pts[last].Position - pts[last - 1].Position;
-            var handle = dir * 0.25f;
-            if (handle.LengthSquared > 1e-4f)
-            {
-                pts[last] = pts[last] with { TangentIn = -handle, TangentOut = handle };
-                if (pts[last - 1].TangentOut.LengthSquared < 1e-4f)
-                    pts[last - 1] = pts[last - 1] with { TangentOut = handle, TangentIn = pts[last - 1].TangentIn.LengthSquared < 1e-4f ? -handle : pts[last - 1].TangentIn };
-            }
+            _activeSplineId = first.Id;
+            SyncSplineUi();
+            return;
         }
-        _selectedSplinePoint = pts.Count - 1;
-        CommitSplineEdit(sp, sp with { Points = pts });
+
+        if (sp is null || ExtendsSpline(sp))
+        {
+            if (sp is null)
+            {
+                CreateNewSpline();
+                sp = ActiveSpline()!;
+            }
+            _selectedRoadDetail = null;
+            var extended = SplineTool.Extend(sp, AtSplineStart(sp), _cursorHit, out _selectedSplinePoint);
+            CommitSplineEdit(sp, extended);
+            return;
+        }
+
+        if (HandleRoadPress()) return;
+        _selectedRoadDetail = null;
+        _selectedSplinePoint = -1;
+        if (SplineTool.SplineAt(ActiveLevel.Splines, _cursorHit.Xz) is { } under) _activeSplineId = under.Id;
+        else ShowHud("Pick an end of the spline to extend it, or Shift+click to add a point to it", 3f);
+        SyncSplineUi();
+    }
+
+    // Clicks add points to a spline that was just started or while one of its ends is selected.
+    private bool ExtendsSpline(LevelSpline spline) =>
+        spline.Points.Count < 2 || !spline.Closed && (_selectedSplinePoint == 0 || _selectedSplinePoint == spline.Points.Count - 1);
+
+    private bool AtSplineStart(LevelSpline spline) => _selectedSplinePoint == 0 && spline.Points.Count >= 2;
+
+    /// <summary>The active spline as a click under the cursor would extend it, or null when it wouldn't.</summary>
+    private LevelSpline? NextSplinePoint(out int segment)
+    {
+        segment = 0;
+        if (_state.Tool.Peek != EditorTool.Spline || !_hasCursorHit || _draggingSpline || _rmbCaptured || _state.PlacingRoadDetail.Peek is not null ||
+            _lastPointer.IsButtonDown(MouseButton.Left) || IsShiftDown(_modifiers) ||
+            ActiveSpline() is not { Points.Count: > 0 } sp || !ExtendsSpline(sp)) return null;
+        var extended = SplineTool.Extend(sp, AtSplineStart(sp), _cursorHit, out var added);
+        segment = Math.Min(added, extended.Points.Count - 2);
+        return extended;
+    }
+
+    private void ShowSplineMeasure(LevelSpline spline, int segment)
+    {
+        var (length, slope) = SplineTool.MeasureSegment(spline, segment);
+        ShowHud(string.Create(CultureInfo.InvariantCulture, $"{length:F0} m, up to {slope * 100f:F0}% steep"));
     }
 
     private void HandleSplineDrag(Vector2 pointer, Vector3 rayOrigin, Vector3 rayDir)
     {
         // A click only picks the handle.
         if (!_splineHandleMoved && (pointer - _pressPosition).Length <= ClickSlopPixels) return;
-        if (!_hasCursorHit || rayDir == _splineDragRay || ActiveSpline() is not { } sp) return;
+        if (!_hasCursorHit && !_splineDragLifts || rayDir == _splineDragRay || ActiveSpline() is not { } sp) return;
         if (_selectedSplinePoint < 0 || _selectedSplinePoint >= sp.Points.Count) return;
         _splineHandleMoved = true;
         _splineDragRay = rayDir;
 
         // The ground as the drag found it: a road being dragged would lift the point that shapes it, a bit every step.
         var start = TakeBackSplineEdit(sp);
-        if (EditorCamera.RayMarchTerrain(_runtime.World, rayOrigin, rayDir, 600f, out var hit))
+        sp = start;
+        var pts = new List<LevelSplinePoint>(sp.Points);
+        var cur = pts[_selectedSplinePoint];
+        if (_splineDragLifts)
         {
-            var pts = new List<LevelSplinePoint>(sp.Points);
-            var cur = pts[_selectedSplinePoint];
+            var by = (_pressPosition.Y - pointer.Y) * CurrentView().WorldPerPixel(cur.Position);
+            var height = Math.Clamp(cur.Position.Y + by, ActiveLevel.HeightRange.Min, ActiveLevel.HeightRange.Max);
+            pts[_selectedSplinePoint] = cur with { Position = cur.Position with { Y = height } };
+        }
+        else if (EditorCamera.RayMarchTerrain(_runtime.World, rayOrigin, rayDir, 600f, out var hit))
+        {
+            var (tangentIn, tangentOut) = LevelSplineMath.Tangents(sp, _selectedSplinePoint);
+            var tangent = (hit - cur.Position) with { Y = 0f };
+            // The other side stays in line, so that the road doesn't kink, unless Ctrl is held.
+            var turn = tangent.LengthSquared > 1e-4f && !IsControlDown(_modifiers) ? -Vector3.Normalize(tangent) : (Vector3?)null;
             pts[_selectedSplinePoint] = _dragSplineHandle switch
             {
-                SplineHandleKind.TangentIn => cur with { TangentIn = hit - cur.Position },
-                SplineHandleKind.TangentOut => cur with { TangentOut = hit - cur.Position },
+                SplineHandleKind.TangentIn => cur with { TangentIn = tangent, TangentOut = turn * tangentOut.Length ?? tangentOut },
+                SplineHandleKind.TangentOut => cur with { TangentOut = tangent, TangentIn = turn * tangentIn.Length ?? tangentIn },
                 _ => cur with { Position = hit }
             };
-            sp = sp with { Points = pts };
         }
+        sp = sp with { Points = pts };
         PushSplineEdit(start, sp);
+        if (pts.Count >= 2) ShowSplineMeasure(ActiveSpline() ?? sp, Math.Min(_selectedSplinePoint, LevelSplineMath.SegmentCount(sp) - 1));
+    }
+
+    private void EditSplinePoint(Func<LevelSplinePoint, LevelSplinePoint> edit)
+    {
+        if (ActiveSpline() is not { } sp || _selectedSplinePoint < 0 || _selectedSplinePoint >= sp.Points.Count) return;
+        var points = sp.Points.ToArray();
+        points[_selectedSplinePoint] = edit(points[_selectedSplinePoint]);
+        if (points[_selectedSplinePoint] == sp.Points[_selectedSplinePoint]) return;
+        CommitSplineEdit(sp, sp with { Points = points });
+    }
+
+    private bool DropSplinePointToGround()
+    {
+        if (_state.Tool.Peek != EditorTool.Spline || _selectedSplinePoint < 0) return false;
+        EditSplinePoint(point => point with
+        {
+            Position = point.Position with { Y = SplineLayers.GroundUnder(_runtime.World, ActiveLevel, point.Position.Xz) }
+        });
+        return true;
     }
 
     private bool DeleteSelectedSplinePoint()

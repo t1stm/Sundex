@@ -7,6 +7,7 @@ using Sundex.Editor.Terrain;
 using Sundex.Render3D;
 using Sundex.Render3D.Landscape;
 using Sundex.Render3D.Landscape.Levels;
+using Sundex.Render3D.Landscape.Roads;
 using Sundex.Reactive;
 using BrushFalloffType = Sundex.Editor.Terrain.BrushFalloff;
 using GizmoModeType = Sundex.Editor.Gizmos.GizmoMode;
@@ -161,6 +162,8 @@ public sealed class EditorState
     public State<double> ActiveSplineBlend { get; } = Rx.State(2.0);
     public State<double> ActiveSplineChannelDepth { get; } = Rx.State(1.6);
     public State<bool> ActiveSplineClearVeg { get; } = Rx.State(true);
+    public State<bool> HasSplinePoint { get; } = Rx.State(false);
+    public State<double> SplinePointHeight { get; } = Rx.State(0.0);
     public State<bool> ActiveSplineStamped { get; } = Rx.State(false);
     public State<string> ActiveSplineMatName { get; } = Rx.State("Dirt");
     public State<string> ActiveSplineBankMatName { get; } = Rx.State("None");
@@ -169,6 +172,34 @@ public sealed class EditorState
     public State<double> ActiveSplineScatterOffsetY { get; } = Rx.State(0.0);
     public State<double> ActiveSplineScatterOffsetZ { get; } = Rx.State(0.0);
     public State<bool> ActiveSplineAlignTangent { get; } = Rx.State(true);
+
+    // Paved road state
+    public State<RoadProfile?> ActiveRoad { get; } = Rx.State<RoadProfile?>(null);
+    public State<string> RoadSurfaceName { get; } = Rx.State("");
+    public State<string> RoadSidewalkName { get; } = Rx.State("");
+    public State<string> RoadCurbName { get; } = Rx.State("");
+    public State<RoadDetailKind?> PlacingRoadDetail { get; } = Rx.State<RoadDetailKind?>(null);
+    public State<RoadDetail?> SelectedRoadDetail { get; } = Rx.State<RoadDetail?>(null);
+
+    /// <summary>What the editor calls something placed on a road.</summary>
+    public static string RoadDetailName(RoadDetailKind kind) => kind switch
+    {
+        RoadDetailKind.Drain => "Storm drain",
+        _ => kind.ToString()
+    };
+
+    public RoadStretch RoadStretchAt(int index) =>
+        ActiveRoad.Value is { } road && index < road.Stretches.Count ? road.Stretches[index] : default;
+
+    /// <summary>Changes one of a road's stretches, or takes it out when <paramref name="edit" /> is null.</summary>
+    public void EditRoadStretch(int index, Func<RoadStretch, RoadStretch>? edit) => OnEditRoad?.Invoke(road =>
+    {
+        if (index >= road.Stretches.Count) return road;
+        var stretches = new List<RoadStretch>(road.Stretches);
+        if (edit is null) stretches.RemoveAt(index);
+        else stretches[index] = edit(stretches[index]);
+        return edit is not null && stretches[index] == road.Stretches[index] ? road : road with { Stretches = stretches };
+    });
 
     // Prop scatter brush state
     public State<IReadOnlyList<ScatterEntryRow>> ScatterEntries { get; } = Rx.State<IReadOnlyList<ScatterEntryRow>>([]);
@@ -505,6 +536,18 @@ public sealed class EditorState
     public Action<object>? OnSplineRoadMatMenu { get; set; }
     public Action<object>? OnSplineBankMatMenu { get; set; }
     public Action? OnStampSpline { get; set; }
+    public Action? OnSmoothSpline { get; set; }
+    public Action? OnSoftenSpline { get; set; }
+    public Action<float>? OnSplinePointHeight { get; set; }
+    public Action? OnSplinePointToGround { get; set; }
+    public Action<string>? OnPaveSpline { get; set; } // "country", "street", "track", or empty for painted ground
+    public Action<Func<RoadProfile, RoadProfile>>? OnEditRoad { get; set; }
+    public Action<RoadPart, object>? OnRoadSurfaceMenu { get; set; }
+    public Action<RoadDetailKind>? OnPlaceRoadDetail { get; set; }
+    public Action<Func<RoadDetail, RoadDetail>>? OnEditRoadDetail { get; set; }
+    public Action? OnDeleteRoadDetail { get; set; }
+    public Action? OnScatterRoadWear { get; set; }
+    public Action? OnAddRoadStretch { get; set; }
     public Action? OnUnstampSpline { get; set; }
     public Action? OnScatterSpline { get; set; }
     public Action? OnScatterAddActiveMesh { get; set; }

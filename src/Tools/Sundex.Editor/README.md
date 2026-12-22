@@ -14,7 +14,7 @@ dotnet run --project src/Tools/Sundex.Editor/Sundex.Editor.csproj -- --game-asse
 
 `--game-assembly` loads a game's components into the Add Component menu and reloads them when the DLL changes. Pass it once per assembly.
 
-Hold right mouse button to look, `W` `A` `S` `D` `Q` `E` to fly (`Shift` faster, scroll or `-` `=` adjusts speed), `Alt+LMB` to orbit, `MMB` to pan, `Ctrl+1`–`9` to save and `Shift+1`–`9` to recall camera bookmarks, `` ` `` or `Numpad 7` for a top-down view, `Home` to return to spawn, `Tab` to walk the level and `P` to simulate. Use `1`–`9` and `0` to pick a tool, left to right on the tool dock, `T`/`R`/`Y` for move/rotate/scale gizmos, `X` for local/world axes, `Ctrl` to snap, `V` to snap to a vertex, `End` to drop to the ground, `F` to frame the selection, `Shift`/`Ctrl`-click or box-drag to multi-select, `Ctrl+D`/`C`/`V` to duplicate/copy/paste, `Ctrl+G`/`Ctrl+Shift+G` to group/ungroup, `Delete` or `Backspace` to remove, `Ctrl+Z`/`Ctrl+Y` to undo/redo, `Ctrl+S` to save, `[` `]` for brush size and `Ctrl+Space` to hide or show both side panels. The buttons at the ends of the top bar hide and show each panel on its own. Drag `.gltf` or `.glb` files onto the window to import them.
+Hold right mouse button to look, `W` `A` `S` `D` `Q` `E` to fly (`Shift` faster, scroll or `-` `=` adjusts speed), `Alt+LMB` to orbit, `MMB` to pan, `Ctrl+1`–`9` to save and `Shift+1`–`9` to recall camera bookmarks, `` ` `` or `Numpad 7` for a top-down view, `Home` to return to spawn, `Tab` to walk the level, with `F` for a flashlight, and `P` to simulate. Use `1`–`9` and `0` to pick a tool, left to right on the tool dock, `T`/`R`/`Y` for move/rotate/scale gizmos, `X` for local/world axes, `Ctrl` to snap, `V` to snap to a vertex, `End` to drop to the ground, `F` to frame the selection, `Shift`/`Ctrl`-click or box-drag to multi-select, `Ctrl+D`/`C`/`V` to duplicate/copy/paste, `Ctrl+G`/`Ctrl+Shift+G` to group/ungroup, `Delete` or `Backspace` to remove, `Ctrl+Z`/`Ctrl+Y` to undo/redo, `Ctrl+S` to save, `[` `]` for brush size and `Ctrl+Space` to hide or show both side panels. The buttons at the ends of the top bar hide and show each panel on its own. Drag `.gltf` or `.glb` files onto the window to import them.
 
 **View > Controls** switches between mouse and trackpad controls and sets scrolling, sensitivity and inversion for each. With trackpad controls, a two-finger scroll looks around, or pans in the top-down view. `Shift` + scroll pans, `Alt` + scroll orbits and `Ctrl` + scroll changes the speed, or the height in the top-down view.
 
@@ -22,7 +22,11 @@ Hold right mouse button to look, `W` `A` `S` `D` `Q` `E` to fly (`Shift` faster,
 
 **Add light emitter**, in the Edit menu and an object's right-click menu, puts a light under the selected object. It moves with the object, and prefabs made from the object include it.
 
-The **Spline** tool scatters a model or a prefab along a path, such as lamp posts beside a road, with a spacing and an offset to the side, up and along. They follow the path and the ground as either changes.
+Click with the **Spline** tool to draw a path. Pick an end and click the ground to extend it, or click the other end to close it; `Esc` stops drawing. `Shift`+click adds a point between others, and `Shift`+drag or **Point height** raises or lowers one. Drag a handle to bend the path, with `Ctrl` for one side only. Where stamped paths meet, the later one takes the height of the earlier one, or of a paved road.
+
+The tool also scatters a model or a prefab along a path, such as lamp posts beside a road, with a spacing and an offset to the side, up and along. They follow the path and the ground as either changes.
+
+A road or trail spline can be paved under **Paving**, starting from a country road, a street or a gravel track. Set its surfaces, lanes, lines, sidewalks, curbs and wear, and give stretches of it other sidewalks. Any textured material of the level can pave it. Place potholes, patches, cracks, stains, manholes, drains and crosswalks by clicking the road, or let **Scatter wear** add them and change them one by one. Potholes and curbs are part of the collision.
 
 The **Water** tool adds lakes, rivers and oceans. **Generate lakes and streams** fills the hollows around the camera with natural lakes and carves the streams that connect them.
 
@@ -33,7 +37,7 @@ Unsaved changes are autosaved to the level's `.autosave/` folder, and the editor
 ## Files
 
 - `Program.cs` parses `--level` and `--game-assembly` and launches the editor window.
-- `EditorScene.cs` owns the 3D view, overlay and level lifecycle; `EditorScene.Viewport.cs` handles viewport input, camera modes and gizmo drags; `EditorScene.Objects.cs` manages selection, the outliner and inspector edits; `EditorScene.Overlay.cs` draws viewport debug overlays; `EditorScene.Terrain.cs` handles terrain brushes, materials, splines and prop scatter; `EditorScene.Components.cs` builds the component cards and loads game component assemblies.
+- `EditorScene.cs` owns the 3D view, overlay and level lifecycle; `EditorScene.Viewport.cs` handles viewport input, camera modes and gizmo drags; `EditorScene.Objects.cs` manages selection, the outliner and inspector edits; `EditorScene.Overlay.cs` draws viewport debug overlays; `EditorScene.Terrain.cs` handles terrain brushes, materials, splines and prop scatter; `EditorScene.Roads.cs` handles paved roads and what's placed on them; `EditorScene.Components.cs` builds the component cards and loads game component assemblies.
 - `EditorScene.Environment.cs`, `EditorScene.Lights.cs`, `EditorScene.Volumes.cs`, `EditorScene.Audio.cs`, `EditorScene.Water.cs`, `EditorScene.Spawns.cs` and `EditorScene.Prefabs.cs` each handle authoring of what they're named after; `EditorScene.Markers.cs` holds the selection and gizmo drags that lights, volumes, audio emitters, water bodies and spawns share.
 - `EditorScene.ContentBrowser.cs` handles the Content Browser, its thumbnails and dragging assets into the level; `EditorScene.Libraries.cs` handles shared asset libraries and imports; `EditorScene.Export.cs` handles preflight validation and exporting; `EditorScene.CameraLink.cs` handles Live Camera Link.
 - `EditorScene.Chrome.cs` builds the menu bar and the menus that the overlay's buttons open.
@@ -55,7 +59,7 @@ Unsaved changes are autosaved to the level's `.autosave/` folder, and the editor
 - `EditorSession.cs` keeps the recent levels, the graphics and control settings and the crash-recovery marker.
 - `EditorDialogs.cs` builds the modal dialogs for new, open, save, import and unsaved-changes prompts.
 - `OutlinerRowPanel.cs` defines the `outliner-row` markup tag for drag-and-drop reparenting.
-- `Terrain/` holds brush shaping options, alpha stamps, heightmap/splatmap I/O, auto-paint rules, spline authoring and the prop scatter brush.
+- `Terrain/` holds brush shaping options, alpha stamps, heightmap/splatmap I/O, auto-paint rules, spline authoring, road details and the prop scatter brush.
 - `Gizmos/` holds the 3D move, rotate and scale gizmo, volume face-resize handles and selection transform math.
 - `Picking/` holds per-mesh triangle BVHs and ray picking for placed objects.
 - `Markup/` holds the Markup 2.0 overlay components and `Editor.snx.ss`, which styles the whole editor, the dialogs and component cards included.

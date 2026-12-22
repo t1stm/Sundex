@@ -3,13 +3,15 @@ using OpenTK.Windowing.GraphicsLibraryFramework;
 using Sundex.Engine.Input;
 using Sundex.Engine.Renderer.Cameras;
 using Sundex.Physics;
+using Sundex.Render3D;
 using Sundex.Render3D.Landscape.Levels;
 
 namespace Sundex.Editor;
 
 /// <summary>
 ///     Walks the camera through the level as a player would: a <see cref="KinematicCharacterController" /> on the
-///     level's colliders, with Shift to run, Space to jump and Ctrl to crouch. It pushes objects that move.
+///     level's colliders, with Shift to run, Space to jump, Ctrl to crouch and F for a flashlight. It pushes objects
+///     that move.
 /// </summary>
 public sealed class WalkPreview : IDisposable
 {
@@ -23,6 +25,7 @@ public sealed class WalkPreview : IDisposable
     private readonly LevelPhysics _physics;
     private readonly KinematicCharacterController _body;
     private readonly Vector3[] _focus = new Vector3[1];
+    private Vector3 _flashlightAim;
 
     /// <summary>Starts with the feet at <paramref name="feet" />, looking along <paramref name="yaw" />.</summary>
     public WalkPreview(LevelPhysics physics, Vector3 feet, float yaw, float pitch)
@@ -99,6 +102,8 @@ public sealed class WalkPreview : IDisposable
         }
         _focus[0] = Feet;
         _physics.Update(dt, _focus);
+        // The hand follows the eyes a little late.
+        _flashlightAim = Vector3.Lerp(_flashlightAim, Front, 1f - MathF.Exp(-16f * dt));
         _body.Move(move * (run ? RunSpeed : WalkSpeed), dt, swimVert);
 
         // Emit interactive wakes when wading or swimming through water.
@@ -113,12 +118,40 @@ public sealed class WalkPreview : IDisposable
         }
     }
 
+    public bool FlashlightOn { get; private set; }
+
+    public void ToggleFlashlight()
+    {
+        FlashlightOn = !FlashlightOn;
+        _flashlightAim = Front;
+    }
+
+    /// <summary>
+    ///     Adds the flashlight, when it's on. It's held to the right of the eyes and below them, so the shadows it casts
+    ///     show, and points at what the eyes look at some way ahead.
+    /// </summary>
+    public void AddFlashlight(LightTable lights)
+    {
+        if (!FlashlightOn) return;
+        var hand = Eyes + new Vector3(-MathF.Sin(Yaw), 0f, MathF.Cos(Yaw)) * 0.22f - Vector3.UnitY * 0.2f;
+        lights.AddSpotLight(hand, Eyes + _flashlightAim * 10f - hand, radius: 40f, new Vector3(1f, 0.93f, 0.82f),
+            intensityCandela: 6000f, innerConeDegrees: 7f, outerConeDegrees: 24f);
+    }
+
+    private Vector3 Front
+    {
+        get
+        {
+            var (sinY, cosY) = MathF.SinCos(Yaw);
+            var (sinP, cosP) = MathF.SinCos(Pitch);
+            return new Vector3(cosY * cosP, sinP, sinY * cosP);
+        }
+    }
+
     public void ApplyTo(PerspectiveCamera camera)
     {
-        var (sinY, cosY) = MathF.SinCos(Yaw);
-        var (sinP, cosP) = MathF.SinCos(Pitch);
         camera.Position = Eyes;
-        camera.Front = new Vector3(cosY * cosP, sinP, sinY * cosP);
+        camera.Front = Front;
         camera.Up = Vector3.UnitY;
         camera.UpdateMatrix();
     }

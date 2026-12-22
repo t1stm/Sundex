@@ -3,6 +3,7 @@ using OpenTK.Mathematics;
 using Sundex.Editor;
 using Sundex.Editor.Terrain;
 using Sundex.Render3D.Landscape.Levels;
+using Sundex.Render3D.Landscape.Roads;
 
 namespace Sundex.Render3D.Landscape.Tests;
 
@@ -88,10 +89,109 @@ public class SplineLayersTests
     public void StampingAgain_PutsTheRoadOverTheOneItCrosses()
     {
         var (world, level) = Stamped(EastWest(), NorthSouth());
-        Assert.Equal(9f, world.EvalHeight(0f, 0f), 3);
+        var crossing = TerrainBrush.ReadSample(level, 0, 0).Surface;
         Change(world, level, "A", a => a, SplineStampPlace.Top);
-        Assert.Equal(6f, world.EvalHeight(0f, 0f), 3);
+        Assert.NotEqual(crossing, TerrainBrush.ReadSample(level, 0, 0).Surface);
         AssertSameTerrain(Stamped(NorthSouth(), EastWest()).Level, level);
+    }
+
+    [Fact]
+    public void WhereSplinesMeet_TheLaterTakesTheEarliersHeight_AndFollowsIt()
+    {
+        var (world, level) = Stamped(EastWest(), NorthSouth());
+        for (var z = -3; z <= 3; z++) Assert.Equal(6f, world.EvalHeight(0f, z), 2);
+        Assert.Equal(9f, world.EvalHeight(0f, 40f), 2);
+        for (var z = 0; z < 39; z++)
+            Assert.InRange(world.EvalHeight(0f, z + 1) - world.EvalHeight(0f, z), -0.01f, 0.2f);
+
+        Change(world, level, "A", a => a with { Points = EastWest(y: 11f).Points });
+        Assert.Equal(11f, world.EvalHeight(0f, 0f), 2);
+        AssertSameTerrain(Stamped(EastWest(y: 11f), NorthSouth()).Level, level);
+
+        // One that starts or ends on another meets it there.
+        var (branch, _) = Stamped(EastWest(), Road("B", SurfaceMaterialTable.BuiltInDirt, new(0f, 9f, 40f), new(0f, 9f, 1f)));
+        Assert.Equal(6f, branch.EvalHeight(0f, 1f), 2);
+    }
+
+    [Fact]
+    public void NothingDigsUnderAPavedRoad_WhicheverIsStampedLast()
+    {
+        var paved = EastWest(y: 8f) with { Road = RoadProfile.Country };
+        foreach (var trail in new[] { NorthSouth(y: 1f), NorthSouth(y: 1f) with { Kind = SplineKind.River } })
+        foreach (var splines in new[] { new[] { paved, trail }, [trail, paved] })
+        {
+            var (world, level) = Stamped(splines);
+            for (var x = -20; x <= 20; x++)
+                Assert.Equal(8f - RoadProfile.BedDepth, world.EvalHeight(x, 0f), 2);
+            var trailNow = level.Splines.Single(s => s.Name == "B");
+            Assert.Equal(trail.Kind != SplineKind.River, trailNow.Joins.Count > 0);
+
+            // Sculpting beside it reaches up to the road, which holds its height.
+            var brush = new TerrainBrush();
+            brush.BeginStroke("Raise", 0f);
+            var originals = new Dictionary<Guid, LevelSpline>();
+            var before = world.EvalHeight(20f, 12f);
+            for (var dab = 0; dab < 4; dab++)
+            {
+                SplineLayers.SculptUnderStamps(brush, world, level, new Vector2(12f, 0f), new Vector2(28f, 16f),
+                    () => brush.ApplySculpt(world, level, new Vector2(20f, 8f), 8f, 1f, SculptMode.Raise, 0.05f), originals);
+                brush.FlushFrame(level);
+            }
+            brush.EndStroke(level);
+            Assert.True(world.EvalHeight(20f, 12f) > before + 0.2f);
+            Assert.Equal(8f - RoadProfile.BedDepth, world.EvalHeight(20f, 0f), 2);
+            Assert.All(originals.Values, original => Assert.NotSame(original.Stamp!.Samples, level.FindSpline(original.Id)!.Stamp!.Samples));
+
+            // And all of it comes off again.
+            Change(world, level, "A", a => a, SplineStampPlace.Remove);
+            Change(world, level, "B", b => b, SplineStampPlace.Remove);
+            Assert.Equal(0f, world.EvalHeight(0f, 0f), 3);
+            Assert.Equal(0f, world.EvalHeight(-30f, 3f), 3);
+        }
+    }
+
+    [Fact]
+    public void ReshapingPartOfALongSpline_GivesWhatStampingItAnewWould()
+    {
+        LevelSpline Long(float z) => Road("Long", SurfaceMaterialTable.BuiltInStone, new(-55f, 2f, 0f), new(-30f, 5f, 10f), new(-10f, 1f, z),
+            new(15f, 6f, -10f), new(35f, 3f, 0f), new(55f, 8f, 20f)) with { BankMaterialId = SurfaceMaterialTable.BuiltInDirt };
+        var (world, level) = Stamped(EastWest(), Long(-20f), NorthSouth());
+        Change(world, level, "Long", s => s with { Points = Long(12f).Points });
+        AssertSameTerrain(Stamped(EastWest(), Long(12f), NorthSouth()).Level, level);
+    }
+
+    [Fact]
+    public void ReshapingAPavedRoad_LeavesWhatStandsOnTheRestOfItInPlace()
+    {
+        LevelSpline Street(float x) => Road("Street", SurfaceMaterialTable.BuiltInStone,
+            new(-55f, 2f, 0f), new(x, 2f, 8f), new(-10f, 2f, 0f), new(20f, 2f, 0f), new(55f, 2f, 0f)) with
+        {
+            Road = RoadProfile.Street with
+            {
+                Stretches = [new RoadStretch(85f, 95f, 0f, null)],
+                Details = [RoadDetail.Create(RoadDetailKind.Crosswalk, 75f, 0f), RoadDetail.Create(RoadDetailKind.Pothole, 100f, 1f)]
+            }
+        };
+        var (world, level) = Stamped(Street(-30f));
+        var before = level.Splines[0];
+        var was = RoadPath.Create(before)!;
+        // The way the editor commits a dragged point.
+        Change(world, level, "Street", s => RoadTool.KeepInPlace(s, s with
+        {
+            Points = [.. Street(-30f).Points.Select((p, i) => i == 1 ? new LevelSplinePoint(p.Position + new Vector3(0f, 0f, 12f)) : p)]
+        }));
+        var after = level.Splines[0];
+        var now = RoadPath.Create(after)!;
+        Assert.True(now.Length > was.Length + 3f);
+        for (var i = 0; i < 2; i++)
+            Assert.True((was.At(before.Road!.Details[i].Along).Position - now.At(after.Road!.Details[i].Along).Position).Length < 0.05f);
+        Assert.True((was.At(85f).Position - now.At(after.Road!.Stretches[0].From).Position).Length < 0.05f);
+
+        // Only the ground along the moved point was graded again, and it's as if it all had been.
+        var (_, anew) = Stamped(after with { Stamp = null });
+        for (var z = -Reach; z <= Reach; z++)
+        for (var x = -Reach; x <= Reach; x++)
+            Assert.Equal(TerrainBrush.ReadSample(anew, x, z).HeightDelta, TerrainBrush.ReadSample(level, x, z).HeightDelta, 1);
     }
 
     [Fact]
@@ -109,7 +209,7 @@ public class SplineLayersTests
         Change(world, level, "A", a => a with { Points = EastWest(y: 4f).Points, Width = 8f });
         Assert.Equal(5f, world.EvalHeight(15f, 0f), 3);
         Assert.Equal(4f, world.EvalHeight(16f, 0f), 3);
-        Assert.Equal(9.5f, world.EvalHeight(0f, 0f), 3);
+        Assert.Equal(4.5f, world.EvalHeight(0f, 0f), 3);
         Assert.Equal(painted, TerrainBrush.ReadSample(level, 20, 1).Surface);
 
         // Away and back again: nothing is lost on the way.
@@ -230,6 +330,7 @@ public class SplineLayersTests
             {
                 var samples = loaded.Splines[i].Stamp!.Samples;
                 Assert.Equal(level.Splines[i].Stamp!.Samples.Count, samples.Count);
+                Assert.Equal(level.Splines[i].Joins, loaded.Splines[i].Joins);
                 for (var n = 0; n < samples.Count; n++)
                     Assert.Equal(level.Splines[i].Stamp!.Samples[n].HeightBefore, samples[n].HeightBefore, 3);
             }

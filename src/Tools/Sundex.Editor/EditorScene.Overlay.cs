@@ -44,7 +44,15 @@ public sealed partial class EditorScene
             DrawMarkerOverlays();
             DrawSelection();
             if (ActiveLevel.Splines.Count > 0)
-                SplineTool.DrawSplines(_debug, _runtime.World, ActiveLevel.Splines, _activeSplineId, _selectedSplinePoint);
+                SplineTool.DrawSplines(_debug, _runtime.World, ActiveLevel.Splines, _activeSplineId, _selectedSplinePoint, CurrentView());
+            if (NextSplinePoint(out var nextSegment) is { } extended)
+            {
+                SplineTool.DrawNext(_debug, _runtime.World, extended, nextSegment);
+                if (_measuredAt != _cursorHit) ShowSplineMeasure(extended, nextSegment);
+                _measuredAt = _cursorHit;
+            }
+            if (_state.Tool.Peek == EditorTool.Spline && _runtime.World.Roads.Of(_activeSplineId) is { } road)
+                RoadTool.Draw(_debug, road.Path, _selectedRoadDetail, CurrentView().Position);
             if (_rampStart is { } rampA)
             {
                 DrawCross(rampA + Vector3.UnitY * 0.4f, 0.8f, ActiveColor);

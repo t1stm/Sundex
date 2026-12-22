@@ -3,6 +3,7 @@ using Sundex.Editor.Gizmos;
 using Sundex.Render3D;
 using Sundex.Render3D.Landscape;
 using Sundex.Render3D.Landscape.Levels;
+using Sundex.Render3D.Landscape.Roads;
 
 namespace Sundex.Editor.Terrain;
 
@@ -118,7 +119,8 @@ public static class SplineTool
         World world,
         IReadOnlyList<LevelSpline> splines,
         Guid? activeSplineId,
-        int selectedPointIndex)
+        int selectedPointIndex,
+        in GizmoView view)
     {
         foreach (var spline in splines)
         {
@@ -131,6 +133,8 @@ public static class SplineTool
                 var halfW = MathF.Max(0.25f, spline.Width * 0.5f);
                 var outerW = halfW + MathF.Max(0f, spline.BlendWidth);
                 var stamped = spline.Stamp is not null;
+                // Over the crown of a paved road.
+                var lift = spline.Road is null ? 0.25f : 0.15f + RoadProfile.Lift + RoadPath.Camber * halfW;
 
                 for (var i = 0; i < poly.Count - 1; i++)
                 {
@@ -141,8 +145,8 @@ public static class SplineTool
                         pA.Y = LevelSplineMath.EvaluateGradedHeight(spline, poly[i].SegmentIndex, poly[i].SegmentT);
                         pB.Y = LevelSplineMath.EvaluateGradedHeight(spline, poly[i + 1].SegmentIndex, poly[i + 1].SegmentT);
                     }
-                    var a = LiftAboveGround(world, pA, 0.25f);
-                    var b = LiftAboveGround(world, pB, 0.25f);
+                    var a = LiftAboveGround(world, pA, lift);
+                    var b = LiftAboveGround(world, pB, lift);
                     debug.Line(a, b, mainCol, width: active ? 3f : 2f);
 
                     if (!active) continue;
@@ -164,11 +168,13 @@ public static class SplineTool
                         var outerB1 = pB + tB * outerW;
                         var outerA2 = pA - tA * outerW;
                         var outerB2 = pB - tB * outerW;
-                        debug.Line(
+                        // Inside a bend tighter than the corridor is wide, the edge runs backwards.
+                        var ahead = (pB - pA).Xz;
+                        if (Vector2.Dot((outerB1 - outerA1).Xz, ahead) > 0f) debug.Line(
                             stamped ? OnGround(world, outerA1, 0.15f) : LiftAboveGround(world, outerA1, 0.15f),
                             stamped ? OnGround(world, outerB1, 0.15f) : LiftAboveGround(world, outerB1, 0.15f),
                             ShoulderColor, width: 1f);
-                        debug.Line(
+                        if (Vector2.Dot((outerB2 - outerA2).Xz, ahead) > 0f) debug.Line(
                             stamped ? OnGround(world, outerA2, 0.15f) : LiftAboveGround(world, outerA2, 0.15f),
                             stamped ? OnGround(world, outerB2, 0.15f) : LiftAboveGround(world, outerB2, 0.15f),
                             ShoulderColor, width: 1f);
@@ -183,23 +189,19 @@ public static class SplineTool
                 var isSelected = active && p == selectedPointIndex;
                 var col = isSelected ? Vector4.One : mainCol;
                 var pos = pt.Position;
-                var r = isSelected ? 0.55f : 0.38f;
+                // Seen from high above, a handle keeps a size that can be aimed at.
+                var r = MathF.Max(isSelected ? 0.55f : 0.38f, view.WorldPerPixel(pos) * (isSelected ? 6f : 4.5f));
                 debug.WireBox(Matrix4.CreateTranslation(pos), new Vector3(-r), new Vector3(r), col, DebugDepth.OnTop, isSelected ? 2.5f : 1.5f);
 
-                if (isSelected)
+                if (!isSelected || spline.Points.Count < 2) continue;
+                var tangents = LevelSplineMath.Tangents(spline, p);
+                foreach (var tangent in (ReadOnlySpan<Vector3>)[tangents.In, tangents.Out])
                 {
-                    if (pt.TangentIn.LengthSquared > 1e-4f)
-                    {
-                        var handle = pos + pt.TangentIn;
-                        debug.Line(pos, handle, TangentColor, DebugDepth.OnTop, 1.5f);
-                        debug.WireBox(Matrix4.CreateTranslation(handle), new Vector3(-0.25f), new Vector3(0.25f), TangentColor, DebugDepth.OnTop, 1.5f);
-                    }
-                    if (pt.TangentOut.LengthSquared > 1e-4f)
-                    {
-                        var handle = pos + pt.TangentOut;
-                        debug.Line(pos, handle, TangentColor, DebugDepth.OnTop, 1.5f);
-                        debug.WireBox(Matrix4.CreateTranslation(handle), new Vector3(-0.25f), new Vector3(0.25f), TangentColor, DebugDepth.OnTop, 1.5f);
-                    }
+                    if (tangent.LengthSquared < 1e-4f) continue;
+                    var handle = pos + tangent;
+                    debug.Line(pos, handle, TangentColor, DebugDepth.OnTop, 1.5f);
+                    var h = MathF.Max(0.25f, view.WorldPerPixel(handle) * 4f);
+                    debug.WireBox(Matrix4.CreateTranslation(handle), new Vector3(-h), new Vector3(h), TangentColor, DebugDepth.OnTop, 1.5f);
                 }
             }
         }
@@ -230,10 +232,11 @@ public static class SplineTool
                 TestPoint(spline.Id, i, SplineHandleKind.Point, pt.Position, hitRadius);
                 if (spline.Id == activeSplineId && i == selectedPointIndex)
                 {
-                    if (pt.TangentIn.LengthSquared > 1e-4f)
-                        TestPoint(spline.Id, i, SplineHandleKind.TangentIn, pt.Position + pt.TangentIn, hitRadius * 0.8f);
-                    if (pt.TangentOut.LengthSquared > 1e-4f)
-                        TestPoint(spline.Id, i, SplineHandleKind.TangentOut, pt.Position + pt.TangentOut, hitRadius * 0.8f);
+                    var (tangentIn, tangentOut) = LevelSplineMath.Tangents(spline, i);
+                    if (tangentIn.LengthSquared > 1e-4f)
+                        TestPoint(spline.Id, i, SplineHandleKind.TangentIn, pt.Position + tangentIn, hitRadius * 0.8f);
+                    if (tangentOut.LengthSquared > 1e-4f)
+                        TestPoint(spline.Id, i, SplineHandleKind.TangentOut, pt.Position + tangentOut, hitRadius * 0.8f);
                 }
             }
         }
@@ -251,13 +254,97 @@ public static class SplineTool
             var closest = rayOrigin + rayDir * proj;
             var dist = (closest - center).Length;
             var scaledRadius = MathF.Max(radius, proj * 0.025f);
-            if (dist <= scaledRadius && proj < bestDist)
+            // The one nearest the cursor, not the nearest to the camera.
+            var off = dist / scaledRadius;
+            if (off <= 1f && off < bestDist)
             {
-                bestDist = proj;
+                bestDist = off;
                 bestSpline = id;
                 bestPoint = idx;
                 bestKind = kind;
             }
+        }
+    }
+
+    /// <summary>The spline whose road, trail or line runs through a place, the narrowest first, or null.</summary>
+    public static LevelSpline? SplineAt(IReadOnlyList<LevelSpline> splines, Vector2 at)
+    {
+        LevelSpline? found = null;
+        foreach (var spline in splines)
+        {
+            if (found is not null && found.Width <= spline.Width) continue;
+            var line = LevelSplineMath.SamplePolyline(spline, stepsPerSegment: 16);
+            if (LevelSplineMath.ClosestPointXZ(line, spline, at, out var distance, out _, out _, out _, out _) &&
+                distance <= MathF.Max(1.5f, spline.Width * 0.5f)) found = spline;
+        }
+        return found;
+    }
+
+    /// <summary>The spline with another point at one of its ends, and which one that is.</summary>
+    public static LevelSpline Extend(LevelSpline spline, bool atStart, Vector3 to, out int added)
+    {
+        var points = new List<LevelSplinePoint>(spline.Points);
+        added = atStart ? 0 : points.Count;
+        points.Insert(added, new LevelSplinePoint(to));
+        return spline with { Points = points };
+    }
+
+    /// <summary>
+    ///     Brings every point between the ends halfway to the even slope between its neighbours, so that a road laid over
+    ///     bumps stops following each of them.
+    /// </summary>
+    public static LevelSpline SoftenSlopes(LevelSpline spline)
+    {
+        var points = spline.Points.ToArray();
+        for (var i = 0; i < points.Length; i++)
+        {
+            if (!spline.Closed && (i == 0 || i == points.Length - 1)) continue;
+            var before = spline.Points[(i + points.Length - 1) % points.Length].Position;
+            var after = spline.Points[(i + 1) % points.Length].Position;
+            var at = points[i].Position;
+            var (from, to) = ((at - before).Xz.Length, (after - at).Xz.Length);
+            var even = float.Lerp(before.Y, after.Y, from / MathF.Max(1e-3f, from + to));
+            points[i] = points[i] with { Position = at with { Y = (at.Y + even) * 0.5f } };
+        }
+        return spline with { Points = points };
+    }
+
+    /// <summary>The spline curving evenly through its points, without the tangents that were set by hand.</summary>
+    public static LevelSpline SmoothCurve(LevelSpline spline)
+    {
+        var points = spline.Points.ToArray();
+        for (var i = 0; i < points.Length; i++) points[i] = new LevelSplinePoint(points[i].Position);
+        return spline with { Points = points, Even = true };
+    }
+
+    /// <summary>The length and the steepest slope of the segment that starts at a point, for the readout while editing.</summary>
+    public static (float Length, float Slope) MeasureSegment(LevelSpline spline, int segment)
+    {
+        const int steps = 16;
+        var (length, steepest) = (0f, 0f);
+        for (var i = 1; i <= steps; i++)
+        {
+            var run = (LevelSplineMath.EvaluatePosition(spline, segment, (float)i / steps) -
+                       LevelSplineMath.EvaluatePosition(spline, segment, (float)(i - 1) / steps)).Xz.Length;
+            var rise = LevelSplineMath.EvaluateGradedHeight(spline, segment, (float)i / steps) -
+                       LevelSplineMath.EvaluateGradedHeight(spline, segment, (float)(i - 1) / steps);
+            length += run;
+            steepest = MathF.Max(steepest, MathF.Abs(rise) / MathF.Max(run, 0.01f));
+        }
+        return (length, steepest);
+    }
+
+    /// <summary>Draws the segment that a click would add.</summary>
+    public static void DrawNext(DebugDraw3D debug, World world, LevelSpline extended, int segment)
+    {
+        const int steps = 24;
+        var from = LevelSplineMath.EvaluatePosition(extended, segment, 0f);
+        for (var i = 1; i <= steps; i++)
+        {
+            var to = LevelSplineMath.EvaluatePosition(extended, segment, (float)i / steps);
+            to.Y = LevelSplineMath.EvaluateGradedHeight(extended, segment, (float)i / steps);
+            debug.Line(LiftAboveGround(world, from, 0.25f), LiftAboveGround(world, to, 0.25f), Vector4.One, width: 2f);
+            from = to;
         }
     }
 

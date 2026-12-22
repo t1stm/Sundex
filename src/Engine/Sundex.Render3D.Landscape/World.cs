@@ -7,6 +7,7 @@ using Sundex.Engine.Renderer.Assets;
 using Sundex.Engine.Renderer.Scene;
 using Sundex.Engine.Renderer.Textures;
 using Sundex.Render3D.Landscape.Levels;
+using Sundex.Render3D.Landscape.Roads;
 using Sundex.Render3D.Landscape.Water;
 using Sundex.Render3D;
 
@@ -236,6 +237,7 @@ public sealed class World
     {
         ArgumentNullException.ThrowIfNull(level);
         _level = level;
+        Roads.Sync(level);
         Seed = level.Seed;
         Season = level.Environment.Season;
         Weather = level.Environment.Weather;
@@ -305,6 +307,7 @@ public sealed class World
         ActivePlacement = new PlacementRequest(ActivePlacement.Features, ++_placementGeneration);
 
         Volatile.Write(ref _level, level);
+        Roads.Sync(level);
         if (level is not null)
         {
             Seed = level.Seed;
@@ -332,6 +335,7 @@ public sealed class World
         GpuPrecipitation?.ResetForLevelSwitch();
         GpuFallingLeaves?.ResetForLevelSwitch();
         GpuWater?.ResetForLevelSwitch();
+        GpuRoads?.ResetForLevelSwitch();
     }
 
     /// <summary>Number of 32×32 m chunks currently resident in the CPU LRU cache.</summary>
@@ -366,6 +370,9 @@ public sealed class World
 
     /// <summary>GPU water surface renderer (lakes, polygons, spline rivers, oceans, ripples, underwater post-process).</summary>
     public GpuWater? GpuWater { get; private set; }
+
+    /// <summary>The level's paved roads and sidewalks.</summary>
+    public GpuRoads? GpuRoads { get; private set; }
 
     /// <summary>Returns the cached logical chunk at <paramref name="coord" />, generating its trees &amp; bounds on demand.</summary>
     internal Chunk GetChunk(Vector2i coord, VistaFeatures features = VistaFeatures.None)
@@ -428,8 +435,15 @@ public sealed class World
         return (minH, maxH);
     }
 
-    /// <summary>Exact terrain height on the 1 m grid triangles matching GPU Level 0 terrain.</summary>
-    public float HeightAt(float x, float z)
+    /// <summary>The level's paved roads.</summary>
+    public RoadNetwork Roads { get; } = new();
+
+    /// <summary>
+    ///     Exact height of the ground, on the 1 m grid triangles matching GPU Level 0 terrain, or of the paved road over it.
+    /// </summary>
+    public float HeightAt(float x, float z) => Roads.Raise(x, z, TerrainHeightAt(x, z));
+
+    private float TerrainHeightAt(float x, float z)
     {
         var gx = MathF.Floor(x);
         var gz = MathF.Floor(z);
@@ -468,6 +482,16 @@ public sealed class World
             _ => SurfaceMaterialTable.BuiltInGrass
         };
         var level = Level;
+        if (Roads.Find(x, z, out _, out var side) is { } road)
+        {
+            // ponytail: a road tilts little, so it counts as level ground.
+            var surface = MathF.Abs(side) > road.Path.HalfWidth && road.Path.Profile.LeftSidewalk + road.Path.Profile.RightSidewalk > 0f
+                ? road.Path.Profile.SidewalkSurface : road.Path.Profile.Surface;
+            var paving = surface.MaterialId is { } custom ? level?.Materials[custom] : null;
+            return new SurfaceSample(paving?.Id ?? SurfaceMaterialTable.BuiltInStone,
+                paving?.EffectiveFootstepTag ?? (surface.Texture == RoadTexture.Gravel ? "dirt" : "stone"),
+                paving?.Roughness ?? 0.85f, 0f, Vector3.UnitY);
+        }
         if (level is not null)
         {
             var (matA, matB, blendB, cover) =
@@ -718,6 +742,7 @@ public sealed class World
         GpuFallingLeaves = gpuFallingLeaves;
         var gpuWater = new GpuWater(this, windField, gpuPrecipitation, shaders);
         GpuWater = gpuWater;
+        GpuRoads = new GpuRoads(this, device, shaders);
 
         var scene = new Scene3DData
         {
@@ -742,6 +767,7 @@ public sealed class World
         if (gpuTerrain is not null) scene.CustomGeometry.Add(gpuTerrain);
         scene.CustomGeometry.Add(windField);
         if (turbulenceField is not null) scene.CustomGeometry.Add(turbulenceField);
+        scene.CustomGeometry.Add(GpuRoads);
         if (gpuTrees is not null) scene.CustomGeometry.Add(gpuTrees);
         if (gpuDistantTrees is not null) scene.CustomGeometry.Add(gpuDistantTrees);
         if (gpuGrass is not null) scene.CustomGeometry.Add(gpuGrass);

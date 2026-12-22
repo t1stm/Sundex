@@ -436,6 +436,7 @@ public sealed partial class EditorScene
     /// <summary>Rests each selected object's lowest bounds corner on the terrain, its children moving with it.</summary>
     private void DropSelectionToGround()
     {
+        if (DropSplinePointToGround()) return;
         var changes = new List<ObjectChange>();
         var byId = new Dictionary<Guid, LevelObject>();
         foreach (var obj in TransformSet()) byId[obj.Id] = obj;

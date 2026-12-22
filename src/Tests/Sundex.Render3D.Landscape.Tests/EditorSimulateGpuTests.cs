@@ -12,6 +12,7 @@ using Sundex.Engine;
 using Sundex.Engine.Backends.Vulkan;
 using Sundex.Engine.Input;
 using Sundex.Engine.Renderer;
+using Sundex.Engine.Renderer.Cameras;
 using Sundex.Render3D.Landscape.Levels;
 
 namespace Sundex.Render3D.Landscape.Tests;
@@ -102,7 +103,18 @@ public sealed class EditorSimulateGpuTests
             Press(Keys.Tab);
             Frames(10);
             Assert.True(state.Walking.Peek);
+
+            var lights = editor.LevelRuntime.Scene.Lights;
+            Assert.Equal(0, lights.Count);
+            Press(Keys.F);
+            Frames(2);
+            Assert.Equal(1, lights.Count);
+            Assert.InRange((lights.Bounds[0].Xyz - Private<PerspectiveCamera>("_camera").Position).Length, 0.1f, 0.5f);
+            Press(Keys.F);
+            Assert.Equal(0, lights.Count);
+            Press(Keys.F);
             Press(Keys.Tab);
+            Assert.Equal(0, lights.Count);
             Frames(10);
             Assert.True(state.Simulating.Peek);
             Assert.Equal(0f, crate.WorldMatrix.M42, 0.05f);

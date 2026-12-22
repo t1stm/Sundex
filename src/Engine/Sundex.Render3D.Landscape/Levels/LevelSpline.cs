@@ -20,6 +20,12 @@ public enum SplineKind : byte
 /// </summary>
 public readonly record struct LevelSplinePoint(Vector3 Position, Vector3 TangentIn = default, Vector3 TangentOut = default);
 
+/// <summary>
+///     Where a <see cref="LevelSpline" /> meets another one and takes its height. <see cref="At" /> is the segment plus how far
+///     along it that is, from 0 to 1.
+/// </summary>
+public readonly record struct SplineJoin(float At, float Height);
+
 /// <summary>Non-destructive road, trail, river, or prop-scattering spline stored in <c>level.snx.json</c>.</summary>
 public sealed record LevelSpline
 {
@@ -36,6 +42,9 @@ public sealed record LevelSpline
     /// <summary>How deep stamping a <see cref="SplineKind.River" /> carves its channel, in metres.</summary>
     public float ChannelDepth { get; init; } = 1.6f;
 
+    /// <summary>What a road is paved with and what's beside and on it, or null when it's only painted on the ground.</summary>
+    public RoadProfile? Road { get; init; }
+
     public string ScatterMesh { get; init; } = "";
     public float ScatterSpacing { get; init; } = 4.0f;
 
@@ -44,6 +53,15 @@ public sealed record LevelSpline
 
     public bool ScatterAlignTangent { get; init; } = true;
     public IReadOnlyList<LevelSplinePoint> Points { get; init; } = [];
+
+    /// <summary>
+    ///     Whether it curves and climbs evenly through its points. Splines saved before that was there keep their shape, which
+    ///     the terrain was stamped to, until they're edited.
+    /// </summary>
+    public bool Even { get; init; } = true;
+
+    /// <summary>The heights it takes from the splines it meets, in order along it. Stamping sets them.</summary>
+    public IReadOnlyList<SplineJoin> Joins { get; init; } = [];
 
     /// <summary>What stamping this spline into the terrain changed, or null while it isn't stamped.</summary>
     public SplineStamp? Stamp { get; init; }
@@ -263,6 +281,12 @@ public static class LevelSplineMath
 
         p0 = a.Position;
         p3 = b.Position;
+        if (spline.Even)
+        {
+            c1 = p0 + Tangents(spline, i0).Out;
+            c2 = p3 + Tangents(spline, i1).In;
+            return;
+        }
 
         var tanOut = a.TangentOut;
         if (tanOut.LengthSquared < 1e-8f)
@@ -282,10 +306,35 @@ public static class LevelSplineMath
         c2 = p3 + tanIn;
     }
 
+    /// <summary>
+    ///     The tangents of a control point: its own, or where it has none, ones that pass it evenly however far away its
+    ///     neighbours are.
+    /// </summary>
+    public static (Vector3 In, Vector3 Out) Tangents(LevelSpline spline, int point)
+    {
+        var pts = spline.Points;
+        var n = pts.Count;
+        var at = pts[point];
+        Vector3? before = point > 0 ? pts[point - 1].Position : spline.Closed && n > 2 ? pts[n - 1].Position : null;
+        Vector3? after = point + 1 < n ? pts[point + 1].Position : spline.Closed && n > 2 ? pts[0].Position : null;
+        var into = at.Position - (before ?? at.Position);
+        var outOf = (after ?? at.Position) - at.Position;
+        var (lengthIn, lengthOut) = (into.Xz.Length, outOf.Xz.Length);
+        var direction = lengthIn < 1e-3f ? outOf / MathF.Max(lengthOut, 1e-3f)
+            : lengthOut < 1e-3f ? into / lengthIn
+            : (into / lengthIn * lengthOut + outOf / lengthOut * lengthIn) / (lengthIn + lengthOut);
+        return (at.TangentIn.LengthSquared < 1e-8f ? direction * (-lengthIn / 3f) : at.TangentIn,
+            at.TangentOut.LengthSquared < 1e-8f ? direction * (lengthOut / 3f) : at.TangentOut);
+    }
+
     public static Vector3 EvaluatePosition(LevelSpline spline, int segment, float t)
     {
-        t = Math.Clamp(t, 0f, 1f);
         GetSegmentControls(spline, segment, out var p0, out var c1, out var c2, out var p3);
+        return Position(p0, c1, c2, p3, Math.Clamp(t, 0f, 1f));
+    }
+
+    private static Vector3 Position(in Vector3 p0, in Vector3 c1, in Vector3 c2, in Vector3 p3, float t)
+    {
         var u = 1f - t;
         var uu = u * u;
         var tt = t * t;
@@ -294,19 +343,24 @@ public static class LevelSplineMath
 
     public static Vector3 EvaluateTangent(LevelSpline spline, int segment, float t)
     {
-        t = Math.Clamp(t, 0f, 1f);
         GetSegmentControls(spline, segment, out var p0, out var c1, out var c2, out var p3);
+        return Direction(p0, c1, c2, p3, Math.Clamp(t, 0f, 1f));
+    }
+
+    private static Vector3 Direction(in Vector3 p0, in Vector3 c1, in Vector3 c2, in Vector3 p3, float t)
+    {
         var u = 1f - t;
         var d = 3f * u * u * (c1 - p0) + 6f * u * t * (c2 - c1) + 3f * t * t * (p3 - c2);
         return d.LengthSquared > 1e-10f ? Vector3.Normalize(d) : Vector3.UnitZ;
     }
 
     /// <summary>
-    ///     Monotonic longitudinal height along segment <paramref name="segment" /> at parameter <paramref name="t" />.
-    ///     Uses smoothstep between endpoint heights so grading a road between two elevations never overshoots or dips.
+    ///     Monotonic longitudinal height along segment <paramref name="segment" /> at parameter <paramref name="t" />, so
+    ///     grading a road between two elevations never overshoots or dips.
     /// </summary>
     public static float EvaluateGradedHeight(LevelSpline spline, int segment, float t)
     {
+        if (spline.Even) return SplineGrade.Of(spline).HeightAt(segment + Math.Clamp(t, 0f, 1f));
         t = Math.Clamp(t, 0f, 1f);
         var pts = spline.Points;
         var n = pts.Count;
@@ -332,12 +386,13 @@ public static class LevelSplineMath
 
         for (var seg = 0; seg < segs; seg++)
         {
+            GetSegmentControls(spline, seg, out var p0, out var c1, out var c2, out var p3);
             for (var s = 1; s <= stepsPerSegment; s++)
             {
                 var t = (float)s / stepsPerSegment;
-                var pos = EvaluatePosition(spline, seg, t);
+                var pos = Position(p0, c1, c2, p3, t);
                 dist += (pos - prev).Length;
-                samples.Add(new SplineSample(pos, EvaluateTangent(spline, seg, t), dist, seg, t));
+                samples.Add(new SplineSample(pos, Direction(p0, c1, c2, p3, t), dist, seg, t));
                 prev = pos;
             }
         }

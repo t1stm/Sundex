@@ -18,6 +18,7 @@
       Assets/Shaders/meadow_lighting.slang;
       Assets/Shaders/meadow_surface.slang;
       Assets/Shaders/perimeter_shrubs.slang;
+      Assets/Shaders/road_common.slang;
       Assets/Shaders/seasons.slang;
       Assets/Shaders/surface_materials.slang;
       Assets/Shaders/surface_noise.slang;
@@ -48,6 +49,7 @@
     <ProjectReference Include="../Sundex.Physics/Sundex.Physics.csproj"/>
     <SundexShaderInclude Include="../Sundex.Render3D/Assets/Shaders"/>
     <EmbeddedResource Include="Assets/Shaders/*.slang" Exclude="$(LandscapeShaderModules)"/>
+    <EmbeddedResource Include="Assets/Textures/Roads/*.gz"/>
     <None Include="$(LandscapeShaderModules)"/>
   </ItemGroup>
 

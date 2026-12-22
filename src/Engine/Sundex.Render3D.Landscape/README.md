@@ -37,6 +37,7 @@ Debug builds reload edited shaders automatically.
 - `TreeBark.cs` bakes the bark of oak and spruce.
 - `GroundMaps.cs` bakes bare soil and rock.
 - `Water/` holds the lakes, rivers and oceans: their rendering, buoyancy and `WaterGenerator.cs`, which lays out natural lakes and streams.
+- `Roads/` holds the paved roads: their shape, mesh, height queries and rendering.
 - `GpuDistantTrees.cs` draws the far trees.
 - `GpuGrass.cs` draws the nearby grass.
 - `ChunkProxySystem.cs` draws the far grass.
@@ -55,5 +56,6 @@ Debug builds reload edited shaders automatically.
 - `Levels/LevelWatcher.cs` and `Levels/LiveCameraLink.cs` watch level saves for live hot-reload and sync editor camera poses over loopback UDP.
 - `Levels/LevelPhysics.cs` holds a level's collision, placed objects' colliders and blocker/trigger volumes.
 - `LandscapeColliders.cs` streams the ground and tree trunks into a physics world.
-- `Levels/` also holds the level format (`Level.cs`, `LevelLight.cs`, `LevelVolume.cs`, `LevelSpline.cs`, `LevelPrefab.cs`), immutable edited chunks, 256-entry material table, file I/O and GPU sync.
+- `Levels/` also holds the level format (`Level.cs`, `LevelLight.cs`, `LevelVolume.cs`, `LevelSpline.cs`, `LevelRoad.cs`, `LevelPrefab.cs`), immutable edited chunks, 256-entry material table, file I/O and GPU sync.
 - `Assets/Shaders/` holds the Slang shaders.
+- `Assets/Textures/Roads/` holds the paving textures, credited in its `CREDITS.md`.

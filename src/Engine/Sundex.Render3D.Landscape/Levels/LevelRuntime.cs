@@ -141,6 +141,7 @@ public sealed class LevelRuntime : IDisposable
         Scene = World.CreateSceneData(device, shaders, _options.EnableGrass);
         if (World.GpuTerrain is { } gpuTerrain)
             gpuTerrain.LevelGpu.MaterialTextureResolver = ResolveMaterialTextures;
+        if (World.GpuRoads is { } gpuRoads) gpuRoads.MaterialTextureResolver = ResolveMaterialTextures;
         _baseMeshes = Scene.MeshPool.Mark();
         _baseMaterials = Scene.Materials.Count;
         if (_options.EnablePhysics) Physics = new LevelPhysics(World, OpenAsset, ResolveAsset);
@@ -574,6 +575,7 @@ public sealed class LevelRuntime : IDisposable
         else
             StreamChunksAround(cameraPosition.Xz);
         SyncMovingObjects();
+        World.Roads.Sync(Level);
         World.BeginVistaFrame(VistaFeatures, cameraPosition);
         var baseAltitude = World.ValleyBaselineAt(cameraPosition.Xz);
         _renderer.Atmosphere.ValleyHaze = (World.FrameFeatures & VistaFeatures.ValleyHaze) != 0
