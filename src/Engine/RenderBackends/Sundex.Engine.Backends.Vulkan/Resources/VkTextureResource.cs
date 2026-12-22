@@ -123,6 +123,7 @@ internal sealed unsafe partial class VkTextureResource(VkGraphicsDevice vk) : ID
         TextureFormat.R8Uint => VkFormat.FormatR8Uint,
         TextureFormat.R32Uint => VkFormat.FormatR32Uint,
         TextureFormat.Rg32Uint => VkFormat.FormatR32g32Uint,
+        TextureFormat.Depth16Unorm => VkFormat.FormatD16Unorm,
         TextureFormat.Depth32Float => VkFormat.FormatD32Sfloat,
         TextureFormat.Depth32FloatStencil8 => VkFormat.FormatD32SfloatS8Uint,
         TextureFormat.Bc1Srgb => VkFormat.FormatBc1RgbaSrgbBlock,

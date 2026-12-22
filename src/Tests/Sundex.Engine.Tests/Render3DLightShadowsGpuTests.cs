@@ -26,14 +26,17 @@ public class Render3DLightShadowsGpuTests(ITestOutputHelper output)
 
     /// <summary>
     ///     A point light on the left and a spot light on the right, each in a small housing over a slab: the floor under the
-    ///     slabs goes dark with the shadows on, and the floor beside them stays as it was.
+    ///     slabs goes dark with the shadows on, and the floor beside them stays as it was. Without ray-traced lighting the
+    ///     shadows come from shadow maps.
     /// </summary>
     [Theory]
     [InlineData(1, RtGiQuality.CacheOnly, "")]
     [InlineData(4, RtGiQuality.CacheOnly, "")]
     [InlineData(4, RtGiQuality.FinalGatherHalfRes, "")]
     [InlineData(4, RtGiQuality.FinalGatherHalfRes, "wave64")]
-    public void PointAndSpotLights_CastRayTracedShadows(int samples, RtGiQuality quality, string disabledFeature)
+    [InlineData(1, RtGiQuality.Off, "ray-query")]
+    [InlineData(4, RtGiQuality.Off, "")]
+    public void PointAndSpotLights_CastShadows(int samples, RtGiQuality quality, string disabledFeature)
     {
         Assert.SkipUnless(!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) ||
                           !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")),
@@ -59,7 +62,7 @@ public class Render3DLightShadowsGpuTests(ITestOutputHelper output)
             {
                 Samples = samples, AutoExposure = false, BloomIntensity = 0f, RtGiQuality = quality
             };
-            Assert.SkipUnless(renderer.SupportsRayTracing, "The device has no ray queries.");
+            Assert.SkipUnless(quality == RtGiQuality.Off || renderer.SupportsRayTracing, "The device has no ray queries.");
             renderer.Atmosphere.Enabled = false;
 
             var pool = new MeshPool();
@@ -98,7 +101,7 @@ public class Render3DLightShadowsGpuTests(ITestOutputHelper output)
 
             byte[] Render(bool shadows)
             {
-                renderer.RtLightShadows = shadows;
+                renderer.RtLightShadows = renderer.LightShadowMaps = shadows;
                 var pixels = new byte[Size * Size * 4];
                 for (var f = 0; f < 5; f++)
                 {

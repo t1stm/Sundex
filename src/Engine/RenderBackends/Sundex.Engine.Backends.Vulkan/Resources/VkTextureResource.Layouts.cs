@@ -15,8 +15,16 @@ internal unsafe partial class VkTextureResource
         VkCommandBuffer cmd,
         VkImageLayout newLayout,
         VkPipelineStageFlagBits2 dstStage,
-        VkAccessFlagBits2 dstAccess) =>
+        VkAccessFlagBits2 dstAccess)
+    {
+        // Layers drawn on their own can each be in another layout than the rest.
+        if (_layerLayouts is { Length: > 1 } layouts && layouts.AsSpan().ContainsAnyExcept(layouts[0]))
+        {
+            for (var layer = 0; layer < Layers; layer++) TransitionLayer(cmd, layer, newLayout, dstStage, dstAccess);
+            return;
+        }
         TransitionLayout(cmd, newLayout, dstStage, dstAccess, 0, MipLevels);
+    }
 
     public void TransitionLayer(
         VkCommandBuffer cmd,

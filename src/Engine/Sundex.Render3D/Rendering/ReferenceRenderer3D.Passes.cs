@@ -98,7 +98,7 @@ public sealed partial class ReferenceRenderer3D
         _rtScene!.MaintainBlases(cmd, in _customContext);
 
     private void BuildRtTlas(ICommandList cmd) =>
-        _rtScene!.BuildTlas(cmd, in _customContext, _lightShadowsActive);
+        _rtScene!.BuildTlas(cmd, in _customContext, _lightShadowsTraced);
 
     private void DispatchRtCacheSeed(ICommandList cmd, in PassResources res)
     {

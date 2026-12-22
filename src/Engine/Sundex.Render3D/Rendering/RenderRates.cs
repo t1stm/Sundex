@@ -13,6 +13,13 @@ internal static class RenderRates
     public const int LightShadowPixels = 2;
 
     /// <summary>
+    ///     How many point and spot lights get their shadow map drawn in a frame, and how many are checked for whether it's
+    ///     out of date. The rest wait for the next frames.
+    /// </summary>
+    public const int LightShadowMapDraws = 2;
+    public const int LightShadowMapChecks = 6;
+
+    /// <summary>
     ///     Shadow cascade 2 is redrawn once in this many frames, in the frames that leave out the last one. It never waits
     ///     longer than <see cref="ReferenceRenderer3D.LastCascadeUpdateInterval" />.
     /// </summary>

@@ -70,6 +70,8 @@ public sealed partial class EditorScene
                 samples => _renderer.Samples = samples, ("Off", 1), ("2x", 2), ("4x", 4), ("8x", 8)),
             GraphicsOption.Create("ambientOcclusion", "Ambient occlusion", () => _renderer.AmbientOcclusion,
                 on => _renderer.AmbientOcclusion = on, ("Off", false), ("On", true)),
+            GraphicsOption.Create("lightShadowMaps", "Lamp shadows", () => _renderer.LightShadowMaps,
+                on => _renderer.LightShadowMaps = on, ("Off", false), ("On", true)),
             GraphicsOption.Create("bloom", "Bloom", () => _renderer.BloomIntensity > 0f,
                 on => _renderer.BloomIntensity = on ? MathF.Max(0.5f, ActiveLevel.Environment.BloomIntensity) : 0f,
                 ("Off", false), ("On", true)),
@@ -124,7 +126,7 @@ public sealed partial class EditorScene
                 dist => _renderer.RtFinalGatherRayMaxDistance = dist, ("90 m", 90f), ("180 m", 180f), ("360 m", 360f)));
             options.Insert(8, GraphicsOption.Create("rtBounceSun", "Sun in bounced light", () => _renderer.RtUseShadowMapForBounceSun,
                 sm => _renderer.RtUseShadowMapForBounceSun = sm, ("Shadow map", true), ("Ray traced", false)));
-            options.Insert(9, GraphicsOption.Create("rtLightShadows", "Light shadows", () => _renderer.RtLightShadows,
+            options.Insert(9, GraphicsOption.Create("rtLightShadows", "Ray-traced lamp shadows", () => _renderer.RtLightShadows,
                 on => _renderer.RtLightShadows = on, ("Off", false), ("On", true)));
             options.Insert(10, GraphicsOption.Create("rtCacheDirectLight", "Cached light in bounces", () => _renderer.RtCacheDirectLight,
                 on => _renderer.RtCacheDirectLight = on, ("Off", false), ("On", true)));
@@ -266,6 +268,8 @@ public sealed partial class EditorScene
                 "farShadowUpdates" when _renderer.SunShadowDistance <= 0f => "Turn on sun shadows first.",
                 "antiAliasing" when _renderer.Upscaler != Upscaler.Off => "Not used while the upscaler is on.",
                 "ambientOcclusion" when gi != RtGiQuality.Off => "Not used while ray-traced lighting is on.",
+                "lightShadowMaps" when gi != RtGiQuality.Off => "Not used while ray-traced lighting is on.",
+                "rtLightShadows" when gi == RtGiQuality.Off => "Turn on ray-traced lighting first.",
                 "rtReach" or "rtRayRange" when !finalGather => "Needs Medium or High ray-traced lighting.",
                 "rtBounceSun" when gi == RtGiQuality.Off => "Turn on ray-traced lighting first.",
                 _ => ""

@@ -50,6 +50,8 @@ internal sealed class Render3DShaders : IDisposable
     public Shader RtCacheUpdate { get; }
     public Shader RtFinalGather { get; }
     public Shader RtLightShadows { get; }
+    public Shader LightShadowMap { get; }
+    public Shader LightShadows { get; }
     public Shader ShadingError { get; }
     public Shader ShadingRate { get; }
     public Shader RtDenoiseTemporal { get; }
@@ -103,6 +105,8 @@ internal sealed class Render3DShaders : IDisposable
         RtCacheUpdate = Load("r3d_rt_cache_update");
         RtFinalGather = Load("r3d_rt_final_gather");
         RtLightShadows = Load("r3d_rt_light_shadows");
+        LightShadowMap = Load("light_shadow_map");
+        LightShadows = Load("light_shadows");
         ShadingError = Load("shading_error");
         ShadingRate = Load("shading_rate");
         RtDenoiseTemporal = Load("r3d_rt_denoise_temporal");

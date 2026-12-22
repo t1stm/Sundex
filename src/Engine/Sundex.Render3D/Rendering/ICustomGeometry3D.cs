@@ -36,6 +36,12 @@ public readonly struct Render3DContext
     /// </summary>
     public float LightShadowDistance { get; init; }
 
+    /// <summary>
+    ///     True when the point and spot lights' shadows come from shadow maps, so the geometry that
+    ///     <see cref="ICustomGeometry3D.CollectLightShadowCasters" /> hands out has to be ready.
+    /// </summary>
+    public bool LightShadowMaps { get; init; }
+
     /// <summary>True when a temporal upscaler resolves this frame, so its motion vectors need to be exact.</summary>
     public bool Upscaling { get; init; }
 
@@ -140,6 +146,18 @@ public interface ICustomGeometry3D
 
     /// <summary>Draws into shadow cascade <paramref name="cascade" />. View (binding 0) and Frame (binding 8) are bound.</summary>
     void DrawShadow(ICommandList commands, in Render3DContext context, int cascade) { }
+
+    /// <summary>
+    ///     Changes whenever <see cref="CollectLightShadowCasters" /> could give something else than before. Until then the
+    ///     lights' shadow maps are kept.
+    /// </summary>
+    long LightShadowVersion => 0;
+
+    /// <summary>
+    ///     Adds what casts shadows in the shadow map of a point or spot light at <paramref name="light" />, with its radius
+    ///     in W. Only called while <see cref="Render3DContext.LightShadowMaps" />, before <see cref="Prepare" />.
+    /// </summary>
+    void CollectLightShadowCasters(Vector4 light, LightShadowCasters casters) { }
 
     /// <summary>
     ///     Draws into the opaque forward pass (HDR color + velocity). View (binding 0), lighting and shadow map

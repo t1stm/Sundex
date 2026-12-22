@@ -306,13 +306,13 @@ public uint ClusterIndex(float2 fragCoord, float viewDepth)
     return x + y * ClusterX + z * ClusterX * ClusterY;
 }
 
-static const uint ShadowedLights = 32u; // bits per pixel in r3d_rt_light_shadows
+public static const uint ShadowedLights = 32u; // bits per pixel in r3d_rt_light_shadows and light_shadows
 static const uint LightShadowTaps = 5u;
 static const float LightShadowReach = 0.5; // meters of view depth
 static const int2 LightShadowOffsets[LightShadowTaps] = { int2(0, 0), int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
 static const int2 LightShadowDiagonals[LightShadowTaps] = { int2(0, 0), int2(-1, -1), int2(1, -1), int2(-1, 1), int2(1, 1) };
 
-// The point and spot lights' ray-traced shadow bits around a fragment.
+// The point and spot lights' shadow bits around a fragment, traced or from shadow maps (light_shadows).
 struct LightShadows
 {
     uint Bits[LightShadowTaps];

@@ -26,7 +26,8 @@ public enum TextureFormat
     Bc5Unorm,
     Bc6hUfloat,
     Bc7Unorm,
-    Bc7Srgb
+    Bc7Srgb,
+    Depth16Unorm
 }
 
 public enum TextureDimension { Texture2D, Texture2DArray, Cube, CubeArray, Texture3D }

@@ -56,6 +56,7 @@ public sealed partial class ReferenceRenderer3D
         if (_buildShadowTiles || _frameData.ShadowTilesTexture != 0) _hShadowTiles = _graph.Import(_shadowTiles!);
         if (_contactShadowsActive) _hContactShadows = _graph.Import(_contactShadows!);
         if (_lightShadowsActive) _hLightShadows = _graph.Import(_lightShadows!);
+        if (_lightMapsActive) _hLightMaps = _graph.Import(_lightMaps!.Maps);
         ImportShadingRate();
         if (_gtaoActive)
         {
@@ -98,7 +99,7 @@ public sealed partial class ReferenceRenderer3D
             _hRtTlas = _graph.Import(_rtScene!.Tlas);
             _hRtInstances = _graph.Import(_rtScene.InstanceBuffer);
             _hRtRecords = _graph.Import(_rtScene.RecordBuffer);
-            if (_lightShadowsActive)
+            if (_lightShadowsTraced)
             {
                 _hRtLightTlas = _graph.Import(_rtScene.LightTlas);
                 _hRtLightInstances = _graph.Import(_rtScene.LightInstanceBuffer);
@@ -200,7 +201,7 @@ public sealed partial class ReferenceRenderer3D
                     b.Read(s.Renderer._hRtInstances, BufferAccess.AccelerationStructureInput);
                     b.Write(s.Renderer._hRtRecords, BufferAccess.StorageWrite);
                     b.Write(s.Renderer._hRtTlas);
-                    if (s.Renderer._lightShadowsActive)
+                    if (s.Renderer._lightShadowsTraced)
                     {
                         b.Read(s.Renderer._hRtLightInstances, BufferAccess.AccelerationStructureInput);
                         b.Write(s.Renderer._hRtLightTlas);
@@ -379,7 +380,7 @@ public sealed partial class ReferenceRenderer3D
                 static (cmd, in _, in s) => s.Renderer.ClusterLights(cmd));
         }
 
-        if (_lightShadowsActive)
+        if (_lightShadowsTraced)
         {
             _graph.AddPass("RT_LightShadows", state,
                 static (ref b, in s) =>
@@ -394,6 +395,27 @@ public sealed partial class ReferenceRenderer3D
                     b.Write(r._hLightShadows);
                 },
                 static (cmd, in res, in s) => s.Renderer.TraceLightShadows(cmd, res));
+        }
+        else if (_lightMapsActive)
+        {
+            if (_lightMaps!.DrawsThisFrame)
+            {
+                _graph.AddPass("LightShadowMaps", state,
+                    static (ref b, in s) => b.Depth(s.Renderer._hLightMaps),
+                    static (cmd, in _, in s) => s.Renderer._lightMaps!.Draw(cmd));
+            }
+
+            _graph.AddPass("LightShadows", state,
+                static (ref b, in s) =>
+                {
+                    var r = s.Renderer;
+                    b.Read(r._hLightMaps);
+                    b.Read(r._hHiZDepth);
+                    b.Read(r._hClusterCounts);
+                    b.Read(r._hClusterIndices);
+                    b.Write(r._hLightShadows);
+                },
+                static (cmd, in res, in s) => s.Renderer.LookUpLightShadows(cmd, res));
         }
 
         // The shadow map is allocated on the first frame, so parallel recording starts on the second.

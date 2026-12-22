@@ -16,6 +16,13 @@ public sealed partial class ReferenceRenderer3D
     public bool RtLightShadows { get; set; } = true;
 
     /// <summary>
+    ///     Shadows for the point and spot lights from shadow maps, for when no rays are traced
+    ///     (<see cref="RtGiQuality" /> is off). They look close to the ray-traced ones, but trees in them don't sway, and only
+    ///     the <see cref="LightShadowCubes.MaxLights" /> lights nearest the camera cast them.
+    /// </summary>
+    public bool LightShadowMaps { get; set; } = true;
+
+    /// <summary>
     ///     Geometry this close to a point or spot light, in meters, doesn't block it, so a light inside a lantern still
     ///     shines out of it. Bounced light uses it too.
     /// </summary>
@@ -36,13 +43,41 @@ public sealed partial class ReferenceRenderer3D
     private const int LightShadowStride = 2 * sizeof(uint);
     private GpuOnlyBuffer? _lightShadows;
     private ComputePipeline? _lightShadowsPipeline;
+    private ComputePipeline? _lightShadowLookup;
     private BufferHandle _hLightShadows;
-    private bool _lightShadowsActive;
+    private bool _lightShadowsActive; // either of the next two
+    private bool _lightShadowsTraced;
+    private bool _lightMapsActive;
+    private float _lightShadowReach;
+    private LightShadowCubes? _lightMaps;
+    private TextureHandle _hLightMaps;
 
-    private void PrepareLightShadows(ICommandList commands, int width, int height)
+    [StructLayout(LayoutKind.Sequential)]
+    private struct LightShadowInfo
     {
-        var enabled = RtLightShadows && RtCacheActive;
+        public Matrix4 InvViewProj;
+        public float MaxDistance, NearPlane, Resolution, Pad;
+    }
+
+    private void PrepareLightShadows(ICommandList commands, Vector3 cameraPosition, int width, int height)
+    {
+        var traced = RtLightShadows && RtCacheActive;
+        var mapped = LightShadowMaps && !RtCacheActive;
+        var enabled = traced || mapped;
         _lightShadowsActive = enabled && _scene.Lights.Count > 0;
+        _lightShadowsTraced = traced && _lightShadowsActive;
+        _lightMapsActive = mapped && _lightShadowsActive;
+        _lightShadowReach = RtLightShadowDistance;
+        if (!mapped)
+        {
+            _lightMaps?.Dispose();
+            _lightMaps = null;
+        }
+        if (_lightMapsActive)
+        {
+            _lightMaps ??= new LightShadowCubes(_shaders.LightShadowMap);
+            _lightShadowReach = _lightMaps.Prepare(_scene, cameraPosition, RtLightShadowDistance, RtLightSourceRadius);
+        }
         if (!enabled)
         {
             _lightShadows?.Dispose();
@@ -56,6 +91,29 @@ public sealed partial class ReferenceRenderer3D
         _lightShadows = new GpuOnlyBuffer(BufferUsage.Storage, size);
         // Filling it also gives it the device address that the frame data hands to the lit shaders.
         commands.FillBuffer(_lightShadows, 0, size, uint.MaxValue);
+    }
+
+    private void LookUpLightShadows(ICommandList cmd, in PassResources res)
+    {
+        var lights = _scene.Lights;
+        var depth = res.GetTexture(_hHiZDepth);
+        cmd.SetComputePipeline(_lightShadowLookup ??= new ComputePipeline(_shaders.LightShadows));
+        cmd.SetStorageBuffer(3, lights.BoundsBuffer, writable: false);
+        cmd.SetStorageBuffer(5, lights.ClusterCountsBuffer, writable: false);
+        cmd.SetStorageBuffer(6, lights.ClusterIndicesBuffer, writable: false);
+        cmd.PushUniforms(8, in _frameData);
+        cmd.PushUniforms(10, new LightShadowInfo
+        {
+            InvViewProj = _invViewProj,
+            MaxDistance = _lightShadowReach,
+            NearPlane = _lightMaps!.NearPlane,
+            Resolution = LightShadowCubes.Resolution
+        });
+        cmd.SetTexture(11, depth, Sampler.NearestClamp);
+        cmd.SetTexture(12, _lightMaps.Maps, Sampler.ShadowCompare);
+        cmd.SetStorageBuffer(13, _lightMaps.MapOfLight, writable: false);
+        cmd.SetStorageBuffer(14, _lightShadows!, writable: true);
+        DispatchLightShadows(cmd, depth);
     }
 
     private void TraceLightShadows(ICommandList cmd, in PassResources res)
@@ -81,6 +139,11 @@ public sealed partial class ReferenceRenderer3D
             RecordCount = (uint)_rtScene!.RecordCount,
             MaxDistance = RtLightShadowDistance
         });
+        DispatchLightShadows(cmd, depth);
+    }
+
+    private static void DispatchLightShadows(ICommandList cmd, GPUTexture depth)
+    {
         const int rate = RenderRates.LightShadowPixels;
         cmd.Dispatch(((depth.Width + rate - 1) / rate + 7) / 8, (depth.Height + 7) / 8);
     }

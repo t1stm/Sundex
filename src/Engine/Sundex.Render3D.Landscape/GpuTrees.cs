@@ -98,6 +98,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     internal const float DefaultRtFullDetailRadiusMeters = 24f;
     private const float RtMaxRadiusMeters = 120f;
     private const float RtCrownReachMeters = 10f;
+    private const float SeasonStepsForCasters = 32f; // per season; each step checks again which crowns are bare
     private const int MaxTreeBlasBuildsPerFrame = 2;
     private const ulong EstimatedFullTreeScratchBytes = 1024UL * 1024UL;
     private const ulong EstimatedCoarseTreeScratchBytes = 128UL * 1024UL;
@@ -153,6 +154,8 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             FullLeafVerts?.Dispose();
             FullStemIndices?.Dispose();
             FullStemVerts?.Dispose();
+            (LeafBlas, StemBlas) = (null, null);
+            (FullLeafVerts, FullStemIndices, FullStemVerts) = (null, null, null);
         }
 
         public void Dispose()
@@ -316,7 +319,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     // Lazy-initialized RT archetype BLAS pool & twig cutout state (zero allocation when RT disabled/unsupported).
     private bool _rtInitialized;
     private ComputePipeline? _twigCutout;
-    private readonly ComputePipeline? _treeRtEmit;
+    private readonly ComputePipeline _treeRtEmit;
     private GpuOnlyBuffer? _twigCutouts;
     private GpuOnlyBuffer? _rtDummyLeafVerts;
     private GpuBuffer<ushort>? _rtFullLeafIndices;
@@ -325,6 +328,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     private RtBuildWorkItem[]? _rtBuildQueue;
     private int _rtBuildCursor;
     private TreeDetail _rtDetail; // what the archetypes are built for
+    private uint _casterGeneration; // bumped when the archetypes are made again for light shadow maps
     private uint _twigLeafMaterialId;
     private int _rtFullInstancesLastFrame;
     private int _rtCoarseInstancesLastFrame;
@@ -434,7 +438,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
 
         _level0 = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/tree_level0"));
         _levelN = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/tree_level_n"));
-        if (_rtSupported) _treeRtEmit = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/tree_rt_emit"));
+        _treeRtEmit = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/tree_rt_emit"));
         _finalize = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/tree_finalize"));
         _twigBake = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/tree_twig_bake"));
         _twigMips = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/tree_twig_mips"));
@@ -672,18 +676,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             var leafScale = new Vector4(seasonalLeaf, transScale);
             var leafTransTint = new Vector4(Seasons.LeafTransmissionTint(season, species), 0.0f);
             var isSnag = (tree.SpeciesFlags & SnagBit) != 0;
-            var variant = isSnag
-                ? RtLiveVariantsPerSpecies
-                : (int)(HashU32(tree.Seed) % (uint)RtLiveVariantsPerSpecies);
-            var arch = _rtArchetypes[(int)species * RtArchetypesPerSpecies + variant];
-
-            var (sinYaw, cosYaw) = MathF.SinCos(tree.Yaw);
-            var ageNorm = isSnag ? 0.75f : ((tree.SpeciesFlags >> 8) & 0xFFu) * (1f / 255f);
-            var (treeTrunkLen, treeTrunkRadius) = ComputeTrunkDimensions(spInfo, tree.Seed, tree.Scale, ageNorm);
-            var sy = treeTrunkLen / MathF.Max(arch.TrunkLength, 1e-4f);
-            var sxz = treeTrunkRadius / MathF.Max(arch.TrunkRadius, 1e-4f);
-            var cs = cosYaw * sxz;
-            var ss = sinYaw * sxz;
+            var (arch, cs, ss, sy, treeTrunkLen) = FitArchetype(_rtArchetypes, in tree, species, isSnag);
             var lean = nearLamp ? SwayLean(tree.Position.Xz, treeTrunkLen, swayAxisAmp, swayPhase.X) : Vector2.Zero;
 
             if (isSnag)
@@ -844,6 +837,81 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         }
     }
 
+    // The archetype that stands in for a tree, its turned width and its height scale, and the tree's trunk length.
+    private static (RtTreeArchetype Archetype, float Cos, float Sin, float Height, float TrunkLength) FitArchetype(
+        RtTreeArchetype[] archetypes, in TreeInstanceGpu tree, uint species, bool isSnag)
+    {
+        var variant = isSnag
+            ? RtLiveVariantsPerSpecies
+            : (int)(HashU32(tree.Seed) % (uint)RtLiveVariantsPerSpecies);
+        var arch = archetypes[(int)species * RtArchetypesPerSpecies + variant];
+        var (sinYaw, cosYaw) = MathF.SinCos(tree.Yaw);
+        var ageNorm = isSnag ? 0.75f : ((tree.SpeciesFlags >> 8) & 0xFFu) * (1f / 255f);
+        var (trunkLength, trunkRadius) = ComputeTrunkDimensions(TreeSpecies.All[(int)species], tree.Seed, tree.Scale, ageNorm);
+        var width = trunkRadius / MathF.Max(arch.TrunkRadius, 1e-4f);
+        return (arch, cosYaw * width, sinYaw * width, trunkLength / MathF.Max(arch.TrunkLength, 1e-4f), trunkLength);
+    }
+
+    public long LightShadowVersion =>
+        HashCode.Combine(_streamGeneration, _casterGeneration, (int)(_world.Season * SeasonStepsForCasters));
+
+    // False until the archetypes are there at the current detail. Then PrepareLightShadowCasters replaces their buffers.
+    private bool ShadowCastersReady => _rtArchetypes is not null && _rtDetail == _world.TreeDetail
+                                       && !Array.Exists(_rtArchetypes, static a => a.FullStemVerts is null);
+
+    // The light shadow maps draw the archetypes that rays hit, so both kinds of shadow come from the same shapes.
+    private void PrepareLightShadowCasters(ICommandList cmd)
+    {
+        EnsureRtInitialized(cmd);
+        if (ShadowCastersReady) return;
+        _rtDetail = _world.TreeDetail;
+        foreach (var arch in _rtArchetypes!)
+        {
+            arch.DisposeFull();
+            EmitFullArchetype(cmd, arch);
+        }
+        _rtBuildCursor = 0; // Rays need acceleration structures of the new shapes.
+        _casterGeneration++;
+    }
+
+    public void CollectLightShadowCasters(Vector4 light, LightShadowCasters casters)
+    {
+        if (!ShadowCastersReady) return;
+        var reach = light.W + RtCrownReachMeters;
+        foreach (ref readonly var tree in _residentTrees.AsSpan(0, Math.Min(_treeCount, _residentTrees.Length)))
+        {
+            if ((tree.Position.Xz - light.Xz).LengthSquared >= reach * reach) continue;
+            var species = Math.Min(tree.SpeciesFlags & 3u, (uint)(RtSpeciesCount - 1));
+            var isSnag = (tree.SpeciesFlags & SnagBit) != 0;
+            var (arch, cs, ss, sy, trunkLength) = FitArchetype(_rtArchetypes!, in tree, species, isSnag);
+            if (arch.FullStemVerts is not { DeviceAddress: > 0 } stemVerts || arch.FullStemIndices is not { } stemIndices) continue;
+
+            var stems = new LightShadowCaster
+            {
+                Row0 = new Vector4(cs, 0f, -ss, tree.Position.X),
+                Row1 = new Vector4(0f, sy, 0f, tree.Position.Y),
+                Row2 = new Vector4(ss, 0f, cs, tree.Position.Z),
+                Bounds = new Vector4(tree.Position + new Vector3(0f, trunkLength * 0.5f, 0f), trunkLength * 0.5f + RtCrownReachMeters * 0.5f),
+                Positions = stemVerts.DeviceAddress,
+                VertexStride = RtVertexStride,
+                Indices = stemIndices,
+                IndexCount = (isSnag ? RtMaxSnagStemTris : RtMaxFullStemTris) * 3
+            };
+            casters.Add(in stems);
+
+            var effSeason = Seasons.EffectiveSeason(_world.Season, TreeSpecies.All[(int)species].SeasonOffset, Seasons.TreePhaseFromSeed(tree.Seed));
+            if (isSnag || Seasons.IsDeciduousBare(effSeason, species)) continue;
+            if (arch.FullLeafVerts is not { DeviceAddress: > 0 } leafVerts || _rtFullLeafIndices is null) continue;
+            casters.Add(stems with
+            {
+                Positions = leafVerts.DeviceAddress,
+                Indices = _rtFullLeafIndices,
+                Index16 = true,
+                IndexCount = RtMaxFullLeafCards * (_ommSupported ? 6 : 2) * 3
+            });
+        }
+    }
+
     private void EnsureRtInitialized(ICommandList cmd)
     {
         if (_rtInitialized) return;
@@ -969,26 +1037,11 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
 
         if (arch.IsSnag)
         {
-            arch.FullStemVerts = new GpuOnlyBuffer(vertexUsage, RtMaxSnagStemVerts * RtVertexStride);
-            arch.FullStemIndices = new GpuOnlyBuffer(indexUsage, RtMaxSnagStemTris * 3 * sizeof(uint));
+            EmitFullArchetype(cmd, arch);
             arch.StemBlas = new GpuAccelerationStructure(topLevel: false);
 
-            cmd.SetComputePipeline(_treeRtEmit!);
-            cmd.SetStorageBuffer(0, _speciesBuffer, writable: false);
-            cmd.SetStorageBuffer(1, _twigCutouts!, writable: false);
-            cmd.SetStorageBuffer(2, arch.FullStemVerts, writable: true);
-            cmd.SetStorageBuffer(3, arch.FullStemIndices, writable: true);
-            cmd.SetStorageBuffer(4, _rtDummyLeafVerts!, writable: true);
-            cmd.PushConstants(RtEmitPush(arch) with
-            {
-                Flags = RtFlagSnag,
-                MaxStemVerts = RtMaxSnagStemVerts,
-                MaxStemTris = RtMaxSnagStemTris
-            });
-            cmd.Dispatch(1, 1, 1);
-
             var stemGeom = new BlasTriangleGeometry(
-                VertexBuffer: arch.FullStemVerts,
+                VertexBuffer: arch.FullStemVerts!,
                 VertexByteOffset: 0UL,
                 VertexStride: RtVertexStride,
                 MaxVertexIndex: RtMaxSnagStemVerts - 1,
@@ -1010,7 +1063,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             arch.CoarseLeafVerts = new GpuOnlyBuffer(vertexUsage, RtMaxCoarseClusters * 6 * RtVertexStride);
             arch.CoarseBlas = new GpuAccelerationStructure(topLevel: false);
 
-            cmd.SetComputePipeline(_treeRtEmit!);
+            cmd.SetComputePipeline(_treeRtEmit);
             cmd.SetStorageBuffer(0, _speciesBuffer, writable: false);
             cmd.SetStorageBuffer(1, _twigCutouts!, writable: false);
             cmd.SetStorageBuffer(2, arch.CoarseStemVerts, writable: true);
@@ -1054,29 +1107,12 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         var opaqueFullLeaves = !_ommSupported;
         var fullVertsPerCard = opaqueFullLeaves ? 4 : 8;
         var fullTrisPerCard = opaqueFullLeaves ? 2 : 6;
-        arch.FullStemVerts = new GpuOnlyBuffer(vertexUsage, RtMaxFullStemVerts * RtVertexStride);
-        arch.FullStemIndices = new GpuOnlyBuffer(indexUsage, RtMaxFullStemTris * 3 * sizeof(uint));
-        arch.FullLeafVerts = new GpuOnlyBuffer(vertexUsage, RtMaxFullLeafCards * fullVertsPerCard * RtVertexStride);
+        EmitFullArchetype(cmd, arch);
         arch.StemBlas = new GpuAccelerationStructure(topLevel: false);
         arch.LeafBlas = new GpuAccelerationStructure(topLevel: false);
 
-        cmd.SetComputePipeline(_treeRtEmit!);
-        cmd.SetStorageBuffer(0, _speciesBuffer, writable: false);
-        cmd.SetStorageBuffer(1, _twigCutouts!, writable: false);
-        cmd.SetStorageBuffer(2, arch.FullStemVerts, writable: true);
-        cmd.SetStorageBuffer(3, arch.FullStemIndices, writable: true);
-        cmd.SetStorageBuffer(4, arch.FullLeafVerts, writable: true);
-        cmd.PushConstants(RtEmitPush(arch) with
-        {
-            Flags = opaqueFullLeaves ? RtFlagOpaqueLeaves : 0u,
-            MaxStemVerts = RtMaxFullStemVerts,
-            MaxStemTris = RtMaxFullStemTris,
-            MaxLeafSlots = RtMaxFullLeafCards
-        });
-        cmd.Dispatch(1, 1, 1);
-
         var fullStemGeom = new BlasTriangleGeometry(
-            VertexBuffer: arch.FullStemVerts,
+            VertexBuffer: arch.FullStemVerts!,
             VertexByteOffset: 0UL,
             VertexStride: RtVertexStride,
             MaxVertexIndex: RtMaxFullStemVerts - 1,
@@ -1086,7 +1122,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             Index16: false,
             Opaque: true);
         var fullLeafGeom = new BlasTriangleGeometry(
-            VertexBuffer: arch.FullLeafVerts,
+            VertexBuffer: arch.FullLeafVerts!,
             VertexByteOffset: 0UL,
             VertexStride: RtVertexStride,
             MaxVertexIndex: RtMaxFullLeafCards * fullVertsPerCard - 1,
@@ -1101,6 +1137,33 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         cmd.RequestBlasCompaction(arch.StemBlas);
         cmd.BuildBlas(arch.LeafBlas, [fullLeafGeom], buildFlags);
         cmd.RequestBlasCompaction(arch.LeafBlas);
+    }
+
+    // Grows an archetype's triangles at full detail; a snag has no leaves.
+    private void EmitFullArchetype(ICommandList cmd, RtTreeArchetype arch)
+    {
+        const BufferUsage vertexUsage = BufferUsage.Storage | BufferUsage.AccelerationStructureBuildInput;
+        const BufferUsage indexUsage = BufferUsage.Index | BufferUsage.Storage | BufferUsage.AccelerationStructureBuildInput;
+        var (maxVerts, maxTris) = arch.IsSnag ? (RtMaxSnagStemVerts, RtMaxSnagStemTris) : (RtMaxFullStemVerts, RtMaxFullStemTris);
+        arch.FullStemVerts = new GpuOnlyBuffer(vertexUsage, maxVerts * RtVertexStride);
+        arch.FullStemIndices = new GpuOnlyBuffer(indexUsage, maxTris * 3 * sizeof(uint));
+        if (!arch.IsSnag)
+            arch.FullLeafVerts = new GpuOnlyBuffer(vertexUsage, RtMaxFullLeafCards * (_ommSupported ? 8 : 4) * RtVertexStride);
+
+        cmd.SetComputePipeline(_treeRtEmit);
+        cmd.SetStorageBuffer(0, _speciesBuffer, writable: false);
+        cmd.SetStorageBuffer(1, _twigCutouts!, writable: false);
+        cmd.SetStorageBuffer(2, arch.FullStemVerts, writable: true);
+        cmd.SetStorageBuffer(3, arch.FullStemIndices, writable: true);
+        cmd.SetStorageBuffer(4, arch.FullLeafVerts ?? _rtDummyLeafVerts!, writable: true);
+        cmd.PushConstants(RtEmitPush(arch) with
+        {
+            Flags = arch.IsSnag ? RtFlagSnag : _ommSupported ? 0u : RtFlagOpaqueLeaves,
+            MaxStemVerts = (uint)maxVerts,
+            MaxStemTris = (uint)maxTris,
+            MaxLeafSlots = arch.IsSnag ? 0u : RtMaxFullLeafCards
+        });
+        cmd.Dispatch(1, 1, 1);
     }
 
     // The archetypes' buffers are sized for High, so Ultra traces the same trees.
@@ -1158,7 +1221,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
 
     public void WarmPipelines(in PipelineWarmer3D warmer)
     {
-        if (_treeRtEmit is not null) warmer.Compute(_treeRtEmit);
+        warmer.Compute(_treeRtEmit);
         warmer.Forward(_stemForward);
         warmer.Forward(_leafForward);
         warmer.Forward(_shrubForward);
@@ -1186,6 +1249,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         }
         if (!_twigAtlasReady || Seasons.CircularDistance(_world.Season, _bakedTwigSeason) >= 0.03f)
             BakeTwigAtlas(cmd, _world.Season);
+        if (ctx.LightShadowMaps) PrepareLightShadowCasters(cmd);
         TryReadStats();
 
         var cascades = ctx.CascadeViewProjections.Span;

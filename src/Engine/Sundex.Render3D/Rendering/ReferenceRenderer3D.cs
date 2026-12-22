@@ -618,7 +618,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         PrepareShadowTiles();
         PrepareContactShadows(width, height, scene.Lights.SunDirection, sunOff);
         PrepareAmbientOcclusion(width, height);
-        PrepareLightShadows(commands, width, height);
+        PrepareLightShadows(commands, camera.Position, width, height);
         PrepareShadingRate(width, height);
         _shadowMapRendered = true;
         _cascades.Update(camera.Position, camera.Front, sunDir, stabilizeLast, drawnCascades);
@@ -638,7 +638,8 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             FrameIndex = _frameIndex,
             Samples = MsaaSamples,
             WritesNormalRoughness = RtFinalGatherActive,
-            LightShadowDistance = _lightShadowsActive ? RtLightShadowDistance : 0f,
+            LightShadowDistance = _lightShadowsTraced ? RtLightShadowDistance : 0f,
+            LightShadowMaps = _lightMapsActive,
             Upscaling = Upscaling,
             OcclusionHistory = _customTwoPhase ? _culling.HistoryHiZ : null,
             OcclusionHistoryViewProjection = _culling.HistoryViewProjection,
@@ -763,8 +764,8 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             DecalCount = (uint)scene.Decals.Count,
             ProbeCount = (uint)scene.Probes.Count,
             LightShadowsAddr = _lightShadowsActive ? _lightShadows!.DeviceAddress : 0UL,
-            LightShadowFadeStart = RtLightShadowDistance * 0.8f,
-            LightShadowFadeEnd = RtLightShadowDistance
+            LightShadowFadeStart = _lightShadowReach * 0.8f,
+            LightShadowFadeEnd = _lightShadowReach
         };
 
         if (scene.SunShadowHeight is { } macro)
@@ -822,6 +823,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         _shadowTilesRaw?.Dispose();
         _contactShadows?.Dispose();
         _lightShadows?.Dispose();
+        _lightMaps?.Dispose();
         DisposeAmbientOcclusion();
         _shadowTiles?.Dispose();
         _atmosphere.Dispose();

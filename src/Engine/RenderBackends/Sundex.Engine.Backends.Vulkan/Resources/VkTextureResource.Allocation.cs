@@ -11,10 +11,10 @@ internal unsafe partial class VkTextureResource
         Width = texture.Width;
         Height = texture.Height;
         VkFormat = MapTextureFormat(texture.Format);
-        IsDepth = texture.Format is TextureFormat.Depth32Float or TextureFormat.Depth32FloatStencil8;
+        IsDepth = texture.Format is TextureFormat.Depth16Unorm or TextureFormat.Depth32Float or TextureFormat.Depth32FloatStencil8;
         Aspect = texture.Format switch
         {
-            TextureFormat.Depth32Float => VkImageAspectFlagBits.ImageAspectDepthBit,
+            TextureFormat.Depth16Unorm or TextureFormat.Depth32Float => VkImageAspectFlagBits.ImageAspectDepthBit,
             TextureFormat.Depth32FloatStencil8 => VkImageAspectFlagBits.ImageAspectDepthBit | VkImageAspectFlagBits.ImageAspectStencilBit,
             _ => VkImageAspectFlagBits.ImageAspectColorBit
         };
