@@ -1022,7 +1022,7 @@ public sealed partial class EditorScene
     {
         if (_state.PlacingRoadDetail.Peek is not null && HandleRoadPress()) return;
         // From one end onto the other closes the loop.
-        if (!shiftDown && ActiveSpline() is { Closed: false, Points.Count: >= 3 } open && ExtendsSpline(open) &&
+        if (_state.ShowSplines.Peek && !shiftDown && ActiveSpline() is { Closed: false, Points.Count: >= 3 } open && ExtendsSpline(open) &&
             SplineTool.PickHandle([open], null, -1, rayOrigin, rayDir, 0.7f, out _, out var end, out _) &&
             end == (AtSplineStart(open) ? open.Points.Count - 1 : 0))
         {
@@ -1030,7 +1030,7 @@ public sealed partial class EditorScene
             CommitSplineEdit(open, open with { Closed = true });
             return;
         }
-        if (SplineTool.PickHandle(NearSplines(), _activeSplineId, _selectedSplinePoint,
+        if (_state.ShowSplines.Peek && SplineTool.PickHandle(NearSplines(), _activeSplineId, _selectedSplinePoint,
                 rayOrigin, rayDir, 0.7f, out var hitSpline, out var hitPoint, out var kind))
         {
             _activeSplineId = hitSpline;

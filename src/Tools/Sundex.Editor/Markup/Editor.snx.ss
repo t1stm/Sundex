@@ -865,6 +865,12 @@ class mat-name {
     font-size = 13px;
 }
 
+class mark-name {
+    width = 0px;
+    grow = 1;
+    direction = "horizontal";
+}
+
 class prop-row {
     width = 100%;
     direction = "horizontal";

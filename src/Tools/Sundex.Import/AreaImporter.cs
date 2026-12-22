@@ -33,7 +33,7 @@ public static class AreaImporter
         var ground = source.ReadGround();
         ground.LowerBuiltUpAreas();
         log("Reading roads, water and houses...");
-        var (ways, outlines, houses, crossings) = source.ReadMap();
+        var (ways, outlines, houses, crossings, places) = source.ReadMap();
         var plots = ClearPlots(houses, ground);
 
         // Trees grow up to about 1,850 m in Bulgaria, and higher towards the equator.
@@ -54,6 +54,8 @@ public static class AreaImporter
 
         level.Plots = plots;
         log($"{plots.All.Length} house plots.");
+        PlaceMaker.AddTo(level, world, places);
+        log($"{level.Bookmarks.Count} bookmarks.");
         level.Spawn = new LevelSpawn(NearestRoad(level));
         LevelFile.Save(level, folder);
         log($"Saved {folder} after {watch.Elapsed.TotalSeconds:F0} s.");

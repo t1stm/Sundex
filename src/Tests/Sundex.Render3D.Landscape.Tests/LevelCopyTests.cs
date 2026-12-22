@@ -44,6 +44,7 @@ public sealed class LevelCopyTests
         source.Decals.Add(new LevelDecal());
         source.Probes.Add(new LevelProbe());
         source.OffMeshLinks.Add(new LevelOffMeshLink());
+        source.Bookmarks.Add(new LevelBookmark());
         source.PrefabInstances.Add(new LevelPrefabInstance());
         source.VegetationExclusions.Add(VegetationExclusion.FromWorldAabb(new Vector2(30f), new Vector2(40f)));
 

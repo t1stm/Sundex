@@ -13,9 +13,15 @@
                   on.click="{() => Context.LeftTab.Value = &quot;assets&quot;}">
             <label class="icon" value="{EditorIcons.AssetsTab}"/><label class="btn-small" value="Assets"/>
           </button>
+          <tooltip text="Bookmarks">
+            <button class="mode-btn" class.active="{Context.LeftTab.Value == &quot;bookmarks&quot;}"
+                    on.click="{() => Context.LeftTab.Value = &quot;bookmarks&quot;}">
+              <label class="icon" value="{EditorIcons.BookmarksTab}"/>
+            </button>
+          </tooltip>
         </flex>
 
-        <if condition="{Context.LeftTab.Value != &quot;assets&quot;}">
+        <if condition="{Context.LeftTab.Value == &quot;scene&quot;}">
           <text-input class="search" placeholder="Search objects" value="{Context.OutlinerFilter.Value}"
                       on.value-changed="{t => { Context.OutlinerFilter.Value = ((Sundex.Components.Inputs.TextInput)t).Value; Context.OnOutlinerFilterChanged?.Invoke(); }}"/>
           <scroll-view class="list-scroll">
@@ -158,6 +164,33 @@
 
         <if condition="{Context.LeftTab.Value == &quot;assets&quot;}">
           <editor-content-browser/>
+        </if>
+
+        <if condition="{Context.LeftTab.Value == &quot;bookmarks&quot;}">
+          <text-input class="search" placeholder="Search bookmarks" value="{Context.BookmarkFilter.Value}"
+                      on.value-changed="{t => { Context.BookmarkFilter.Value = ((Sundex.Components.Inputs.TextInput)t).Value; Context.OnBookmarkFilterChanged?.Invoke(); }}"/>
+          <flex class="group-head">
+            <label class="group-title" value="Bookmarks"/>
+            <label class="group-count" value="{Context.BookmarkRows.Value.Count.ToString()}"/>
+            <panel class="spacer"/>
+            <tooltip text="Bookmark this view">
+              <button class="add-btn" on.click="{() => Context.OnAddBookmark?.Invoke()}"><label class="icon" value="{EditorIcons.Plus}"/></button>
+            </tooltip>
+          </flex>
+          <scroll-view class="list-scroll">
+            <flex class="list-col tight">
+              <each items="{Context.BookmarkRows.Value}" as="mark" key="{mark.Id}">
+                <button class="mat-row" on.click="{() => Context.OnGoToBookmark?.Invoke(mark.Id)}"
+                        on.right-click="{() => Context.OnBookmarkMenu?.Invoke(mark.Id)}">
+                  <label class="icon" value="{EditorIcons.BookmarksTab}"/>
+                  <flex class="mark-name">
+                    <clipped-label class="mat-name" value="{mark.Name}"/>
+                  </flex>
+                  <label class="hint" value="{mark.Kind}"/>
+                </button>
+              </each>
+            </flex>
+          </scroll-view>
         </if>
       </flex>
     </flex>

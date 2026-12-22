@@ -43,9 +43,9 @@ public sealed partial class EditorScene
             DrawDecalsAndProbes();
             DrawMarkerOverlays();
             DrawSelection();
-            if (ActiveLevel.Splines.Count > 0)
+            if (_state.ShowSplines.Peek && ActiveLevel.Splines.Count > 0)
                 SplineTool.DrawSplines(_debug, _runtime.World, NearSplines(), _activeSplineId, _selectedSplinePoint, CurrentView());
-            if (NextSplinePoint(out var nextSegment) is { } extended)
+            if (_state.ShowSplines.Peek && NextSplinePoint(out var nextSegment) is { } extended)
             {
                 SplineTool.DrawNext(_debug, _runtime.World, extended, nextSegment);
                 if (_measuredAt != _cursorHit) ShowSplineMeasure(extended, nextSegment);

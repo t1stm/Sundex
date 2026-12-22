@@ -100,10 +100,18 @@ public sealed partial class EditorScene
         Item(_simulating ? "Stop simulating" : "Simulate", () => Simulate(!_simulating), EditorKeys.Simulate),
         Item(_state.TopDownView.Peek ? "Perspective view" : "Top-down view", ToggleTopDown, EditorKeys.TopDown),
         Item("Go to spawn", JumpCameraToSpawn, EditorKeys.JumpToSpawn),
+        Item("Bookmarks", () =>
+        {
+            _state.LeftTab.Value = "bookmarks";
+            _state.ShowScenePanel.Value = true;
+        }),
+        Item("Bookmark this view…", AddBookmark),
         MenuItemSpec.Separator,
         Item("Graphics settings", () => ShowInInspector("graphics")),
         Item("Controls", () => ShowInInspector("controls")),
         Item(_controls.Device == InputDeviceMode.Trackpad ? "Switch to mouse controls" : "Switch to trackpad controls", ToggleInputDeviceMode),
+        Item(_state.ShowSplines.Peek ? "Hide splines" : "Show splines",
+            () => _state.ShowSplines.Value = !_state.ShowSplines.Peek),
         Item(_state.ShowGpuTimings.Peek ? "Hide GPU timings" : "Show GPU timings",
             () => _state.ShowGpuTimings.Value = !_state.ShowGpuTimings.Peek, EditorKeys.Timings),
         Item(_state.LiveCameraLinkActive.Peek ? "Stop Live Camera Link" : "Start Live Camera Link", _state.OnToggleLiveCameraLink)

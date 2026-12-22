@@ -115,6 +115,44 @@ public sealed class EditorUndoTests
     }
 
     [Fact]
+    public void Bookmarks_KeepTheirPlaceInTheList_ThroughUndoAndSaving()
+    {
+        var level = new Level();
+        for (var i = 0; i < 3; i++) level.Bookmarks.Add(new LevelBookmark { Name = $"Място {i}", Kind = "Village", Position = new Vector3(i, 50f, 0f), Pitch = -35f });
+        LevelBookmark[] start = [.. level.Bookmarks];
+        var undo = new UndoStack();
+        Edit(start[1], null);
+        Assert.Equal([start[0], start[2]], level.Bookmarks);
+        undo.Undo();
+        Assert.Equal(start, level.Bookmarks);
+        var renamed = start[1] with { Name = "Renamed" };
+        Edit(start[1], renamed);
+        Edit(null, new LevelBookmark { Name = "New" });
+        Assert.Equal(["Място 0", "Renamed", "Място 2", "New"], level.Bookmarks.Select(b => b.Name));
+
+        var folder = Directory.CreateTempSubdirectory("sundex-bookmarks-");
+        try
+        {
+            LevelFile.Save(level, folder.FullName);
+            Assert.Equal(level.Bookmarks, LevelFile.Load(folder.FullName).Bookmarks);
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
+        undo.Undo();
+        undo.Undo();
+        Assert.Equal(start, level.Bookmarks);
+
+        void Edit(LevelBookmark? before, LevelBookmark? after)
+        {
+            var command = new BookmarkEditCommand(level, before, after, () => { });
+            undo.Push(command);
+            command.Redo();
+        }
+    }
+
+    [Fact]
     public void SpawnEditCommand_UndoRedo_AndMerge_WorkCorrectly()
     {
         var level = new Level();

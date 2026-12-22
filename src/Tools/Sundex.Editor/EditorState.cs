@@ -68,6 +68,8 @@ public sealed record OutlinerRow(Guid Id, string Name, int Depth, bool Selected,
 
 public sealed record SpawnRow(int Index, string Id, string Name, string Tags, bool Active, bool Valid, string Warning);
 
+public sealed record BookmarkRow(Guid Id, string Name, string Kind);
+
 /// <summary>A custom property of the inspected object: its key and its value as JSON.</summary>
 public sealed record PropertyRow(string Key, string Value);
 
@@ -435,6 +437,10 @@ public sealed class EditorState
     public State<EditorViewMode> ViewMode { get; } = Rx.State(EditorViewMode.Lit);
     public State<bool> RayTracingAvailable { get; } = Rx.State(false);
     public State<bool> ShowGpuTimings { get; } = Rx.State(false);
+
+    /// <summary>Whether the view has the lines, points and handles of splines, and the outlines of water that isn't selected. Hidden
+    /// points can't be picked.</summary>
+    public State<bool> ShowSplines { get; } = Rx.State(true);
     public State<FrameProfilerSnapshot?> ProfilerSnapshot { get; } = Rx.State<FrameProfilerSnapshot?>(null);
     public State<string> HudText { get; } = Rx.State("");
     public State<bool> Walking { get; } = Rx.State(false);
@@ -450,6 +456,8 @@ public sealed class EditorState
     public State<string> OutlinerFilter { get; } = Rx.State("");
     public State<IReadOnlyList<OutlinerRow>> OutlinerRows { get; } = Rx.State<IReadOnlyList<OutlinerRow>>([]);
     public State<IReadOnlyList<SpawnRow>> SpawnRows { get; } = Rx.State<IReadOnlyList<SpawnRow>>([]);
+    public State<string> BookmarkFilter { get; } = Rx.State("");
+    public State<IReadOnlyList<BookmarkRow>> BookmarkRows { get; } = Rx.State<IReadOnlyList<BookmarkRow>>([]);
 
     // Status bar & toolbar state
     public State<string> LevelTitle { get; } = Rx.State("Untitled");
@@ -629,6 +637,10 @@ public sealed class EditorState
     public Action<Guid>? OnToggleLocked { get; set; }
     public Action<int>? OnSpawnClick { get; set; }
     public Action? OnOutlinerFilterChanged { get; set; }
+    public Action? OnBookmarkFilterChanged { get; set; }
+    public Action<Guid>? OnGoToBookmark { get; set; }
+    public Action? OnAddBookmark { get; set; }
+    public Action<Guid>? OnBookmarkMenu { get; set; }
     public Action? OnViewModeChanged { get; set; }
     public Action? OnToggleWalk { get; set; }
     public Action? OnToggleSimulate { get; set; }

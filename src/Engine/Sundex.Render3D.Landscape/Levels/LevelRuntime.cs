@@ -428,9 +428,11 @@ public sealed class LevelRuntime : IDisposable
         if (structureChanged)
             Level.NotifyStructureChanged();
 
-        // 4. Spawns, Splines, Exclusions, PrefabInstances
+        // 4. Spawns, Bookmarks, Splines, Exclusions, PrefabInstances
         Level.Spawns.Clear();
         Level.Spawns.AddRange(updated.Spawns);
+        Level.Bookmarks.Clear();
+        Level.Bookmarks.AddRange(updated.Bookmarks);
         Level.Splines.Clear();
         Level.Splines.AddRange(updated.Splines);
         Level.SyncSplines();

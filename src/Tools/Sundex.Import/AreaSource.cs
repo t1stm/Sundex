@@ -29,17 +29,17 @@ internal sealed class AreaSource : IDisposable
     private const string DefaultExtract = "https://download.geofabrik.de/europe/bulgaria-latest.osm.pbf";
 
     private const string OsmFields = """
-                                     closed_ways_are_polygons=building,landuse,natural,water
+                                     closed_ways_are_polygons=building,landuse,natural,water,place
                                      attribute_name_laundering=no
                                      [points]
                                      osm_id=no
-                                     attributes=highway,crossing,crossing:markings
+                                     attributes=highway,crossing,crossing:markings,place,name,name:en
                                      [lines]
                                      osm_id=no
                                      attributes=name,highway,waterway,lanes,oneway,surface,sidewalk,sidewalk:both,sidewalk:left,sidewalk:right,width,tunnel,tracktype,area,footway,railway,gauge
                                      [multipolygons]
                                      osm_id=no
-                                     attributes=name,natural,water,landuse,waterway,building
+                                     attributes=name,name:en,natural,water,landuse,waterway,building,place
                                      """;
 
     private readonly ImportArea _area;
@@ -116,8 +116,8 @@ internal sealed class AreaSource : IDisposable
         return File.ReadAllBytes(output);
     }
 
-    /// <summary>The roads, tram tracks and watercourses, the water areas, the houses, and where crosswalks are painted.</summary>
-    public (List<MapWay> Ways, List<MapOutline> Water, List<MapOutline> Houses, List<Vector2> Crossings) ReadMap()
+    /// <summary>The roads, tram tracks and watercourses, the water areas, the houses, where crosswalks are painted, and the middles of places.</summary>
+    public (List<MapWay> Ways, List<MapOutline> Water, List<MapOutline> Houses, List<Vector2> Crossings, List<(IReadOnlyDictionary<string, string> Tags, Vector2 At)> Places) ReadMap()
     {
         var fields = Path.Combine(_folder, "osmconf.ini");
         File.WriteAllText(fields, OsmFields);
@@ -125,15 +125,17 @@ internal sealed class AreaSource : IDisposable
         var water = new List<MapOutline>();
         var houses = new List<MapOutline>();
         var crossings = new List<Vector2>();
+        var places = new List<(IReadOnlyDictionary<string, string> Tags, Vector2 At)>();
+        var placeOutlines = new List<(IReadOnlyDictionary<string, string> Tags, Vector2 At)>();
         try
         {
-            Parallel.Invoke(ReadWays, ReadOutlines, ReadCrossings);
+            Parallel.Invoke(ReadWays, ReadOutlines, ReadPoints);
         }
         catch (AggregateException e)
         {
             throw e.InnerExceptions[0] as ImportException ?? new ImportException($"Couldn't read the map: {e.InnerExceptions[0].Message}");
         }
-        return (ways, water, houses, crossings);
+        return (ways, water, houses, crossings, [.. places, .. placeOutlines]);
 
         void ReadWays() =>
             ReadLayer("lines", "highway IS NOT NULL OR waterway IS NOT NULL OR railway = 'tram'", (type, shape, tags) =>
@@ -143,16 +145,25 @@ internal sealed class AreaSource : IDisposable
                     foreach (var line in shape.EnumerateArray()) ways.Add(new MapWay(tags, Points(line)));
             });
 
-        void ReadCrossings() =>
-            ReadLayer("points", "highway = 'crossing'", (type, shape, tags) =>
+        void ReadPoints() =>
+            ReadLayer("points", "highway = 'crossing' OR place IS NOT NULL", (type, shape, tags) =>
             {
-                if (type != "Point" || tags.GetValueOrDefault("crossing") is "unmarked" or "informal" or "no" || tags.GetValueOrDefault("crossing:markings") == "no") return;
+                if (type != "Point") return;
+                if (PlaceMaker.IsPlace(tags)) places.Add((tags, new Vector2(shape[0].GetSingle(), -shape[1].GetSingle())));
+                if (tags.GetValueOrDefault("highway") != "crossing" || tags.GetValueOrDefault("crossing") is "unmarked" or "informal" or "no" || tags.GetValueOrDefault("crossing:markings") == "no") return;
                 crossings.Add(new Vector2(shape[0].GetSingle(), -shape[1].GetSingle()));
             });
 
         void ReadOutlines() =>
-            ReadLayer("multipolygons", "natural = 'water' OR landuse IN ('reservoir', 'basin') OR waterway = 'riverbank' OR building IS NOT NULL", (type, shape, tags) =>
+            ReadLayer("multipolygons", "natural = 'water' OR landuse IN ('reservoir', 'basin') OR waterway = 'riverbank' OR building IS NOT NULL OR place IS NOT NULL", (type, shape, tags) =>
             {
+                if (tags.ContainsKey("place"))
+                {
+                    if (PlaceMaker.IsPlace(tags) && type is "Polygon" or "MultiPolygon") placeOutlines.Add((tags, MiddleOf(type == "Polygon" ? shape : shape[0])));
+                    // Others are here for the place alone.
+                    if (!tags.ContainsKey("building") && tags.GetValueOrDefault("natural") != "water" && tags.GetValueOrDefault("waterway") != "riverbank" &&
+                        tags.GetValueOrDefault("landuse") is not ("reservoir" or "basin")) return;
+                }
                 if (type == "Polygon") AddOutline(shape, tags);
                 else if (type == "MultiPolygon")
                     foreach (var polygon in shape.EnumerateArray()) AddOutline(polygon, tags);
@@ -189,6 +200,13 @@ internal sealed class AreaSource : IDisposable
                 if (geometry.TryGetProperty("coordinates", out var shape)) add(geometry.GetProperty("type").GetString()!, shape, tags);
             }
         }
+    }
+
+    private static Vector2 MiddleOf(JsonElement polygon)
+    {
+        var (min, max) = (new Vector2(float.MaxValue), new Vector2(float.MinValue));
+        foreach (var point in Points(polygon[0])) (min, max) = (Vector2.ComponentMin(min, point), Vector2.ComponentMax(max, point));
+        return (min + max) * 0.5f;
     }
 
     // North is -Z.

@@ -32,6 +32,7 @@ public static class EditorIcons
     public const string PanelRight = "\uE431"; // panel-right
     public const string SceneTab = "\uE408"; // list-tree
     public const string AssetsTab = "\uE5C4"; // images
+    public const string BookmarksTab = "\uE060"; // bookmark
     public const string Object = "\uE061"; // box
     public const string Group = "\uE0D7"; // folder
     public const string Eye = "\uE0BA"; // eye

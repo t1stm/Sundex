@@ -824,6 +824,14 @@ public static class LevelFile
             });
         }
 
+        var bookmarks = new List<BookmarkDto>(level.Bookmarks.Count);
+        foreach (var mark in level.Bookmarks)
+            bookmarks.Add(new BookmarkDto
+            {
+                Id = mark.Id, Name = mark.Name, Kind = mark.Kind.Length > 0 ? mark.Kind : null,
+                Position = [mark.Position.X, mark.Position.Y, mark.Position.Z], Yaw = mark.Yaw, Pitch = mark.Pitch
+            });
+
         var imports = new List<ImportDto>(level.Imports.Count);
         foreach (var import in level.Imports)
             imports.Add(new ImportDto { Path = import.Path.Replace('\\', '/'), Alias = import.Alias });
@@ -903,6 +911,7 @@ public static class LevelFile
             Decals = decals,
             Probes = probes,
             OffMeshLinks = offMeshLinks,
+            Bookmarks = bookmarks.Count > 0 ? bookmarks : null,
             PrefabInstances = prefabInstances,
             VegetationExclusions = exclusions
         };
@@ -1564,6 +1573,23 @@ public static class LevelFile
             }
         }
 
+        if (dto.Bookmarks is not null)
+        {
+            var bookmarkIds = new HashSet<Guid>();
+            foreach (var b in dto.Bookmarks)
+            {
+                var id = b.Id ?? Guid.NewGuid();
+                if (!bookmarkIds.Add(id)) throw new InvalidDataException($"Duplicate bookmark ID {id}.");
+                if (b.Position is not { Length: 3 } || !Array.TrueForAll(b.Position, float.IsFinite) || !float.IsFinite(b.Yaw) || !float.IsFinite(b.Pitch))
+                    throw new InvalidDataException($"Bookmark '{b.Name}' has an invalid view.");
+                level.Bookmarks.Add(new LevelBookmark
+                {
+                    Id = id, Name = string.IsNullOrWhiteSpace(b.Name) ? "Bookmark" : b.Name, Kind = b.Kind ?? "",
+                    Position = new Vector3(b.Position[0], b.Position[1], b.Position[2]), Yaw = b.Yaw, Pitch = Math.Clamp(b.Pitch, -89f, 89f)
+                });
+            }
+        }
+
         if (dto.PrefabInstances is not null)
         {
             var instIds = new HashSet<Guid>();
@@ -1969,6 +1995,7 @@ public static class LevelFile
         public List<DecalDto>? Decals { get; set; }
         public List<ProbeDto>? Probes { get; set; }
         public List<OffMeshLinkDto>? OffMeshLinks { get; set; }
+        public List<BookmarkDto>? Bookmarks { get; set; }
         public List<PrefabInstanceDto>? PrefabInstances { get; set; }
         public List<ExclusionDto>? VegetationExclusions { get; set; }
     }
@@ -2008,6 +2035,16 @@ public static class LevelFile
         public bool? Plots { get; set; }
         public float? TreeLine { get; set; }
         public float? SnowLine { get; set; }
+    }
+
+    internal sealed class BookmarkDto
+    {
+        public Guid? Id { get; set; }
+        public string? Name { get; set; }
+        public string? Kind { get; set; }
+        public float[]? Position { get; set; }
+        public float Yaw { get; set; } = -90f;
+        public float Pitch { get; set; }
     }
 
     internal sealed class SpawnDto

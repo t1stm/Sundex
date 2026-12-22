@@ -79,6 +79,29 @@ public sealed class AreaImportTests
     }
 
     [Fact]
+    public void PlacesBecomeBookmarks()
+    {
+        var (level, world) = Build(Slope(), [], []);
+        PlaceMaker.AddTo(level, world,
+        [
+            (Tags(("place", "suburb"), ("name", "Център")), new Vector2(100, 100)),
+            (Tags(("place", "village"), ("name", "Рударци"), ("name:en", "Rudartsi")), new Vector2(0, 0)),
+            (Tags(("place", "locality"), ("name", "Поляна")), new Vector2(50, 0)),
+            (Tags(("place", "village")), new Vector2(60, 0)),
+            // The same one as an outline, and another of that name far away.
+            (Tags(("place", "quarter"), ("name", "Център")), new Vector2(300, 100)),
+            (Tags(("place", "suburb"), ("name", "Център")), new Vector2(-2500, 100))
+        ]);
+        Assert.Equal([("Рударци (Rudartsi)", "Village"), ("Център", "District"), ("Център", "District")], level.Bookmarks.Select(b => (b.Name, b.Kind)));
+        // The place is in the middle of the view.
+        var village = level.Bookmarks[0];
+        var pitch = MathHelper.DegreesToRadians(village.Pitch);
+        var reach = (village.Position.Y - world.HeightAt(0f, 0f)) / -MathF.Sin(pitch);
+        Assert.InRange((village.Position + new Vector3(0f, MathF.Sin(pitch), -MathF.Cos(pitch)) * reach).Xz.Length, 0f, 60f);
+        Assert.True(village.Position.Y > world.HeightAt(village.Position.X, village.Position.Z) + 15f);
+    }
+
+    [Fact]
     public void SidewalksAreWhereTheMapHasThem()
     {
         MapWay Street(float z, params (string, string)[] more) => new(Tags([("highway", "residential"), .. more]), [new Vector2(-300, z), new Vector2(300, z)]);

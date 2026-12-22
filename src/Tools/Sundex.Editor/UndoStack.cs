@@ -464,6 +464,31 @@ public sealed class WaterBodyEditCommand(
     }
 }
 
+/// <summary>Adds, edits, or removes one <see cref="LevelBookmark" />.</summary>
+public sealed class BookmarkEditCommand(Level level, LevelBookmark? before, LevelBookmark? after, Action onApplied) : IUndoCommand
+{
+    private int _index = before is { } old ? level.Bookmarks.FindIndex(b => b.Id == old.Id) : level.Bookmarks.Count;
+
+    public string Description => before is null ? $"Add bookmark {after?.Name}"
+        : after is null ? $"Delete bookmark {before.Name}" : $"Edit bookmark {after.Name}";
+
+    public void Undo() => Apply(before);
+    public void Redo() => Apply(after);
+
+    private void Apply(LevelBookmark? state)
+    {
+        var id = (before ?? after)!.Id;
+        var at = level.Bookmarks.FindIndex(b => b.Id == id);
+        if (at >= 0)
+        {
+            _index = at;
+            level.Bookmarks.RemoveAt(at);
+        }
+        if (state is not null) level.Bookmarks.Insert(Math.Clamp(_index, 0, level.Bookmarks.Count), state);
+        onApplied();
+    }
+}
+
 /// <summary>Adds, edits, or removes one <see cref="LevelSpawn" /> by ID.</summary>
 public sealed class SpawnEditCommand(
     Level level,

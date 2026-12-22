@@ -61,6 +61,6 @@ Debug builds reload edited shaders automatically.
 - `Levels/LevelPlots.cs` holds the outlines of houses, with a bare floor around each.
 - `Levels/SampledStamp.cs` converts levels that were saved with that ground in their chunks.
 - `Levels/WaterSpatialIndex.cs` finds the water at a place.
-- `Levels/` also holds the level format (`Level.cs`, `LevelLight.cs`, `LevelVolume.cs`, `LevelSpline.cs`, `LevelRoad.cs`, `LevelPrefab.cs`), immutable edited chunks, 256-entry material table, file I/O and GPU sync.
+- `Levels/` also holds the level format (`Level.cs`, `LevelLight.cs`, `LevelVolume.cs`, `LevelSpline.cs`, `LevelRoad.cs`, `LevelBookmark.cs`, `LevelPrefab.cs`), immutable edited chunks, 256-entry material table, file I/O and GPU sync.
 - `Assets/Shaders/` holds the Slang shaders.
 - `Assets/Textures/Roads/` holds the paving textures, credited in its `CREDITS.md`.

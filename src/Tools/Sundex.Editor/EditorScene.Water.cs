@@ -322,6 +322,7 @@ public sealed partial class EditorScene
         {
             var selected = wb.Id == _selectedWaterBodyId;
             var alpha = wb.Enabled ? (selected ? 1.0f : 0.55f) : 0.25f;
+            if (!selected && !_state.ShowSplines.Peek) continue;
             var col = (selected ? ActiveColor : wb.Kind == WaterBodyKind.River ? WaterRiverColor : WaterOutlineColor) with { W = alpha };
             var width = selected ? 2.5f : 1.5f;
 

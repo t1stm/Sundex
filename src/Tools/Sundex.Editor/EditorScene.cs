@@ -201,6 +201,7 @@ public sealed partial class EditorScene(
         WireAudioCallbacks();
         WireWaterCallbacks();
         WireSpawnCallbacks();
+        WireBookmarkCallbacks();
         WirePrefabCallbacks();
         WireContentBrowserCallbacks();
         WireLibraryCallbacks();
@@ -387,6 +388,7 @@ public sealed partial class EditorScene(
         SyncSplineUi();
         SyncScatterUi();
         SyncMarkersUi();
+        SyncBookmarksUi();
         RefreshContentBrowser();
         SyncUndoAndChunksUi();
     }

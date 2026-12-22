@@ -399,6 +399,7 @@ public sealed class Level
     public List<LevelDecal> Decals { get; } = [];
     public List<LevelProbe> Probes { get; } = [];
     public List<LevelOffMeshLink> OffMeshLinks { get; } = [];
+    public List<LevelBookmark> Bookmarks { get; } = [];
     public List<LevelPrefabInstance> PrefabInstances { get; } = [];
     public List<VegetationExclusion> VegetationExclusions { get; } = [];
 
@@ -1312,6 +1313,7 @@ public sealed class Level
         target.Decals.AddRange(Decals);
         target.Probes.AddRange(Probes);
         target.OffMeshLinks.AddRange(OffMeshLinks);
+        target.Bookmarks.AddRange(Bookmarks);
         target.PrefabInstances.AddRange(PrefabInstances);
         target.VegetationExclusions.AddRange(VegetationExclusions);
         target.SyncSplines();
