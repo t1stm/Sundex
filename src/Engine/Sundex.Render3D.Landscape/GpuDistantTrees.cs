@@ -118,6 +118,12 @@ public sealed class GpuDistantTrees : ICustomGeometry3D, IDisposable
 
     internal void ResetForLevelSwitch() => _hasScattered = false;
 
+    public void WarmPipelines(in PipelineWarmer3D warmer)
+    {
+        warmer.Compute(_scatterPipeline);
+        warmer.Forward(_forwardPipeline);
+    }
+
     public void Prepare(ICommandList cmd, in Render3DContext ctx)
     {
         var handoff = _nearTrees.Handoff;

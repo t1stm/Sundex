@@ -25,9 +25,6 @@ public unsafe partial class VkGraphicsDevice
         while (_crossThreadRetire.TryDequeue(out var action))
             frame.AddRetired(action);
 
-        if (Allocator is not null)
-            _memoryStats = Allocator.RefreshMemoryStats();
-
         HasAcquiredSwapchainImage = false;
         SwapchainWaitConsumedThisFrame = false;
         HasRecordedUploadsThisFrame = false;
@@ -130,14 +127,30 @@ public unsafe partial class VkGraphicsDevice
         var waitAcquire = HasAcquiredSwapchainImage && !SwapchainWaitConsumedThisFrame;
         if (waitAcquire) SwapchainWaitConsumedThisFrame = true;
 
-        var waitSem = new VkSemaphoreSubmitInfo
+        var waitSems = stackalloc VkSemaphoreSubmitInfo[2];
+        uint waitCount = 0;
+        if (waitAcquire)
         {
-            sType = VkStructureType.StructureTypeSemaphoreSubmitInfo,
-            semaphore = frame.AcquireSemaphore,
-            stageMask = VkPipelineStageFlagBits2.PipelineStage2ColorAttachmentOutputBit
-                      | VkPipelineStageFlagBits2.PipelineStage2CopyBit
-                      | VkPipelineStageFlagBits2.PipelineStage2BlitBit
-        };
+            waitSems[waitCount++] = new VkSemaphoreSubmitInfo
+            {
+                sType = VkStructureType.StructureTypeSemaphoreSubmitInfo,
+                semaphore = frame.AcquireSemaphore,
+                stageMask = VkPipelineStageFlagBits2.PipelineStage2ColorAttachmentOutputBit
+                          | VkPipelineStageFlagBits2.PipelineStage2CopyBit
+                          | VkPipelineStageFlagBits2.PipelineStage2BlitBit
+            };
+        }
+        if (_computeTimelineValue > _computeTimelineWaited)
+        {
+            _computeTimelineWaited = _computeTimelineValue;
+            waitSems[waitCount++] = new VkSemaphoreSubmitInfo
+            {
+                sType = VkStructureType.StructureTypeSemaphoreSubmitInfo,
+                semaphore = _computeTimeline,
+                value = _computeTimelineValue,
+                stageMask = VkPipelineStageFlagBits2.PipelineStage2AllCommandsBit
+            };
+        }
 
         var sigSems = stackalloc VkSemaphoreSubmitInfo[2];
         uint sigCount = 0;
@@ -161,8 +174,8 @@ public unsafe partial class VkGraphicsDevice
         var submitInfo = new VkSubmitInfo2
         {
             sType = VkStructureType.StructureTypeSubmitInfo2,
-            waitSemaphoreInfoCount = waitAcquire ? 1u : 0u,
-            pWaitSemaphoreInfos = waitAcquire ? &waitSem : null,
+            waitSemaphoreInfoCount = waitCount,
+            pWaitSemaphoreInfos = waitSems,
             commandBufferInfoCount = cmdCount,
             pCommandBufferInfos = cmdInfos,
             signalSemaphoreInfoCount = sigCount,

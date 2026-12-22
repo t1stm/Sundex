@@ -19,6 +19,16 @@ internal static class RenderRates
     public const int MiddleCascadeFrames = 2;
 
     /// <summary>
+    ///     Up to this sun intensity, as at night, the two shadow cascades nearest the camera take turns too, each redrawn
+    ///     once in <see cref="DimNearCascadeFrames" /> frames.
+    /// </summary>
+    public const float DimSunIntensity = 0.05f;
+    public const int DimNearCascadeFrames = 2;
+
+    /// <summary>The surfaces on screen enter the radiance cache once in this many frames.</summary>
+    public const int CacheSeedFrames = 2;
+
+    /// <summary>
     ///     The difference, of a displayed range of 0 to 1, up to which <see cref="ReferenceRenderer3D.VariableRateShading" />
     ///     lets pixels share a color. Higher is faster and blurs more.
     /// </summary>

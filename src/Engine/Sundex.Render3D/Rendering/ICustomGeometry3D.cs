@@ -90,7 +90,10 @@ public readonly struct Render3DContext
     /// <summary>Atmosphere sky-view LUT (<c>256×128 Rgba16Float</c>) for reflections and underwater sky transmittance.</summary>
     public GPUTexture? SkyLut { get; init; }
 
-    /// <summary>Current frame's volumetric clouds texture for environment reflections.</summary>
+    /// <summary>
+    ///     Volumetric clouds texture for environment reflections. There are clouds behind opaque geometry only when
+    ///     any registered custom geometry returns true from <see cref="ICustomGeometry3D.NeedsSceneColor" />.
+    /// </summary>
     public GPUTexture? Clouds { get; init; }
 }
 
@@ -116,6 +119,12 @@ public enum CustomOcclusion
 /// </summary>
 public interface ICustomGeometry3D
 {
+    /// <summary>
+    ///     Names the pipelines that are slow to compile, so that they compile side by side rather than one by one as they
+    ///     are first used. Runs before the first <see cref="Prepare" /> and when the forward pass's attachments change.
+    /// </summary>
+    void WarmPipelines(in PipelineWarmer3D warmer) { }
+
     /// <summary>Runs compute preparation outside any render pass, before the depth prepass and shadow cascades.</summary>
     void Prepare(ICommandList commands, in Render3DContext context) { }
 

@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using OpenTK.Mathematics;
 using Sundex.Components.Abstractions;
@@ -78,6 +79,12 @@ public sealed partial class EditorScene
         RebuildComponentsInspector();
     }
 
+    // A component is replaced when it changes, so each is parsed once.
+    private readonly ConditionalWeakTable<LevelComponentData, StrongBox<LightEmitter>> _lightEmitters = [];
+
+    private LightEmitter ReadLightEmitter(LevelComponentData component) => _lightEmitters.GetValue(component,
+        static c => new StrongBox<LightEmitter>(BuiltInComponentProvider.ReadLightEmitter(c.Data))).Value;
+
     // Lights that objects carry as Light Emitter components, lit in the editor as the game's EcsToLightSystem lights
     // them. Hidden objects give no light.
     private void AppendComponentLights(LightTable lights, float sunAltitude)
@@ -88,7 +95,7 @@ public sealed partial class EditorScene
             foreach (var comp in live.Data.Components)
             {
                 if (!string.Equals(comp.Type, LightEmitterType, StringComparison.Ordinal)) continue;
-                var light = BuiltInComponentProvider.ReadLightEmitter(comp.Data);
+                var light = ReadLightEmitter(comp);
                 if (light.Intensity <= 1e-4f || light.Radius <= 1e-4f || light.NightOnly && sunAltitude > 0.08f) continue;
                 var m = live.WorldMatrix;
                 var position = new Vector3(m.M41, m.M42, m.M43);
@@ -143,7 +150,7 @@ public sealed partial class EditorScene
         foreach (var live in _runtime.Objects)
         {
             if (live.Hidden || live.Data.Mesh.Length > 0 || FindLightEmitter(live.Data) is not { } comp) continue;
-            var light = BuiltInComponentProvider.ReadLightEmitter(comp.Data);
+            var light = ReadLightEmitter(comp);
             var m = live.WorldMatrix;
             DrawLightMarker(m.Row3.Xyz, Vector3.Normalize(-m.Row2.Xyz), light.Type, light.Radius, light.InnerCone, light.OuterCone,
                 light.Color, lit: light.Intensity > 1e-3f && !(light.NightOnly && sunAltitude > 0.08f), _selection.Contains(live.Id));

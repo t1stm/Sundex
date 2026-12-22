@@ -1,7 +1,7 @@
 // Phase 6 RTGI Pass 4 (Half-Res only): Depth + normal bilateral upsample into full-res IndirectGi.
 // Samples the 2x2 half-res denoised neighborhood around each full-res pixel using depth plane distance
 // and normal similarity, avoiding silhouette bleeding across trunks, foliage, and terrain boundaries.
-import sundex;
+import r3d_rt_gather_common;
 
 struct RtUpsamplePush
 {
@@ -24,16 +24,9 @@ struct RtUpsamplePush
 [[vk::binding(5, 0)]] Sampler2D HalfDepthNormalTex;
 [[vk::binding(6, 0)]] RWTexture2D<float4> OutFullIndirect;
 
-static const int2 CheckerOffsets[4] = {
-    int2(0, 0), int2(1, 1), int2(1, 0), int2(0, 1)
-};
-
-float3 ReconstructWorldPos(int2 fullPx, float depth)
+float3 WorldPos(int2 fullPx, float depth)
 {
-    float2 uv = (float2(fullPx) + 0.5) / float2(float(Push.FullWidth), float(Push.FullHeight));
-    float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    float4 wp = mul(float4(ndc, depth, 1.0), Push.InvViewProj);
-    return wp.xyz / max(wp.w, 1e-7);
+    return RtGatherWorldPos(fullPx, depth, uint2(Push.FullWidth, Push.FullHeight), Push.InvViewProj);
 }
 
 [shader("compute")]
@@ -53,7 +46,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     }
 
     float3 fullN = fullNr.rgb * rsqrt(nrLenSq);
-    float3 fullPos = ReconstructWorldPos(fullPx, fullDepth);
+    float3 fullPos = WorldPos(fullPx, fullDepth);
     float viewDist = length(fullPos - Push.CameraPosNear.xyz);
     if (viewDist > Push.FgTraceMaxDist)
     {
@@ -61,9 +54,8 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
         return;
     }
 
-    int2 fullMax = int2(int(Push.FullWidth) - 1, int(Push.FullHeight) - 1);
     int2 halfMax = int2(int(Push.TraceWidth) - 1, int(Push.TraceHeight) - 1);
-    int2 checkerOff = CheckerOffsets[Push.FrameIndex & 3u];
+    int2 checkerOff = RtGatherOffset(Push.FrameIndex);
 
     // Map full-res pixel center to half-res grid accounting for this frame's checkerboard offset.
     float2 halfF = (float2(fullPx) - float2(checkerOff)) * 0.5;
@@ -90,10 +82,10 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     {
         int2 hq = clamp(baseH + off[k], int2(0, 0), halfMax);
         float4 hDN = HalfDepthNormalTex.Load(int3(hq, 0));
-        if (hDN.w <= 1e-6 || dot(hDN.rgb, hDN.rgb) < 0.25) continue;
+        if (hDN.w <= 1e-6) continue;
 
-        int2 hFullPx = min(hq * 2 + checkerOff, fullMax);
-        float3 hPos = ReconstructWorldPos(hFullPx, hDN.w);
+        int2 hFullPx = RtGatherFullPixel(hq, Push.FrameIndex, true, uint2(Push.FullWidth, Push.FullHeight));
+        float3 hPos = WorldPos(hFullPx, hDN.w);
         float planeDist = abs(dot(hPos - fullPos, fullN));
         float nDot = saturate(dot(fullN, hDN.rgb));
 

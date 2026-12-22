@@ -21,7 +21,11 @@
       Assets/Shaders/surface_materials.slang;
       Assets/Shaders/surface_noise.slang;
       Assets/Shaders/tree_common.slang;
+      Assets/Shaders/tree_growth.slang;
+      Assets/Shaders/tree_leaf_groups.slang;
       Assets/Shaders/tree_occlusion.slang;
+      Assets/Shaders/tree_stem_groups.slang;
+      Assets/Shaders/tree_stems.slang;
       Assets/Shaders/tree_twigs.slang;
       Assets/Shaders/turbulence_field.slang;
       Assets/Shaders/water_common.slang;

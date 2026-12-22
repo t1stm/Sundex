@@ -24,10 +24,9 @@ public readonly record struct GpuFallingLeavesStats(
 /// </summary>
 public sealed class GpuFallingLeaves : ICustomGeometry3D, IDisposable
 {
-    public const int ParticleCount = 8_192; // 128 compute groups of 64, 512 mesh workgroups of 16
+    public const int ParticleCount = 8_192; // groups of 64 in both the compute and the mesh shader
     private const int ParticleStrideBytes = 48; // float3 Pos, float Seed, float3 Vel, float State, float3 Angles, uint Meta
-    private const int SimGroupSize = 64;
-    private const int MeshParticlesPerGroup = 16;
+    private const int GroupSize = 64;
     private const int AtlasSize = 256;
     private const int AtlasMipLevels = 9;
     private const float BoxSizeXZ = 36f;
@@ -100,6 +99,8 @@ public sealed class GpuFallingLeaves : ICustomGeometry3D, IDisposable
 
     internal void ResetForLevelSwitch() => _initialized = false;
 
+    public void WarmPipelines(in PipelineWarmer3D warmer) => warmer.Compute(_simPipeline);
+
     public void Prepare(ICommandList cmd, in Render3DContext ctx)
     {
         var weight = Seasons.LeafFallWeight(_world.Season);
@@ -119,8 +120,8 @@ public sealed class GpuFallingLeaves : ICustomGeometry3D, IDisposable
         if (!_atlasReady)
             BakeLeafAtlas(cmd);
 
-        var desired = Math.Clamp((int)MathF.Ceiling(ParticleCount * amount / SimGroupSize) * SimGroupSize,
-            SimGroupSize, ParticleCount);
+        var desired = Math.Clamp((int)MathF.Ceiling(ParticleCount * amount / GroupSize) * GroupSize,
+            GroupSize, ParticleCount);
         _activeCount = desired;
 
         var camPos = ctx.Camera.Position;
@@ -155,7 +156,7 @@ public sealed class GpuFallingLeaves : ICustomGeometry3D, IDisposable
         cmd.SetTexture(7, _terrain.HeightAtlas, Sampler.LinearMipmapRepeat);
         cmd.SetTexture(8, _terrain.VistaAtlas, Sampler.LinearMipmapRepeat);
         cmd.SetStorageBuffer(9, _particleBuffer, writable: true);
-        cmd.Dispatch(_activeCount / SimGroupSize);
+        cmd.Dispatch(_activeCount / GroupSize);
 
         _lastCamPos = camPos;
         _lastWeight = weight;
@@ -185,7 +186,7 @@ public sealed class GpuFallingLeaves : ICustomGeometry3D, IDisposable
         cmd.SetTexture(12, _terrain.HeightAtlas, Sampler.LinearMipmapRepeat);
         cmd.SetTexture(13, _terrain.VistaAtlas, Sampler.LinearMipmapRepeat);
         cmd.SetTexture(14, _leafAtlas, Sampler.AnisotropicRepeat);
-        cmd.DrawMeshTasks((_activeCount + MeshParticlesPerGroup - 1) / MeshParticlesPerGroup, 1, 1);
+        cmd.DrawMeshTasks(_activeCount / GroupSize);
     }
 
     private void BakeLeafAtlas(ICommandList cmd)

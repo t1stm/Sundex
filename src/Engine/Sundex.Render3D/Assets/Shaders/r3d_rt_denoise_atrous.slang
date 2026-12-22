@@ -2,7 +2,7 @@
 // Filters temporally accumulated indirect irradiance weighted by depth plane distance, normal power
 // (pow(saturate(dot(N, qN)), 64)), pre-filtered luminance variance, and hitT (tightens spatial weight
 // when hitT is small so trunk-to-ground and rock-to-ground contact shadows stay razor-sharp).
-import sundex;
+import r3d_rt_gather_common;
 
 struct RtAtrousPush
 {
@@ -21,36 +21,17 @@ struct RtAtrousPush
 
 [[vk::binding(2, 0)]] Sampler2D InIndirectTex;   // rgb = E/Pi, a = variance
 [[vk::binding(3, 0)]] Sampler2D MomentsTex;      // w = filteredHitT
-[[vk::binding(4, 0)]] Sampler2D DepthNormalTex;  // rgb = unit world N, w = float32 depth
+[[vk::binding(4, 0)]] Sampler2D DepthNormalTex;  // rgb = unit world N, w = float32 depth (0 = no surface)
 [[vk::binding(5, 0)]] RWTexture2D<float4> OutIndirect;
-
-static const int2 CheckerOffsets[4] = {
-    int2(0, 0), int2(1, 1), int2(1, 0), int2(0, 1)
-};
 
 static const float Kernel1D_5[3] = { 0.375, 0.25, 0.0625 }; // [1/16, 1/4, 3/8, 1/4, 1/16]
 static const float Kernel1D_3[2] = { 0.5, 0.25 };           // [1/4, 1/2, 1/4]
 
-float Luma(float3 c)
+float3 WorldPos(int2 tracePx, float depth)
 {
-    return dot(c, float3(0.2126, 0.7152, 0.0722));
-}
-
-int2 TraceToFullPx(int2 tracePx)
-{
-    int2 fullMax = int2(int(Push.FullWidth) - 1, int(Push.FullHeight) - 1);
-    return Push.HalfRes != 0u
-        ? min(tracePx * 2 + CheckerOffsets[Push.FrameIndex & 3u], fullMax)
-        : tracePx;
-}
-
-float3 ReconstructWorldPos(int2 tracePx, float depth)
-{
-    int2 fullPx = TraceToFullPx(tracePx);
-    float2 uv = (float2(fullPx) + 0.5) / float2(float(Push.FullWidth), float(Push.FullHeight));
-    float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    float4 wp = mul(float4(ndc, depth, 1.0), Push.InvViewProj);
-    return wp.xyz / max(wp.w, 1e-7);
+    uint2 fullSize = uint2(Push.FullWidth, Push.FullHeight);
+    int2 fullPx = RtGatherFullPixel(tracePx, Push.FrameIndex, Push.HalfRes != 0u, fullSize);
+    return RtGatherWorldPos(fullPx, depth, fullSize, Push.InvViewProj);
 }
 
 // 3x3 Gaussian pre-filter of variance (SVGF) for stable edge-stopping phiL.
@@ -85,20 +66,20 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
 
     float4 centerDN = DepthNormalTex.Load(int3(px, 0));
     float centerDepth = centerDN.w;
-    if (centerDepth <= 1e-6 || dot(centerDN.rgb, centerDN.rgb) < 0.25)
+    if (centerDepth <= 1e-6)
     {
         OutIndirect[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
         return;
     }
 
     float3 centerN = centerDN.rgb;
-    float3 centerPos = ReconstructWorldPos(px, centerDepth);
+    float3 centerPos = WorldPos(px, centerDepth);
     float viewDist = length(centerPos - Push.CameraPosNear.xyz);
 
     float4 centerVal = InIndirectTex.Load(int3(px, 0));
     float3 centerRad = max(centerVal.rgb, float3(0.0));
     float centerVar = max(centerVal.a, 0.0);
-    float centerLuma = Luma(centerRad);
+    float centerLuma = RtGatherLuma(centerRad);
 
     float filteredVar = ComputeFilteredVariance(px, maxPx);
     float hitT = MomentsTex.Load(int3(px, 0)).w;
@@ -127,26 +108,23 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
             if (q.x < 0 || q.y < 0 || q.x > maxPx.x || q.y > maxPx.y) continue;
 
             float4 qDN = DepthNormalTex.Load(int3(q, 0));
-            if (qDN.w <= 1e-6 || dot(qDN.rgb, qDN.rgb) < 0.25) continue;
+            if (qDN.w <= 1e-6) continue;
 
             float nDot = saturate(dot(centerN, qDN.rgb));
             if (nDot < 0.5) continue;
-            float wNormal = pow(nDot, 64.0);
 
-            float3 qPos = ReconstructWorldPos(q, qDN.w);
+            float3 qPos = WorldPos(q, qDN.w);
             float planeDist = abs(dot(qPos - centerPos, centerN));
-            float wDepth = exp(-planeDist / depthSigma);
 
             float4 qVal = InIndirectTex.Load(int3(q, 0));
             float3 qRad = max(qVal.rgb, float3(0.0));
-            float qLuma = Luma(qRad);
-            float wLuma = exp(-abs(centerLuma - qLuma) / phiL);
+            float qLuma = RtGatherLuma(qRad);
 
             float offsetDistSq = float(dx * dx + dy * dy) * float(step * step);
-            float wHit = exp(-offsetDistSq * hitTighten * 0.40);
+            float falloff = planeDist / depthSigma + abs(centerLuma - qLuma) / phiL + offsetDistSq * hitTighten * 0.40;
 
             float wx = radius == 2 ? Kernel1D_5[abs(dx)] : Kernel1D_3[abs(dx)];
-            float w = wx * wy * wNormal * wDepth * wLuma * wHit;
+            float w = wx * wy * pow(nDot, 64.0) * exp(-falloff);
             if (w <= 1e-6) continue;
 
             sumRad += qRad * w;

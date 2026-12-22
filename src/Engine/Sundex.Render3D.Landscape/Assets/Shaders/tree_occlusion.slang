@@ -25,8 +25,8 @@ public static const uint LateListHeader = 8u;
 
 uint LateListBase(uint kind, TreeDrawUniforms draw) { return LateListHeader + (kind == TreeKindLeaf ? draw.MaxSegments : 0u); }
 
-// The record a task lane works on: in the late phase, the late list's entry; otherwise the lane's own record.
-public bool TreeOcclusionRecord(uint kind, TreeDrawUniforms draw, uint linear, uint total, out uint idx)
+// The record at a place in the dispatch: in the late phase, the late list's entry; otherwise the place's own record.
+bool TreeOcclusionRecord(uint kind, TreeDrawUniforms draw, uint linear, uint total, out uint idx)
 {
     idx = linear;
     if (draw.OcclusionPhase != TreeOcclusionLate) return linear < total;
@@ -35,12 +35,17 @@ public bool TreeOcclusionRecord(uint kind, TreeDrawUniforms draw, uint linear, u
     return true;
 }
 
-// Whether a record the camera sees is drawn in this phase; in the early phase a hidden one goes on the late list,
+// Whether a box the camera sees is drawn in this phase; in the early phase a hidden one goes on the late list,
 // which the late draw works through perGroup records at a time.
-public bool TreeOcclusionKeep(uint kind, TreeDrawUniforms draw, uint idx, float3 boxMin, float3 boxMax, uint perGroup)
+bool TreeOcclusionKeep(uint kind, TreeDrawUniforms draw, uint idx, float3 boxMin, float3 boxMax, uint perGroup)
 {
-    if (draw.OcclusionPhase == TreeOcclusionOff) return true;
-    if (!HiZOccludesBox(OcclusionHiZ, draw.OcclusionInfo, draw.OcclusionViewProj, boxMin, boxMax)) return true;
+    uint stat = (kind * 3u + draw.OcclusionPhase - 1u) * 2u;
+    InterlockedAdd(OcclusionStats[stat], 1u);
+    if (!HiZOccludesBox(OcclusionHiZ, draw.OcclusionInfo, draw.OcclusionViewProj, boxMin, boxMax))
+    {
+        InterlockedAdd(OcclusionStats[stat + 1u], 1u);
+        return true;
+    }
     if (draw.OcclusionPhase == TreeOcclusionEarly)
     {
         uint slot;
@@ -55,17 +60,8 @@ public bool TreeOcclusionKeep(uint kind, TreeDrawUniforms draw, uint idx, float3
     return false;
 }
 
-// Adds a task group's counts to the stats; lane 0 calls it.
-public void TreeOcclusionCount(uint kind, uint phase, uint tested, uint drawn)
-{
-    if (phase == TreeOcclusionOff || tested == 0u) return;
-    uint slot = (kind * 3u + phase - 1u) * 2u;
-    InterlockedAdd(OcclusionStats[slot], tested);
-    InterlockedAdd(OcclusionStats[slot + 1u], drawn);
-}
-
 // How far draw-time wind can move a point vAlongTree up its tree (TreeWindSway, and a twig's tip flutter).
-public float TreeSwayReach(float vAlongTree, float4 windAxisAmp)
+float TreeSwayReach(float vAlongTree, float4 windAxisAmp)
 {
     float h = min(vAlongTree, 28.0);
     float sway = 1.0239 * windAxisAmp.z * h * h * (1.0 / (18.0 * 18.0));
@@ -73,7 +69,7 @@ public float TreeSwayReach(float vAlongTree, float4 windAxisAmp)
 }
 
 // A stem segment's box: the Hermite curve strays at most 0.3 of the chord from it.
-public void TreeStemBox(StemSegmentRecord seg, float4 windAxisAmp, out float3 boxMin, out float3 boxMax)
+void TreeStemBox(StemSegmentRecord seg, float4 windAxisAmp, out float3 boxMin, out float3 boxMax)
 {
     float reach = max(seg.R0, seg.R1) * 1.05 + 0.3 * length(seg.P1 - seg.P0)
         + TreeSwayReach(max(seg.V0, seg.V1), windAxisAmp);
@@ -82,11 +78,39 @@ public void TreeStemBox(StemSegmentRecord seg, float4 windAxisAmp, out float3 bo
 }
 
 // A leaf card's box: it spans size.x along its direction from its base and size.y across.
-public void TreeLeafBox(LeafRecord leaf, float4 windAxisAmp, out float3 boxMin, out float3 boxMax)
+void TreeLeafBox(LeafRecord leaf, float4 windAxisAmp, out float3 boxMin, out float3 boxMax)
 {
     float2 size = UnpackSize(leaf.PackedSize);
     float3 center = leaf.Pos + UnpackOct(leaf.PackedDir) * (0.5 * size.x);
     float reach = 0.5 * length(size) + TreeSwayReach(UnpackLeafSwayV(leaf.PackedSize), windAxisAmp);
     boxMin = center - reach;
     boxMax = center + reach;
+}
+
+// Whether a camera pass draws the stem segment at a place in the dispatch; idx is the segment's record.
+public bool CameraDrawsStem(StructuredBuffer<StemSegmentRecord> segments, StructuredBuffer<uint> counters,
+    TreeDrawUniforms draw, uint place, uint perGroup, out uint idx)
+{
+    uint total = min(counters[CntSegments], draw.MaxSegments);
+    if (!TreeOcclusionRecord(TreeKindStem, draw, place, total, idx)) return false;
+    StemSegmentRecord seg = segments[idx];
+    if ((UnpackVisMask(seg.Meta) & 1u) == 0u) return false;
+    if (draw.OcclusionPhase == TreeOcclusionOff) return true;
+    float3 boxMin, boxMax;
+    TreeStemBox(seg, draw.WindAxisAmp, boxMin, boxMax);
+    return TreeOcclusionKeep(TreeKindStem, draw, idx, boxMin, boxMax, perGroup);
+}
+
+// Whether a camera pass draws the leaf card at a place in the dispatch; idx is the card's record.
+public bool CameraDrawsLeaf(StructuredBuffer<LeafRecord> leaves, StructuredBuffer<uint> counters,
+    TreeDrawUniforms draw, uint place, uint perGroup, out uint idx)
+{
+    uint total = min(counters[CntLeaves], draw.MaxLeaves);
+    if (!TreeOcclusionRecord(TreeKindLeaf, draw, place, total, idx)) return false;
+    LeafRecord leaf = leaves[idx];
+    if ((UnpackVisMask(leaf.Meta) & 1u) == 0u) return false;
+    if (draw.OcclusionPhase == TreeOcclusionOff) return true;
+    float3 boxMin, boxMax;
+    TreeLeafBox(leaf, draw.WindAxisAmp, boxMin, boxMax);
+    return TreeOcclusionKeep(TreeKindLeaf, draw, idx, boxMin, boxMax, perGroup);
 }

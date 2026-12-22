@@ -230,19 +230,24 @@ internal unsafe partial class VkCommandList
         Vk.CmdBindVertexBuffers(MainCommandBuffer, 0, (uint)bindingCount, vkBuffers, vkOffsets);
     }
 
-    // Storage buffers a draw's shaders may write, so the next pass's BeginPass, or the next read outside a pass,
-    // waits for the writes.
     private void MarkDrawStorageWrites()
     {
-        if (_shaderRes is not { } shaderRes || _storageBuffers.Count == 0) return;
+        if (_shaderRes is { } shaderRes)
+            MarkStorageWrites(shaderRes, VkPipelineStageFlagBits2.PipelineStage2AllGraphicsBit);
+    }
+
+    // Records the storage buffers a draw's or dispatch's shaders may write, so the next pass's BeginPass, or the next
+    // read outside a pass, waits for the writes. Bindings outlive a pipeline, so ones it doesn't have are skipped.
+    private void MarkStorageWrites(VkShaderResource shaderRes, VkPipelineStageFlagBits2 stage)
+    {
+        if (_storageBuffers.Count == 0) return;
         var bindings = shaderRes.Reflection.Bindings;
         for (var i = 0; i < bindings.Count; i++)
         {
             var b = bindings[i];
             if (b is { Set: 0, Type: ShaderBindingType.StorageBuffer } &&
                 _storageBuffers.TryGetValue(b.Binding, out var sb) && sb.Writable)
-                MarkBufferWritten(sb.Resource, VkPipelineStageFlagBits2.PipelineStage2AllGraphicsBit,
-                    VkAccessFlagBits2.Access2ShaderStorageWriteBit);
+                MarkBufferWritten(sb.Resource, stage, VkAccessFlagBits2.Access2ShaderStorageWriteBit);
         }
     }
 }

@@ -1,6 +1,7 @@
 // Level 1 and Level 2 GPU stem generator: grows rest-pose branches/twigs, emits visible bark segments
 // (culled when sub-pixel), and either spawns the next stem level or emits continuously-thinned leaves.
 import tree_common;
+import tree_growth;
 import forest_crown;
 import foliage_features;
 import seasons;
@@ -20,26 +21,6 @@ struct LevelPush
 [[vk::push_constant]] ConstantBuffer<LevelPush> Push;
 
 static const uint MaxSegs = 8u;
-static const float TerminalClusterSpan = 0.18; // Fraction of the terminal stem length per cluster.
-static const float TerminalTipRadiusFraction = 0.008;
-static const float BroadleafCardCount = 0.80;
-static const float SpruceCardCount = 0.68;
-
-float StemRadiusAt(float baseRadius, float taper, float t, bool terminal)
-{
-    float fraction = max(1.0 - taper * t, 0.05);
-    if (terminal)
-        fraction = lerp(fraction, TerminalTipRadiusFraction, smoothstep(0.0, 1.0, t));
-    return baseRadius * fraction;
-}
-
-float Fullness(TreeSpeciesGpu sp, float trunkLen, uint level, float stemLen)
-{
-    float longest = trunkLen;
-    for (uint l = 1u; l <= level; l++)
-        longest *= (sp.Levels[l].Length + sp.Levels[l].LengthV);
-    return clamp(stemLen / max(longest, 1e-4), 0.2, 1.0);
-}
 
 [shader("compute")]
 [numthreads(64, 1, 1)]
@@ -156,42 +137,25 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
         float turn = NextFloat(rng) * TwoPi;
         for (uint c = 0u; c < count; c++)
         {
-            float u = clamp((float(c) + 0.5 + Vary(rng, 0.3)) / max(float(count), 1.0), 0.0, 1.0);
-            float t = 0.15 + 0.85 * u;
-            float f = t * float(segCount);
-            uint idx = min(uint(f), segCount - 1u);
-            float fracSeg = f - float(idx);
-            float3 at = lerp(points[idx], points[idx + 1u], fracSeg);
-            float3 pDir = normalize(lerp(dirs[idx], dirs[idx + 1u], fracSeg));
-            float3 pRight = normalize(lerp(rights[idx], rights[idx + 1u], fracSeg));
-            pRight = normalize(pRight - pDir * dot(pRight, pDir));
-
-            turn += child.Rotate + Vary(rng, child.RotateV);
-            float3 axis = RotateAroundAxis(pRight, pDir, turn);
-            float down = child.DownAngle + Vary(rng, child.DownAngleV);
-            float3 childDir = normalize(RotateAroundAxis(pDir, axis, down));
-
-            float childLen = (child.Length + Vary(rng, child.LengthV)) * rec.Length * (1.0 - 0.6 * t);
-            float parentR = rec.Radius * (1.0 - stem.Taper * t);
-            float childR = min(rec.Radius * pow(max(childLen / max(rec.Length, 1e-4), 1e-4), sp.RatioPower), parentR);
-            uint childSeed = HashU32(rec.Seed ^ (c * 2654435761u + 0x7F4A7C15u));
+            TreeBranch twig = BranchTwig(sp, level, rec.Length, rec.Radius, rec.Seed, c, count, rng, turn,
+                segCount, points, dirs, rights);
 
             uint slot;
             InterlockedAdd(Counters[CntLevel2], 1u, slot);
             if (slot < Gen.Caps.z)
             {
                 StemRecord outRec;
-                outRec.Start = at;
-                outRec.Length = childLen;
+                outRec.Start = twig.Start;
+                outRec.Length = twig.Length;
                 outRec.CrownCenter = rec.CrownCenter;
-                outRec.Radius = childR;
-                outRec.PackedDir = PackOct(childDir);
-                outRec.PackedRight = PackOct(axis);
+                outRec.Radius = twig.Radius;
+                outRec.PackedDir = PackOct(twig.Dir);
+                outRec.PackedRight = PackOct(twig.Right);
                 outRec.TrunkLength = rec.TrunkLength;
-                outRec.Seed = childSeed;
+                outRec.Seed = twig.Seed;
                 outRec.Meta = PackMeta(spIdx, visMask, level + 1u, UnpackExtra(rec.Meta), UnpackTreeCoverage(rec.Meta));
                 outRec.CamDist = rec.CamDist;
-                outRec.VOffset = rec.VOffset + t * rec.Length;
+                outRec.VOffset = rec.VOffset + twig.T * rec.Length;
                 outRec.WindPhase = rec.WindPhase + float(c) * 0.61;
                 OutStems[slot] = outRec;
             }
@@ -210,21 +174,14 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
         if (!spruce && seasonLeafScale(effSeason, spIdx, -1.0) <= 0.001 && seasonLeafScale(effSeason, spIdx, 1.0) <= 0.001)
             return;
 
-        uint clusterCount = spruce ? 3u : 2u;
-        uint count = max(clusterCount, uint(round(float(sp.Leaves) * fullness * lerp(0.76, 1.04, maturity)
-            * (spruce ? SpruceCardCount : BroadleafCardCount))));
+        uint count = TwigCardCount(sp, spruce, fullness * lerp(0.76, 1.04, maturity));
         float turn = NextFloat(rng) * TwoPi;
-        float firstCluster = spruce ? 0.33 : 0.52;
         float2 cardSize = TwigCardSize(sp, spruce) * clamp(rec.TrunkLength / max(sp.Height, 1.0), 0.65, 1.45);
         bool ellipsoid = (Gen.Caps2.y & EllipsoidCrownNormals) != 0u;
-        float crownAspect = spIdx == 0u ? 0.80 : (spIdx == 1u ? 1.50 : 1.75);
-        float3 crownGradient = float3(1.0, rcp(crownAspect * crownAspect), 1.0);
+        float3 crownGradient = CrownGradient(spIdx);
         float stand = float(UnpackExtra(rec.Meta)) * (1.0 / 255.0);
         float edge = edgeCrownWeight(spIdx, stand);
-        float crownHalfHeight = max(rec.TrunkLength * (1.0 - sp.BaseSize + edgeCrownLowering(spIdx, edge)) * 0.5, 0.01);
-        float crownRadius = rec.TrunkLength * (spIdx == 0u ? 0.37 : (spIdx == 1u ? 0.28 : 0.24));
-        crownRadius *= 1.0 + edgeCrownSpread(spIdx, edge);
-        float3 invCrownExtent = rcp(max(float3(crownRadius, crownHalfHeight, crownRadius), 0.01));
+        float3 invCrownExtent = InvCrownExtent(sp, spIdx, rec.TrunkLength, edge);
         uint clusterTint5 = HashU32(rec.Seed ^ 0x85EBCA6Bu) & 31u;
         uint treePhase5 = uint(round(saturate(treeJitter * 0.5 + 0.5) * 31.0)) & 31u;
         uint colorMeta = (clusterTint5 << 22u) | (treePhase5 << 27u);
@@ -243,22 +200,8 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
             float seasonalScale = seasonLeafScale(effSeason, spIdx, cardOffset);
             if (seasonalScale <= 0.01) continue;
 
-            uint cluster = l % clusterCount;
-            uint cardsInCluster = (count + clusterCount - 1u - cluster) / clusterCount;
-            float withinCluster = (float(l / clusterCount) + 0.5) / float(cardsInCluster) - 0.5;
-            float clusterCenter = lerp(firstCluster, 0.86, float(cluster) / float(clusterCount - 1u));
-            float t = saturate(clusterCenter + TerminalClusterSpan * withinCluster);
-            float f = t * float(segCount);
-            uint idx = min(uint(f), segCount - 1u);
-            float fracSeg = f - float(idx);
-            float3 at = lerp(points[idx], points[idx + 1u], fracSeg);
-            float3 pDir = normalize(lerp(dirs[idx], dirs[idx + 1u], fracSeg));
-            float3 pRight = normalize(lerp(rights[idx], rights[idx + 1u], fracSeg));
-            pRight = normalize(pRight - pDir * dot(pRight, pDir));
-
-            float3 axis = RotateAroundAxis(pRight, pDir, turn);
-            float3 leafDir = normalize(RotateAroundAxis(pDir, axis, downAngle));
-            float3 side = normalize(RotateAroundAxis(axis, leafDir, roll));
+            float3 at, leafDir, side;
+            float t = PlaceTwigCard(spruce, l, count, turn, downAngle, roll, segCount, points, dirs, rights, at, leafDir, side);
 
             float3 faceN = normalize(cross(leafDir, side));
             float3 crownOffset = at + leafDir * (cardSize.x * sizeJitter * seasonalScale * 0.5) - rec.CrownCenter;

@@ -392,9 +392,9 @@ public sealed partial class ReferenceRenderer3D
     private void UpdateSkyLut(ICommandList cmd) =>
         _atmosphere.DispatchSkyLut(cmd, Atmosphere, _scene.Lights);
 
-    private void UpdateVolumetricClouds(ICommandList cmd) =>
+    private void UpdateVolumetricClouds(ICommandList cmd, in PassResources res) =>
         _atmosphere.DispatchClouds(cmd, Atmosphere, _clipToWorldDirection, _viewProj,
-            _customContext.Camera.Position, _scene.Lights, _time, _frameIndex);
+            _customContext.Camera.Position, _scene.Lights, _time, _frameIndex, res.GetTexture(_hHiZDepth), _needsSceneColor);
 
     private void OpaqueForward(ICommandList cmd, in PassResources res)
     {

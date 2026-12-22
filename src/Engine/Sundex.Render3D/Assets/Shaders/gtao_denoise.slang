@@ -16,13 +16,13 @@
 //
 // Changed for Sundex: XeGTAO_PrefilterDepths16x16 and vaGTAO.hlsl's CSPrefilterDepths16x16 as one compute shader,
 // Changed for Sundex: XeGTAO_Denoise and vaGTAO.hlsl's CSDenoisePass / CSDenoiseLastPass as one compute shader
-// (FinalApply picks), without bent normals, reading float AO terms. The last pass packs the AO into the low 8 bits
+// (FinalApply picks), without bent normals. The last pass packs the AO into the low 8 bits
 // of the reversed-Z depth it belongs to, which r3d_lighting unpacks (as with contact_shadows).
 import r3d_xegtao;
 
 [[vk::binding(2, 0)]] Sampler2D SourceAOTerm;
 [[vk::binding(3, 0)]] Sampler2D SourceEdges;
-[[vk::binding(4, 0)]] [[vk::image_format("r32f")]] RWTexture2D<float> OutputTexture;
+[[vk::binding(4, 0)]] [[vk::image_format("unknown")]] RWTexture2D<float> OutputTexture; // r8, or r32f for the last pass
 [[vk::binding(5, 0)]] Sampler2D SourceNDCDepth;
 
 struct DenoisePush

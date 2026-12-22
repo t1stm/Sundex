@@ -35,32 +35,80 @@ struct GroundBase
     float Undulation;
 };
 
-float clodHeight(float2 p, float footprint)
+// Round clods or pebbles, the height of one around each feature point.
+struct ClodLayer
 {
-    float fade = frequencyFade(footprint);
-    if (fade <= 0.0) return 0.20;
-    float d = surfaceVoronoi(p, CellularMetric.Euclidean).Nearest;
-    float clod = min(0.82, 1.0 - smoothstep(0.06, 0.60, d)) / 0.82;
-    return lerp(0.20, clod, fade);
-}
+    float Fade;
+    FeaturePoints Points;
 
-GroundBase groundBase(float2 p, float footprint, SurfaceMaterialSettings settings, float understory)
-{
-    GroundBase base;
-    float2 q = p + settings.WarpStrength * domainWarp(p * 0.32, min(settings.NoiseOctaves, 2u), footprint * 0.32);
-    float undulation = surfaceFbm(q * 0.23, min(settings.NoiseOctaves, 2u), footprint * 0.23);
-    float clods = clodHeight(q * 0.93, footprint * 0.93);
-    base.Soil = 0.31 + 0.29 * undulation + (clods - 0.20) * lerp(0.10, 0.26, undulation);
-    base.Moss = 0.46 + undulation * 0.17;
-    base.Cover = 0.0;
-    base.Undulation = undulation;
-    if (understory > 0.0)
+    static ClodLayer around(float2 p, float footprint)
     {
-        float patches = surfaceFbm(q * 0.11 + float2(37.8, 41.1), min(settings.NoiseOctaves, 3u), footprint * 0.11);
-        base.Cover = smoothstep(0.29, 0.64, patches + 0.08) * understory;
+        ClodLayer layer;
+        layer.Fade = frequencyFade(footprint);
+        layer.Points = (FeaturePoints)0;
+        if (layer.Fade > 0.0) layer.Points = FeaturePoints::around(p);
+        return layer;
     }
-    return base;
-}
+
+    float height(float2 offset)
+    {
+        if (Fade <= 0.0) return 0.20;
+        float clod = min(0.82, 1.0 - smoothstep(0.06, 0.60, Points.nearest(offset))) / 0.82;
+        return lerp(0.20, clod, Fade);
+    }
+};
+
+// The ground's slow layers around a point. Its height is read at several points a few centimeters apart, over which these
+// are as good as straight, so they are computed once and extended along their slope.
+struct GroundField
+{
+    float2 P;
+    float Footprint;
+    float Understory;
+    uint Octaves;
+    float2x2 WarpSlope;
+    float3 Undulation; // value and slope
+    float3 Patches;
+    ClodLayer Clods;
+    ClodLayer Pebbles;
+
+    static GroundField around(float2 p, float footprint, SurfaceMaterialSettings settings, float understory)
+    {
+        GroundField field;
+        field.P = p;
+        field.Footprint = footprint;
+        field.Understory = understory;
+        field.Octaves = settings.NoiseOctaves;
+        uint slowOctaves = min(settings.NoiseOctaves, 2u);
+        DomainWarp warp = DomainWarp::at(p * 0.32, slowOctaves, footprint * 0.32);
+        float2 q = p + settings.WarpStrength * warp.Shift;
+        field.WarpSlope = settings.WarpStrength * 0.32 * warp.Slope;
+        field.Undulation = surfaceFbmSlope(q * 0.23, slowOctaves, footprint * 0.23) * float3(1.0, 0.23, 0.23);
+        field.Patches = understory > 0.0
+            ? surfaceFbmSlope(q * 0.11 + float2(37.8, 41.1), min(settings.NoiseOctaves, 3u), footprint * 0.11) * float3(1.0, 0.11, 0.11)
+            : float3(0.0);
+        field.Clods = ClodLayer::around(q * 0.93, footprint * 0.93);
+        field.Pebbles = ClodLayer::around(detailPlane(p) * 3.10 + 19.35, footprint * 3.10);
+        return field;
+    }
+
+    // Keeps fine detail isotropic and rotates its lattice away from the coarser clods.
+    static float2 detailPlane(float2 p)
+    {
+        return float2(dot(p, float2(0.8, 0.6)), dot(p, float2(-0.6, 0.8)));
+    }
+
+    GroundBase base(float2 offset)
+    {
+        float2 warped = offset + mul(WarpSlope, offset);
+        GroundBase base;
+        base.Undulation = extend(Undulation, warped);
+        base.Soil = 0.31 + 0.29 * base.Undulation + (Clods.height(warped * 0.93) - 0.20) * lerp(0.10, 0.26, base.Undulation);
+        base.Moss = 0.46 + base.Undulation * 0.17;
+        base.Cover = smoothstep(0.29, 0.64, extend(Patches, warped) + 0.08) * Understory;
+        return base;
+    }
+};
 
 float mossBlend(float soil, float moss, float cover)
 {
@@ -117,13 +165,14 @@ struct GroundHeight
     float2 Litter;
 };
 
-GroundHeight sampleGroundHeight(float2 p, float footprint, SurfaceMaterialSettings settings, float understory)
+GroundHeight sampleGroundHeight(GroundField field, float2 offset)
 {
-    GroundBase base = groundBase(p, footprint, settings, understory);
-    // Keep fine detail isotropic and rotate its lattice away from the coarser clods.
-    float2 detail = float2(dot(p, float2(0.8, 0.6)), dot(p, float2(-0.6, 0.8)));
-    float pebble = clodHeight(detail * 3.10 + 19.35, footprint * 3.10);
-    float grit = surfaceFbm(detail * 6.3, settings.NoiseOctaves, footprint * 6.3);
+    GroundBase base = field.base(offset);
+    float2 p = field.P + offset;
+    float footprint = field.Footprint;
+    float2 detail = GroundField::detailPlane(p);
+    float pebble = field.Pebbles.height(GroundField::detailPlane(offset) * 3.10);
+    float grit = surfaceFbm(detail * 6.3, field.Octaves, footprint * 6.3);
     float gravel = smoothstep(0.37, 0.68, base.Undulation) * smoothstep(0.29, 0.63, grit);
     float soil = base.Soil + (pebble - 0.20) * lerp(0.065, 0.19, gravel) + (grit - 0.5) * 0.25;
     float moss = base.Moss;
@@ -138,7 +187,7 @@ GroundHeight sampleGroundHeight(float2 p, float footprint, SurfaceMaterialSettin
     h.Moss = mossBlend(soil, moss, base.Cover);
     h.Pebble = smoothstep(0.50, 0.90, pebble) * gravel * (1.0 - h.Moss);
     h.Litter = 0.0;
-    float stampFade = frequencyFade(footprint * 8.0) * understory;
+    float stampFade = frequencyFade(footprint * 8.0) * field.Understory;
     if (stampFade > 0.0)
     {
         h.Litter = litterStamp(p * 1.54);
@@ -148,30 +197,47 @@ GroundHeight sampleGroundHeight(float2 p, float footprint, SurfaceMaterialSettin
     return h;
 }
 
+// The ground's height where a view ray meets it, with its slope and how deep it lies between its surroundings.
+struct GroundRelief
+{
+    GroundHeight Height;
+    float2 Gradient;
+    float Cavity;
+    float AmbientOcclusion;
+};
+
+GroundRelief sampleGroundRelief(float2 worldXZ, float pixelSize, float3 normal, float3 toCamera, float distance,
+    SurfaceMaterialSettings settings, int seed, float understory)
+{
+    float scale = max(settings.Scale, 0.01);
+    GroundField field = GroundField::around(worldXZ * scale + 256.0 * hashPair(int2(seed, 19)), pixelSize * scale,
+        settings, understory);
+    float2 shift = 0.0;
+    if (distance < 18.0 && settings.DisplacementHeight > 0.0 && dot(toCamera, normal) > 0.15)
+    {
+        float coarse = groundCoarseHeight(field.base(0.0));
+        shift = surfaceParallax((coarse - 0.5) * settings.DisplacementHeight, distance, toCamera, normal).xz * scale;
+    }
+
+    float stride = clamp(pixelSize * 0.5, 0.02 / scale, 0.14 / scale);
+    float2 x = float2(stride * scale, 0.0);
+    float2 y = x.yx;
+    float2 lo = float2(sampleGroundHeight(field, shift - x).Full, sampleGroundHeight(field, shift - y).Full);
+    float2 hi = float2(sampleGroundHeight(field, shift + x).Full, sampleGroundHeight(field, shift + y).Full);
+    GroundRelief relief;
+    relief.Height = sampleGroundHeight(field, shift);
+    relief.Gradient = heightGradient(lo, hi, float2(stride));
+    relief.Cavity = heightCavity(relief.Height.Full, lo, hi);
+    relief.AmbientOcclusion = 1.0 - min(0.65, (2.5 + 2.5 * understory) * relief.Cavity + 0.65 * max(0.0, 0.54 - relief.Height.Full));
+    return relief;
+}
+
 public ProceduralSurface evaluateGroundSurface(
     float2 worldXZ, float pixelSize, float3 normal, float3 toCamera, float distance,
     SurfaceMaterialSettings settings, int seed, float understory)
 {
-    float scale = max(settings.Scale, 0.01);
-    float2 p = worldXZ * scale + 256.0 * hashPair(int2(seed, 19));
-    float footprint = pixelSize * scale;
-    if (distance < 18.0 && settings.DisplacementHeight > 0.0 && dot(toCamera, normal) > 0.15)
-    {
-        float coarse = groundCoarseHeight(groundBase(p, footprint, settings, understory));
-        p += surfaceParallax((coarse - 0.5) * settings.DisplacementHeight, distance, toCamera, normal).xz * scale;
-    }
-
-    GroundHeight h = sampleGroundHeight(p, footprint, settings, understory);
-    float stride = clamp(pixelSize * 0.5, 0.02 / scale, 0.14 / scale);
-    float2 x = float2(stride * scale, 0.0);
-    float2 y = x.yx;
-    float2 lo = float2(sampleGroundHeight(p - x, footprint, settings, understory).Full,
-                       sampleGroundHeight(p - y, footprint, settings, understory).Full);
-    float2 hi = float2(sampleGroundHeight(p + x, footprint, settings, understory).Full,
-                       sampleGroundHeight(p + y, footprint, settings, understory).Full);
-    float2 gradient = heightGradient(lo, hi, float2(stride));
-    float cavity = heightCavity(h.Full, lo, hi);
-    float ao = 1.0 - min(0.65, (2.5 + 2.5 * understory) * cavity + 0.65 * max(0.0, 0.54 - h.Full));
+    GroundRelief relief = sampleGroundRelief(worldXZ, pixelSize, normal, toCamera, distance, settings, seed, understory);
+    GroundHeight h = relief.Height;
 
     float lightness = smoothstep(0.25, 0.84, h.Full);
     float3 dirt = lerp(float3(0.055, 0.028, 0.014), float3(0.175, 0.105, 0.054), lightness);
@@ -180,10 +246,10 @@ public ProceduralSurface evaluateGroundSurface(
     float3 litter = h.Litter.y > 0.79 ? float3(0.23, 0.104, 0.036)
                   : h.Litter.y > 0.53 ? float3(0.14, 0.074, 0.032) : float3(0.24, 0.184, 0.088);
     float3 albedo = lerp(lerp(dirt, moss, h.Moss), litter, smoothstep(0.012, 0.16, h.Litter.x));
-    float roughness = 0.82 + 0.17 * lightness - 0.12 * h.Pebble + 0.18 * cavity;
-    float3 bumped = heightToNormal(normal, float3(gradient.x, 0.0, gradient.y), settings.NormalIntensity);
+    float roughness = 0.82 + 0.17 * lightness - 0.12 * h.Pebble + 0.18 * relief.Cavity;
+    float3 bumped = heightToNormal(normal, float3(relief.Gradient.x, 0.0, relief.Gradient.y), settings.NormalIntensity);
 
-    return materialSurface(albedo, bumped, roughness, ao, h.Full, h.Coarse);
+    return materialSurface(albedo, bumped, roughness, relief.AmbientOcclusion, h.Full, h.Coarse);
 }
 
 public ProceduralSurface evaluateGroundSurfaceRecord(
@@ -198,26 +264,8 @@ public ProceduralSurface evaluateGroundSurfaceRecord(
     settings.NoiseOctaves = max(mat.NoiseOctaves, 1u);
     settings.Pad0 = 0u; settings.Pad1 = 0u; settings.Pad2 = 0u;
 
-    float scale = settings.Scale;
-    float2 p = worldXZ * scale + 256.0 * hashPair(int2(seed, 19));
-    float footprint = pixelSize * scale;
-    if (distance < 18.0 && settings.DisplacementHeight > 0.0 && dot(toCamera, normal) > 0.15)
-    {
-        float coarse = groundCoarseHeight(groundBase(p, footprint, settings, understory));
-        p += surfaceParallax((coarse - 0.5) * settings.DisplacementHeight, distance, toCamera, normal).xz * scale;
-    }
-
-    GroundHeight h = sampleGroundHeight(p, footprint, settings, understory);
-    float stride = clamp(pixelSize * 0.5, 0.02 / scale, 0.14 / scale);
-    float2 x = float2(stride * scale, 0.0);
-    float2 y = x.yx;
-    float2 lo = float2(sampleGroundHeight(p - x, footprint, settings, understory).Full,
-                       sampleGroundHeight(p - y, footprint, settings, understory).Full);
-    float2 hi = float2(sampleGroundHeight(p + x, footprint, settings, understory).Full,
-                       sampleGroundHeight(p + y, footprint, settings, understory).Full);
-    float2 gradient = heightGradient(lo, hi, float2(stride));
-    float cavity = heightCavity(h.Full, lo, hi);
-    float ao = 1.0 - min(0.65, (2.5 + 2.5 * understory) * cavity + 0.65 * max(0.0, 0.54 - h.Full));
+    GroundRelief relief = sampleGroundRelief(worldXZ, pixelSize, normal, toCamera, distance, settings, seed, understory);
+    GroundHeight h = relief.Height;
 
     float lightness = smoothstep(0.25, 0.84, h.Full);
     float3 baseCol = lerp(mat.LowColorRoughness.rgb, mat.HighColorGrass.rgb, lightness);
@@ -225,19 +273,11 @@ public ProceduralSurface evaluateGroundSurfaceRecord(
     float3 moss = lerp(mat.LowColorRoughness.rgb * 0.65, mat.HighColorGrass.rgb * 1.10, lightness);
     float3 litter = mat.AccentColorTrees.rgb * (h.Litter.y > 0.79 ? 1.15 : (h.Litter.y > 0.53 ? 0.75 : 1.0));
     float3 albedo = lerp(lerp(baseCol, moss, h.Moss * understory), litter, smoothstep(0.012, 0.16, h.Litter.x) * understory);
-    float roughness = clamp(mat.LowColorRoughness.w + 0.12 * (lightness - 0.5) - 0.10 * h.Pebble + 0.16 * cavity, 0.45, 0.99);
-    float3 bumped = heightToNormal(normal, float3(gradient.x, 0.0, gradient.y), settings.NormalIntensity);
+    float roughness = clamp(mat.LowColorRoughness.w + 0.12 * (lightness - 0.5) - 0.10 * h.Pebble + 0.16 * relief.Cavity, 0.45, 0.99);
+    float3 bumped = heightToNormal(normal, float3(relief.Gradient.x, 0.0, relief.Gradient.y), settings.NormalIntensity);
 
-    return materialSurface(albedo, bumped, roughness, ao, h.Full, h.Coarse);
+    return materialSurface(albedo, bumped, roughness, relief.AmbientOcclusion, h.Full, h.Coarse);
 }
-
-struct BarkBase
-{
-    float2 Warped;
-    float Height;
-    float Plate;
-    float PlateFade;
-};
 
 static const float BarkCavityStrength = 0.72;
 static const float BarkCavityAlbedo = 0.32;
@@ -248,57 +288,35 @@ float barkFootprint(float2 footprint)
     return max(footprint.x, footprint.y);
 }
 
-float oakFurrows(float x, int period)
+// Grooves along the stem, one in each strip around it, with varied widths and spacing.
+struct Furrows
 {
-    int strip = int(floor(x));
-    float groove = 0.0;
-    // Sites run along the trunk. Their widths and spacing vary around the stem.
-    [unroll]
-    for (int neighbor = -1; neighbor <= 1; ++neighbor)
-    {
-        int site = ((strip + neighbor) % period + period) % period;
-        float2 variation = hashPair(int2(site, 53));
-        float center = float(neighbor) + 0.18 + 0.64 * variation.x;
-        float width = lerp(0.07, 0.27, variation.y);
-        float cut = 1.0 - smoothstep(width * 0.14, width, abs(frac(x) - center));
-        groove = max(groove, cut * lerp(0.46, 1.0, variation.y));
-    }
-    return groove;
-}
+    float3 Center; // of the grooves in the nearest three strips, from the point they were computed around
+    float3 Width;
+    float3 Depth;
 
-BarkBase barkBase(float2 p, float2 footprint, int period, uint species, SurfaceMaterialSettings settings)
-{
-    BarkBase base;
-    float pixel = barkFootprint(footprint);
-    uint octaves = min(settings.NoiseOctaves, 2u);
-    base.Warped = p + settings.WarpStrength * domainWarp(p, octaves, pixel, period);
-    float2 q = base.Warped;
-    float undulation = surfaceFbm(q, octaves, pixel, period);
-    base.Height = 0.52 + 0.24 * (undulation - 0.5);
-    base.Plate = 0.0;
-    base.PlateFade = 0.0;
-    if (species == 0u)
+    static Furrows around(float x, int period)
     {
-        float fade = frequencyFade(pixel * 1.7);
-        if (fade > 0.0)
+        int strip = int(floor(x));
+        Furrows furrows;
+        [unroll]
+        for (int i = 0; i < 3; ++i)
         {
-            float split = surfacePerlin(q * float2(1.0, 0.72) + float2(8.13, 30.75), period);
-            float depth = smoothstep(0.24, 0.64, split);
-            base.Height -= 0.34 * oakFurrows(q.x, period) * depth * fade;
+            int site = ((strip + i - 1) % period + period) % period;
+            float2 variation = hashPair(int2(site, 53));
+            furrows.Center[i] = float(i) - 0.82 + 0.64 * variation.x - frac(x);
+            furrows.Width[i] = lerp(0.07, 0.27, variation.y);
+            furrows.Depth[i] = lerp(0.46, 1.0, variation.y);
         }
+        return furrows;
     }
-    else if (species == 2u)
+
+    float groove(float offset)
     {
-        base.PlateFade = frequencyFade(pixel);
-        if (base.PlateFade > 0.0)
-        {
-            float d = surfaceVoronoi(q, CellularMetric.Chebyshev, period).Nearest;
-            base.Plate = 1.0 - smoothstep(0.08, 0.76, d);
-            base.Height += (base.Plate - 0.45) * base.PlateFade * 0.28;
-        }
+        float3 cut = (1.0 - smoothstep(Width * 0.14, Width, abs(offset - Center))) * Depth;
+        return max(cut.x, max(cut.y, cut.z));
     }
-    return base;
-}
+};
 
 struct BarkHeight
 {
@@ -308,54 +326,139 @@ struct BarkHeight
     float Peel;
 };
 
-BarkHeight sampleBarkHeight(float2 p, float2 footprint, int period, uint species, float baseMask,
-                            SurfaceMaterialSettings settings)
+// Bark's slow layers around a point, like GroundField for the ground.
+struct BarkField
 {
-    BarkBase base = barkBase(p, footprint, period, species, settings);
-    float2 q = base.Warped;
-    float2 grainScale = species == 1u ? float2(8.0, 28.0) : float2(4.0, species == 0u ? 9.0 : 5.0);
-    float grain = surfaceFbm(p * grainScale, settings.NoiseOctaves, barkFootprint(footprint * grainScale),
-                            period * int(grainScale.x)) - 0.5;
+    float2 P;
+    float2 Footprint;
+    int Period;
+    uint Species;
+    uint Octaves;
+    float BaseMask;
+    float2 Warp;
+    float2x2 WarpSlope;
+    float3 Undulation;   // value and slope, as all of these
+    float3 FurrowDepth;  // oak
+    float FurrowFade;
+    Furrows Broad;
+    float3 SplitBreakup;
+    float SplitFade;
+    Furrows Splits;
+    float3 LenticelSpacing; // birch
+    float LenticelFade;
+    float3 Paper;
+    float PlateFade;     // spruce
+    FeaturePoints Plates;
 
-    BarkHeight h;
-    h.Coarse = base.Height;
-    h.Lenticel = 0.0;
-    h.Peel = 0.0;
-    if (species == 0u)
+    static BarkField around(float2 p, float2 footprint, int period, uint species, float baseMask, SurfaceMaterialSettings settings)
     {
-        float splits = 0.0;
-        float splitFade = frequencyFade(barkFootprint(footprint * float2(3.6, 1.8)));
-        if (splitFade > 0.0)
+        BarkField field = (BarkField)0;
+        field.P = p;
+        field.Footprint = footprint;
+        field.Period = period;
+        field.Species = species;
+        field.Octaves = settings.NoiseOctaves;
+        field.BaseMask = baseMask;
+        float pixel = barkFootprint(footprint);
+        uint slowOctaves = min(settings.NoiseOctaves, 2u);
+        DomainWarp warp = DomainWarp::at(p, slowOctaves, pixel, period);
+        field.Warp = settings.WarpStrength * warp.Shift;
+        field.WarpSlope = settings.WarpStrength * warp.Slope;
+        float2 q = p + field.Warp;
+        field.Undulation = surfaceFbmSlope(q, slowOctaves, pixel, period);
+        if (species == 0u)
         {
-            float breakup = surfacePerlin(p * float2(2.0, 1.8) + float2(19.2, 11.4), period * 2);
-            float x = q.x * 2.0 + 0.38 * (breakup - 0.5) + 9.21;
-            splits = oakFurrows(x, period * 2) * smoothstep(0.30, 0.68, breakup) * splitFade;
+            field.FurrowFade = frequencyFade(pixel * 1.7);
+            if (field.FurrowFade > 0.0)
+            {
+                field.FurrowDepth = surfacePerlinSlope(q * float2(1.0, 0.72) + float2(8.13, 30.75), period) * float3(1.0, 1.0, 0.72);
+                field.Broad = Furrows::around(q.x, period);
+            }
+            field.SplitFade = frequencyFade(barkFootprint(footprint * float2(3.6, 1.8)));
+            if (field.SplitFade > 0.0)
+            {
+                field.SplitBreakup = surfacePerlinSlope(p * float2(2.0, 1.8) + float2(19.2, 11.4), period * 2) * float3(1.0, 2.0, 1.8);
+                field.Splits = Furrows::around(q.x * 2.0 + 0.38 * (field.SplitBreakup.x - 0.5) + 9.21, period * 2);
+            }
         }
-        h.Full = saturate(base.Height + grain * 0.58 - splits * 0.21);
-    }
-    else if (species == 1u)
-    {
-        float streakFade = frequencyFade(barkFootprint(footprint * float2(1.0, 27.0)));
-        if (streakFade > 0.0)
+        else if (species == 1u)
         {
-            float2 streakPos = p * float2(1.0, 27.0) + (q - p) * float2(0.7, 1.3);
-            float streak = surfacePerlin(streakPos + float2(12.37, 7.11), period);
-            float spacing = surfacePerlin(p * float2(2.0, 3.2) + float2(37.91, 48.51), period * 2);
-            h.Lenticel = smoothstep(0.63, 0.81, streak) * smoothstep(0.35, 0.62, spacing) * streakFade;
+            field.LenticelFade = frequencyFade(barkFootprint(footprint * float2(1.0, 27.0)));
+            if (field.LenticelFade > 0.0)
+                field.LenticelSpacing = surfacePerlinSlope(p * float2(2.0, 3.2) + float2(37.91, 48.51), period * 2) * float3(1.0, 2.0, 3.2);
+            field.Paper = surfacePerlinSlope(q * float2(2.0, 2.7) + 0.37, period * 2) * float3(1.0, 2.0, 2.7);
         }
-        float paper = surfacePerlin(q * float2(2.0, 2.7) + 0.37, period * 2);
-        h.Peel = baseMask * smoothstep(0.52, 0.72, paper);
-        float curl = baseMask * smoothstep(0.43, 0.56, paper) * (1.0 - smoothstep(0.56, 0.66, paper));
-        h.Full = saturate(base.Height + grain * (0.18 + 0.32 * h.Peel) + 0.10 * curl - 0.18 * h.Peel - 0.19 * h.Lenticel);
+        else
+        {
+            field.PlateFade = frequencyFade(pixel);
+            if (field.PlateFade > 0.0) field.Plates = FeaturePoints::around(q, period);
+        }
+        return field;
     }
-    else
+
+    float coarseHeight(float2 offset, out float2 warped, out float plate)
     {
-        float tier = base.Plate * 4.0;
-        float stepped = (floor(tier) + smoothstep(0.26, 0.74, frac(tier))) * 0.25;
-        h.Full = saturate(base.Height + (stepped - base.Plate) * base.PlateFade * 0.34 + grain * 0.49);
+        warped = offset + mul(WarpSlope, offset);
+        plate = 0.0;
+        float height = 0.52 + 0.24 * (extend(Undulation, warped) - 0.5);
+        if (Species == 0u)
+        {
+            if (FurrowFade > 0.0)
+                height -= 0.34 * Broad.groove(warped.x) * smoothstep(0.24, 0.64, extend(FurrowDepth, warped)) * FurrowFade;
+        }
+        else if (Species == 2u && PlateFade > 0.0)
+        {
+            plate = 1.0 - smoothstep(0.08, 0.76, Plates.nearestSquare(warped));
+            height += (plate - 0.45) * PlateFade * 0.28;
+        }
+        return height;
     }
-    return h;
-}
+
+    BarkHeight sample(float2 offset)
+    {
+        float2 warped;
+        float plate;
+        float coarse = coarseHeight(offset, warped, plate);
+        float2 p = P + offset;
+        float2 grainScale = Species == 1u ? float2(8.0, 28.0) : float2(4.0, Species == 0u ? 9.0 : 5.0);
+        float grain = surfaceFbm(p * grainScale, Octaves, barkFootprint(Footprint * grainScale), Period * int(grainScale.x)) - 0.5;
+
+        BarkHeight h;
+        h.Coarse = coarse;
+        h.Lenticel = 0.0;
+        h.Peel = 0.0;
+        if (Species == 0u)
+        {
+            float splits = 0.0;
+            if (SplitFade > 0.0)
+            {
+                float x = warped.x * 2.0 + 0.38 * dot(SplitBreakup.yz, offset);
+                splits = Splits.groove(x) * smoothstep(0.30, 0.68, extend(SplitBreakup, offset)) * SplitFade;
+            }
+            h.Full = saturate(coarse + grain * 0.58 - splits * 0.21);
+        }
+        else if (Species == 1u)
+        {
+            if (LenticelFade > 0.0)
+            {
+                float2 streakPos = p * float2(1.0, 27.0) + (Warp + warped - offset) * float2(0.7, 1.3);
+                float streak = surfacePerlin(streakPos + float2(12.37, 7.11), Period);
+                h.Lenticel = smoothstep(0.63, 0.81, streak) * smoothstep(0.35, 0.62, extend(LenticelSpacing, offset)) * LenticelFade;
+            }
+            float paper = extend(Paper, warped);
+            h.Peel = BaseMask * smoothstep(0.52, 0.72, paper);
+            float curl = BaseMask * smoothstep(0.43, 0.56, paper) * (1.0 - smoothstep(0.56, 0.66, paper));
+            h.Full = saturate(coarse + grain * (0.18 + 0.32 * h.Peel) + 0.10 * curl - 0.18 * h.Peel - 0.19 * h.Lenticel);
+        }
+        else
+        {
+            float tier = plate * 4.0;
+            float stepped = (floor(tier) + smoothstep(0.26, 0.74, frac(tier))) * 0.25;
+            h.Full = saturate(coarse + (stepped - plate) * PlateFade * 0.34 + grain * 0.49);
+        }
+        return h;
+    }
+};
 
 struct BarkMacroPoint
 {
@@ -374,119 +477,173 @@ struct BarkMacro
     float4 Cover; // rgb replaces albedo by a
 };
 
-// Noise in `around` cells per turn (closes the seam) and `along` cells per metre.
-float barkMacroNoise(BarkMacroPoint at, int around, float along, float offset)
+// Noise in `around` cells per turn (closes the seam) and `along` cells per metre: its value, and its slope over Uv.
+float3 barkMacroNoise(BarkMacroPoint at, int around, float along, float offset)
 {
     float2 scale = float2(float(around), along);
     float fade = frequencyFade(barkFootprint(at.Footprint * scale));
-    if (fade <= 0.0) return 0.5;
+    if (fade <= 0.0) return float3(0.5, 0.0, 0.0);
     float2 p = at.Uv * scale + float2(at.Seed * 17.3 + offset, at.Seed * 41.9 + offset);
-    return lerp(0.5, surfacePerlin(p, around), fade);
+    return lerp(float3(0.5, 0.0, 0.0), surfacePerlinSlope(p, around) * float3(1.0, scale), fade);
 }
 
-BarkMacro sampleBarkMacro(BarkMacroPoint at)
+// The macro layer around a point. Its slow noise is extended along its slope to the points that give the relief's slope.
+struct BarkMacroField
 {
-    BarkMacro m;
-    m.Height = 0.0;
-    m.Cavity = 0.0;
-    m.Tint = float3(1.0);
-    m.Cover = float4(0.0);
+    BarkMacroPoint At;
+    float3 Ragged; // birch: the top edge of the rough bark, and the peeling bands
+    float3 Peel;
+    float2 ScarRandom;
+    float2 ScarLocal;
+    float ScarFade;
+    int FurrowCount; // around the stem
+    float FurrowFade;
+    float3 FurrowWarp;
+    float3 FurrowDepth;
+    Furrows Strips;
+    float Tone;
+    float Damp;
+    float Moss;
 
-    if (at.Species == 1u)
+    // Rough bark covers the bottom 1..2 m of a birch, with a ragged top edge. The paper marks above stay off it.
+    float roughBark(float2 offset)
     {
-        // Warm and cool peeling patches.
-        float patch = barkMacroNoise(at, 5, 2.2, 3.1);
-        m.Tint = lerp(float3(0.94, 0.96, 0.99), float3(1.03, 1.01, 0.98), smoothstep(0.35, 0.65, patch));
-        if (!at.Trunk) return m;
+        return 1.0 - smoothstep(0.6, 1.5, At.Uv.y + offset.y + (extend(Ragged, offset) - 0.5) * 1.4);
+    }
 
-        // Rough bark around the bottom 1..2 m, with a ragged top edge. The paper marks above stay off it.
-        float ragged = barkMacroNoise(at, 7, 1.6, 11.7);
-        float base = 1.0 - smoothstep(0.6, 1.5, at.Uv.y + (ragged - 0.5) * 1.4);
-        float paper = 1.0 - base;
-
-        // Horizontal peeling bands: few turns around, several per metre along the stem.
-        float peel = barkMacroNoise(at, 3, 3.2, 61.3);
-        float lift = smoothstep(0.40, 0.62, peel);
-        m.Height += 0.0075 * (lift - 0.5) * paper;
-        m.Cavity = 0.22 * (1.0 - lift) * paper;
-        m.Tint *= lerp(float3(1.0), lerp(float3(0.91, 0.93, 0.96), float3(1.07, 1.06, 1.04), lift), paper);
-
-        // Branch-shedding scars: at most one per 0.5 x 0.7 m cell, 15..30 cm wide.
-        float2 grid = float2(at.Uv.x * 3.0, at.Uv.y / 0.7);
-        int2 cell = int2(floor(grid));
-        cell.x = (cell.x % 3 + 3) % 3;
-        float2 random = hashPair(cell + int2(int(at.Seed * 977.0), 71));
-        // Cutoff is about 133 x divisor metres (12 m at 0.09), so 0.24 keeps scars to about 32 m.
-        float scarFade = frequencyFade(at.Footprint.y / 0.24);
-        if (random.x < 0.55 && scarFade > 0.0)
+    static BarkMacroField around(BarkMacroPoint at)
+    {
+        BarkMacroField field = (BarkMacroField)0;
+        field.At = at;
+        bool birch = at.Species == 1u;
+        bool oak = at.Species == 0u;
+        if (birch)
         {
-            float2 local = frac(grid) - float2(0.5, 0.3 + 0.4 * random.y);
-            float2 offset = float2(local.x / 3.0 * 1.5, local.y * 0.7); // metres on a 1.5 m girth
-            float halfWidth = 0.075 + 0.075 * random.y;
-            float droop = offset.y + 0.30 * abs(offset.x); // chevron
-            float d = length(float2(offset.x / halfWidth, droop / 0.035));
-            float scar = (1.0 - smoothstep(0.55, 1.0, d)) * scarFade * paper;
-            m.Cover = float4(0.065, 0.060, 0.055, 0.37 * scar);
-            m.Height -= 0.005 * scar;
-            m.Cavity = max(m.Cavity, 0.22 * scar);
+            field.Tone = barkMacroNoise(at, 5, 2.2, 3.1).x;
+            if (!at.Trunk) return field;
+            field.Ragged = barkMacroNoise(at, 7, 1.6, 11.7);
+            field.Peel = barkMacroNoise(at, 3, 3.2, 61.3);
+
+            // Branch-shedding scars: at most one per 0.5 x 0.7 m cell, 15..30 cm wide.
+            float2 grid = float2(at.Uv.x * 3.0, at.Uv.y / 0.7);
+            int2 cell = int2(floor(grid));
+            cell.x = (cell.x % 3 + 3) % 3;
+            field.ScarRandom = hashPair(cell + int2(int(at.Seed * 977.0), 71));
+            field.ScarLocal = frac(grid) - float2(0.5, 0.3 + 0.4 * field.ScarRandom.y);
+            // Cutoff is about 133 x divisor metres (12 m at 0.09), so 0.24 keeps scars to about 32 m.
+            field.ScarFade = field.ScarRandom.x < 0.55 ? frequencyFade(at.Footprint.y / 0.24) : 0.0;
         }
 
-        if (base > 0.0)
+        // Furrows are strips running along the stem, so they cannot close into loops.
+        // Only the circumferential footprint filters them: they barely change along the stem.
+        field.FurrowCount = oak ? 8 : 10;
+        field.FurrowFade = birch && field.roughBark(0.0) <= 0.0 ? 0.0 : frequencyFade(at.Footprint.x * float(field.FurrowCount));
+        if (field.FurrowFade > 0.0)
         {
-            // Strips along the stem, like the oak furrows, so the fissures stay vertical.
-            float fade = frequencyFade(at.Footprint.x * 10.0);
-            float groove = 0.0;
-            if (fade > 0.0)
+            static const float3 Middle = float3(0.5, 0.0, 0.0);
+            if (birch)
             {
-                float warp = 0.7 * (barkMacroNoise(at, 5, 1.2, 23.9) - 0.5);
-                float depth = smoothstep(0.30, 0.64, barkMacroNoise(at, 10, 1.0, 37.3));
-                groove = oakFurrows(at.Uv.x * 10.0 + warp + at.Seed * 17.3, 10) * depth * fade;
+                field.FurrowWarp = 0.7 * (barkMacroNoise(at, 5, 1.2, 23.9) - Middle);
+                field.FurrowDepth = barkMacroNoise(at, 10, 1.0, 37.3);
             }
-            float3 grey = float3(0.105, 0.098, 0.090) * (1.0 - 0.40 * groove);
-            m.Cover = float4(lerp(m.Cover.rgb, grey, base), max(m.Cover.a, 0.94 * base));
-            m.Height -= 0.010 * groove * base;
-            m.Cavity = max(m.Cavity, 0.28 * groove * base);
+            else
+            {
+                // Two octaves of sideways warp make each furrow wander and fray.
+                field.FurrowWarp = 1.1 * (barkMacroNoise(at, 4, oak ? 1.1 : 2.4, 5.3) - Middle)
+                                 + 0.45 * (barkMacroNoise(at, field.FurrowCount, oak ? 4.0 : 7.0, 13.7) - Middle);
+                field.FurrowDepth = barkMacroNoise(at, field.FurrowCount, oak ? 1.2 : 3.5, 23.9);
+            }
+            field.Strips = Furrows::around(at.Uv.x * float(field.FurrowCount) + field.FurrowWarp.x + at.Seed * 17.3, field.FurrowCount);
+        }
+        if (birch) return field;
+
+        field.Tone = barkMacroNoise(at, field.FurrowCount, oak ? 2.5 : 5.0, 61.3).x;
+        field.Damp = barkMacroNoise(at, 9, 0.45, 31.1).x;
+        field.Moss = barkMacroNoise(at, 7, 0.8, 47.7).x;
+        return field;
+    }
+
+    float furrow(float2 offset, float shallowest)
+    {
+        return Strips.groove(offset.x * float(FurrowCount) + dot(FurrowWarp.yz, offset))
+            * smoothstep(shallowest, 0.64, extend(FurrowDepth, offset));
+    }
+
+    // The offset is in Uv units. The tints don't change with it.
+    BarkMacro sample(float2 offset)
+    {
+        BarkMacro m;
+        m.Height = 0.0;
+        m.Cavity = 0.0;
+        m.Tint = float3(1.0);
+        m.Cover = float4(0.0);
+
+        if (At.Species == 1u)
+        {
+            // Warm and cool peeling patches.
+            m.Tint = lerp(float3(0.94, 0.96, 0.99), float3(1.03, 1.01, 0.98), smoothstep(0.35, 0.65, Tone));
+            if (!At.Trunk) return m;
+
+            float base = roughBark(offset);
+            float paper = 1.0 - base;
+
+            // Horizontal peeling bands: few turns around, several per metre along the stem.
+            float lift = smoothstep(0.40, 0.62, extend(Peel, offset));
+            m.Height += 0.0075 * (lift - 0.5) * paper;
+            m.Cavity = 0.22 * (1.0 - lift) * paper;
+            m.Tint *= lerp(float3(1.0), lerp(float3(0.91, 0.93, 0.96), float3(1.07, 1.06, 1.04), lift), paper);
+
+            if (ScarFade > 0.0)
+            {
+                // Metres on a 1.5 m girth.
+                float2 position = float2(ScarLocal.x / 3.0 * 1.5, ScarLocal.y * 0.7) + offset * float2(1.5, 1.0);
+                float halfWidth = 0.075 + 0.075 * ScarRandom.y;
+                float droop = position.y + 0.30 * abs(position.x); // chevron
+                float d = length(float2(position.x / halfWidth, droop / 0.035));
+                float scar = (1.0 - smoothstep(0.55, 1.0, d)) * ScarFade * paper;
+                m.Cover = float4(0.065, 0.060, 0.055, 0.37 * scar);
+                m.Height -= 0.005 * scar;
+                m.Cavity = max(m.Cavity, 0.22 * scar);
+            }
+
+            if (base > 0.0)
+            {
+                float groove = FurrowFade > 0.0 ? furrow(offset, 0.30) * FurrowFade : 0.0;
+                float3 grey = float3(0.105, 0.098, 0.090) * (1.0 - 0.40 * groove);
+                m.Cover = float4(lerp(m.Cover.rgb, grey, base), max(m.Cover.a, 0.94 * base));
+                m.Height -= 0.010 * groove * base;
+                m.Cavity = max(m.Cavity, 0.28 * groove * base);
+            }
+            return m;
+        }
+
+        bool oak = At.Species == 0u;
+        float g = 0.0;
+        float groove = 0.0;
+        if (FurrowFade > 0.0)
+        {
+            float depth = furrow(offset, 0.32);
+            groove = depth * FurrowFade;
+            g = (depth - 0.1) * FurrowFade; // centred on the mean, so filtering keeps the average brightness
+        }
+        m.Height = (oak ? -0.012 : -0.008) * g;
+        m.Cavity = 0.22 * groove;
+        m.Tint = float3(1.0 - 0.30 * g + 0.20 * (Tone - 0.5));
+
+        // Faint vertical moisture (darker) and lichen or moss (grey-green) streaks.
+        m.Tint *= 1.0 - 0.28 * smoothstep(0.58, 0.76, Damp);
+        m.Cover = float4(0.085, 0.125, 0.055, 0.45 * smoothstep(0.60, 0.78, Moss) * (1.0 - groove));
+        if (!At.Trunk)
+        {
+            // Thin stems would show the same furrows stretched and heavy.
+            m.Height *= 0.35;
+            m.Cavity *= 0.35;
+            m.Tint = lerp(float3(1.0), m.Tint, 0.35);
+            m.Cover.a *= 0.35;
         }
         return m;
     }
-
-    // Oak and spruce: furrows are strips running along the stem, so they cannot close into loops.
-    bool oak = at.Species == 0u;
-    int around = oak ? 8 : 10;
-    // Only the circumferential footprint filters them: they barely change along the stem.
-    float fade = frequencyFade(at.Footprint.x * float(around));
-    float g = 0.0;
-    float groove = 0.0;
-    if (fade > 0.0)
-    {
-        // Two octaves of sideways warp make each furrow wander and fray.
-        float warp = 1.1 * (barkMacroNoise(at, 4, oak ? 1.1 : 2.4, 5.3) - 0.5)
-                   + 0.45 * (barkMacroNoise(at, around, oak ? 4.0 : 7.0, 13.7) - 0.5);
-        float depth = smoothstep(0.32, 0.64, barkMacroNoise(at, around, oak ? 1.2 : 3.5, 23.9));
-        float furrow = oakFurrows(at.Uv.x * float(around) + warp + at.Seed * 17.3, around) * depth;
-        groove = furrow * fade;
-        g = (furrow - 0.1) * fade; // centred on the mean, so filtering keeps the average brightness
-    }
-    float value = barkMacroNoise(at, around, oak ? 2.5 : 5.0, 61.3) - 0.5;
-    m.Height = (oak ? -0.012 : -0.008) * g;
-    m.Cavity = 0.22 * groove;
-    m.Tint = float3(1.0 - 0.30 * g + 0.20 * value);
-
-    // Faint vertical moisture (darker) and lichen or moss (grey-green) streaks.
-    float damp = smoothstep(0.58, 0.76, barkMacroNoise(at, 9, 0.45, 31.1));
-    m.Tint *= 1.0 - 0.28 * damp;
-    float moss = smoothstep(0.60, 0.78, barkMacroNoise(at, 7, 0.8, 47.7));
-    m.Cover = float4(0.085, 0.125, 0.055, 0.45 * moss * (1.0 - groove));
-    if (!at.Trunk)
-    {
-        // Thin stems would show the same furrows stretched and heavy.
-        m.Height *= 0.35;
-        m.Cavity *= 0.35;
-        m.Tint = lerp(float3(1.0), m.Tint, 0.35);
-        m.Cover.a *= 0.35;
-    }
-    return m;
-}
+};
 
 public ProceduralSurface evaluateBarkSurface(
     float3 barkCoord, float2 pixelSize, float seed, uint species, bool trunk,
@@ -500,24 +657,26 @@ public ProceduralSurface evaluateBarkSurface(
     float3 bitangent = cross(normal, tangent);
     float2 metresPerUv = float2(max(barkCoord.z, 0.06), 1.0);
 
+    float baseMask = trunk ? 1.0 - smoothstep(0.22, 1.45, barkCoord.y) : 0.0;
+    BarkField field = BarkField::around(p, footprint, period, species, baseMask, settings);
+    float2 shift = 0.0;
     if (distance < 12.0 && settings.DisplacementHeight > 0.0 && dot(toCamera, normal) > 0.15)
     {
-        float coarse = barkBase(p, footprint, period, species, settings).Height;
+        float2 warped;
+        float plate;
+        float coarse = field.coarseHeight(0.0, warped, plate);
         // Bark has its own 8..12 m fade, so pass distance 0 to skip the shared ground fade.
         float relief = (coarse - 0.5) * settings.DisplacementHeight * (1.0 - smoothstep(8.0, 12.0, distance));
         float3 offset = surfaceParallax(relief, 0.0, toCamera, normal);
-        p += float2(dot(offset, tangent), dot(offset, bitangent)) * scale / metresPerUv;
+        shift = float2(dot(offset, tangent), dot(offset, bitangent)) * scale / metresPerUv;
     }
 
-    float baseMask = trunk ? 1.0 - smoothstep(0.22, 1.45, barkCoord.y) : 0.0;
-    BarkHeight h = sampleBarkHeight(p, footprint, period, species, baseMask, settings);
+    BarkHeight h = field.sample(shift);
     float2 step = clamp(pixelSize * 0.5, float2(0.0015) / metresPerUv, float2(0.018) / metresPerUv);
     float2 x = float2(step.x * scale.x, 0.0);
     float2 y = float2(0.0, step.y * scale.y);
-    float2 lo = float2(sampleBarkHeight(p - x, footprint, period, species, baseMask, settings).Full,
-                       sampleBarkHeight(p - y, footprint, period, species, baseMask, settings).Full);
-    float2 hi = float2(sampleBarkHeight(p + x, footprint, period, species, baseMask, settings).Full,
-                       sampleBarkHeight(p + y, footprint, period, species, baseMask, settings).Full);
+    float2 lo = float2(field.sample(shift - x).Full, field.sample(shift - y).Full);
+    float2 hi = float2(field.sample(shift + x).Full, field.sample(shift + y).Full);
     float2 gradient = heightGradient(lo, hi, step * metresPerUv);
     float cavity = heightCavity(h.Full, lo, hi);
     float crevice = saturate(4.0 * cavity + 1.65 * max(0.0, 0.52 - h.Full));
@@ -553,19 +712,15 @@ public ProceduralSurface evaluateBarkSurface(
         at.Seed = seed;
         at.Species = species;
         at.Trunk = trunk;
-        BarkMacro m = sampleBarkMacro(at);
+        BarkMacroField macro = BarkMacroField::around(at);
+        BarkMacro m = macro.sample(0.0);
         // The step follows the pixel but never drops below 12 mm, so broad grooves keep a slope.
         float2 metres = max(pixelSize * metresPerUv, float2(0.012));
         float2 d = metres / metresPerUv;
-        BarkMacroPoint offsetPoint = at;
-        offsetPoint.Uv = at.Uv - float2(d.x, 0.0);
-        float left = sampleBarkMacro(offsetPoint).Height;
-        offsetPoint.Uv = at.Uv + float2(d.x, 0.0);
-        float right = sampleBarkMacro(offsetPoint).Height;
-        offsetPoint.Uv = at.Uv - float2(0.0, d.y);
-        float below = sampleBarkMacro(offsetPoint).Height;
-        offsetPoint.Uv = at.Uv + float2(0.0, d.y);
-        float above = sampleBarkMacro(offsetPoint).Height;
+        float left = macro.sample(float2(-d.x, 0.0)).Height;
+        float right = macro.sample(float2(d.x, 0.0)).Height;
+        float below = macro.sample(float2(0.0, -d.y)).Height;
+        float above = macro.sample(float2(0.0, d.y)).Height;
         float2 slope = heightGradient(float2(left, below), float2(right, above), metres);
         bumped = heightToNormal(bumped, tangent * slope.x + bitangent * slope.y, macroWeight * BarkMacroRelief);
         // Fine bark leads up close on oak and spruce; macro colour reaches full strength by 14 m.

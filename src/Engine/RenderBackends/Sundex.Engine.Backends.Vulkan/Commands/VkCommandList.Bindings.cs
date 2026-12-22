@@ -17,8 +17,7 @@ internal unsafe partial class VkCommandList
         if (_skipPass) return;
 
         var shaderRes = VkShaderResource.GetOrCreate(device, pipeline.Shader, logger);
-        var pulled = shaderRes.MeshModule == VkShaderModule.Zero &&
-                     VertexPulling.ShouldPull(device, pipeline, shaderRes);
+        var pulled = VertexPulling.ShouldPull(device, pipeline, shaderRes);
         var vkPipe = device.Pipelines.GetOrCreate(
             pipeline, shaderRes, in _activeAttachments, pulled);
 

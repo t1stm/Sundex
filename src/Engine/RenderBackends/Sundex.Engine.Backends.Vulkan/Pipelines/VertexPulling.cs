@@ -7,6 +7,7 @@ internal static unsafe class VertexPulling
 {
     public static bool ShouldPull(VkGraphicsDevice vk, Pipeline pipeline, VkShaderResource shader)
     {
+        if (shader.MeshModule != VkShaderModule.Zero) return false;
         if (pipeline.Fetch == VertexFetch.ShaderGenerated)
         {
             ValidatePullable(vk, pipeline, shader);

@@ -148,7 +148,7 @@ public unsafe class VkMemoryGpuTests
 
             device.EndFrame();
 
-            // Refresh MemoryStats on next BeginFrame and verify SundexUsage > 0
+            // Read MemoryStats again and verify SundexUsage > 0
             cmds = (VkCommandList)device.BeginFrame();
             var afterStats = device.MemoryStats.ToArray();
             Assert.Contains(afterStats, h => h.SundexUsage > 0);

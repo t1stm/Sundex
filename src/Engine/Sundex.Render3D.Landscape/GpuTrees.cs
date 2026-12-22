@@ -316,7 +316,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     // Lazy-initialized RT archetype BLAS pool & twig cutout state (zero allocation when RT disabled/unsupported).
     private bool _rtInitialized;
     private ComputePipeline? _twigCutout;
-    private ComputePipeline? _treeRtEmit;
+    private readonly ComputePipeline? _treeRtEmit;
     private GpuOnlyBuffer? _twigCutouts;
     private GpuOnlyBuffer? _rtDummyLeafVerts;
     private GpuBuffer<ushort>? _rtFullLeafIndices;
@@ -347,11 +347,11 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     private readonly Pipeline _stemDepth;
     private readonly Pipeline _stemDepthOnly;
     private readonly Pipeline _stemShadow;
-    private readonly Pipeline _stemForward;
+    private readonly LitPipeline _stemForward;
     private readonly Pipeline _leafDepth;
     private readonly Pipeline _leafDepthOnly;
     private readonly Pipeline _leafShadow;
-    private readonly Pipeline _leafForward;
+    private readonly LitPipeline _leafForward;
     private readonly Pipeline _shrubDepth;
     private readonly Pipeline _shrubDepthOnly;
     private readonly Pipeline _shrubForward;
@@ -434,6 +434,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
 
         _level0 = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/tree_level0"));
         _levelN = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/tree_level_n"));
+        if (_rtSupported) _treeRtEmit = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/tree_rt_emit"));
         _finalize = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/tree_finalize"));
         _twigBake = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/tree_twig_bake"));
         _twigMips = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/tree_twig_mips"));
@@ -465,7 +466,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             Depth = new DepthState(Test: true, Write: true, Compare: CompareOp.GreaterOrEqual),
             Raster = new RasterState(CullMode.None, DepthClamp: true, DepthBias: true)
         });
-        _stemForward = new Pipeline(new PipelineDescription(stemForwardShader, [], BlendMode.Opaque)
+        _stemForward = new LitPipeline(new PipelineDescription(stemForwardShader, [], BlendMode.Opaque)
         {
             Depth = new DepthState(Test: true, Write: false, Compare: CompareOp.Equal),
             Raster = new RasterState(CullMode.Back),
@@ -487,7 +488,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             Raster = new RasterState(CullMode.None, DepthClamp: true, DepthBias: true)
         });
         // Equal, so the texels the prepass cut out of a card fail the depth test before they are shaded.
-        _leafForward = new Pipeline(new PipelineDescription(leafForwardShader, [], BlendMode.Opaque)
+        _leafForward = new LitPipeline(new PipelineDescription(leafForwardShader, [], BlendMode.Opaque)
         {
             Depth = new DepthState(Test: true, Write: false, Compare: CompareOp.Equal),
             Raster = new RasterState(CullMode.None),
@@ -858,7 +859,6 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
                             | ((matSlot >= 0 ? (uint)matSlot & 0xFFFFu : 0u) << 16);
 
         _twigCutout = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/tree_twig_cutout"));
-        _treeRtEmit = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/tree_rt_emit"));
 
         // 6 twig atlas tiles * 8 CCW octagon vertices * 8 bytes (float2) = 384 bytes.
         _twigCutouts = new GpuOnlyBuffer(BufferUsage.Storage, 6 * 8 * sizeof(float) * 2);
@@ -1155,6 +1155,14 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         ActiveSide = _handoffClock - _lastStreamUpload < 1f ? StreamSide : 0u,
         Clock = _handoffClock
     };
+
+    public void WarmPipelines(in PipelineWarmer3D warmer)
+    {
+        if (_treeRtEmit is not null) warmer.Compute(_treeRtEmit);
+        warmer.Forward(_stemForward);
+        warmer.Forward(_leafForward);
+        warmer.Forward(_shrubForward);
+    }
 
     public void Prepare(ICommandList cmd, in Render3DContext ctx)
     {
@@ -1551,7 +1559,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
 
     public void DrawForward(ICommandList cmd, in Render3DContext ctx)
     {
-        DrawAll(cmd, ctx, _stemForward, _leafForward, NoCascade, bindHeightAtlas: true,
+        DrawAll(cmd, ctx, _stemForward.For(ctx.Scene), _leafForward.For(ctx.Scene), NoCascade, bindHeightAtlas: true,
             occlusion: OcclusionCulling && ctx.OcclusionFinalDepth is not null ? OcclusionFinal : OcclusionOff);
         DrawShrubs(cmd, forward: true, writesNormalRoughness: false);
     }

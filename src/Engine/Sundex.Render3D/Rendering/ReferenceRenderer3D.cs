@@ -143,20 +143,22 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private const uint AllCascades = (1u << ShadowCascades.CascadeCount) - 1;
     // A bit per cascade to cull and render this frame: none while the sun light is off, once the map exists.
     private uint _drawnCascades = AllCascades;
-    private bool _middleCascadeReused;
-    private int _middleCascadeSkippedFrames;
-    private Vector3 _middleCascadeCenter;
+    private const uint LastCascade = 1u << (ShadowCascades.CascadeCount - 1);
+    // How many cascades, from the first, are drawn for one frame only. The last one is never among them.
+    private int _unsharedCascades;
+    private readonly int[] _cascadeSkippedFrames = new int[ShadowCascades.CascadeCount];
+    private readonly Vector3[] _cascadeCenters = new Vector3[ShadowCascades.CascadeCount];
     private bool _shadowMapRendered;
-    private bool _hasCachedLastCascade;
-    private int _lastCascadeSkippedFrames;
-    private Scene3DData? _lastCascadeScene;
-    private long _lastCascadeOpaqueVersion = -1;
-    private int _lastCascadeCustomCount;
-    private int _lastCascadeWidth;
-    private int _lastCascadeHeight;
+    // What the last cascade was drawn with. The others are drawn again whenever any of it changes, as it is.
+    private bool _cascadesCached;
+    private Scene3DData? _cascadeScene;
+    private long _cascadeOpaqueVersion = -1;
+    private int _cascadeCustomCount;
+    private int _cascadeWidth;
+    private int _cascadeHeight;
     private bool _lastCascadeStabilized;
-    private Vector3 _lastCascadeSunDir;
-    private Vector3 _lastCascadeCenter;
+    private Vector3 _cascadeSunDir;
+    private (Scene3DData? Scene, int CustomCount, bool Probes, int Samples, bool ShadingRate) _warmedPipelines;
 
     public ReferenceRenderer3D(IGraphicsDevice device)
     {
@@ -421,8 +423,40 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         set
         {
             _cascades.Distance = value;
-            _hasCachedLastCascade = false;
+            _cascadesCached = false;
         }
+    }
+
+    /// <summary>
+    ///     The cascades to draw this frame, a bit for each. A cascade is kept for a few frames, and drawn again sooner when
+    ///     the camera moves too far from where it was drawn.
+    /// </summary>
+    private uint ChooseCascades(PerspectiveCamera camera, float sunIntensity, bool refresh)
+    {
+        var lastInterval = Math.Max(1, LastCascadeUpdateInterval);
+        var middleInterval = Math.Min(RenderRates.MiddleCascadeFrames, lastInterval);
+        var nearInterval = sunIntensity <= RenderRates.DimSunIntensity ? Math.Min(RenderRates.DimNearCascadeFrames, lastInterval) : 1;
+        ReadOnlySpan<int> intervals = [nearInterval, nearInterval, middleInterval, lastInterval];
+        _unsharedCascades = 0;
+        while (_unsharedCascades < ShadowCascades.CascadeCount - 1 && intervals[_unsharedCascades] == 1) _unsharedCascades++;
+
+        var drawn = 0u;
+        for (var i = 0; i < ShadowCascades.CascadeCount; i++)
+        {
+            var center = camera.Position + camera.Front * (_cascades.SplitDistances[i] * 0.5f);
+            var maxDrift = Math.Max(0f, LastCascadeMaxDriftMeters) * ShadowCascades.RelativeSize(i);
+            if (!refresh && (center - _cascadeCenters[i]).LengthSquared <= maxDrift * maxDrift
+                         && _cascadeSkippedFrames[i] + 1 < intervals[i])
+            {
+                _cascadeSkippedFrames[i]++;
+                continue;
+            }
+            drawn |= 1u << i;
+            _cascadeCenters[i] = center;
+            // After a frame that drew them all, the first of each pair goes first, so that they take turns.
+            _cascadeSkippedFrames[i] = refresh && i % 2 == 0 ? intervals[i] - 1 : 0;
+        }
+        return drawn;
     }
 
     public float LastCascadeFadeFraction { get; set; }
@@ -553,73 +587,41 @@ public sealed partial class ReferenceRenderer3D : IDisposable
 
         var sunDir = scene.Lights.SunDirection;
         var stabilizeLast = LastCascadePlaneBiasMeters > 0f;
-        var lastCascadeCenter = camera.Position + camera.Front * (_cascades.SplitDistances[ShadowCascades.CascadeCount - 1] * 0.5f);
-        var maxDrift = Math.Max(0f, LastCascadeMaxDriftMeters);
-        var interval = Math.Max(1, LastCascadeUpdateInterval);
-
-        var middleCascadeCenter = camera.Position + camera.Front * (_cascades.SplitDistances[2] * 0.5f);
-        var middleMaxDrift = maxDrift * _cascades.SplitDistances[2] / Math.Max(_cascades.SplitDistances[3], 1f);
-        var middleInterval = Math.Min(RenderRates.MiddleCascadeFrames, interval);
-        _middleCascadeReused = middleInterval > 1;
-
-        var refreshCascades = interval <= 1
-                               || !_hasCachedLastCascade
-                               || !ReferenceEquals(scene, _lastCascadeScene)
-                               || scene.OpaqueScene.ChangeVersion != _lastCascadeOpaqueVersion
-                               || _skinningDispatches.Count > 0
-                               || scene.CustomGeometry.Count != _lastCascadeCustomCount
-                               || width != _lastCascadeWidth
-                               || height != _lastCascadeHeight
-                               || stabilizeLast != _lastCascadeStabilized
-                               // 0.06°: a running day-night clock moves the sun a little every frame.
-                               || (sunDir - _lastCascadeSunDir).LengthSquared > 1e-6f;
-        var drawLastCascade = refreshCascades
-                              || (lastCascadeCenter - _lastCascadeCenter).LengthSquared > maxDrift * maxDrift
-                              || _lastCascadeSkippedFrames + 1 >= interval;
-        var drawMiddleCascade = refreshCascades
-                                || (middleCascadeCenter - _middleCascadeCenter).LengthSquared > middleMaxDrift * middleMaxDrift
-                                || _middleCascadeSkippedFrames + 1 >= middleInterval;
-        if (drawMiddleCascade)
+        var refreshCascades = !_cascadesCached
+                              || !ReferenceEquals(scene, _cascadeScene)
+                              || scene.OpaqueScene.ChangeVersion != _cascadeOpaqueVersion
+                              || _skinningDispatches.Count > 0
+                              || scene.CustomGeometry.Count != _cascadeCustomCount
+                              || width != _cascadeWidth
+                              || height != _cascadeHeight
+                              || stabilizeLast != _lastCascadeStabilized
+                              // 0.06°: a running day-night clock moves the sun a little every frame.
+                              || (sunDir - _cascadeSunDir).LengthSquared > 1e-6f;
+        var drawnCascades = ChooseCascades(camera, scene.Lights.SunIntensity, refreshCascades);
+        if ((drawnCascades & LastCascade) != 0)
         {
-            // After a frame that drew both, the middle one goes first, so that they take turns.
-            _middleCascadeSkippedFrames = refreshCascades ? middleInterval - 1 : 0;
-            _middleCascadeCenter = middleCascadeCenter;
-        }
-        else
-        {
-            _middleCascadeSkippedFrames++;
-        }
-
-        if (drawLastCascade)
-        {
-            _hasCachedLastCascade = true;
-            _lastCascadeSkippedFrames = 0;
-            _lastCascadeScene = scene;
-            _lastCascadeOpaqueVersion = scene.OpaqueScene.ChangeVersion;
-            _lastCascadeCustomCount = scene.CustomGeometry.Count;
-            _lastCascadeWidth = width;
-            _lastCascadeHeight = height;
+            _cascadesCached = true;
+            _cascadeScene = scene;
+            _cascadeOpaqueVersion = scene.OpaqueScene.ChangeVersion;
+            _cascadeCustomCount = scene.CustomGeometry.Count;
+            _cascadeWidth = width;
+            _cascadeHeight = height;
             _lastCascadeStabilized = stabilizeLast;
-            _lastCascadeSunDir = sunDir;
-            _lastCascadeCenter = lastCascadeCenter;
-        }
-        else
-        {
-            _lastCascadeSkippedFrames++;
+            _cascadeSunDir = sunDir;
         }
 
         // Nothing reads the shadows of a light with no intensity. The map is still rendered once, as passes read it.
         var sunOff = scene.Lights.SunIntensity <= 0f && _shadowMapRendered;
         var noCascades = sunOff || (SunShadowDistance <= 0f && _shadowMapRendered);
-        if (noCascades) _hasCachedLastCascade = false;
-        _drawnCascades = noCascades ? 0u : 0b0011u | (drawMiddleCascade ? 0b0100u : 0u) | (drawLastCascade ? 0b1000u : 0u);
+        if (noCascades) _cascadesCached = false;
+        _drawnCascades = noCascades ? 0u : drawnCascades;
         PrepareShadowTiles();
         PrepareContactShadows(width, height, scene.Lights.SunDirection, sunOff);
         PrepareAmbientOcclusion(width, height);
         PrepareLightShadows(commands, width, height);
         PrepareShadingRate(width, height);
         _shadowMapRendered = true;
-        _cascades.Update(camera.Position, camera.Front, sunDir, stabilizeLast, drawMiddleCascade, drawLastCascade);
+        _cascades.Update(camera.Position, camera.Front, sunDir, stabilizeLast, drawnCascades);
         BuildFrameData(scene, camera, width, height);
         _customContext = new Render3DContext
         {
@@ -646,7 +648,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             // Without a late prepass, the early prepass's depth is as finished as custom geometry gets.
             OcclusionFinalDepth = _customTwoPhase ? _culling.FinalHiZ : _customOcclusion ? _culling.HiZ : null,
             SkyLut = _atmosphere.SkyLut,
-            Clouds = _atmosphere.CurrentClouds
+            Clouds = _atmosphere.NextClouds
         };
         if (_customTwoPhase) _culling.MarkFinalHiZ(unjitteredVP);
 
@@ -657,9 +659,19 @@ public sealed partial class ReferenceRenderer3D : IDisposable
                 s.Tested, s.FrustumCulled, s.OcclusionCulled, s.Phase1Drawn + s.Phase2Drawn, s.Phase1Drawn, s.Phase2Drawn);
         }
 
+        WarmCustomPipelines(scene);
         AddPasses(width, height);
         _graph.Execute(commands);
         _prevUnjitteredVP = unjitteredVP;
+    }
+
+    private void WarmCustomPipelines(Scene3DData scene)
+    {
+        var key = (scene, scene.CustomGeometry.Count, scene.Probes.Count > 0, MsaaSamples, _shadingRateActive);
+        if (_warmedPipelines == key) return;
+        _warmedPipelines = key;
+        var warmer = new PipelineWarmer3D(_device, scene, MsaaSamples, _shadingRateActive);
+        foreach (var custom in scene.CustomGeometry) custom.WarmPipelines(in warmer);
     }
 
     private void BuildFrameData(Scene3DData scene, PerspectiveCamera camera, int width, int height)
@@ -697,7 +709,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             Receivers = ShadowReceivers3D.For(_unjitteredVP, camera.Position, camera.Front, near, cascades,
                 lights.SunDirection,
                 // A cascade kept for the next frame has to hold the casters that frame's view needs.
-                !ShadowReceiverCulling ? 0 : _middleCascadeReused ? 2 : 3, ShadowReceiverMarginMeters),
+                ShadowReceiverCulling ? _unsharedCascades : 0, ShadowReceiverMarginMeters),
             ViewMatrix = _view,
             CascadeVP0 = cascades[0],
             CascadeVP1 = cascades[1],

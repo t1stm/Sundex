@@ -1,5 +1,5 @@
 // AMD GPUOpen procedural mesh-shader grass — LOD0 Opaque Forward pass.
-// 32 blades/patch, 8 vertices & 6 triangles/blade (256 verts / 192 tris), one thread per blade.
+// 32 blades/patch and one thread per blade. LOD1 includes this file with two segments per blade instead of three.
 import sundex;
 import r3d_common;
 import foliage_lighting;
@@ -7,6 +7,12 @@ import r3d_forward;
 import wind_field;
 import grass_common;
 import distant_lighting;
+
+#ifndef GRASS_SEGMENTS
+#define GRASS_SEGMENTS 3
+#endif
+static const uint BladeVertices = GRASS_SEGMENTS * 2u + 2u;
+static const uint BladeTriangles = GRASS_SEGMENTS * 2u;
 
 [[vk::binding(10, 0)]] StructuredBuffer<GrassPatch> Patches;
 [[vk::binding(11, 0)]] ConstantBuffer<GrassDrawUniforms> GrassDraw;
@@ -16,6 +22,7 @@ import distant_lighting;
 [[vk::binding(15, 0)]] Sampler2DArray TerrainSplat;
 [[vk::binding(16, 0)]] Sampler2DArray WorldHeight;
 [[vk::binding(19, 0)]] Sampler2DArray VistaAtlas;
+[[vk::binding(21, 0)]] StructuredBuffer<uint> Counters;
 // Last frame's wind, for motion vectors.
 [[vk::binding(17, 0)]] ConstantBuffer<WindFieldParams> PrevWind;
 [[vk::binding(18, 0)]] Sampler2D PrevWindTex0;
@@ -41,17 +48,17 @@ groupshared uint sAlive;
 void meshMain(
     uint3 groupId : SV_GroupID,
     uint gtid : SV_GroupIndex,
-    OutputVertices<GrassForwardVertex, 256> verts,
-    OutputIndices<uint3, 192> tris)
+    OutputVertices<GrassForwardVertex, 32u * BladeVertices> verts,
+    OutputIndices<uint3, 32u * BladeTriangles> tris)
 {
-    uint patchIdx = groupId.x + groupId.y * GrassDraw.counts.y;
-    if (patchIdx >= GrassDraw.counts.x)
+    uint patchIdx = groupId.x;
+    if (patchIdx >= Counters[GrassCount(GrassDraw.counts.x)])
     {
         SetMeshOutputCounts(0u, 0u);
         return;
     }
 
-    GrassPatch patch = Patches[patchIdx];
+    GrassPatch patch = Patches[GrassDraw.counts.x * GrassBucketCapacity + patchIdx];
 
     GrassBlade b = evaluateGrassBlade(
         patch, gtid, Frame.CameraPosNear.xyz,
@@ -64,11 +71,11 @@ void meshMain(
     if (b.alive) InterlockedOr(sAlive, 1u << gtid);
     GroupMemoryBarrierWithGroupSync();
     uint alive = countbits(sAlive);
-    SetMeshOutputCounts(alive * 8u, alive * 6u);
+    SetMeshOutputCounts(alive * BladeVertices, alive * BladeTriangles);
     if (!b.alive) return;
     uint slot = countbits(sAlive & ((1u << gtid) - 1u));
 
-    for (uint localV = 0u; localV < 8u; ++localV)
+    for (uint localV = 0u; localV < BladeVertices; ++localV)
     {
         uint row = localV >> 1u;
         float sideSign = (localV & 1u) == 0u ? -1.0 : 1.0;
@@ -76,7 +83,7 @@ void meshMain(
         float3 worldPos = b.P0;
         float3 prevWorldPos = b.P0;
         float3 worldNormal = b.groundNormal;
-        float t = float(row) * (1.0 / 3.0);
+        float t = float(row) * (1.0 / float(GRASS_SEGMENTS));
 
         if (b.alive)
         {
@@ -110,14 +117,14 @@ void meshMain(
         o.PrevClip = mul(float4(prevWorldPos, 1.0), Frame.PrevViewProj);
         o.Meta = float4(b.lushness, b.bladeHash, b.trample, b.camDist);
         o.Meta2 = float4(b.dryness, b.clumpAo, b.biome, b.heightRatio);
-        verts[slot * 8u + localV] = o;
+        verts[slot * BladeVertices + localV] = o;
     }
 
-    for (uint seg = 0u; seg < 3u; ++seg)
+    for (uint seg = 0u; seg < GRASS_SEGMENTS; ++seg)
     {
-        uint vBase = slot * 8u + seg * 2u;
-        tris[slot * 6u + seg * 2u] = uint3(vBase, vBase + 1u, vBase + 3u);
-        tris[slot * 6u + seg * 2u + 1u] = uint3(vBase, vBase + 3u, vBase + 2u);
+        uint vBase = slot * BladeVertices + seg * 2u;
+        tris[slot * BladeTriangles + seg * 2u] = uint3(vBase, vBase + 1u, vBase + 3u);
+        tris[slot * BladeTriangles + seg * 2u + 1u] = uint3(vBase, vBase + 3u, vBase + 2u);
     }
 }
 

@@ -1,5 +1,5 @@
 // Phase 5 RTGI Pass 1: Screen-tile cache seeder.
-// Runs over 4x4 screen tiles with per-frame jitter, tracing 1 primary RayQuery ray per tile
+// Runs over 4x4 screen tiles with jitter that changes each time, tracing 1 primary RayQuery ray per tile
 // against SceneTlas AND inspecting resolved depth (_hHiZDepth) to seed non-TLAS surfaces (GpuGrass).
 // For thin-transmissive foliage, seeds both +N and -N faces so backlit leaf undersides always converge.
 import sundex_bindless;
@@ -25,6 +25,7 @@ struct RtCacheSeedPush
     uint     Height;
     uint     FrameIndex;
     uint     RecordCount;
+    uint     SeedFrames; // frames from one run to the next
 };
 [[vk::push_constant]] ConstantBuffer<RtCacheSeedPush> Push;
 
@@ -78,7 +79,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     uint tileCountY = (Push.Height + 3u) >> 2u;
     if (tid.x >= tileCountX || tid.y >= tileCountY) return;
 
-    uint2 jitter = TileOffsets[(Push.FrameIndex + (tid.x * 7u + tid.y * 13u)) & 15u];
+    uint2 jitter = TileOffsets[(Push.FrameIndex / Push.SeedFrames + (tid.x * 7u + tid.y * 13u)) & 15u];
     uint2 px = tid.xy * 4u + jitter;
     if (px.x >= Push.Width || px.y >= Push.Height) return;
 

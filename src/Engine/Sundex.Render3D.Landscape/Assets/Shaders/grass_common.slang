@@ -22,6 +22,12 @@ public struct GrassPatch
 };
 
 // 16-byte aligned draw uniforms (80 bytes).
+// The buckets that grass_cull fills: LOD 0, LOD 1, LOD 2 and the far part of LOD 2. The counter buffer holds four values
+// for each, its draw's group counts and the number of patches.
+public static const uint GrassBuckets = 4u;
+public static const uint GrassBucketCapacity = 65535u; // GpuGrass.BucketCapacity
+public uint GrassCount(uint bucket) { return bucket * 4u + 3u; }
+
 public struct GrassDrawUniforms
 {
     public uint vistaFeatures;
@@ -30,7 +36,7 @@ public struct GrassDrawUniforms
     public int terrainSeed;
     public float4 lodDistances; // inner/outer detail fade end, LOD2 fade start and cutoff
     public float4 bladeParams;  // x = baseHeight, y = baseWidth, z = flexibility, w = time
-    public uint4  counts;       // x = patchCount, y = groupStrideX, z = lodLevel (0/1/2), w = vegetation feature flags
+    public uint4  counts;       // x = bucket (chunk count in the proxy shaders), y = unused, z = lodLevel (0/1/2), w = vegetation feature flags
     public float4 seasonParams; // x = Season, y = 1 when an upscaler needs last frame's wind for motion vectors, z = patches per LOD2 mesh group
 };
 

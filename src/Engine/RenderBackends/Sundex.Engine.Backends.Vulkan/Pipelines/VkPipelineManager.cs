@@ -8,24 +8,59 @@ namespace Sundex.Engine.Backends.Vulkan;
 
 internal sealed unsafe partial class VkPipelineManager(VkGraphicsDevice vk, VkPipelineCacheStore cache) : IDisposable
 {
-    private readonly ConditionalWeakTable<Pipeline, ConcurrentDictionary<VkPipelineKey, VkPipeline>> _table = new();
-    private readonly ConditionalWeakTable<ComputePipeline, ConcurrentDictionary<int, VkPipeline>> _computeTable = new();
+    private readonly ConditionalWeakTable<Pipeline, ConcurrentDictionary<VkPipelineKey, Lazy<VkPipeline>>> _table = new();
+    private readonly ConditionalWeakTable<ComputePipeline, ConcurrentDictionary<int, Lazy<VkPipeline>>> _computeTable = new();
     private readonly List<VkPipeline> _allPipelines = [];
+    private readonly List<Task> _warming = [];
     private readonly Lock _lock = new();
 
-    public VkPipeline GetOrCreateCompute(ComputePipeline pipeline, VkShaderResource shader)
+    /// <summary>Compiles the pipeline, or waits for the worker thread that <see cref="Warm(ComputePipeline, VkShaderResource)" /> compiles it on.</summary>
+    public VkPipeline GetOrCreateCompute(ComputePipeline pipeline, VkShaderResource shader) =>
+        LazyCompute(pipeline, shader).Value;
+
+    public void Warm(ComputePipeline pipeline, VkShaderResource shader) => Warm(LazyCompute(pipeline, shader));
+
+    public void Warm(Pipeline pipeline, VkShaderResource shader, in VkAttachmentFormats attachments, bool pulled) =>
+        Warm(LazyGraphics(pipeline, shader, in attachments, pulled));
+
+    private void Warm(Lazy<VkPipeline> pipeline)
     {
-        var map = _computeTable.GetValue(pipeline, static _ => new ConcurrentDictionary<int, VkPipeline>());
-        if (map.TryGetValue(shader.Version, out var existing))
-            return existing;
-
-        var created = CreateComputePipeline(pipeline, shader);
-        if (!map.TryAdd(shader.Version, created))
+        if (pipeline.IsValueCreated) return;
+        // A failed compile throws again where the pipeline is first used.
+        var task = Task.Run(() => pipeline.Value);
+        lock (_lock)
         {
-            Vk.DestroyPipeline(vk.Device, created, null);
-            return map[shader.Version];
+            _warming.RemoveAll(static t => t.IsCompleted);
+            _warming.Add(task);
         }
+    }
 
+    /// <summary>Waits until no worker thread uses a shader module or the device.</summary>
+    public void WaitForWarming()
+    {
+        Task[] warming;
+        lock (_lock)
+        {
+            warming = [.. _warming];
+            _warming.Clear();
+        }
+        foreach (var task in warming)
+            task.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing).GetAwaiter().GetResult();
+    }
+
+    private Lazy<VkPipeline> LazyCompute(ComputePipeline pipeline, VkShaderResource shader)
+    {
+        var map = _computeTable.GetValue(pipeline, static _ => new ConcurrentDictionary<int, Lazy<VkPipeline>>());
+        return map.TryGetValue(shader.Version, out var existing) ? existing : Add(this, map, pipeline, shader);
+
+        // Its own function, as the lambda's captures are allocated on every call.
+        static Lazy<VkPipeline> Add(VkPipelineManager manager, ConcurrentDictionary<int, Lazy<VkPipeline>> map,
+            ComputePipeline pipeline, VkShaderResource shader) =>
+            map.GetOrAdd(shader.Version, new Lazy<VkPipeline>(() => manager.Track(manager.CreateComputePipeline(pipeline, shader))));
+    }
+
+    private VkPipeline Track(VkPipeline created)
+    {
         lock (_lock) _allPipelines.Add(created);
         return created;
     }
@@ -90,22 +125,22 @@ internal sealed unsafe partial class VkPipelineManager(VkGraphicsDevice vk, VkPi
         Pipeline pipeline,
         VkShaderResource shader,
         in VkAttachmentFormats attachments,
-        bool pulled)
+        bool pulled) =>
+        LazyGraphics(pipeline, shader, in attachments, pulled).Value;
+
+    /// <summary>For how many different passes the pipeline was compiled.</summary>
+    public int VariantCount(Pipeline pipeline) => _table.TryGetValue(pipeline, out var map) ? map.Count : 0;
+
+    private Lazy<VkPipeline> LazyGraphics(Pipeline pipeline, VkShaderResource shader, in VkAttachmentFormats attachments, bool pulled)
     {
-        var map = _table.GetValue(pipeline, static _ => new ConcurrentDictionary<VkPipelineKey, VkPipeline>());
+        var map = _table.GetValue(pipeline, static _ => new ConcurrentDictionary<VkPipelineKey, Lazy<VkPipeline>>());
         var key = new VkPipelineKey(attachments, pulled, shader.Version);
-        if (map.TryGetValue(key, out var existing))
-            return existing;
+        return map.TryGetValue(key, out var existing) ? existing : Add(this, map, key, pipeline, shader);
 
-        var created = CreateGraphicsPipeline(pipeline, shader, attachments, pulled);
-        if (!map.TryAdd(key, created))
-        {
-            Vk.DestroyPipeline(vk.Device, created, null);
-            return map[key];
-        }
-
-        lock (_lock) _allPipelines.Add(created);
-        return created;
+        static Lazy<VkPipeline> Add(VkPipelineManager manager, ConcurrentDictionary<VkPipelineKey, Lazy<VkPipeline>> map,
+            VkPipelineKey key, Pipeline pipeline, VkShaderResource shader) =>
+            map.GetOrAdd(key, new Lazy<VkPipeline>(() =>
+                manager.Track(manager.CreateGraphicsPipeline(pipeline, shader, key.Attachments, key.Pulled))));
     }
 
     private static void AppendUserConstants(

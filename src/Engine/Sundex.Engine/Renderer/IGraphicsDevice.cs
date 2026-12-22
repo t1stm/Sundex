@@ -7,7 +7,7 @@ public interface IGraphicsDevice : IDisposable
 {
     DeviceCapabilities Capabilities { get; }
 
-    /// <summary>Each heap's size, budget and usage, refreshed at BeginFrame. Empty on GL.</summary>
+    /// <summary>Each heap's size, budget and usage, asked of the driver on every read. Empty on GL.</summary>
     ReadOnlySpan<MemoryHeapStats> MemoryStats => ReadOnlySpan<MemoryHeapStats>.Empty;
 
     /// <summary>Releases retired resources and starts a frame on the render thread.</summary>
@@ -21,7 +21,16 @@ public interface IGraphicsDevice : IDisposable
     /// </summary>
     void ReadPixels(Box2i rectangle, Span<byte> rgba8);
     GpuTimer CreateGpuTimer();
+
+    /// <summary>
+    ///     Starts compiling a pipeline on a worker thread, for passes with these attachments. Its first use waits for
+    ///     what is left of the compile.
+    /// </summary>
     void WarmPipeline(Pipeline pipeline, in AttachmentSignature signature) { }
+
+    /// <inheritdoc cref="WarmPipeline(Pipeline, in AttachmentSignature)" />
+    void WarmPipeline(ComputePipeline pipeline) { }
+
     int RegisterBindless(GPUTexture texture) => -1;
 
     /// <summary>
@@ -56,7 +65,9 @@ public readonly record struct AttachmentSignature(
     TextureFormat ColorFormat = TextureFormat.Rgba8Unorm,
     bool HasDepth = false,
     int SampleCount = 1,
-    TextureFormat DepthFormat = TextureFormat.Depth32Float);
+    TextureFormat DepthFormat = TextureFormat.Depth32Float,
+    TextureFormat? SecondColorFormat = null,
+    bool ShadingRate = false);
 
 public readonly record struct MemoryHeapStats(bool DeviceLocal, long Size, long Budget, long Usage, long SundexUsage);
 

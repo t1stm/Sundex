@@ -179,7 +179,7 @@ public sealed partial class EditorScene
 
         // Bright bulb marker
         var core = selected ? 0.35f : 0.24f;
-        _debug.WireSphere(position, core, selected ? ActiveColor : col, DebugDepth.OnTop, selected ? 2.5f : 1.5f);
+        _debug.WireSphere(position, core, selected ? ActiveColor : col, DebugDepth.OnTop, selected ? 2.5f : 1.5f, MarkerSegments);
         DrawCross(position, core * 1.4f, col);
         if (type != LevelLightType.Spot) return col;
 

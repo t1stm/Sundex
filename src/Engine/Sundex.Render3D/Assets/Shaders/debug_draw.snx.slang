@@ -11,12 +11,14 @@ struct DebugPush
 [[vk::push_constant]] ConstantBuffer<DebugPush> Push;
 [[vk::binding(2, 0)]] Sampler2D SceneDepth;
 
-struct VertexIn
+// One line or triangle, drawn as an instance of six vertices.
+struct PrimitiveIn
 {
-    [[vk::location(0)]] float3 Position : POSITION;
-    [[vk::location(1)]] float3 Other : TEXCOORD0;  // the line's other end
-    [[vk::location(2)]] float4 Color : COLOR0;
-    [[vk::location(3)]] float HalfWidth : TEXCOORD1; // pixels, signed by side; zero for a triangle
+    [[vk::location(0)]] float3 A : POSITION0;
+    [[vk::location(1)]] float3 B : POSITION1;
+    [[vk::location(2)]] float3 C : POSITION2; // unused by a line
+    [[vk::location(3)]] float4 Color : COLOR0;
+    [[vk::location(4)]] float HalfWidth : TEXCOORD0; // pixels; zero for a triangle
 };
 
 struct VertexOut
@@ -26,14 +28,19 @@ struct VertexOut
 };
 
 [shader("vertex")]
-VertexOut vertexMain(VertexIn i)
+VertexOut vertexMain(PrimitiveIn i, uint corner : SV_VertexID)
 {
     VertexOut o;
     o.Color = i.Color;
-    float4 clip = mul(float4(i.Position, 1.0), Push.ViewProj);
+    bool atB = corner == 2u || corner >= 4u;
+    // A triangle's second three vertices all sit on A, which draws nothing.
+    float3 position = i.HalfWidth != 0.0 ? (atB ? i.B : i.A) : (corner == 1u ? i.B : corner == 2u ? i.C : i.A);
+    float4 clip = mul(float4(position, 1.0), Push.ViewProj);
     if (i.HalfWidth != 0.0)
     {
-        float4 other = mul(float4(i.Other, 1.0), Push.ViewProj);
+        // Each end measures its side from itself to the other end, so the sides swap between the ends.
+        float side = corner == 0u || corner == 4u ? i.HalfWidth : -i.HalfWidth;
+        float4 other = mul(float4(atB ? i.A : i.B, 1.0), Push.ViewProj);
         // Cut the line just in front of the eye so both ends project; both vertices of an end cut it the same way.
         const float minW = 1e-3;
         if (clip.w < minW && other.w < minW)
@@ -50,7 +57,7 @@ VertexOut vertexMain(VertexIn i)
         float len = length(dir);
         dir = len > 1e-5 ? dir / len : float2(1.0, 0.0);
         // A pixel is 2 / viewport in NDC.
-        clip.xy += float2(-dir.y, dir.x) * (2.0 * i.HalfWidth / Push.Viewport) * clip.w;
+        clip.xy += float2(-dir.y, dir.x) * (2.0 * side / Push.Viewport) * clip.w;
     }
     o.Position = clip;
     return o;

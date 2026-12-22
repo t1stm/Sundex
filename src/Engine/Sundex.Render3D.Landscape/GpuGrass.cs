@@ -22,6 +22,23 @@ internal struct GrassPatchGpu
 }
 
 [StructLayout(LayoutKind.Sequential)]
+internal struct GrassCullUniforms
+{
+    [InlineArray(6)]
+    public struct FrustumPlanes
+    {
+        private Vector4 _first;
+    }
+
+    public FrustumPlanes Planes;
+    public Vector4 CameraAndFarStart;
+    public Vector4 LodEnds;
+    public Vector4 Detail;
+    public Vector4 Handoff;
+    public Vector4 PatchSizes;
+}
+
+[StructLayout(LayoutKind.Sequential)]
 internal struct GrassDrawUniforms
 {
     public VistaFeatures VistaFeatures;
@@ -30,8 +47,8 @@ internal struct GrassDrawUniforms
     public int TerrainSeed;
     public Vector4 LodDistances;
     public Vector4 BladeParams;
-    public uint PatchCount;
-    public uint GroupStrideX;
+    public uint BucketOrChunkCount;
+    public uint Unused;
     public uint LodLevel;
     public VegetationFeatures Features;
     public Vector4 SeasonParams;
@@ -40,7 +57,7 @@ internal struct GrassDrawUniforms
 /// <summary>Visible distant chunk handed off from CPU grass culling to <see cref="ChunkProxySystem" />.</summary>
 internal readonly record struct DistantChunkEntry(Vector2i Coord, float NearestDist, float ScreenFootprintPx);
 
-/// <summary>Live CPU-culled grass statistics for the debug overlay.</summary>
+/// <summary>Grass drawn a few frames ago, and the chunks behind it.</summary>
 public readonly record struct GpuGrassStats(
     int Lod0Patches,
     int Lod1Patches,
@@ -63,7 +80,6 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
     private const float PatchRadius = PatchCellSize * 0.72f;
     private const float SubCellSize = PatchCellSize * 0.25f;
     private const float SubCellRadius = SubCellSize * 0.92f;
-    private const int MaxGroupsPerDim = 65535;
     private const int GrassChunkRadius = (int)(MaxLod2Cutoff / World.ChunkSize) + 1;
     private const int ProxyChunkRadius = (int)(ProxyCutoff / World.ChunkSize) + 1;
     private const int SpawnWarmRadius = 5;
@@ -88,15 +104,6 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
     private const float BaseBladeWidth = 0.027f;
     private const float BladeFlexibility = 0.44f;
 
-    // All 16 spatially interleaved 4x4 Bayer sub-cells (zero missing corners -> zero repeating corridors!).
-    private static readonly (int X, int Z, uint Rank)[] DetailSubCells =
-    [
-        (0, 0, 1), (2, 2, 2), (0, 2, 3), (2, 0, 4),
-        (1, 1, 5), (3, 3, 6), (1, 3, 7), (3, 1, 8),
-        (0, 1, 9), (2, 3, 10), (2, 1, 11), (0, 3, 12),
-        (1, 0, 13), (3, 2, 14), (3, 0, 15), (1, 2, 16)
-    ];
-
     [StructLayout(LayoutKind.Sequential)]
     private struct DrawPush
     {
@@ -114,6 +121,7 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
         public long Revision;
         public long LevelGeneration;
         public long LastUsedFrame;
+        public int PoolSlot = -1; // where _patchPool holds Patches, once they were first drawn
     }
 
     private readonly World _world;
@@ -136,31 +144,36 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
 
     private readonly Pipeline _lod0Depth;
     private readonly Pipeline _lod0DepthOnly;
-    private readonly Pipeline _lod0Forward;
+    private readonly LitPipeline _lod0Forward;
     private readonly Pipeline _lod1Depth;
     private readonly Pipeline _lod1DepthOnly;
-    private readonly Pipeline _lod1Forward;
+    private readonly LitPipeline _lod1Forward;
     private readonly Pipeline _lod2Depth;
     private readonly Pipeline _lod2DepthOnly;
-    private readonly Pipeline _lod2Forward;
+    private readonly LitPipeline _lod2Forward;
 
-    private readonly GpuBuffer<GrassPatchGpu> _lod0Buffer = new(BufferUsage.Storage) { Placement = MemoryPlacement.DeviceMapped };
-    private readonly GpuBuffer<GrassPatchGpu> _lod1Buffer = new(BufferUsage.Storage) { Placement = MemoryPlacement.DeviceMapped };
-    private readonly GpuBuffer<GrassPatchGpu> _lod2Buffer = new(BufferUsage.Storage) { Placement = MemoryPlacement.DeviceMapped };
-
-    private GrassPatchGpu[] _lod0Staging = new GrassPatchGpu[2048];
-    private GrassPatchGpu[] _lod1Staging = new GrassPatchGpu[4096];
-    private GrassPatchGpu[] _lod2Staging = new GrassPatchGpu[8192];
-    private int _lod0Count;
-    private int _lod1Count;
-    private int _lod2Count;
-
-    // LOD2 patches thinned to 8 blades, which share mesh groups in fours.
+    private const int Buckets = 4;
+    private const int BucketCapacity = 65535; // GrassBucketCapacity in grass_common.slang
+    private const int FarBucket = 3; // LOD 2 patches thinned to 8 blades, which share mesh groups in fours
     private const int FarPatchesPerGroup = 4;
-    private readonly GpuBuffer<GrassPatchGpu> _lod2FarBuffer = new(BufferUsage.Storage) { Placement = MemoryPlacement.DeviceMapped };
-    private GrassPatchGpu[] _lod2FarStaging = new GrassPatchGpu[8192];
-    private int _lod2FarCount;
-    private float _lod2FarStart;
+    private const int DrawArgsBytes = 4 * sizeof(uint); // the group counts of a bucket's draw, then its patch count
+    private const int MaxPatchesPerChunk = PatchesPerChunkSide * PatchesPerChunkSide;
+    private const int PatchBytes = 32;
+
+    // Every drawn chunk's patches, a slot for each. grass_cull sorts the visible ones into the buckets of _visiblePatches.
+    private readonly GpuOnlyBuffer _patchPool;
+    private readonly Stack<int> _freePoolSlots;
+    private readonly GpuBuffer<GrassPatchGpu> _arrivedPatches = new(BufferUsage.Storage) { Placement = MemoryPlacement.DeviceMapped };
+    private readonly List<GrassPatchGpu> _arrivals = [];
+    private readonly List<(int PoolSlot, int First, int Count)> _arrivedChunks = [];
+    private readonly GpuBuffer<Vector2i> _visibleChunkBuffer = new(BufferUsage.Storage) { Placement = MemoryPlacement.DeviceMapped };
+    private readonly List<Vector2i> _visibleChunks = []; // each one's first patch in the pool, and how many
+    private readonly GpuOnlyBuffer _visiblePatches = new(BufferUsage.Storage, Buckets * BucketCapacity * PatchBytes);
+    private readonly GpuOnlyBuffer _drawArgs = new(BufferUsage.Storage | BufferUsage.Indirect, Buckets * DrawArgsBytes);
+    private readonly ReadbackBuffer[] _drawArgsReadback =
+        [new(Buckets * DrawArgsBytes), new(Buckets * DrawArgsBytes), new(Buckets * DrawArgsBytes)];
+    private readonly ComputePipeline _cull;
+    private readonly ComputePipeline _writeDrawArgs;
 
     private readonly List<DistantChunkEntry> _distantChunks = new(256);
     private readonly List<DistantChunkEntry> _stagedDistantChunks = new(256);
@@ -170,6 +183,13 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
         _world = world;
         _wind = wind;
         _terrain = terrain;
+        // The cache may go over its limit by the builds that finish in one frame.
+        var poolSlots = MaxCachedGrassChunks + MaxPendingBuilds;
+        _patchPool = new GpuOnlyBuffer(BufferUsage.Storage, poolSlots * MaxPatchesPerChunk * PatchBytes);
+        _freePoolSlots = new Stack<int>(poolSlots);
+        for (var slot = poolSlots - 1; slot >= 0; slot--) _freePoolSlots.Push(slot);
+        _cull = new ComputePipeline(shaders.GetOrLoad("Assets/Shaders/grass_cull"));
+        _writeDrawArgs = new ComputePipeline(shaders.GetOrLoad("Assets/Shaders/grass_draw_args"));
 
         var lod0DepthShader = shaders.GetOrLoad("Assets/Shaders/grass_lod0_depth");
         var lod0DepthOnlyShader = shaders.GetOrLoad("Assets/Shaders/grass_lod0_depth_only");
@@ -210,10 +230,11 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
 
     internal void ResetForLevelSwitch()
     {
+        foreach (var chunk in _chunkCache.Values) FreePoolSlot(chunk);
         _chunkCache.Clear();
         _buildQueued.Clear();
         _stagedRequest = null;
-        _lod0Count = _lod1Count = _lod2Count = _lod2FarCount = 0;
+        _visibleChunks.Clear();
         _distantChunks.Clear();
         _stagedDistantChunks.Clear();
     }
@@ -221,10 +242,9 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
     /// <summary>Visible mid-field chunks handed off to <see cref="ChunkProxySystem" />.</summary>
     internal IReadOnlyList<DistantChunkEntry> DistantChunks => _distantChunks;
 
-    /// <summary>Live CPU-culled grass statistics.</summary>
     public GpuGrassStats LastStats { get; private set; }
 
-    /// <summary>CPU time (ms) spent culling, sub-splitting near rings, and uploading LOD0/1/2 patch buffers last frame.</summary>
+    /// <summary>CPU time (ms) spent choosing the chunks to draw and uploading new ones last frame.</summary>
     public double LastCpuPrepareMs { get; private set; }
 
     internal IReadOnlyList<DistantChunkEntry> StagedDistantChunks => _stagedDistantChunks;
@@ -243,17 +263,19 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
         return new Vector4(Lod2StartFade, Lod2Cutoff, minPixels, grassEnabled ? patchScale : 0f);
     }
 
+    public void WarmPipelines(in PipelineWarmer3D warmer)
+    {
+        warmer.Forward(_lod0Forward);
+        warmer.Forward(_lod1Forward);
+        warmer.Forward(_lod2Forward);
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     public void Prepare(ICommandList cmd, in Render3DContext ctx)
     {
         var t0 = Stopwatch.GetTimestamp();
         _frame++;
-        _lod0Count = 0;
-        _lod1Count = 0;
-        _lod2Count = 0;
-        _lod2FarCount = 0;
-        // Past this, lod2BladeBudget in grass_common.slang gives every patch 8 blades.
-        _lod2FarStart = Lod2StartFade * Math.Clamp(ctx.ScreenProj.Y / 1440f, 0.52f, 1f) + 0.5f;
+        _visibleChunks.Clear();
         _distantChunks.Clear();
         _stagedDistantChunks.Clear();
 
@@ -265,6 +287,7 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
             if (!_world.Accepts(ready.Request) || ready.Data is not { } data) continue;
             if (ready.LevelGeneration != levelGen || data.Revision != _world.GetNeighborhoodRevision(ready.Coord)) continue;
             data.LastUsedFrame = _frame;
+            if (_chunkCache.TryGetValue((ready.Coord, ready.Request.Features), out var replaced)) FreePoolSlot(replaced);
             _chunkCache[(ready.Coord, ready.Request.Features)] = data;
         }
 
@@ -344,15 +367,79 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
         if (_chunkCache.Count > MaxCachedGrassChunks)
             PruneOldGrassChunks();
 
-        if (_lod0Count > 0) _lod0Buffer.SetData(_lod0Staging.AsSpan(0, _lod0Count));
-        if (_lod1Count > 0) _lod1Buffer.SetData(_lod1Staging.AsSpan(0, _lod1Count));
-        if (_lod2Count > 0) _lod2Buffer.SetData(_lod2Staging.AsSpan(0, _lod2Count));
-        if (_lod2FarCount > 0) _lod2FarBuffer.SetData(_lod2FarStaging.AsSpan(0, _lod2FarCount));
-
+        UploadArrivals(cmd);
+        CullPatches(cmd, camPos, planes, handoff, ctx.ScreenProj.Y);
         LastCpuPrepareMs = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
-        LastStats = new GpuGrassStats(
-            _lod0Count, _lod1Count, _lod2Count + _lod2FarCount,
+    }
+
+    private void UploadArrivals(ICommandList cmd)
+    {
+        if (_arrivedChunks.Count == 0) return;
+        _arrivedPatches.SetData(CollectionsMarshal.AsSpan(_arrivals));
+        foreach (var (slot, first, count) in _arrivedChunks)
+            cmd.CopyBuffer(_arrivedPatches, first * PatchBytes, _patchPool, slot * MaxPatchesPerChunk * PatchBytes, count * PatchBytes);
+        _arrivals.Clear();
+        _arrivedChunks.Clear();
+    }
+
+    private void CullPatches(ICommandList cmd, Vector3 camPos, ReadOnlySpan<Vector4> planes, Vector4 handoff, float screenHeight)
+    {
+        ReadStats();
+        if (_visibleChunks.Count == 0) return;
+        _visibleChunkBuffer.SetData(CollectionsMarshal.AsSpan(_visibleChunks));
+        var uniforms = new GrassCullUniforms
+        {
+            // Past the far start, lod2BladeBudget in grass_common.slang gives every patch 8 blades.
+            CameraAndFarStart = new Vector4(camPos, Lod2StartFade * Math.Clamp(screenHeight / 1440f, 0.52f, 1f) + 0.5f),
+            LodEnds = new Vector4(Lod0End, Lod1End, Lod2Cutoff, 0f),
+            Detail = new Vector4(DetailInnerEnd, DetailOuterEnd, _world.GrassDetailRanks, 0f),
+            Handoff = handoff,
+            PatchSizes = new Vector4(PatchCellSize, PatchRadius, SubCellSize, SubCellRadius)
+        };
+        planes.CopyTo(uniforms.Planes);
+
+        cmd.FillBuffer(_drawArgs, 0, Buckets * DrawArgsBytes, 0);
+        cmd.SetComputePipeline(_cull);
+        cmd.PushUniforms(1, in uniforms);
+        cmd.SetStorageBuffer(11, _patchPool, writable: false);
+        cmd.SetStorageBuffer(12, _visibleChunkBuffer, writable: false);
+        cmd.SetStorageBuffer(10, _visiblePatches, writable: true);
+        cmd.SetStorageBuffer(21, _drawArgs, writable: true);
+        cmd.Dispatch((MaxPatchesPerChunk + 63) / 64, _visibleChunks.Count);
+
+        cmd.SetComputePipeline(_writeDrawArgs);
+        cmd.SetStorageBuffer(21, _drawArgs, writable: true);
+        cmd.PushConstants(new Vector4i(1, 1, 1, FarPatchesPerGroup));
+        cmd.Dispatch(1);
+        cmd.CopyToReadback(_drawArgs, 0, _drawArgsReadback[_frame % _drawArgsReadback.Length], Buckets * DrawArgsBytes);
+    }
+
+    private void ReadStats()
+    {
+        Span<uint> args = stackalloc uint[Buckets * DrawArgsBytes / sizeof(uint)];
+        args.Clear();
+        // The slot that this frame writes holds the oldest counts.
+        if (_visibleChunks.Count > 0
+            && !_drawArgsReadback[_frame % _drawArgsReadback.Length].TryRead(MemoryMarshal.AsBytes(args), out _)) return;
+        LastStats = new GpuGrassStats((int)args[3], (int)args[7], (int)(args[11] + args[15]),
             _distantChunks.Count, _chunkCache.Count, Volatile.Read(ref _pendingBuilds));
+    }
+
+    private void DrawChunk(ChunkGrassData chunk)
+    {
+        if (chunk.PoolSlot < 0)
+        {
+            chunk.PoolSlot = _freePoolSlots.Pop();
+            _arrivedChunks.Add((chunk.PoolSlot, _arrivals.Count, chunk.Patches.Length));
+            _arrivals.AddRange(chunk.Patches);
+        }
+        _visibleChunks.Add(new Vector2i(chunk.PoolSlot * MaxPatchesPerChunk, chunk.Patches.Length));
+    }
+
+    private void FreePoolSlot(ChunkGrassData chunk)
+    {
+        if (chunk.PoolSlot >= 0) _freePoolSlots.Push(chunk.PoolSlot);
+        chunk.PoolSlot = -1;
     }
 
     private ChunkGrassData? GetOrQueue(Vector2i coord, PlacementRequest request)
@@ -392,7 +479,6 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
         return cached;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
     private void CollectNear(ChunkGrassData chunk, Vector3 camPos, ReadOnlySpan<Vector4> planes,
         Vector4 handoff, bool feather, List<DistantChunkEntry> distant, bool drawGrass)
     {
@@ -413,28 +499,7 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
         if (farthest > Lod2StartFade - 4f || feather && handoff.W / farthest < handoff.Z * 1.4f)
             distant.Add(proxy);
 
-        if (!drawGrass) return;
-        foreach (ref readonly var patch in chunk.Patches.AsSpan())
-        {
-            var pCenter = patch.CenterAndRadius.Xyz;
-            if (!SphereInFrustum(pCenter, PatchRadius + 0.9f, planes)) continue;
-
-            var d = (pCenter - camPos).Length;
-            if (d >= Lod2Cutoff + 4.5f) continue;
-            if (handoff.W / MathF.Max(d, 0.5f) < handoff.Z) continue;
-
-            if (d < Lod0End)
-                Append(ref _lod0Staging, ref _lod0Count, patch);
-            else if (d < Lod1End)
-                Append(ref _lod1Staging, ref _lod1Count, patch);
-            else if (d < _lod2FarStart)
-                Append(ref _lod2Staging, ref _lod2Count, patch);
-            else
-                Append(ref _lod2FarStaging, ref _lod2FarCount, patch);
-
-            if (d < DetailOuterEnd + 3.5f)
-                EmitNestedDetailPatches(in patch, camPos, planes);
-        }
+        if (drawGrass) DrawChunk(chunk);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -519,58 +584,19 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
         Array.Sort(list, static (a, b) => a.Value.LastUsedFrame.CompareTo(b.Value.LastUsedFrame));
         var removeCount = list.Length - (MaxCachedGrassChunks * 3 / 4);
         for (var i = 0; i < removeCount && list[i].Value.LastUsedFrame != _frame; i++)
-            _chunkCache.Remove(list[i].Key);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    private void EmitNestedDetailPatches(in GrassPatchGpu parent, Vector3 camPos, ReadOnlySpan<Vector4> planes)
-    {
-        var baseX = parent.CenterAndRadius.X - PatchCellSize * 0.5f;
-        var baseZ = parent.CenterAndRadius.Z - PatchCellSize * 0.5f;
-        var parentY = parent.CenterAndRadius.Y;
-        var parentSeed = BitConverter.SingleToUInt32Bits(parent.NormalAndSeed.W) & 0x07FFFFFFu;
-        var normal = parent.NormalAndSeed.Xyz;
-        var cellNearDist = (parent.CenterAndRadius.Xyz - camPos).Length - PatchRadius;
-
-        foreach (var (sx, sz, rank) in DetailSubCells)
         {
-            if (rank > _world.GrassDetailRanks) break;
-            var tRank = (rank - 1u) * (1f / 15f);
-            var fadeEnd = float.Lerp(DetailOuterEnd, DetailInnerEnd, tRank);
-            if (cellNearDist > fadeEnd + 2.8f) break;
-
-            var subSeed = (parentSeed ^ (uint)((sz * 4 + sx + 1) * 0x9E3779B9u + 0x3C6EF372u)) & 0x07FFFFFFu;
-            var jx = (((subSeed * 747796405u) >> 24) * (1f / 255f) - 0.5f) * (SubCellSize * 0.55f);
-            var jz = ((((subSeed ^ 0x51C39B21u) * 277803737u) >> 24) * (1f / 255f) - 0.5f) * (SubCellSize * 0.55f);
-            var wx = baseX + (sx + 0.5f) * SubCellSize + jx;
-            var wz = baseZ + (sz + 0.5f) * SubCellSize + jz;
-            var center = new Vector3(wx, parentY, wz);
-            var subDist = (center - camPos).Length;
-            if (subDist > fadeEnd + 2.8f) continue;
-
-            if (!SphereInFrustum(center, SubCellRadius + 0.85f, planes)) continue;
-
-            var packed = (rank << 27) | subSeed;
-            var subPatch = new GrassPatchGpu
-            {
-                CenterAndRadius = new Vector4(wx, parentY, wz, SubCellRadius),
-                NormalAndSeed = new Vector4(normal, BitConverter.UInt32BitsToSingle(packed))
-            };
-
-            if (subDist < Lod0End)
-                Append(ref _lod0Staging, ref _lod0Count, subPatch);
-            else
-                Append(ref _lod1Staging, ref _lod1Count, subPatch);
+            FreePoolSlot(list[i].Value);
+            _chunkCache.Remove(list[i].Key);
         }
     }
 
     public void DrawDepth(ICommandList cmd, in Render3DContext ctx)
     {
-        DrawBucket(cmd, ctx, ctx.WritesNormalRoughness ? _lod0Depth : _lod0DepthOnly, _lod0Buffer, _lod0Count, 0u, NoCascade);
-        DrawBucket(cmd, ctx, ctx.WritesNormalRoughness ? _lod1Depth : _lod1DepthOnly, _lod1Buffer, _lod1Count, 1u, NoCascade);
-        DrawBucket(cmd, ctx, ctx.WritesNormalRoughness ? _lod2Depth : _lod2DepthOnly, _lod2Buffer, _lod2Count, 2u, NoCascade);
-        DrawBucket(cmd, ctx, ctx.WritesNormalRoughness ? _lod2Depth : _lod2DepthOnly, _lod2FarBuffer, _lod2FarCount, 2u, NoCascade,
-            patchesPerGroup: FarPatchesPerGroup);
+        var normals = ctx.WritesNormalRoughness;
+        DrawBucket(cmd, ctx, normals ? _lod0Depth : _lod0DepthOnly, 0);
+        DrawBucket(cmd, ctx, normals ? _lod1Depth : _lod1DepthOnly, 1);
+        DrawBucket(cmd, ctx, normals ? _lod2Depth : _lod2DepthOnly, 2);
+        DrawBucket(cmd, ctx, normals ? _lod2Depth : _lod2DepthOnly, FarBucket);
     }
 
     public void DrawShadow(ICommandList cmd, in Render3DContext ctx, int cascade)
@@ -580,29 +606,15 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
 
     public void DrawForward(ICommandList cmd, in Render3DContext ctx)
     {
-        DrawBucket(cmd, ctx, _lod0Forward, _lod0Buffer, _lod0Count, 0u, NoCascade, forward: true);
-        DrawBucket(cmd, ctx, _lod1Forward, _lod1Buffer, _lod1Count, 1u, NoCascade, forward: true);
-        DrawBucket(cmd, ctx, _lod2Forward, _lod2Buffer, _lod2Count, 2u, NoCascade, forward: true);
-        DrawBucket(cmd, ctx, _lod2Forward, _lod2FarBuffer, _lod2FarCount, 2u, NoCascade, forward: true,
-            patchesPerGroup: FarPatchesPerGroup);
+        DrawBucket(cmd, ctx, _lod0Forward.For(ctx.Scene), 0, forward: true);
+        DrawBucket(cmd, ctx, _lod1Forward.For(ctx.Scene), 1, forward: true);
+        DrawBucket(cmd, ctx, _lod2Forward.For(ctx.Scene), 2, forward: true);
+        DrawBucket(cmd, ctx, _lod2Forward.For(ctx.Scene), FarBucket, forward: true);
     }
 
-    private void DrawBucket(
-        ICommandList cmd,
-        in Render3DContext ctx,
-        Pipeline pipeline,
-        GpuBuffer<GrassPatchGpu> patchBuffer,
-        int patchCount,
-        uint lodLevel,
-        uint cascade,
-        bool forward = false,
-        int patchesPerGroup = 1)
+    private void DrawBucket(ICommandList cmd, in Render3DContext ctx, Pipeline pipeline, int bucket, bool forward = false)
     {
-        if (patchCount <= 0) return;
-
-        var groups = (patchCount + patchesPerGroup - 1) / patchesPerGroup;
-        var groupsX = Math.Min(groups, MaxGroupsPerDim);
-        var groupsY = (groups + MaxGroupsPerDim - 1) / MaxGroupsPerDim;
+        if (_visibleChunks.Count == 0) return;
 
         var handoff = HandoffParameters(ctx);
         var drawUniforms = new GrassDrawUniforms
@@ -613,18 +625,18 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
             TerrainSeed = _world.Seed,
             LodDistances = new Vector4(DetailInnerEnd, DetailOuterEnd, Lod2StartFade, Lod2Cutoff),
             BladeParams = new Vector4(BaseBladeHeight, BaseBladeWidth, BladeFlexibility, ctx.Time),
-            PatchCount = (uint)patchCount,
-            GroupStrideX = MaxGroupsPerDim,
-            LodLevel = lodLevel,
+            BucketOrChunkCount = (uint)bucket,
+            LodLevel = (uint)Math.Min(bucket, 2),
             Features = _world.Vegetation,
             // y: the forward shaders evaluate last frame's wind only for an upscaler, as it costs a second wind sample.
-            SeasonParams = new Vector4(_world.Season, forward && ctx.Upscaling ? 1f : 0f, patchesPerGroup, 0f)
+            SeasonParams = new Vector4(_world.Season, forward && ctx.Upscaling ? 1f : 0f, bucket == FarBucket ? FarPatchesPerGroup : 1, 0f)
         };
         var windParams = _wind.CurrentParams;
-        var push = new DrawPush { FirstBatch = 0u, Cascade = cascade };
+        var push = new DrawPush { FirstBatch = 0u, Cascade = NoCascade };
 
         cmd.SetPipeline(pipeline);
-        cmd.SetStorageBuffer(10, patchBuffer, writable: false);
+        cmd.SetStorageBuffer(10, _visiblePatches, writable: false);
+        cmd.SetStorageBuffer(21, _drawArgs, writable: false);
         cmd.PushUniforms(11, in drawUniforms);
         cmd.PushUniforms(12, in windParams);
         cmd.SetTexture(13, _wind.Cascade0Texture, Sampler.LinearMipmapRepeat);
@@ -641,14 +653,7 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
             cmd.SetTexture(20, _wind.PreviousCascade1Texture, Sampler.LinearMipmapRepeat);
         }
         cmd.PushConstants(in push);
-        cmd.DrawMeshTasks(groupsX, groupsY, 1);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining | MethodImplOptions.AggressiveOptimization)]
-    private static void Append(ref GrassPatchGpu[] arr, ref int count, in GrassPatchGpu item)
-    {
-        if (count >= arr.Length) Array.Resize(ref arr, arr.Length * 2);
-        arr[count++] = item;
+        cmd.DrawMeshTasksIndirect(_drawArgs, bucket * DrawArgsBytes);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -690,7 +695,7 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
         Raster = new RasterState(CullMode.None)
     });
 
-    private static Pipeline CreateForwardPipeline(Shader shader) => new(new PipelineDescription(shader, [], BlendMode.Opaque)
+    private static LitPipeline CreateForwardPipeline(Shader shader) => new(new PipelineDescription(shader, [], BlendMode.Opaque)
     {
         Depth = new DepthState(Test: true, Write: false, Compare: CompareOp.Equal),
         Raster = new RasterState(CullMode.None)
@@ -698,9 +703,11 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
 
     public void Dispose()
     {
-        _lod0Buffer.Dispose();
-        _lod1Buffer.Dispose();
-        _lod2Buffer.Dispose();
-        _lod2FarBuffer.Dispose();
+        _patchPool.Dispose();
+        _arrivedPatches.Dispose();
+        _visibleChunkBuffer.Dispose();
+        _visiblePatches.Dispose();
+        _drawArgs.Dispose();
+        foreach (var readback in _drawArgsReadback) readback.Dispose();
     }
 }

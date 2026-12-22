@@ -8,6 +8,7 @@ import r3d_rt_common;
 import r3d_atmosphere;
 import r3d_rt_hit;
 import r3d_rt_cache_common;
+import r3d_rt_gather_common;
 
 [[vk::binding(0, 0)]] RaytracingAccelerationStructure SceneTlas;
 [[vk::binding(1, 0)]] StructuredBuffer<RtGeometryRecord> RtRecords;
@@ -46,10 +47,6 @@ struct RtFinalGatherPush
 };
 [[vk::push_constant]] ConstantBuffer<RtFinalGatherPush> Push;
 
-static const int2 CheckerOffsets[4] = {
-    int2(0, 0), int2(1, 1), int2(1, 0), int2(0, 1)
-};
-
 // Combines Interleaved Gradient Noise (blue-noise-like spatial error) with an R2 sequence over time
 // for rapid temporal convergence with minimal spatial low-frequency clumping.
 float2 SamplePixelR2(uint2 px, uint frameIndex)
@@ -70,14 +67,6 @@ float3 SampleCosineHemisphere(float3 n, float u1, float u2)
     float3 t, b;
     RtCacheBuildOrthonormalBasis(n, t, b);
     return normalize(t * x + b * y + n * z);
-}
-
-float3 ReconstructWorldPos(int2 fullPx, float depth)
-{
-    float2 uv = (float2(fullPx) + 0.5) / float2(float(Push.FullWidth), float(Push.FullHeight));
-    float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    float4 wp = mul(float4(ndc, depth, 1.0), Push.InvViewProj);
-    return wp.xyz / max(wp.w, 1e-7);
 }
 
 bool LookupCacheDirectBda(uint slot, out float3 radiance)
@@ -128,10 +117,8 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
 {
     if (tid.x >= Push.TraceWidth || tid.y >= Push.TraceHeight) return;
 
-    int2 fullMax = int2(int(Push.FullWidth) - 1, int(Push.FullHeight) - 1);
-    int2 fullPx = Push.HalfRes != 0u
-        ? min(int2(tid.xy) * 2 + CheckerOffsets[Push.FrameIndex & 3u], fullMax)
-        : int2(tid.xy);
+    uint2 fullSize = uint2(Push.FullWidth, Push.FullHeight);
+    int2 fullPx = RtGatherFullPixel(int2(tid.xy), Push.FrameIndex, Push.HalfRes != 0u, fullSize);
 
     float depth = DepthTex.Load(int3(fullPx, 0)).r;
     if (depth <= 1e-6)
@@ -151,7 +138,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     float3 N = nr.rgb * rsqrt(nrLenSq);
     bool isFoliage = nr.a > 1.1;
 
-    float3 worldPos = ReconstructWorldPos(fullPx, depth);
+    float3 worldPos = RtGatherWorldPos(fullPx, depth, fullSize, Push.InvViewProj);
     float3 camPos = Frame.CameraPosNear.xyz;
     float viewDist = length(worldPos - camPos);
 

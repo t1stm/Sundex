@@ -61,11 +61,11 @@ public sealed partial class ReferenceRenderer3D
         {
             const TextureUsage gtaoUsage = TextureUsage.Storage | TextureUsage.Sampled;
             _hGtao = _graph.Import(_gtaoFinal!);
-            _hGtaoAo = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.R32Float, gtaoUsage));
-            _hGtaoEdges = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.R32Float, gtaoUsage));
+            _hGtaoAo = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.R8Unorm, gtaoUsage));
+            _hGtaoEdges = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.R8Unorm, gtaoUsage));
             _hGtaoAoBlurred = Upscaling
                 ? default
-                : _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.R32Float, gtaoUsage));
+                : _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.R8Unorm, gtaoUsage));
         }
         // Ambient occlusion works from each pixel's nearest depth sample (screen_depth.slang). Contact shadows keep the
         // farthest: from the nearest, thin grass blades shadow their neighbours into dark speckle.
@@ -441,26 +441,33 @@ public sealed partial class ReferenceRenderer3D
             }
 
             _graph.AddPass("VolumetricClouds", state,
-                static (ref b, in _) => b.SideEffects(),
-                static (cmd, in _, in s) => s.Renderer.UpdateVolumetricClouds(cmd));
+                static (ref b, in s) =>
+                {
+                    b.Read(s.Renderer._hHiZDepth);
+                    b.SideEffects();
+                },
+                static (cmd, in res, in s) => s.Renderer.UpdateVolumetricClouds(cmd, res));
         }
 
         if (rtCacheActive)
         {
-            _graph.AddPass("RT_CacheSeed", state,
-                static (ref b, in s) =>
-                {
-                    var r = s.Renderer;
-                    b.Read(r._hRtTlas);
-                    b.Read(r._hRtRecords, BufferAccess.Storage);
-                    b.Read(r._hHiZDepth);
-                    b.Write(r._hRtCacheKeyLo);
-                    b.Write(r._hRtCacheKeyHi);
-                    b.Write(r._hRtCacheCells);
-                    b.Write(r._hRtCacheMeta);
-                    b.Write(r._hRtCacheLastUsed);
-                },
-                static (cmd, in res, in s) => s.Renderer.DispatchRtCacheSeed(cmd, res));
+            if (_frameIndex % RenderRates.CacheSeedFrames == 0)
+            {
+                _graph.AddPass("RT_CacheSeed", state,
+                    static (ref b, in s) =>
+                    {
+                        var r = s.Renderer;
+                        b.Read(r._hRtTlas);
+                        b.Read(r._hRtRecords, BufferAccess.Storage);
+                        b.Read(r._hHiZDepth);
+                        b.Write(r._hRtCacheKeyLo);
+                        b.Write(r._hRtCacheKeyHi);
+                        b.Write(r._hRtCacheCells);
+                        b.Write(r._hRtCacheMeta);
+                        b.Write(r._hRtCacheLastUsed);
+                    },
+                    static (cmd, in res, in s) => s.Renderer.DispatchRtCacheSeed(cmd, res));
+            }
 
             _graph.AddPass("RT_CacheEvict", state,
                 static (ref b, in s) =>

@@ -33,7 +33,7 @@ internal partial class VkCommandList
 
         PushComputeDescriptorsAndBarriers(shaderRes);
         Vk.CmdDispatch(MainCommandBuffer, (uint)groupsX, (uint)groupsY, (uint)groupsZ);
-        MarkWritableComputeBuffers(VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit);
+        MarkStorageWrites(shaderRes, VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit);
     }
 
     public void DispatchIndirect(GpuBuffer arguments, int byteOffset)
@@ -53,7 +53,7 @@ internal partial class VkCommandList
             | VkAccessFlagBits2.Access2ShaderStorageWriteBit);
         PushComputeDescriptorsAndBarriers(shaderRes);
         Vk.CmdDispatchIndirect(MainCommandBuffer, argRes.ActiveBuffer, (ulong)byteOffset);
-        MarkWritableComputeBuffers(VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit);
+        MarkStorageWrites(shaderRes, VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit);
     }
 
     private void PushComputeDescriptorsAndBarriers(VkShaderResource shaderRes)
@@ -84,14 +84,5 @@ internal partial class VkCommandList
 
         PushDescriptorsIfNeeded(shaderRes, shaderRes.ComputePipelineLayout,
             VkPipelineBindPoint.PipelineBindPointCompute);
-    }
-
-    private void MarkWritableComputeBuffers(VkPipelineStageFlagBits2 stage)
-    {
-        foreach (var (_, sb) in _storageBuffers)
-        {
-            if (sb.Writable)
-                MarkBufferWritten(sb.Resource, stage, VkAccessFlagBits2.Access2ShaderStorageWriteBit);
-        }
     }
 }

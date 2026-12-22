@@ -197,7 +197,9 @@ float4 fragmentMain(WaterVertOut i, bool isFrontFace : SV_IsFrontFace) : SV_Targ
     WaterWaveEval wave = evalGerstnerWaves(i.WorldPos.xz, time, waveScale, wind.velocity, wind.gust, distFade);
 
     float detailFade = 1.0 - smoothstep(45.0, 220.0, camDist);
-    float2 detailGrad = evalDetailRippleGrad(i.WorldPos.xz, i.FlowDir, flowSpeed, wind.velocity, time, waveScale) * detailFade;
+    float2 detailGrad = float2(0.0);
+    if (detailFade > 0.0)
+        detailGrad = evalDetailRippleGrad(i.WorldPos.xz, i.FlowDir, flowSpeed, wind.velocity, time, waveScale) * detailFade;
     float2 interGrad = sampleInteractiveRippleGrad(RippleTex, WaterFrame.RippleOriginAndInvSize, i.WorldPos.xz);
     float3 N = normalize(float3(
         wave.Normal.x - detailGrad.x - interGrad.x,

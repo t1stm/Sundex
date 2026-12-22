@@ -1,6 +1,6 @@
 // Transparent mesh-shader renderer for stateful GPU snow & rain precipitation.
 // Runs inside SkyTransparentParticles (ColorCount = 1 HDR target, reversed-Z depth test, depth write off,
-// premultiplied alpha). 64 threads / 16 particles = 64 verts, 32 tris per workgroup.
+// premultiplied alpha). One thread per particle, 64 particles = up to 256 verts, 128 tris per workgroup.
 import sundex;
 import r3d_common;
 import r3d_atmosphere;
@@ -38,7 +38,7 @@ struct PrecipVertex
     float2 Meta     : TEXCOORD2; // x = seed, y = isRain (0 or 1)
 };
 
-groupshared uint sAnyAlive;
+groupshared uint sAlive;
 
 float SampleParticleShadow(float3 worldPos)
 {
@@ -61,19 +61,19 @@ float SampleParticleShadow(float3 worldPos)
 void meshMain(
     uint3 groupId : SV_GroupID,
     uint gtid : SV_GroupIndex,
-    OutputVertices<PrecipVertex, 64> verts,
-    OutputIndices<uint3, 32> tris)
+    OutputVertices<PrecipVertex, 256> verts,
+    OutputIndices<uint3, 128> tris)
 {
-    if (gtid == 0u) sAnyAlive = 0u;
+    if (gtid == 0u) sAlive = 0u;
     GroupMemoryBarrierWithGroupSync();
 
-    uint pLocal = gtid >> 2u;
-    uint corner = gtid & 3u;
-    uint idx    = groupId.x * 16u + pLocal;
+    uint idx = groupId.x * 64u + gtid;
 
     bool alive = false;
-    float4 clipPos = float4(0.0, 0.0, -1.0, 1.0);
-    float2 localUv = float2(0.0, 0.0);
+    uint slot = 0u;
+    float3 center = float3(0.0);
+    float3 halfU = float3(0.0);
+    float3 halfV = float3(0.0);
     float4 colorAlpha = float4(0.0, 0.0, 0.0, 0.0);
     float seed = 0.0;
     bool isRain = Precip.countsAndFlags.y != 0u;
@@ -245,43 +245,32 @@ void meshMain(
                     Frame.SunColor.rgb * Frame.SunColor.w, Frame.HorizonColor.rgb, Frame.ZenithColor.rgb,
                     Frame.AtmosphereFog, Frame.ValleyHaze);
 
-                float2 cornerSign = float2((corner & 1u) != 0u ? 1.0 : -1.0, (corner & 2u) != 0u ? 1.0 : -1.0);
-                float3 worldVert = p.Pos + axisU * (cornerSign.x * halfW) + axisV * (cornerSign.y * halfH);
-                clipPos = mul(float4(worldVert, 1.0), View.ViewProjection);
-                localUv = cornerSign;
+                center = p.Pos;
+                halfU = axisU * halfW;
+                halfV = axisV * halfH;
                 colorAlpha = float4(litColor, saturate(alpha));
                 alive = true;
             }
         }
     }
 
-    if (alive && corner == 0u)
-        InterlockedOr(sAnyAlive, 1u);
+    if (alive) InterlockedAdd(sAlive, 1u, slot);
     GroupMemoryBarrierWithGroupSync();
+    SetMeshOutputCounts(sAlive * 4u, sAlive * 2u);
+    if (!alive) return;
 
-    if (sAnyAlive == 0u)
+    uint vBase = slot * 4u;
+    for (uint corner = 0u; corner < 4u; ++corner)
     {
-        SetMeshOutputCounts(0u, 0u);
-        return;
+        PrecipVertex v;
+        v.LocalUv  = float2((corner & 1u) != 0u ? 1.0 : -1.0, (corner & 2u) != 0u ? 1.0 : -1.0);
+        v.Pos      = mul(float4(center + halfU * v.LocalUv.x + halfV * v.LocalUv.y, 1.0), View.ViewProjection);
+        v.ColorAlp = colorAlpha;
+        v.Meta     = float2(seed, isRain ? 1.0 : 0.0);
+        verts[vBase + corner] = v;
     }
-
-    SetMeshOutputCounts(64u, 32u);
-
-    PrecipVertex v;
-    v.Pos      = clipPos;
-    v.LocalUv  = localUv;
-    v.ColorAlp = colorAlpha;
-    v.Meta     = float2(seed, isRain ? 1.0 : 0.0);
-    verts[gtid] = v;
-
-    if (gtid < 32u)
-    {
-        uint tp    = gtid >> 1u;
-        uint vBase = tp * 4u;
-        tris[gtid] = (gtid & 1u) == 0u
-            ? uint3(vBase, vBase + 1u, vBase + 3u)
-            : uint3(vBase, vBase + 3u, vBase + 2u);
-    }
+    tris[slot * 2u]      = uint3(vBase, vBase + 1u, vBase + 3u);
+    tris[slot * 2u + 1u] = uint3(vBase, vBase + 3u, vBase + 2u);
 }
 
 [shader("fragment")]

@@ -6,6 +6,7 @@
 // - Coarse mode (24-120 m): low-poly trunk/limbs + 100% opaque crown cluster octahedrons (~200-300 tris).
 // - Snag mode: trunk + stubby snag branches only (no foliage).
 import tree_common;
+import tree_growth;
 import tree_twigs;
 import forest_crown;
 import r3d_rt_common;
@@ -39,69 +40,16 @@ static const float OpaqueLeafCutoutScale = 0.72;
 // Tightens coarse opaque octahedron crown clusters to preserve canopy sky openness at 24-120 m.
 static const float CoarseCrownRadiusScale = 0.82;
 
-static const uint MaxTrunkSegs = 12u;
 static const uint MaxBranchSegs = 8u;
-static const float RootFlareFraction = 0.10;
-static const float RootFlareStrength = 0.75;
-static const float TrunkDiameterVariation = 0.16;
-static const float3 TrunkLean = float3(0.10, 0.16, 0.06);
-static const float3 TrunkSweep = float3(0.13, 0.22, 0.07);
-static const uint SnagBranches = 4u;
-static const float SnagBranchScale = 0.32;
-static const float TerminalClusterSpan = 0.18;
-static const float TerminalTipRadiusFraction = 0.008;
-static const float BroadleafCardCount = 0.80;
-static const float SpruceCardCount = 0.68;
 static const float3 ClusterTintVariation = float3(0.055, 0.042, 0.025);
 
-struct L1BranchJob
-{
-    float3 Start;
-    float  Length;
-    float3 Dir;
-    float  Radius;
-    float3 Right;
-    float  VOffset;
-    uint   Seed;
-    uint   Pad0;
-    uint   Pad1;
-    uint   Pad2;
-};
-
-groupshared L1BranchJob sL1[64];
+groupshared TreeBranch sL1[64];
 groupshared uint   sL1Count;
 groupshared float3 sCrownCenter;
 groupshared float  sTrunkLen;
 groupshared uint   sStemVertCnt;
 groupshared uint   sStemTriCnt;
 groupshared uint   sLeafSlotCnt;
-
-float TrunkT(uint ring, uint segCount)
-{
-    return ring == 0u ? 0.0 : lerp(RootFlareFraction, 1.0, float(ring - 1u) / float(segCount - 1u));
-}
-
-float TrunkSegmentCoordinate(float t, uint segCount)
-{
-    return t < RootFlareFraction ? t / RootFlareFraction
-        : 1.0 + (t - RootFlareFraction) * float(segCount - 1u) / (1.0 - RootFlareFraction);
-}
-
-float StemRadiusAt(float baseRadius, float taper, float t, bool terminal)
-{
-    float fraction = max(1.0 - taper * t, 0.05);
-    if (terminal)
-        fraction = lerp(fraction, TerminalTipRadiusFraction, smoothstep(0.0, 1.0, t));
-    return baseRadius * fraction;
-}
-
-float Fullness(TreeSpeciesGpu sp, float trunkLen, uint level, float stemLen)
-{
-    float longest = trunkLen;
-    for (uint l = 1u; l <= level; l++)
-        longest *= (sp.Levels[l].Length + sp.Levels[l].LengthV);
-    return clamp(stemLen / max(longest, 1e-4), 0.2, 1.0);
-}
 
 void EmitStemTube(
     float3 points[MaxTrunkSegs + 1u],
@@ -377,14 +325,11 @@ void EmitTerminalLeaves(
     float3 invCrownExtent)
 {
     bool spruce = spIdx == 2u;
-    float fullness = Fullness(sp, trunkLen, level, stemLen);
-    uint clusterCount = spruce ? 3u : 2u;
-    uint fullCount = max(clusterCount, uint(round(float(sp.Leaves) * fullness * (spruce ? SpruceCardCount : BroadleafCardCount))));
-    uint count = max(clusterCount, uint(round(float(fullCount) * Push.LeafKeep)));
+    uint fullCount = TwigCardCount(sp, spruce, Fullness(sp, trunkLen, level, stemLen));
+    uint count = max(CardClusters(spruce), uint(round(float(fullCount) * Push.LeafKeep)));
 
     uint rng = HashU32(stemSeed ^ (level * 0x9E3779B1u) ^ 0x4CF5AD43u);
     float turn = NextFloat(rng) * TwoPi;
-    float firstCluster = spruce ? 0.33 : 0.52;
     float2 cardSize = TwigCardSize(sp, spruce) * clamp(trunkLen / max(sp.Height, 1.0), 0.65, 1.45)
         * sqrt(float(fullCount) / float(count));
     float clusterTint = float(HashU32(stemSeed ^ 0x85EBCA6Bu) & 1023u) * (2.0 / 1023.0) - 1.0;
@@ -396,22 +341,8 @@ void EmitTerminalLeaves(
         float roll = Vary(rng, Pi * 0.5);
         float sizeJitter = 1.0 + Vary(rng, 0.22);
 
-        uint cluster = l % clusterCount;
-        uint cardsInCluster = (count + clusterCount - 1u - cluster) / clusterCount;
-        float withinCluster = (float(l / clusterCount) + 0.5) / float(cardsInCluster) - 0.5;
-        float clusterCenter = lerp(firstCluster, 0.86, float(cluster) / float(clusterCount - 1u));
-        float t = saturate(clusterCenter + TerminalClusterSpan * withinCluster);
-        float f = t * float(segCount);
-        uint idx = min(uint(f), segCount - 1u);
-        float fracSeg = f - float(idx);
-        float3 at = lerp(points[idx], points[idx + 1u], fracSeg);
-        float3 pDir = normalize(lerp(dirs[idx], dirs[idx + 1u], fracSeg));
-        float3 pRight = normalize(lerp(rights[idx], rights[idx + 1u], fracSeg));
-        pRight = normalize(pRight - pDir * dot(pRight, pDir));
-
-        float3 axis = RotateAroundAxis(pRight, pDir, turn);
-        float3 leafDir = normalize(RotateAroundAxis(pDir, axis, downAngle));
-        float3 side = normalize(RotateAroundAxis(axis, leafDir, roll));
+        float3 at, leafDir, side;
+        PlaceTwigCard(spruce, l, count, turn, downAngle, roll, segCount, points, dirs, rights, at, leafDir, side);
 
         uint variation = HashU32(stemSeed ^ (l * 0x9E3779B1u + 0xB5297A4Du)) & 63u;
         EmitLeafCard(
@@ -459,9 +390,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
         uint rng = HashU32(Push.Seed ^ 0xA511E9B3u);
         uint formRng = HashU32(Push.Seed ^ 0x68E31DA4u);
         float trunkLen = sp.Height + Vary(rng, sp.HeightV);
-        float trunkRadius = trunkLen * sp.Ratio * (1.0 + Vary(formRng, TrunkDiameterVariation));
-        float lean = TrunkLean[spIdx] * lerp(0.25, 1.0, NextFloat(formRng));
-        float sweep = TrunkSweep[spIdx] * Vary(formRng, 1.0);
+        float trunkRadius = TrunkRadius(sp, trunkLen, formRng);
         float crownBase = sp.BaseSize - edgeCrownLowering(spIdx, edge);
         float barkSeed = float(HashU32(Push.Seed ^ 0x1B873593u) & 0xFFFFu) * (1.0 / 65536.0);
 
@@ -473,37 +402,13 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
         float3 dirs[MaxTrunkSegs + 1u];
         float3 rights[MaxTrunkSegs + 1u];
 
-        float3 pos = float3(0.0, 0.0, 0.0);
-        float3 right = float3(1.0, 0.0, 0.0); // Yaw = 0
-        float3 dir = normalize(float3(0.0, 1.0, 0.0) + right * lean);
-        right = normalize(right - dir * dot(right, dir));
-
-        for (uint s = 0u; s <= segCount; s++)
-        {
-            points[s] = pos;
-            dirs[s] = dir;
-            rights[s] = right;
-            if (s == segCount) break;
-
-            float t = TrunkT(s, segCount);
-            float nextT = TrunkT(s + 1u, segCount);
-            float step = nextT - t;
-            float3 side = RotateAroundAxis(right, dir, NextFloat(rng) * TwoPi);
-            float curve = (stem.Curve + sweep * (1.0 - t - nextT) * 4.0) * step;
-            float3 nextDir = RotateAroundAxis(dir, right, curve);
-            nextDir = RotateAroundAxis(nextDir, side, Vary(rng, stem.CurveV) * step);
-            pos += normalize(dir + nextDir) * (trunkLen * step);
-            dir = normalize(nextDir);
-            right = normalize(right - dir * dot(right, dir));
-        }
+        GrowTrunk(stem, spIdx, float3(0.0), float3(1.0, 0.0, 0.0), trunkLen, segCount, rng, formRng, points, dirs, rights);
 
         EmitStemTube(points, dirs, rights, segCount, trunkSides, trunkRadius, stem.Taper,
             true, false, 0.0, trunkLen, barkSeed, spIdx);
 
         sTrunkLen = trunkLen;
-        float crownF = TrunkSegmentCoordinate(0.5 + 0.5 * crownBase, segCount);
-        uint crownIdx = min(uint(crownF), segCount - 1u);
-        sCrownCenter = lerp(points[crownIdx], points[crownIdx + 1u], crownF - float(crownIdx));
+        sCrownCenter = CrownCenter(points, segCount, crownBase);
 
         if (sp.LevelCount > 1u)
         {
@@ -512,44 +417,8 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
             float turn = NextFloat(rng) * TwoPi;
 
             for (uint c = 0u; c < count; c++)
-            {
-                float u = clamp((float(c) + 0.5 + Vary(rng, 0.3)) / max(float(count), 1.0), 0.0, 1.0);
-                float t = crownBase + (1.0 - crownBase) * u;
-                float f = TrunkSegmentCoordinate(t, segCount);
-                uint idx = min(uint(f), segCount - 1u);
-                float fracSeg = f - float(idx);
-                float3 at, pDir;
-                EvalHermite(points[idx], dirs[idx], points[idx + 1u], dirs[idx + 1u], fracSeg, at, pDir);
-                float3 pRight = normalize(lerp(rights[idx], rights[idx + 1u], fracSeg));
-                pRight = normalize(pRight - pDir * dot(pRight, pDir));
-
-                turn += child.Rotate + Vary(rng, child.RotateV);
-                float3 axis = RotateAroundAxis(pRight, pDir, turn);
-                float lowerCrown = 1.0 - smoothstep(0.22, 0.84, u);
-                float down = child.DownAngle + Vary(rng, child.DownAngleV) + 0.24 * edge * lowerCrown;
-                float3 childDir = normalize(RotateAroundAxis(pDir, axis, down));
-
-                float shapeRatio = ShapeRatio(sp.Shape, (1.0 - t) / max(1.0 - crownBase, 1e-4));
-                float childLen = trunkLen * (child.Length + Vary(rng, child.LengthV)) * shapeRatio;
-                childLen *= 1.0 + spread * (0.26 + 0.74 * lowerCrown);
-                if (isSnag) childLen *= SnagBranchScale;
-                float parentR = trunkRadius * (1.0 - stem.Taper * t);
-                float childR = min(trunkRadius * pow(max(childLen / max(trunkLen, 1e-4), 1e-4), sp.RatioPower), parentR);
-                uint childSeed = HashU32(Push.Seed ^ (c * 2654435761u + 0x3C6EF372u));
-
-                L1BranchJob job;
-                job.Start = at;
-                job.Length = childLen;
-                job.Dir = childDir;
-                job.Radius = childR;
-                job.Right = axis;
-                job.VOffset = t * trunkLen;
-                job.Seed = childSeed;
-                job.Pad0 = 0u;
-                job.Pad1 = 0u;
-                job.Pad2 = 0u;
-                sL1[c] = job;
-            }
+                sL1[c] = TrunkBranch(sp, trunkLen, trunkRadius, Push.Seed, isSnag, crownBase, edge, spread, c, count,
+                    rng, turn, segCount, points, dirs, rights);
             sL1Count = count;
         }
     }
@@ -559,7 +428,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
     // Grow Level 1 branches in parallel (one lane per L1 branch).
     if (lane < sL1Count)
     {
-        L1BranchJob job = sL1[lane];
+        TreeBranch job = sL1[lane];
         StemLevelGpu stem1 = sp.Levels[1];
         bool l1Terminal = sp.LevelCount <= 2u;
         uint segCount1 = clamp(stem1.Segments, 1u, MaxBranchSegs);
@@ -597,19 +466,15 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
         {
             uint sides1 = isCoarse ? 3u : max(3u, uint(round(float(clamp(stem1.Sides, 4u, 5u)) * Push.StemSides)));
             EmitStemTube(points1, dirs1, rights1, segCount1, sides1, job.Radius, stem1.Taper,
-                false, l1Terminal, job.VOffset, job.Length, 0.0, spIdx);
+                false, l1Terminal, job.T * sTrunkLen, job.Length, 0.0, spIdx);
         }
 
         if (!isSnag)
         {
             float trunkLen = sTrunkLen;
             float3 crownCenter = sCrownCenter;
-            float crownAspect = spIdx == 0u ? 0.80 : (spIdx == 1u ? 1.50 : 1.75);
-            float3 crownGradient = float3(1.0, rcp(crownAspect * crownAspect), 1.0);
-            float crownHalfHeight = max(trunkLen * (1.0 - sp.BaseSize + edgeCrownLowering(spIdx, edge)) * 0.5, 0.01);
-            float crownRadius = trunkLen * (spIdx == 0u ? 0.37 : (spIdx == 1u ? 0.28 : 0.24));
-            crownRadius *= 1.0 + spread;
-            float3 invCrownExtent = rcp(max(float3(crownRadius, crownHalfHeight, crownRadius), 0.01));
+            float3 crownGradient = CrownGradient(spIdx);
+            float3 invCrownExtent = InvCrownExtent(sp, spIdx, trunkLen, edge);
 
             if (isCoarse)
             {
@@ -645,35 +510,18 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
 
                 for (uint c = 0u; c < count2; c++)
                 {
-                    float u = clamp((float(c) + 0.5 + Vary(rng1, 0.3)) / max(float(count2), 1.0), 0.0, 1.0);
-                    float t = 0.15 + 0.85 * u;
-                    float f = t * float(segCount1);
-                    uint idx = min(uint(f), segCount1 - 1u);
-                    float fracSeg = f - float(idx);
-                    float3 at = lerp(points1[idx], points1[idx + 1u], fracSeg);
-                    float3 pDir = normalize(lerp(dirs1[idx], dirs1[idx + 1u], fracSeg));
-                    float3 pRight = normalize(lerp(rights1[idx], rights1[idx + 1u], fracSeg));
-                    pRight = normalize(pRight - pDir * dot(pRight, pDir));
+                    TreeBranch twig = BranchTwig(sp, 1u, job.Length, job.Radius, job.Seed, c, count2, rng1, turn2,
+                        segCount1, points1, dirs1, rights1);
 
-                    turn2 += stem2.Rotate + Vary(rng1, stem2.RotateV);
-                    float3 axis = RotateAroundAxis(pRight, pDir, turn2);
-                    float down = stem2.DownAngle + Vary(rng1, stem2.DownAngleV);
-                    float3 childDir = normalize(RotateAroundAxis(pDir, axis, down));
-
-                    float childLen = (stem2.Length + Vary(rng1, stem2.LengthV)) * job.Length * (1.0 - 0.6 * t);
-                    float parentR = job.Radius * (1.0 - stem1.Taper * t);
-                    float childR = min(job.Radius * pow(max(childLen / max(job.Length, 1e-4), 1e-4), sp.RatioPower), parentR);
-                    uint childSeed = HashU32(job.Seed ^ (c * 2654435761u + 0x7F4A7C15u));
-
-                    uint rng2 = HashU32(childSeed ^ (2u * 0x9E3779B1u));
-                    float segLen2 = childLen / float(segCount2);
+                    uint rng2 = HashU32(twig.Seed ^ (2u * 0x9E3779B1u));
+                    float segLen2 = twig.Length / float(segCount2);
                     float3 points2[MaxTrunkSegs + 1u];
                     float3 dirs2[MaxTrunkSegs + 1u];
                     float3 rights2[MaxTrunkSegs + 1u];
 
-                    float3 p2 = at;
-                    float3 d2 = childDir;
-                    float3 r2 = normalize(axis - d2 * dot(axis, d2));
+                    float3 p2 = twig.Start;
+                    float3 d2 = twig.Dir;
+                    float3 r2 = normalize(twig.Right - d2 * dot(twig.Right, d2));
 
                     for (uint s = 0u; s <= segCount2; s++)
                     {
@@ -691,14 +539,14 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
                     }
 
                     // Skip thin Level 2 terminal twigs: at 1.5 cm that saves ~65% of the stem triangles.
-                    if (childR >= Push.MinTwigRadius)
+                    if (twig.Radius >= Push.MinTwigRadius)
                     {
-                        EmitStemTube(points2, dirs2, rights2, segCount2, 3u, childR, stem2.Taper,
-                            false, true, job.VOffset + t * job.Length, childLen, 0.0, spIdx);
+                        EmitStemTube(points2, dirs2, rights2, segCount2, 3u, twig.Radius, stem2.Taper,
+                            false, true, job.T * sTrunkLen + twig.T * job.Length, twig.Length, 0.0, spIdx);
                     }
 
-                    EmitTerminalLeaves(points2, dirs2, rights2, segCount2, childLen, trunkLen,
-                        2u, childSeed, spIdx, sp, stand, crownCenter, crownGradient, invCrownExtent);
+                    EmitTerminalLeaves(points2, dirs2, rights2, segCount2, twig.Length, trunkLen,
+                        2u, twig.Seed, spIdx, sp, stand, crownCenter, crownGradient, invCrownExtent);
                 }
             }
         }

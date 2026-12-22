@@ -414,6 +414,9 @@ static const uint ProbeFlagHasSh       = 1u << 0u;
 static const uint ProbeFlagHasSpecular = 1u << 1u;
 static const uint ProbeFlagIsSphere    = 1u << 2u;
 
+// False in the pipelines for scenes without light probes (LitPipeline.cs).
+[SpecializationConstant] const bool LightProbes = true;
+
 // Evaluates clustered projected OBB decals on a surface using analytic world-space derivatives for crisp mips.
 public void ApplyClusteredDecals(inout Surface s, float3 worldPos, float4 fragCoord, float3 dpdxW, float3 dpdyW)
 {
@@ -534,7 +537,7 @@ void SampleClusteredProbes(
     specWeight = 0.0;
     specRadiance = float3(0.0);
 
-    if (Frame.ProbeTableAddr == 0ull || Frame.DecalProbeCounts.y == 0u ||
+    if (!LightProbes || Frame.ProbeTableAddr == 0ull || Frame.DecalProbeCounts.y == 0u ||
         Frame.ProbeClusterCountsAddr == 0ull || Frame.ProbeClusterIndicesAddr == 0ull)
         return;
 

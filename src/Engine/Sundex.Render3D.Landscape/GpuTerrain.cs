@@ -156,11 +156,11 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
     private readonly Pipeline _depthPipeline;
     private readonly Pipeline _depthOnlyPipeline;
     private readonly Pipeline _shadowPipeline;
-    private readonly Pipeline _forwardPipeline;
+    private readonly LitPipeline _forwardPipeline;
 
     // Lazy-initialized RT terrain BLAS LRU state (zero allocation when RT unsupported or disabled).
     private bool _rtInitialized;
-    private ComputePipeline? _rtEmitPipeline;
+    private readonly ComputePipeline? _rtEmitPipeline;
     private GpuBuffer<ushort>? _rtIndexBuffer;
     private RtTerrainSlot[]? _rtSlots;
     private readonly Dictionary<Vector2i, int> _rtCoordToSlot = new(RtSlotCount);
@@ -244,6 +244,7 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
         _macroShadowPipeline = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/macro_shadow_height"));
         _vistaClipmapPipeline = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/vista_clipmap"));
         _clipmapPipeline = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/terrain_clipmap"));
+        if (_rtSupported) _rtEmitPipeline = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/terrain_rt_emit"));
         var depthShader = _shaders.GetOrLoad("Assets/Shaders/terrain_depth");
         var depthOnlyShader = _shaders.GetOrLoad("Assets/Shaders/terrain_depth_only");
         var forwardShader = _shaders.GetOrLoad("Assets/Shaders/terrain_forward");
@@ -263,7 +264,7 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
             Depth = new DepthState(Test: true, Write: true, Compare: CompareOp.GreaterOrEqual),
             Raster = new RasterState(CullMode.None, DepthClamp: true, DepthBias: true)
         });
-        _forwardPipeline = new Pipeline(new PipelineDescription(forwardShader, [], BlendMode.Opaque)
+        _forwardPipeline = new LitPipeline(new PipelineDescription(forwardShader, [], BlendMode.Opaque)
         {
             Depth = new DepthState(Test: true, Write: false, Compare: CompareOp.Equal),
             Raster = new RasterState(CullMode.Back)
@@ -527,8 +528,6 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
         if (_rtInitialized) return;
         _rtInitialized = true;
 
-        _rtEmitPipeline = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/terrain_rt_emit"));
-
         // Shared static uint16 index buffer: b-c diagonal split matching World.HeightAt & +Y geometric normals.
         var indices = new ushort[RtTrianglesPerChunk * 3];
         var k = 0;
@@ -606,6 +605,15 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
             Sampler.LinearMipmapRepeat);
         cmd.PushConstants(push);
         cmd.Dispatch(MacroShadowRows, 1, 1);
+    }
+
+    public void WarmPipelines(in PipelineWarmer3D warmer)
+    {
+        warmer.Compute(_macroShadowPipeline);
+        warmer.Compute(_vistaClipmapPipeline);
+        warmer.Compute(_clipmapPipeline);
+        if (_rtEmitPipeline is not null) warmer.Compute(_rtEmitPipeline);
+        warmer.Forward(_forwardPipeline);
     }
 
     public void Prepare(ICommandList cmd, in Render3DContext ctx)
@@ -713,7 +721,7 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
     public void DrawForward(ICommandList cmd, in Render3DContext ctx)
     {
         if (_cameraTileCount <= 0) return;
-        DrawTiles(cmd, ctx, _forwardPipeline, _cameraTileBuffer, 0, _cameraTileCount, NoCascade, bindSplat: true);
+        DrawTiles(cmd, ctx, _forwardPipeline.For(ctx.Scene), _cameraTileBuffer, 0, _cameraTileCount, NoCascade, bindSplat: true);
     }
 
     private void DrawTiles(

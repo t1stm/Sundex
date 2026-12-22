@@ -11,18 +11,19 @@ public unsafe partial class VkGraphicsDevice
         private readonly List<Action> _retired = [];
         private readonly List<VkCommandBuffer> _extraMainCommands = [];
         private readonly List<VkCommandBuffer> _extraUploadCommands = [];
+        private readonly List<VkCommandBuffer> _computeCommands = [];
         private readonly List<VkCommandBuffer> _pendingGraphicsCommands = [];
         private readonly List<VkCommandPool> _workerPools = [];
         private readonly List<VkCommandBuffer> _workerCommands = [];
         private readonly Lock _workerLock = new();
         private int _mainIndex;
         private int _uploadIndex;
+        private int _computeCursor;
         private int _workerCursor;
         public readonly VkCommandPool CommandPool;
         public readonly VkCommandPool ComputeCommandPool;
         public readonly VkCommandBuffer UploadCommandBuffer;
         public readonly VkCommandBuffer MainCommandBuffer;
-        public readonly VkCommandBuffer ComputeCommandBuffer;
         public readonly VkSemaphore AcquireSemaphore;
         public VkHostRing? HostRing { get; private set; }
         public ulong TimelineValue { get; set; }
@@ -43,7 +44,7 @@ public unsafe partial class VkGraphicsDevice
         {
             _mainIndex++;
             if (_extraMainCommands.Count < _mainIndex)
-                _extraMainCommands.Add(AllocatePrimaryFromGraphicsPool());
+                _extraMainCommands.Add(AllocatePrimary(CommandPool));
             return CurrentMainCommandBuffer;
         }
 
@@ -51,17 +52,25 @@ public unsafe partial class VkGraphicsDevice
         {
             _uploadIndex++;
             if (_extraUploadCommands.Count < _uploadIndex)
-                _extraUploadCommands.Add(AllocatePrimaryFromGraphicsPool());
+                _extraUploadCommands.Add(AllocatePrimary(CommandPool));
             return CurrentUploadCommandBuffer;
         }
 
-        private VkCommandBuffer AllocatePrimaryFromGraphicsPool()
+        /// <summary>A command buffer for one async compute submission; several can be in flight in the same frame.</summary>
+        public VkCommandBuffer RentComputeCommandBuffer()
+        {
+            if (_computeCursor == _computeCommands.Count)
+                _computeCommands.Add(AllocatePrimary(ComputeCommandPool));
+            return _computeCommands[_computeCursor++];
+        }
+
+        private VkCommandBuffer AllocatePrimary(VkCommandPool pool)
         {
             VkCommandBuffer cmd;
             var allocInfo = new VkCommandBufferAllocateInfo
             {
                 sType = VkStructureType.StructureTypeCommandBufferAllocateInfo,
-                commandPool = CommandPool,
+                commandPool = pool,
                 level = VkCommandBufferLevel.CommandBufferLevelPrimary,
                 commandBufferCount = 1
             };
@@ -102,16 +111,6 @@ public unsafe partial class VkGraphicsDevice
             };
             fixed (VkCommandPool* pCPool = &ComputeCommandPool)
                 Check(Vk.CreateCommandPool(device, &cPoolInfo, null, pCPool), "vkCreateCommandPool(compute)");
-
-            var cAlloc = new VkCommandBufferAllocateInfo
-            {
-                sType = VkStructureType.StructureTypeCommandBufferAllocateInfo,
-                commandPool = ComputeCommandPool,
-                level = VkCommandBufferLevel.CommandBufferLevelPrimary,
-                commandBufferCount = 1
-            };
-            fixed (VkCommandBuffer* pCCmd = &ComputeCommandBuffer)
-                Check(Vk.AllocateCommandBuffers(device, &cAlloc, pCCmd), "vkAllocateCommandBuffers(compute)");
 
             var semInfo = new VkSemaphoreCreateInfo { sType = VkStructureType.StructureTypeSemaphoreCreateInfo };
             fixed (VkSemaphore* pSem = &AcquireSemaphore)
@@ -158,6 +157,7 @@ public unsafe partial class VkGraphicsDevice
         {
             _mainIndex = 0;
             _uploadIndex = 0;
+            _computeCursor = 0;
             _workerCursor = 0;
             _pendingGraphicsCommands.Clear();
             Check(Vk.ResetCommandPool(_device, CommandPool, 0), "vkResetCommandPool");

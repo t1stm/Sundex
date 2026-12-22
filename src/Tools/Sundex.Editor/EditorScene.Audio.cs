@@ -203,7 +203,7 @@ public sealed partial class EditorScene
             var alpha = em.Enabled ? 1f : 0.35f;
             var coreCol = (selected ? ActiveColor : AudioCoreColor) with { W = alpha };
             var coreRadius = selected ? 0.36f : 0.24f;
-            _debug.WireSphere(em.Position, coreRadius, coreCol, DebugDepth.OnTop, selected ? 2.5f : 1.5f);
+            _debug.WireSphere(em.Position, coreRadius, coreCol, DebugDepth.OnTop, selected ? 2.5f : 1.5f, MarkerSegments);
             DrawCross(em.Position, coreRadius * 1.4f, coreCol);
 
             if (selected)

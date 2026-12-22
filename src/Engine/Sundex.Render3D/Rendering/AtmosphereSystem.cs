@@ -85,6 +85,9 @@ internal sealed class AtmosphereSystem : IDisposable
     /// <summary>Current frame's half-resolution volumetric cloud buffer (RGB = radiance, A = transmittance).</summary>
     public GPUTexture CurrentClouds => _clouds[_pingPong]!;
 
+    /// <summary>The buffer that this frame's <see cref="DispatchClouds" /> writes, for use before it runs.</summary>
+    public GPUTexture NextClouds => _clouds[1 - _pingPong]!;
+
     /// <summary>Accumulated world-space cloud wind offset (metres) shared with projected cloud shadows.</summary>
     public Vector2 WindOffset => _windOffset;
 
@@ -172,9 +175,13 @@ internal sealed class AtmosphereSystem : IDisposable
         return u;
     }
 
-    /// <summary>Dispatches the half-resolution volumetric cloud raymarch + temporal reprojection pass.</summary>
+    /// <summary>
+    ///     Dispatches the half-resolution volumetric cloud raymarch + temporal reprojection pass. Without
+    ///     <paramref name="behindGeometry" /> only the parts where <paramref name="depth" /> shows the sky get clouds.
+    /// </summary>
     public void DispatchClouds(ICommandList cmd, AtmosphereSettings settings, in Matrix4 clipToWorldDirection,
-        in Matrix4 viewProj, Vector3 camPos, LightTable lights, float time, int frameIndex)
+        in Matrix4 viewProj, Vector3 camPos, LightTable lights, float time, int frameIndex, GPUTexture depth,
+        bool behindGeometry)
     {
         var prevIdx = _pingPong;
         var currIdx = 1 - _pingPong;
@@ -200,7 +207,7 @@ internal sealed class AtmosphereSystem : IDisposable
             SunDirIntensity = sunDirIntensity,
             SunColorCoverage = sunColorCoverage,
             CloudLayer = cloudLayer,
-            CloudWindOffset = new Vector4(_windOffset.X, _windOffset.Y, 0f, 0f),
+            CloudWindOffset = new Vector4(_windOffset.X, _windOffset.Y, behindGeometry ? 1f : 0f, 0f),
             ScreenAndFrame = new Vector4(dst.Width, dst.Height, frameIndex, reset ? 1f : 0f),
             PrevCameraPos = _lastCloudUniforms.CameraPosTime,
             WindDelta = new Vector4(_windOffset.X - _lastCloudUniforms.CloudWindOffset.X,
@@ -215,6 +222,7 @@ internal sealed class AtmosphereSystem : IDisposable
         cmd.SetStorageTexture(5, dst);
         cmd.SetTexture(6, _cloudDistances[prevIdx]!, Sampler.NearestClamp);
         cmd.SetStorageTexture(7, _cloudDistances[currIdx]!);
+        cmd.SetTexture(8, depth, Sampler.NearestClamp);
         cmd.Dispatch((dst.Width + 7) / 8, (dst.Height + 7) / 8);
 
         _lastCloudViewProj = viewProj;

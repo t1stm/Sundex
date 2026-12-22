@@ -79,7 +79,7 @@ internal sealed unsafe partial class VkMemoryAllocator : IDisposable
             }
             catch (OutOfMemoryException)
             {
-                var stats = RefreshMemoryStats();
+                var stats = QueryMemoryStats();
                 var summary = string.Join(", ", stats.Select(s =>
                     $"[(DeviceLocal={s.DeviceLocal}) Size={s.Size / (1024 * 1024)}MiB Budget={s.Budget / (1024 * 1024)}MiB Sundex={s.SundexUsage / (1024 * 1024)}MiB]"));
                 throw new OutOfMemoryException(
@@ -101,7 +101,7 @@ internal sealed unsafe partial class VkMemoryAllocator : IDisposable
         if (alloc.Memory != VkDeviceMemory.Zero) Vk.FreeMemory(_vk.Device, alloc.Memory, null);
     }
 
-    public MemoryHeapStats[] RefreshMemoryStats()
+    public MemoryHeapStats[] QueryMemoryStats()
     {
         var count = (int)_memProps.memoryHeapCount;
         var result = new MemoryHeapStats[count];

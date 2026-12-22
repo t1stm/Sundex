@@ -26,6 +26,9 @@ public sealed class ShadowCascades : IDisposable
         }
     } = MaxDistance;
 
+    /// <summary>A cascade's size as a fraction of the last one's.</summary>
+    public static float RelativeSize(int cascade) => FullSplits[cascade] / MaxDistance;
+
     /// <summary>Per-cascade depth bias for the shadow test, about 5 cm in each cascade's depth range.</summary>
     public Vector4 DepthBias { get; private set; }
 
@@ -45,20 +48,18 @@ public sealed class ShadowCascades : IDisposable
         Vector3 cameraPosition,
         Vector3 cameraForward,
         Vector3 sunDirection,
-        bool stabilizeLastCascade = false,
-        bool updateMiddleCascade = true,
-        bool updateLastCascade = true)
+        bool stabilizeLastCascade,
+        uint drawnCascades)
     {
         Span<float> bias = stackalloc float[CascadeCount];
-        bias[CascadeCount - 2] = DepthBias.Z;
-        bias[CascadeCount - 1] = DepthBias.W;
+        for (var i = 0; i < CascadeCount; i++) bias[i] = DepthBias[i];
         var lightDir = Vector3.Normalize(sunDirection);
         var up = MathF.Abs(lightDir.Y) > 0.99f ? Vector3.UnitZ : Vector3.UnitY;
 
         for (var i = 0; i < CascadeCount; i++)
         {
             // One that isn't redrawn keeps the matrix its shadow map was drawn with.
-            if ((i == CascadeCount - 2 && !updateMiddleCascade) || (i == CascadeCount - 1 && !updateLastCascade)) continue;
+            if ((drawnCascades & (1u << i)) == 0) continue;
             var radius = SplitDistances[i];
             // Most of a camera-centred cascade would lie behind the camera.
             var center = cameraPosition + cameraForward * (radius * 0.5f);

@@ -25,12 +25,11 @@ public enum DebugDepth
 public sealed class DebugDraw3D : ICustomGeometry3D, IDisposable
 {
     [StructLayout(LayoutKind.Sequential)]
-    private struct Vertex
+    private struct Primitive
     {
-        public Vector3 Position;
-        public Vector3 Other;
+        public Vector3 A, B, C; // a line has no C
         public uint Color;
-        public float HalfWidth;
+        public float HalfWidth; // zero for a triangle
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -42,16 +41,17 @@ public sealed class DebugDraw3D : ICustomGeometry3D, IDisposable
         public float Pad;
     }
 
-    private readonly List<Vertex> _tested = [];
-    private readonly List<Vertex> _onTop = [];
+    private readonly List<Primitive> _tested = [];
+    private readonly List<Primitive> _onTop = [];
     private readonly Shader _shader = Render3DShaders.LoadOwned("debug_draw");
     private readonly Pipeline _pipeline;
-    private readonly GpuBuffer<Vertex> _buffer = new(BufferUsage.Vertex) { Placement = MemoryPlacement.DeviceMapped };
+    private readonly GpuBuffer<Primitive> _buffer = new(BufferUsage.Vertex) { Placement = MemoryPlacement.DeviceMapped };
     private int _uploadedTested, _uploadedOnTop;
 
     public DebugDraw3D()
     {
-        var layout = new VertexBufferLayout()
+        var layout = new VertexBufferLayout(VertexStepRate.Instance)
+            .Push(VertexFormat.Float, 3)
             .Push(VertexFormat.Float, 3)
             .Push(VertexFormat.Float, 3)
             .Push(VertexFormat.NormalizedByte, 4)
@@ -65,10 +65,10 @@ public sealed class DebugDraw3D : ICustomGeometry3D, IDisposable
     /// <summary>How opaque the hidden parts of <see cref="DebugDepth.Tested" /> shapes are, from 0 to 1.</summary>
     public float HiddenAlpha { get; set; } = 0.2f;
 
-    /// <summary>Vertices held now, both depth modes.</summary>
-    public int VertexCount => _tested.Count + _onTop.Count;
+    /// <summary>Lines and triangles held now, both depth modes.</summary>
+    public int PrimitiveCount => _tested.Count + _onTop.Count;
 
-    public bool DrawsOverlay => VertexCount > 0;
+    public bool DrawsOverlay => PrimitiveCount > 0;
 
     public void Clear()
     {
@@ -79,16 +79,7 @@ public sealed class DebugDraw3D : ICustomGeometry3D, IDisposable
     public void Line(Vector3 a, Vector3 b, Vector4 color, DebugDepth depth = DebugDepth.Tested, float width = 0f)
     {
         var half = (width > 0f ? width : LineWidth) * 0.5f;
-        var packed = Pack(color);
-        var list = Queue(depth);
-        // Corners a+ and b+ lie on one side: each end measures its side from itself to the other end.
-        var first = list.Count;
-        CollectionsMarshal.SetCount(list, first + 6);
-        var v = CollectionsMarshal.AsSpan(list).Slice(first, 6);
-        v[0] = new Vertex { Position = a, Other = b, Color = packed, HalfWidth = half };
-        v[1] = v[3] = new Vertex { Position = a, Other = b, Color = packed, HalfWidth = -half };
-        v[2] = v[5] = new Vertex { Position = b, Other = a, Color = packed, HalfWidth = -half };
-        v[4] = new Vertex { Position = b, Other = a, Color = packed, HalfWidth = half };
+        Queue(depth).Add(new Primitive { A = a, B = b, Color = Pack(color), HalfWidth = half });
     }
 
     /// <summary>Lines through <paramref name="points" />, back to the first when <paramref name="closed" />.</summary>
@@ -101,11 +92,7 @@ public sealed class DebugDraw3D : ICustomGeometry3D, IDisposable
 
     public void Triangle(Vector3 a, Vector3 b, Vector3 c, Vector4 color, DebugDepth depth = DebugDepth.Tested)
     {
-        var packed = Pack(color);
-        var list = Queue(depth);
-        list.Add(new Vertex { Position = a, Color = packed });
-        list.Add(new Vertex { Position = b, Color = packed });
-        list.Add(new Vertex { Position = c, Color = packed });
+        Queue(depth).Add(new Primitive { A = a, B = b, C = c, Color = Pack(color) });
     }
 
     /// <summary>A flat quad with corners in order around it.</summary>
@@ -199,12 +186,15 @@ public sealed class DebugDraw3D : ICustomGeometry3D, IDisposable
         }
     }
 
-    public void WireSphere(Vector3 center, float radius, Vector4 color, DebugDepth depth = DebugDepth.Tested, float width = 0f)
+    /// <summary>Three circles of <paramref name="segments" /> lines, which has to divide 48.</summary>
+    public void WireSphere(Vector3 center, float radius, Vector4 color, DebugDepth depth = DebugDepth.Tested, float width = 0f,
+        int segments = 48)
     {
-        var previous = UnitCircle[^1] * radius;
-        foreach (var unit in UnitCircle)
+        var step = UnitCircle.Length / segments;
+        var previous = UnitCircle[0] * radius;
+        for (var i = 1; i <= segments; i++)
         {
-            var point = unit * radius;
+            var point = UnitCircle[i * step % UnitCircle.Length] * radius;
             Line(center + new Vector3(0f, previous.X, previous.Y), center + new Vector3(0f, point.X, point.Y), color, depth, width);
             Line(center + new Vector3(previous.X, 0f, previous.Y), center + new Vector3(point.X, 0f, point.Y), color, depth, width);
             Line(center + new Vector3(previous.X, previous.Y, 0f), center + new Vector3(point.X, point.Y, 0f), color, depth, width);
@@ -297,7 +287,7 @@ public sealed class DebugDraw3D : ICustomGeometry3D, IDisposable
     {
         _uploadedTested = _tested.Count;
         _uploadedOnTop = _onTop.Count;
-        if (VertexCount == 0) return;
+        if (PrimitiveCount == 0) return;
         // Joined for the upload only: the tested shapes, then the ones on top.
         _tested.AddRange(_onTop);
         _buffer.SetData(CollectionsMarshal.AsSpan(_tested));
@@ -320,13 +310,13 @@ public sealed class DebugDraw3D : ICustomGeometry3D, IDisposable
         if (_uploadedTested > 0)
         {
             commands.PushConstants(push);
-            commands.Draw(_uploadedTested);
+            commands.Draw(6, _uploadedTested);
         }
         if (_uploadedOnTop > 0)
         {
             push.HiddenAlpha = -1f;
             commands.PushConstants(push);
-            commands.Draw(_uploadedOnTop, firstVertex: _uploadedTested);
+            commands.Draw(6, _uploadedOnTop, firstInstance: _uploadedTested);
         }
     }
 
@@ -349,7 +339,7 @@ public sealed class DebugDraw3D : ICustomGeometry3D, IDisposable
         return points;
     }
 
-    private List<Vertex> Queue(DebugDepth depth) => depth == DebugDepth.OnTop ? _onTop : _tested;
+    private List<Primitive> Queue(DebugDepth depth) => depth == DebugDepth.OnTop ? _onTop : _tested;
 
     private static uint Pack(Vector4 color)
     {

@@ -2,7 +2,7 @@
 // Reprojects current worldPos using PrevViewProj (no forward velocity dependency), validates history with
 // 2x2 bilateral depth-plane + normal + world-distance tests, applies a strict foliage motion history cap
 // (<= 8 frames) so wind-blown leaves & grass never ghost, and tracks luminance moments (mean, mean^2) + hitT.
-import sundex;
+import r3d_rt_gather_common;
 
 struct RtTemporalParams
 {
@@ -32,31 +32,16 @@ struct RtTemporalParams
 [[vk::binding(7, 0)]] Sampler2D PrevDepthNormalTex;
 [[vk::binding(8, 0)]] RWTexture2D<float4> OutIndirect;     // rgb = accumulated E/Pi, a = variance
 [[vk::binding(9, 0)]] RWTexture2D<float4> OutMoments;      // x = m1, y = m2, z = histLen, w = filteredHitT
-[[vk::binding(10, 0)]] RWTexture2D<float4> OutDepthNormal; // rgb = unit world N, w = float32 depth
+[[vk::binding(10, 0)]] RWTexture2D<float4> OutDepthNormal; // rgb = unit world N, w = float32 depth (0 = no surface)
 
-static const int2 CheckerOffsets[4] = {
-    int2(0, 0), int2(1, 1), int2(1, 0), int2(0, 1)
-};
-
-float Luma(float3 c)
+int2 FullPixel(int2 tracePx, uint frameIndex)
 {
-    return dot(c, float3(0.2126, 0.7152, 0.0722));
+    return RtGatherFullPixel(tracePx, frameIndex, Params.HalfRes != 0u, uint2(Params.FullWidth, Params.FullHeight));
 }
 
-int2 TraceToFullPx(int2 tracePx, uint frameIndex)
+float3 WorldPos(int2 fullPx, float depth, float4x4 invViewProj)
 {
-    int2 fullMax = int2(int(Params.FullWidth) - 1, int(Params.FullHeight) - 1);
-    return Params.HalfRes != 0u
-        ? min(tracePx * 2 + CheckerOffsets[frameIndex & 3u], fullMax)
-        : tracePx;
-}
-
-float3 ReconstructWorldPos(int2 fullPx, float depth, float4x4 invVP)
-{
-    float2 uv = (float2(fullPx) + 0.5) / float2(float(Params.FullWidth), float(Params.FullHeight));
-    float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
-    float4 wp = mul(float4(ndc, depth, 1.0), invVP);
-    return wp.xyz / max(wp.w, 1e-7);
+    return RtGatherWorldPos(fullPx, depth, uint2(Params.FullWidth, Params.FullHeight), invViewProj);
 }
 
 [shader("compute")]
@@ -66,7 +51,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     if (tid.x >= Params.TraceWidth || tid.y >= Params.TraceHeight) return;
 
     int2 px = int2(tid.xy);
-    int2 fullPx = TraceToFullPx(px, Params.FrameIndex);
+    int2 fullPx = FullPixel(px, Params.FrameIndex);
 
     float depth = DepthTex.Load(int3(fullPx, 0)).r;
     float4 nr = NormalRoughnessTex.Load(int3(fullPx, 0));
@@ -82,7 +67,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
 
     float3 N = nr.rgb * rsqrt(nrLenSq);
     bool isFoliage = nr.a > 1.1;
-    float3 worldPos = ReconstructWorldPos(fullPx, depth, Params.InvViewProj);
+    float3 worldPos = WorldPos(fullPx, depth, Params.InvViewProj);
     float viewDist = length(worldPos - Params.CameraPosNear.xyz);
 
     // Hybrid distance gate: zero OutDepthNormal past FgTraceMaxDist so all 3 à-trous passes
@@ -105,7 +90,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     int2 traceMax = int2(int(Params.TraceWidth) - 1, int(Params.TraceHeight) - 1);
     float3 sumC = rawRad;
     float3 sumC2 = rawRad * rawRad;
-    float sumL = Luma(rawRad);
+    float sumL = RtGatherLuma(rawRad);
     float sumL2 = sumL * sumL;
     float nCount = 1.0;
 
@@ -117,7 +102,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
         {
             if (dx == 0 && dy == 0) continue;
             int2 q = clamp(px + int2(dx, dy), int2(0, 0), traceMax);
-            int2 qFull = TraceToFullPx(q, Params.FrameIndex);
+            int2 qFull = FullPixel(q, Params.FrameIndex);
             float qDepth = DepthTex.Load(int3(qFull, 0)).r;
             if (qDepth <= 1e-6) continue;
             float4 qNr = NormalRoughnessTex.Load(int3(qFull, 0));
@@ -126,13 +111,13 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
             float3 qN = qNr.rgb * rsqrt(qLenSq);
             if (dot(N, qN) < 0.85) continue;
 
-            float3 qPos = ReconstructWorldPos(qFull, qDepth, Params.InvViewProj);
+            float3 qPos = WorldPos(qFull, qDepth, Params.InvViewProj);
             if (length(qPos - Params.CameraPosNear.xyz) > Params.FgTraceMaxDist) continue;
             if (abs(dot(qPos - worldPos, N)) > max(0.12, 0.03 * viewDist)) continue;
 
             float3 qRad = max(RawGatherTex.Load(int3(q, 0)).rgb, float3(0.0));
             if (any(isnan(qRad)) || any(isinf(qRad))) continue;
-            float ql = Luma(qRad);
+            float ql = RtGatherLuma(qRad);
             sumC += qRad;
             sumC2 += qRad * qRad;
             sumL += ql;
@@ -148,7 +133,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     float spatialVar = max(sumL2 * invN - meanL * meanL, 0.0);
 
     // Gentle firefly clamp on the single-spp sample relative to its valid local neighborhood.
-    float rawL = Luma(rawRad);
+    float rawL = RtGatherLuma(rawRad);
     float maxFireflyL = max(meanL * 5.0 + 1.5, 4.0);
     if (rawL > maxFireflyL)
         rawRad *= maxFireflyL / max(rawL, 1e-5);
@@ -195,14 +180,14 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
 
                     float4 prevDN = PrevDepthNormalTex.Load(int3(q, 0));
                     float prevDepth = prevDN.w;
+                    if (prevDepth <= 1e-6) continue;
                     float3 prevN = prevDN.rgb;
-                    if (prevDepth <= 1e-6 || dot(prevN, prevN) < 0.25) continue;
 
                     float nDot = dot(N, prevN);
                     if (nDot < 0.90) continue;
 
-                    int2 qPrevFull = TraceToFullPx(q, Params.PrevFrameIndex);
-                    float3 prevPos = ReconstructWorldPos(qPrevFull, prevDepth, Params.PrevInvViewProj);
+                    int2 qPrevFull = FullPixel(q, Params.PrevFrameIndex);
+                    float3 prevPos = WorldPos(qPrevFull, prevDepth, Params.PrevInvViewProj);
 
                     float planeDist = abs(dot(worldPos - prevPos, N));
                     if (planeDist > maxPlaneDist) continue;
@@ -229,7 +214,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
         }
     }
 
-    float luma = Luma(rawRad);
+    float luma = RtGatherLuma(rawRad);
     float3 outRad;
     float outM1, outM2, outHistLen, outHitT, outVar;
 

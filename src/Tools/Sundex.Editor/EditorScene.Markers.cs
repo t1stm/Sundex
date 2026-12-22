@@ -8,6 +8,9 @@ namespace Sundex.Editor;
 // clearing and deleting the selected one, refreshing their panels, and moving them with the transform gizmo.
 public sealed partial class EditorScene
 {
+    // Lines per circle of a marker's small sphere.
+    private const int MarkerSegments = 16;
+
     private bool HasMarkerGizmoTarget =>
         _selectedLightId.HasValue || _selectedVolumeId.HasValue || _selectedAudioEmitterId.HasValue
         || _selectedWaterBodyId.HasValue || SelectedSpawn.HasValue;

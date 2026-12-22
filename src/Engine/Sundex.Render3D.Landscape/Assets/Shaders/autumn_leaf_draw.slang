@@ -1,6 +1,6 @@
 // Transparent mesh-shader renderer for 3D tumbling autumn falling leaves & ground-piled leaves.
 // Runs inside SkyTransparentParticles (ColorCount = 1 HDR target, reversed-Z depth test, depth write off,
-// premultiplied alpha, CullMode.None). 64 threads / 16 leaves = 64 verts, 32 tris per workgroup.
+// premultiplied alpha, CullMode.None). One thread per leaf, 64 leaves = up to 256 verts, 128 tris per workgroup.
 import sundex;
 import r3d_common;
 import r3d_atmosphere;
@@ -46,7 +46,7 @@ struct LeafVertex
     nointerpolation float  Stand     : TEXCOORD5; // local canopy coverage for subtle ground-pile AO
 };
 
-groupshared uint sAnyAlive;
+groupshared uint sAlive;
 
 struct LeafSampleGrad
 {
@@ -103,21 +103,20 @@ LeafSampleGrad LeafAtlasGrad(float2 uv, uint tileIdx)
 void meshMain(
     uint3 groupId : SV_GroupID,
     uint gtid : SV_GroupIndex,
-    OutputVertices<LeafVertex, 64> verts,
-    OutputIndices<uint3, 32> tris)
+    OutputVertices<LeafVertex, 256> verts,
+    OutputIndices<uint3, 128> tris)
 {
-    if (gtid == 0u) sAnyAlive = 0u;
+    if (gtid == 0u) sAlive = 0u;
     GroupMemoryBarrierWithGroupSync();
 
-    uint pLocal = gtid >> 2u;
-    uint corner = gtid & 3u;
-    uint idx    = groupId.x * 16u + pLocal;
+    uint idx = groupId.x * 64u + gtid;
 
     bool alive = false;
-    float4 clipPos = float4(0.0, 0.0, -1.0, 1.0);
-    float3 worldVert = float3(0.0);
+    uint slot = 0u;
+    float3 center = float3(0.0);
+    float3 halfRight = float3(0.0);
+    float3 halfForward = float3(0.0);
     float3 leafNormal = float3(0.0, 1.0, 0.0);
-    float2 leafUv = float2(0.0);
     float4 colorFade = float4(0.0);
     uint tileFlags = 0u;
     float stand = 0.0;
@@ -240,49 +239,37 @@ void meshMain(
                         ? sampleVistaSurface(VistaAtlas, p.Pos.xz, 0u).a
                         : 0.75;
 
-                    float2 uvCorner = float2((corner & 1u) != 0u ? 1.0 : 0.0, (corner & 2u) != 0u ? 1.0 : 0.0);
-                    float2 localXY  = uvCorner * 2.0 - 1.0;
-                    worldVert = p.Pos + axisRight * (localXY.x * halfW) + axisForward * (localXY.y * halfL);
-                    clipPos   = mul(float4(worldVert, 1.0), View.ViewProjection);
-                    leafUv    = uvCorner;
-                    colorFade = float4(baseCol, fade);
-                    tileFlags = tile | (species << 2u) | (settled ? 8u : 0u);
-                    alive     = true;
+                    center      = p.Pos;
+                    halfRight   = axisRight * halfW;
+                    halfForward = axisForward * halfL;
+                    colorFade   = float4(baseCol, fade);
+                    tileFlags   = tile | (species << 2u) | (settled ? 8u : 0u);
+                    alive       = true;
                 }
             }
         }
     }
 
-    if (alive && corner == 0u)
-        InterlockedOr(sAnyAlive, 1u);
+    if (alive) InterlockedAdd(sAlive, 1u, slot);
     GroupMemoryBarrierWithGroupSync();
+    SetMeshOutputCounts(sAlive * 4u, sAlive * 2u);
+    if (!alive) return;
 
-    if (sAnyAlive == 0u)
+    uint vBase = slot * 4u;
+    for (uint corner = 0u; corner < 4u; ++corner)
     {
-        SetMeshOutputCounts(0u, 0u);
-        return;
+        LeafVertex v;
+        v.Uv        = float2(float(corner & 1u), float(corner >> 1u));
+        v.WorldPos  = center + halfRight * (v.Uv.x * 2.0 - 1.0) + halfForward * (v.Uv.y * 2.0 - 1.0);
+        v.Pos       = mul(float4(v.WorldPos, 1.0), View.ViewProjection);
+        v.Normal    = leafNormal;
+        v.ColorFade = colorFade;
+        v.TileFlags = tileFlags;
+        v.Stand     = stand;
+        verts[vBase + corner] = v;
     }
-
-    SetMeshOutputCounts(64u, 32u);
-
-    LeafVertex v;
-    v.Pos       = clipPos;
-    v.WorldPos  = worldVert;
-    v.Normal    = leafNormal;
-    v.Uv        = leafUv;
-    v.ColorFade = colorFade;
-    v.TileFlags = tileFlags;
-    v.Stand     = stand;
-    verts[gtid] = v;
-
-    if (gtid < 32u)
-    {
-        uint tp    = gtid >> 1u;
-        uint vBase = tp * 4u;
-        tris[gtid] = (gtid & 1u) == 0u
-            ? uint3(vBase, vBase + 1u, vBase + 3u)
-            : uint3(vBase, vBase + 3u, vBase + 2u);
-    }
+    tris[slot * 2u]      = uint3(vBase, vBase + 1u, vBase + 3u);
+    tris[slot * 2u + 1u] = uint3(vBase, vBase + 3u, vBase + 2u);
 }
 
 [shader("fragment")]

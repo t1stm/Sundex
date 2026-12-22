@@ -11,10 +11,12 @@ import r3d_atmosphere;
 
 [[vk::binding(6, 0)]] Sampler2D PrevDistance;
 [[vk::binding(7, 0)]] RWTexture2D<float> OutDistance;
+[[vk::binding(8, 0)]] Sampler2D DepthTex;
 
 static const float PlanetR = 6360000.0;
 static const float4 ClearCloud = float4(0.0, 0.0, 0.0, 1.0);
 groupshared float4 CurrentTile[8][8];
+groupshared uint TileNeeded;
 
 // Interleaved gradient noise (Jimenez 2014), shifted through its strata each frame.
 float IgnDither(uint2 px, uint frame)
@@ -207,12 +209,37 @@ float4 TraceClouds(uint2 px, float3 rd, out float meanDist)
     return lerp(ClearCloud, float4(min(radiance, 64.0), saturate(transmittance)), distanceFade);
 }
 
+// Whether one of this lane's 3x3 pixels shows the sky. A tile's 64 lanes cover its 16x16 full-resolution pixels and the
+// four around them, which is how far UpsampleClouds (sky.slang) reaches.
+bool SeesSky(uint2 tile, uint2 lane)
+{
+    uint2 depthSize;
+    DepthTex.GetDimensions(depthSize.x, depthSize.y);
+    int2 first = int2(tile * 16u + lane * 3u) - 4;
+    float farthest = 1.0;
+    for (int i = 0; i < 9; i++)
+        farthest = min(farthest, DepthTex.Load(int3(clamp(first + int2(i % 3, i / 3), int2(0), int2(depthSize) - 1), 0)).r);
+    return farthest <= 0.0;
+}
+
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void computeMain(uint3 tid : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID)
+void computeMain(uint3 groupId : SV_GroupID, uint3 tid : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID)
 {
     uint2 size = uint2(Atmo.ScreenAndFrame.xy);
     bool inBounds = all(tid.xy < size);
+    if (all(lane.xy == 0u)) TileNeeded = 0u;
+    GroupMemoryBarrierWithGroupSync();
+    if (Atmo.CloudWindOffset.z > 0.5 || SeesSky(groupId.xy, lane.xy)) InterlockedOr(TileNeeded, 1u);
+    GroupMemoryBarrierWithGroupSync();
+    if (TileNeeded == 0u)
+    {
+        if (!inBounds) return;
+        OutClouds[tid.xy] = ClearCloud;
+        OutDistance[tid.xy] = 0.0;
+        return;
+    }
+
     float2 uv = (float2(tid.xy) + 0.5) / float2(size);
     float3 rd = ReconstructSkyDirection(uv, Atmo.ClipToWorldDirection);
     float meanDist = 0.0;

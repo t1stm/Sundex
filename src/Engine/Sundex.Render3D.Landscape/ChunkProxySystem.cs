@@ -155,6 +155,8 @@ public sealed class ChunkProxySystem : ICustomGeometry3D, IDisposable
 
     internal bool PlacementReady(PlacementRequest request) => _stagedRequest == request;
 
+    public void WarmPipelines(in PipelineWarmer3D warmer) => warmer.Forward(_forwardPipeline);
+
     public void Prepare(ICommandList cmd, in Render3DContext ctx)
     {
         _frame++;
@@ -273,7 +275,7 @@ public sealed class ChunkProxySystem : ICustomGeometry3D, IDisposable
             TerrainSeed = _world.Seed,
             LodDistances = new Vector4(GpuGrass.Lod0End, GpuGrass.Lod1End, GpuGrass.Lod2StartFade, GpuGrass.Lod2Cutoff),
             BladeParams = new Vector4(GpuGrass.ProxyFadeStart, GpuGrass.ProxyFadeEnd, 0f, ctx.Time),
-            PatchCount = (uint)_drawCount,
+            BucketOrChunkCount = (uint)_drawCount,
             SeasonParams = new Vector4(_world.Season, 0f, 0f, 0f)
         };
         var push = new DrawPush { FirstBatch = 0u, Cascade = uint.MaxValue };

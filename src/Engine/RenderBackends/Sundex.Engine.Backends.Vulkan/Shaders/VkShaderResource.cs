@@ -84,7 +84,11 @@ internal sealed unsafe partial class VkShaderResource : IDisposable
             try
             {
                 var created = Create(vk, shader);
-                existing?.Dispose();
+                if (existing is not null)
+                {
+                    vk.Pipelines.WaitForWarming();
+                    existing.Dispose();
+                }
                 return shader.Backing.Set(vk, created);
             }
             catch (Exception ex) when (existing is not null)

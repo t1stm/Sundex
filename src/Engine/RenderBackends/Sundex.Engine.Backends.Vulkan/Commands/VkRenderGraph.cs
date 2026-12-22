@@ -156,12 +156,16 @@ internal sealed unsafe class VkRenderGraph : IDisposable
         }
     }
 
+    /// <summary>
+    ///     Runs a pass on the compute queue. The graphics work before it is submitted for it to wait on, and the next
+    ///     graphics submission waits for it in turn, both on the GPU.
+    /// </summary>
     private void ExecuteAsyncComputePass(RenderGraph.PassRecord pass, PassResources res, int slot, int order)
     {
         var graphicsTimeline = _vk.FlushGraphicsMidFrame();
 
         var frame = _vk.CurrentFrame;
-        var cmd = frame.ComputeCommandBuffer;
+        var cmd = frame.RentComputeCommandBuffer();
         var begin = new VkCommandBufferBeginInfo
         {
             sType = VkStructureType.StructureTypeCommandBufferBeginInfo,
@@ -231,17 +235,6 @@ internal sealed unsafe class VkRenderGraph : IDisposable
             pSignalSemaphoreInfos = &sigInfo
         };
         VkGraphicsDevice.Check(Vk.QueueSubmit2(_vk.ComputeQueue, 1, &submit, VkFence.Zero), "vkQueueSubmit2(asyncCompute)");
-
-        // Synchronize compute completion before subsequent graphics passes
-        var tl = _vk.ComputeTimelineSemaphore;
-        var wInfo = new VkSemaphoreWaitInfo
-        {
-            sType = VkStructureType.StructureTypeSemaphoreWaitInfo,
-            semaphoreCount = 1,
-            pSemaphores = &tl,
-            pValues = &sigVal
-        };
-        VkGraphicsDevice.Check(Vk.WaitSemaphores(_vk.Device, &wInfo, ulong.MaxValue), "vkWaitSemaphores(compute)");
     }
 
     private void ExecuteParallelGraphicsBatch(

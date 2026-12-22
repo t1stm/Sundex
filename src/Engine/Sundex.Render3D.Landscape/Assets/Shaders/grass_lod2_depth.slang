@@ -13,6 +13,7 @@ import grass_common;
 [[vk::binding(15, 0)]] Sampler2DArray TerrainSplat;
 [[vk::binding(16, 0)]] Sampler2DArray WorldHeight;
 [[vk::binding(19, 0)]] Sampler2DArray VistaAtlas;
+[[vk::binding(21, 0)]] StructuredBuffer<uint> Counters;
 
 struct GrassDepthVertex
 {
@@ -36,14 +37,14 @@ void meshMain(
     // Far patches need 8 blades at most, so one group draws four of them.
     uint patchesPerGroup = uint(GrassDraw.seasonParams.z);
     uint bladesPerPatch = 32u / patchesPerGroup;
-    uint patchIdx = (groupId.x + groupId.y * GrassDraw.counts.y) * patchesPerGroup + gtid / bladesPerPatch;
+    uint patchIdx = groupId.x * patchesPerGroup + gtid / bladesPerPatch;
     uint bladeSlot = gtid % bladesPerPatch;
 
     GrassBlade b = (GrassBlade)0;
     float budget = 8.0;
-    if (patchIdx < GrassDraw.counts.x)
+    if (patchIdx < Counters[GrassCount(GrassDraw.counts.x)])
     {
-        GrassPatch patch = Patches[patchIdx];
+        GrassPatch patch = Patches[GrassDraw.counts.x * GrassBucketCapacity + patchIdx];
         budget = lod2BladeBudget(patch, Frame.CameraPosNear.xyz, GrassDraw);
         if (bladeSlot < uint(ceil(budget)))
             b = evaluateGrassBlade(

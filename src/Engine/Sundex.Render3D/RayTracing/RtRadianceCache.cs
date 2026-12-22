@@ -151,7 +151,8 @@ public sealed class RtRadianceCache : IDisposable
             Width = width,
             Height = height,
             FrameIndex = frameIndex,
-            RecordCount = recordCount
+            RecordCount = recordCount,
+            SeedFrames = RenderRates.CacheSeedFrames
         });
         cmd.Dispatch((tilesX + 7) / 8, (tilesY + 7) / 8);
     }
@@ -321,6 +322,7 @@ public sealed class RtRadianceCache : IDisposable
         public uint Height;
         public uint FrameIndex;
         public uint RecordCount;
+        public uint SeedFrames;
     }
 
     [StructLayout(LayoutKind.Sequential)]

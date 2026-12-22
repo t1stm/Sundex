@@ -25,10 +25,9 @@ public readonly record struct GpuPrecipitationStats(
 /// </summary>
 public sealed class GpuPrecipitation : ICustomGeometry3D, IDisposable
 {
-    public const int ParticleCount = 24_576; // 1,536 mesh workgroups of 16 particles (384 compute groups of 64)
+    public const int ParticleCount = 24_576; // groups of 64 in both the compute and the mesh shader
     private const int ParticleStrideBytes = 32; // float3 Pos, float Seed, float3 PrevPos, float Age
-    private const int SimGroupSize = 64;
-    private const int MeshParticlesPerGroup = 16;
+    private const int GroupSize = 64;
     private const float TeleportResetDistanceSq = 16f * 16f;
 
     [StructLayout(LayoutKind.Sequential)]
@@ -107,9 +106,9 @@ public sealed class GpuPrecipitation : ICustomGeometry3D, IDisposable
             return;
         }
 
-        // Round active count to a multiple of SimGroupSize (64) for clean compute & mesh dispatch alignment.
-        var desired = Math.Clamp((int)MathF.Ceiling(ParticleCount * amount / SimGroupSize) * SimGroupSize,
-            SimGroupSize, ParticleCount);
+        // Round active count to a multiple of GroupSize (64) for clean compute & mesh dispatch alignment.
+        var desired = Math.Clamp((int)MathF.Ceiling(ParticleCount * amount / GroupSize) * GroupSize,
+            GroupSize, ParticleCount);
         _activeCount = desired;
 
         var camPos = ctx.Camera.Position;
@@ -143,7 +142,7 @@ public sealed class GpuPrecipitation : ICustomGeometry3D, IDisposable
         cmd.SetTexture(6, _wind.Cascade1Texture, Sampler.LinearMipmapRepeat);
         cmd.SetTexture(7, _terrain.HeightAtlas, Sampler.LinearMipmapRepeat);
         cmd.SetStorageBuffer(8, _particleBuffer, writable: true);
-        cmd.Dispatch(_activeCount / SimGroupSize);
+        cmd.Dispatch(_activeCount / GroupSize);
 
         _lastCamPos = camPos;
         _lastIsRain = isRain;
@@ -180,7 +179,7 @@ public sealed class GpuPrecipitation : ICustomGeometry3D, IDisposable
         cmd.PushUniforms(11, in drawUniforms);
         cmd.SetTexture(12, _terrain.HeightAtlas, Sampler.LinearMipmapRepeat);
         cmd.SetTexture(13, _terrain.VistaAtlas, Sampler.LinearMipmapRepeat);
-        cmd.DrawMeshTasks((_activeCount + MeshParticlesPerGroup - 1) / MeshParticlesPerGroup, 1, 1);
+        cmd.DrawMeshTasks(_activeCount / GroupSize);
     }
 
     public void Dispose()

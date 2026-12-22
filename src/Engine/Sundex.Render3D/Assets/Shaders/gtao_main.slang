@@ -18,12 +18,12 @@
 // Changed for Sundex: XeGTAO_MainPass and vaGTAO.hlsl's CSGTAOHigh (3 slices, 3 steps) as one compute shader, in
 // full precision with the default constants. Normals come from the depth in place
 // (XE_GTAO_GENERATE_NORMALS_INPLACE, with XE_GTAO_FP32_DEPTHS). The point-clamp MIP sampling is a Load from the
-// nearest MIP, and the working AO term and edges are stored as floats.
+// nearest MIP.
 import r3d_xegtao;
 
 [[vk::binding(2, 0)]] Sampler2D SourceViewspaceDepth;   // 5 MIPs from gtao_prefilter
-[[vk::binding(3, 0)]] [[vk::image_format("r32f")]] RWTexture2D<float> OutWorkingAOTerm;
-[[vk::binding(4, 0)]] [[vk::image_format("r32f")]] RWTexture2D<float> OutWorkingEdges;
+[[vk::binding(3, 0)]] [[vk::image_format("r8")]] RWTexture2D<float> OutWorkingAOTerm;
+[[vk::binding(4, 0)]] [[vk::image_format("r8")]] RWTexture2D<float> OutWorkingEdges;
 [[vk::push_constant]] ConstantBuffer<GTAOConstants> Consts;
 
 static const float SliceCount = 3;

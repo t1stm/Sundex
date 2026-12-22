@@ -54,6 +54,20 @@ float waterNoise2(float2 p)
     return lerp(lerp(a, b, u.x), lerp(c, d, u.x), u.y);
 }
 
+// The slope of waterNoise2.
+float2 waterNoiseSlope(float2 p)
+{
+    float2 i = floor(p);
+    float2 f = frac(p);
+    float2 u = f * f * (3.0 - 2.0 * f);
+    float2 du = 6.0 * f * (1.0 - f);
+    float a = waterHash21(i);
+    float b = waterHash21(i + float2(1.0, 0.0));
+    float c = waterHash21(i + float2(0.0, 1.0));
+    float d = waterHash21(i + float2(1.0, 1.0));
+    return du * float2(lerp(b - a, d - c, u.y), lerp(c - a, d - b, u.x));
+}
+
 public float waterFbm3(float2 p)
 {
     const float2x2 rot = float2x2(0.80, -0.60, 0.60, 0.80);
@@ -66,6 +80,23 @@ public float waterFbm3(float2 p)
         a *= 0.5;
     }
     return v;
+}
+
+// The slope of waterFbm3.
+public float2 waterFbm3Slope(float2 p)
+{
+    const float2x2 octave = float2x2(0.80, -0.60, 0.60, 0.80) * 2.04;
+    float2x2 toOctave = float2x2(1.0, 0.0, 0.0, 1.0);
+    float2 slope = float2(0.0);
+    float a = 0.5;
+    for (int i = 0; i < 3; i++)
+    {
+        slope += a * mul(toOctave, waterNoiseSlope(p));
+        p = mul(p, octave) + float2(11.3, 7.1);
+        toOctave = mul(toOctave, octave);
+        a *= 0.5;
+    }
+    return slope;
 }
 
 // 6 directional Gerstner waves modulated by local WindField velocity and gust intensity.
@@ -155,26 +186,11 @@ public float2 evalDetailRippleGrad(
     float2 adv0 = worldXZ - dir * (p0 * speed * cycle);
     float2 adv1 = worldXZ - dir * (p1 * speed * cycle);
 
-    const float eps = 0.06;
-    float2 s0 = adv0 * 1.65;
-    float2 s1 = adv1 * 1.65 + float2(19.7, -13.1);
-
-    float n0 = waterFbm3(s0);
-    float n0x = waterFbm3(s0 + float2(eps, 0.0));
-    float n0z = waterFbm3(s0 + float2(0.0, eps));
-    float2 g0 = float2(n0x - n0, n0z - n0) / eps;
-
-    float n1 = waterFbm3(s1);
-    float n1x = waterFbm3(s1 + float2(eps, 0.0));
-    float n1z = waterFbm3(s1 + float2(0.0, eps));
-    float2 g1 = float2(n1x - n1, n1z - n1) / eps;
+    float2 g0 = waterFbm3Slope(adv0 * 1.65);
+    float2 g1 = waterFbm3Slope(adv1 * 1.65 + float2(19.7, -13.1));
 
     // Secondary finer capillary ripples
-    float2 fineUv = worldXZ * 4.2 - dir * (time * speed * 1.25);
-    float fn = waterNoise2(fineUv);
-    float fnx = waterNoise2(fineUv + float2(0.12, 0.0));
-    float fnz = waterNoise2(fineUv + float2(0.0, 0.12));
-    float2 gf = float2(fnx - fn, fnz - fn) / 0.12;
+    float2 gf = waterNoiseSlope(worldXZ * 4.2 - dir * (time * speed * 1.25));
 
     float strength = (flowSpeed > 0.01 ? 0.11 : 0.075) * clamp(scale, 0.25, 2.0);
     return (lerp(g0, g1, blend) * 0.72 + gf * 0.28) * strength;

@@ -48,11 +48,11 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
     private VkPipelineCacheStore _pipelineCache = null!;
     private ulong _timelineCounter;
     private ulong _computeTimelineValue;
+    private ulong _computeTimelineWaited; // the last value a graphics submission waits for
     private bool _inFrame;
     private bool _swapchainDirty = true;
     private VSyncMode _vsync;
     private volatile bool _disposed;
-    private MemoryHeapStats[] _memoryStats = [];
 
     internal VkGraphicsDevice(NativeWindow window, ILogger logger, DeviceRequirements requirements)
     {
@@ -72,7 +72,7 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
     internal bool MeshShadersEnabled { get; private set; }
 
     public DeviceCapabilities Capabilities { get; private set; } = new();
-    public ReadOnlySpan<MemoryHeapStats> MemoryStats => _memoryStats;
+    public ReadOnlySpan<MemoryHeapStats> MemoryStats => Allocator?.QueryMemoryStats();
     public IReadOnlyList<GpuPassTiming> LastPassTimings => RenderGraph.LastPassTimings;
     public double LastFrameGpuMs => RenderGraph.LastFrameGpuMs;
 
@@ -140,22 +140,29 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
     public void WarmPipeline(Pipeline pipeline, in AttachmentSignature signature)
     {
         var shaderRes = VkShaderResource.GetOrCreate(this, pipeline.Shader, _logger);
-        var colorFormat = signature.ColorFormat switch
+        var attachments = new VkAttachmentFormats(
+            signature.SecondColorFormat is null ? 1 : 2,
+            MapFormat(signature.ColorFormat),
+            signature.SecondColorFormat is { } second ? MapFormat(second) : VkFormat.FormatUndefined,
+            0, 0, 0, 0, 0, 0,
+            signature.HasDepth ? VkTextureResource.MapTextureFormat(signature.DepthFormat) : VkFormat.FormatUndefined,
+            (uint)Math.Max(1, signature.SampleCount),
+            signature.ShadingRate);
+        Pipelines.Warm(pipeline, shaderRes, in attachments, VertexPulling.ShouldPull(this, pipeline, shaderRes));
+
+        VkFormat MapFormat(TextureFormat format) => format switch
         {
             // What draws to an HDR window draws into its stand-in (HdrWindow).
             TextureFormat.Rgba8Unorm when Capabilities.HdrOutput => VkFormat.FormatR16g16b16a16Sfloat,
             TextureFormat.Rgba8Unorm => Swapchain.IsValid && Swapchain.Format != 0
                 ? Swapchain.Format
                 : VkFormat.FormatR8g8b8a8Unorm,
-            TextureFormat.Rgba32Float => VkFormat.FormatR32g32b32a32Sfloat,
-            _ => VkFormat.FormatR8g8b8a8Unorm
+            _ => VkTextureResource.MapTextureFormat(format)
         };
-        var sig = VkAttachmentFormats.Single(
-            colorFormat,
-            signature.HasDepth ? VkTextureResource.MapTextureFormat(signature.DepthFormat) : VkFormat.FormatUndefined,
-            (uint)Math.Max(1, signature.SampleCount));
-        Pipelines.GetOrCreate(pipeline, shaderRes, sig, pulled: false);
     }
+
+    public void WarmPipeline(ComputePipeline pipeline) =>
+        Pipelines.Warm(pipeline, VkShaderResource.GetOrCreate(this, pipeline.Shader, _logger));
 
     public int RegisterBindless(GPUTexture texture)
     {
@@ -256,6 +263,7 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
 
         if (_device != VkDevice.Zero)
         {
+            Pipelines.WaitForWarming();
             Vk.DeviceWaitIdle(_device);
             lock (_shaderLock)
             {

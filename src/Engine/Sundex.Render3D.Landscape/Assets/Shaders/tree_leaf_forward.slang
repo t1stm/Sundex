@@ -11,9 +11,8 @@ import distant_lighting;
 import seasons;
 import tree_occlusion;
 
-[[vk::binding(11, 0)]] StructuredBuffer<LeafRecord> Leaves;
-[[vk::binding(12, 0)]] StructuredBuffer<uint> Counters;
-[[vk::binding(13, 0)]] ConstantBuffer<TreeDrawUniforms> TreeDraw;
+#include "tree_leaf_groups.slang"
+
 [[vk::binding(16, 0)]] Sampler2DArray HeightAtlas;
 [[vk::binding(17, 0)]] Sampler2D TwigColor;
 [[vk::binding(18, 0)]] Sampler2D TwigMaterial;
@@ -39,12 +38,6 @@ static const float LeafSkyReflectionStrength = 0.26;
 static const float LeafSunShadowBiasNear = 0.06;
 static const float LeafSunShadowBiasFar = 0.22;
 
-struct LeafPayload
-{
-    uint Indices[32];
-    uint Count;
-};
-
 struct LeafForwardVertex
 {
     float4 Pos : SV_Position;
@@ -59,148 +52,32 @@ struct LeafForwardVertex
     float3 RestPos : TEXCOORD9;
 };
 
-groupshared LeafPayload sPayload;
-groupshared uint sCount;
-#ifdef NO_TASK
-groupshared uint sLeafIndices[LeavesPerMeshGroup];
-#endif
-groupshared uint sTested;
-groupshared uint sKept;
 groupshared float3 sLeafSway[LeavesPerMeshGroup];
 // Last frame's sway, for motion vectors.
 groupshared float3 sLeafSwayPrev[LeavesPerMeshGroup];
 
 
-// Whether this pass draws the record at a place in the dispatch; idx is the record, and tested says whether its
-// occlusion was checked.
-bool KeepLeaf(uint linear, uint perGroup, out uint idx, out bool tested)
+bool DrawsLeaf(uint place, uint perGroup, out uint idx)
 {
-    tested = false;
-    uint total = min(Counters[CntLeaves], TreeDraw.MaxLeaves);
-    idx = linear;
-    if (linear >= total) return false;
-    LeafRecord leaf = Leaves[idx];
-    bool keep = (UnpackVisMask(leaf.Meta) & 1u) != 0u;
-    if (keep && TreeDraw.OcclusionPhase != TreeOcclusionOff)
-    {
-        float3 boxMin, boxMax;
-        TreeLeafBox(leaf, TreeDraw.WindAxisAmp, boxMin, boxMax);
-        keep = TreeOcclusionKeep(TreeKindLeaf, TreeDraw, idx, boxMin, boxMax, perGroup);
-        tested = true;
-    }
-    return keep;
+    return CameraDrawsLeaf(Leaves, Counters, TreeDraw, place, perGroup, idx);
 }
-
-#ifndef NO_TASK
-[shader("amplification")]
-[numthreads(32, 1, 1)]
-void taskMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex)
-{
-    if (lane == 0u)
-    {
-        sCount = 0u;
-        sTested = 0u;
-        sKept = 0u;
-    }
-    GroupMemoryBarrierWithGroupSync();
-
-    uint idx;
-    bool tested;
-    bool keep = KeepLeaf((groupId.x + groupId.y * MaxGroupsPerDimension) * LeafTaskGroupSize + lane, LeafTaskGroupSize, idx, tested);
-    if (tested)
-    {
-        InterlockedAdd(sTested, 1u);
-        if (keep) InterlockedAdd(sKept, 1u);
-    }
-    if (keep)
-    {
-        uint slot;
-        InterlockedAdd(sCount, 1u, slot);
-        sPayload.Indices[slot] = idx;
-    }
-
-    GroupMemoryBarrierWithGroupSync();
-    if (lane == 0u)
-    {
-        sPayload.Count = sCount;
-        TreeOcclusionCount(TreeKindLeaf, TreeDraw.OcclusionPhase, sTested, sKept);
-    }
-    GroupMemoryBarrierWithGroupSync();
-    uint meshGroups = (sCount + LeavesPerMeshGroup - 1u) / LeavesPerMeshGroup;
-    DispatchMesh(meshGroups, 1, 1, sPayload);
-}
-#endif
-
-// The record a mesh group draws as its n-th leaf.
-#ifdef NO_TASK
-#define MeshLeaf(n) sLeafIndices[n]
-#else
-#define MeshLeaf(n) min(payload.Indices[baseLeaf + (n)], max(TreeDraw.MaxLeaves, 1u) - 1u)
-#endif
 
 [shader("mesh")]
 [outputtopology("triangle")]
 [numthreads(64, 1, 1)]
-void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex,
-#ifndef NO_TASK
-    in payload LeafPayload payload,
-#endif
+void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, LEAF_PAYLOAD
     OutputVertices<LeafForwardVertex, 64> verts, OutputIndices<uint3, 32> tris)
 {
-#ifdef NO_TASK
-    // Each group takes LeavesPerMeshGroup records and packs the drawn ones together.
-    if (lane == 0u)
-    {
-        sCount = 0u;
-        sTested = 0u;
-        sKept = 0u;
-    }
-    GroupMemoryBarrierWithGroupSync();
-    if (lane < LeavesPerMeshGroup)
-    {
-        uint idx;
-        bool tested;
-        bool keep = KeepLeaf((groupId.x + groupId.y * MaxGroupsPerDimension) * LeavesPerMeshGroup + lane,
-            LeavesPerMeshGroup, idx, tested);
-        if (tested)
-        {
-            InterlockedAdd(sTested, 1u);
-            if (keep) InterlockedAdd(sKept, 1u);
-        }
-        if (keep)
-        {
-            uint slot;
-            InterlockedAdd(sCount, 1u, slot);
-            sLeafIndices[slot] = idx;
-        }
-    }
-    GroupMemoryBarrierWithGroupSync();
-    if (lane == 0u) TreeOcclusionCount(TreeKindLeaf, TreeDraw.OcclusionPhase, sTested, sKept);
-    uint leafCount = sCount;
-    if (leafCount == 0u)
-    {
-        SetMeshOutputCounts(0u, 0u);
-        return;
-    }
-#else
-    uint baseLeaf = groupId.x * LeavesPerMeshGroup;
-    uint safeCount = min(payload.Count, 32u);
-    if (baseLeaf >= safeCount)
-    {
-        SetMeshOutputCounts(0u, 0u);
-        return;
-    }
-    uint leafCount = min(LeavesPerMeshGroup, safeCount - baseLeaf);
-#endif
+    uint leafCount = GROUP_LEAF_COUNT;
     SetMeshOutputCounts(leafCount * 4u, leafCount * 2u);
+    if (leafCount == 0u) return;
 
     bool hasWind = TreeDraw.WindAxisAmp.z > 1e-5;
     if (hasWind)
     {
         if (lane < leafCount)
         {
-            uint leafIdx = MeshLeaf(lane);
-            LeafRecord leaf = Leaves[leafIdx];
+            LeafRecord leaf = Leaves[GROUP_LEAF(lane)];
             float3 unusedDeriv;
             sLeafSway[lane] = TreeWindSway(leaf.Pos, UnpackLeafSwayV(leaf.PackedSize),
                 TreeDraw.WindAxisAmp, TreeDraw.WindPhaseTime, unusedDeriv);
@@ -213,16 +90,14 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex,
     if (lane < leafCount * 4u)
     {
         uint localLeaf = lane >> 2u;
-        uint corner = lane & 3u;
-        uint leafIdx = MeshLeaf(localLeaf);
-        LeafRecord leaf = Leaves[leafIdx];
+        LeafRecord leaf = Leaves[GROUP_LEAF(localLeaf)];
 
         float3 dir = UnpackOct(leaf.PackedDir);
         float3 side = UnpackOct(leaf.PackedSide);
         float3 faceN = normalize(cross(side, dir));
         float3 crownN = UnpackLeafCrown(leaf.PackedCrownNormal);
 
-        float2 uv = TwigCorner(corner);
+        float2 uv = TwigCorner(lane & 3u);
         float2 cardSize = UnpackSize(leaf.PackedSize);
         float3 restPos = leaf.Pos + dir * (uv.y * cardSize.x) + side * ((uv.x - 0.5) * cardSize.y);
         float3 leafSway = hasWind ? sLeafSway[localLeaf] : float3(0.0);
@@ -245,13 +120,7 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex,
         verts[lane] = o;
     }
 
-    if (lane < leafCount * 2u)
-    {
-        uint localLeaf = lane >> 1u;
-        uint tri = lane & 1u;
-        uint v0 = localLeaf * 4u;
-        tris[lane] = tri == 0u ? uint3(v0, v0 + 1u, v0 + 2u) : uint3(v0, v0 + 2u, v0 + 3u);
-    }
+    if (lane < leafCount * 2u) tris[lane] = LeafTriangle(lane);
 }
 
 [shader("fragment")]
