@@ -147,10 +147,11 @@ public class Render3DLightShadowsGpuTests(ITestOutputHelper output)
 
     /// <summary>
     ///     A light bounces off the floor onto the underside of a slab, which it can't reach directly. It has to do so
-    ///     as well when it's the last of many lights as when it's the first.
+    ///     as well when it's the last of many lights as when it's the first, and when the radiance cache holds the light on the
+    ///     floor as when rays are traced for it.
     /// </summary>
     [Fact]
-    public void BouncedLight_DoesNotDependOnTheLightsOrder()
+    public void BouncedLight_DoesNotDependOnTheLightsOrder_OrOnTheCache()
     {
         Assert.SkipUnless(!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) ||
                           !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")),
@@ -164,18 +165,21 @@ public class Render3DLightShadowsGpuTests(ITestOutputHelper output)
         using var window = new NativeWindow(settings);
         using var logger = new LoggerConfiguration().CreateLogger();
         using var device = backend.CreateDevice(window, logger);
-        var first = Render(nearLightFirst: true);
-        var last = Render(nearLightFirst: false);
-        output.WriteLine($"underside with the light first {first:F1}, last {last:F1}");
+        var first = Render(nearLightFirst: true, cached: false);
+        var last = Render(nearLightFirst: false, cached: false);
+        var cached = Render(nearLightFirst: false, cached: true);
+        output.WriteLine($"underside with the light first {first:F1}, last {last:F1}, cached {cached:F1}");
         Assert.True(first > 20, "The floor bounces no light onto the slab.");
         Assert.InRange(last, first * 0.85, first * 1.15);
+        Assert.InRange(cached, first * 0.85, first * 1.15);
         return;
 
-        double Render(bool nearLightFirst)
+        double Render(bool nearLightFirst, bool cached)
         {
             using var renderer = new ReferenceRenderer3D(device)
             {
-                Samples = 4, AutoExposure = false, BloomIntensity = 0f, RtGiQuality = RtGiQuality.FinalGatherHalfRes
+                Samples = 4, AutoExposure = false, BloomIntensity = 0f, RtGiQuality = RtGiQuality.FinalGatherHalfRes,
+                RtCacheDirectLight = cached
             };
             Assert.SkipUnless(renderer.SupportsRayTracing, "The device has no ray queries.");
             renderer.Atmosphere.Enabled = false;

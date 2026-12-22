@@ -163,6 +163,22 @@ public sealed class EditorWaterGpuTests(ITestOutputHelper output)
                 Assert.True(gpuWater.LastStats.TriangleCount > 100);
                 Assert.False(gpuWater.IsCameraUnderwater);
 
+                // The copies of the scene that water reads are only made with water in view.
+                bool InView(Vector3 front)
+                {
+                    var camera = new PerspectiveCamera(new Vector3(0f, 10f, 34f), new Vector2i(256, 256)) { Front = front, Up = Vector3.UnitY };
+                    camera.UpdateMatrix();
+                    var context = new Render3DContext
+                    {
+                        Camera = camera, Scene = runtime.Scene, View = Matrix4.Identity, ViewProjection = camera.GetVPMatrix(),
+                        PrevViewProjection = Matrix4.Identity, ScreenProj = Vector4.One, CascadeViewProjections = default,
+                        Time = 0f, DeltaTime = 0f, FrameIndex = 0, Samples = samples
+                    };
+                    return gpuWater.NeedsSceneColor(in context);
+                }
+                Assert.True(InView(-Vector3.UnitZ));
+                Assert.False(InView(Vector3.UnitZ));
+
                 // 2. Submerged underwater render (2 frames — verify frame-0 activation!)
                 for (var f = 0; f < 2; f++)
                 {

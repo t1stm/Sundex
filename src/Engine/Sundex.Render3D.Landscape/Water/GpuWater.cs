@@ -172,14 +172,41 @@ public sealed class GpuWater : ICustomGeometry3D, IDisposable
     /// <summary>Live diagnostics for editor overlays and GPU tests.</summary>
     public GpuWaterStats LastStats { get; private set; }
 
-    public bool NeedsSceneColor => HasWater;
-    public bool NeedsSceneDepth => HasWater;
+    public bool NeedsSceneColor(in Render3DContext context) => WaterInView(in context);
+    public bool NeedsSceneDepth(in Render3DContext context) => WaterInView(in context);
     public bool DrawsPostProcess => _cameraUnderwater;
 
     public bool ShouldDrawPostProcess(in Render3DContext context)
     {
         EvaluateCameraUnderwater(context.Camera.Position);
         return _cameraUnderwater;
+    }
+
+    private bool WaterInView(in Render3DContext ctx)
+    {
+        if (!HasWater) return false;
+        // Prepare hasn't run yet, so after an edit the batches are still the old ones.
+        if (_oceans.Count > 0 || _world.Level!.GetWaterIndex().Revision != _builtWaterRev || _world.LevelGeneration != _builtLevelGen)
+            return true;
+        Span<Vector4> planes = stackalloc Vector4[6];
+        GpuDistantTrees.ExtractFrustumPlanes(ctx.ViewProjection, planes);
+        foreach (var batch in _batches)
+            if (GpuDistantTrees.AabbInFrustum(batch.BoundsCenter, batch.BoundsExtent, planes)) return true;
+        return false;
+    }
+
+    internal static (Vector3 Center, Vector3 Extent) WaveBounds(ReadOnlySpan<WaterVertex> vertices, float waveScale)
+    {
+        if (vertices.IsEmpty) return default;
+        var min = new Vector3(float.MaxValue);
+        var max = new Vector3(float.MinValue);
+        foreach (ref readonly var v in vertices)
+        {
+            min = Vector3.ComponentMin(min, v.Position);
+            max = Vector3.ComponentMax(max, v.Position);
+        }
+        // More than evalGerstnerWaves can move a vertex: 1.6 m sideways and 0.32 m per unit of wave scale upwards.
+        return ((min + max) * 0.5f, (max - min) * 0.5f + new Vector3(2f + 0.5f * MathF.Max(0f, waveScale)));
     }
 
     internal void ResetForLevelSwitch()
@@ -379,6 +406,7 @@ public sealed class GpuWater : ICustomGeometry3D, IDisposable
             if (!body.Enabled) continue;
 
             var gpuIndex = bodyParams.Count;
+            var firstVertex = vertices.Count;
             bodyParams.Add(new WaterBodyParamsGpu
             {
                 ShallowColorAndClarity = new Vector4(body.ShallowColor, MathF.Max(0.25f, body.Clarity)),
@@ -396,8 +424,7 @@ public sealed class GpuWater : ICustomGeometry3D, IDisposable
                 case WaterBodyKind.Lake:
                 {
                     WaterMeshBuilder.AppendLakeMesh(body, gpuIndex, vertices, indices, out var first, out var count);
-                    if (count > 0)
-                        _batches.Add(new WaterMeshBatch(gpuIndex, WaterBodyKind.Lake, body.Elevation, first, count));
+                    if (count > 0) AddBatch(WaterBodyKind.Lake, first, count);
                     break;
                 }
                 case WaterBodyKind.River:
@@ -405,8 +432,7 @@ public sealed class GpuWater : ICustomGeometry3D, IDisposable
                     if (body.SplineId is { } sid && level.FindSpline(sid) is { } spline)
                     {
                         WaterMeshBuilder.AppendRiverMesh(body, spline, gpuIndex, vertices, indices, out var first, out var count);
-                        if (count > 0)
-                            _batches.Add(new WaterMeshBatch(gpuIndex, WaterBodyKind.River, body.Elevation, first, count));
+                        if (count > 0) AddBatch(WaterBodyKind.River, first, count);
                     }
                     break;
                 }
@@ -415,6 +441,12 @@ public sealed class GpuWater : ICustomGeometry3D, IDisposable
                     _oceans.Add((gpuIndex, body.Elevation));
                     break;
                 }
+            }
+
+            void AddBatch(WaterBodyKind kind, int first, int count)
+            {
+                var (center, extent) = WaveBounds(CollectionsMarshal.AsSpan(vertices)[firstVertex..], body.WaveScale);
+                _batches.Add(new WaterMeshBatch(gpuIndex, kind, body.Elevation, first, count, center, extent));
             }
         }
 

@@ -63,7 +63,7 @@ public sealed partial class ReferenceRenderer3D
         var lights = _scene.Lights;
         var depth = res.GetTexture(_hHiZDepth);
         cmd.SetComputePipeline(_lightShadowsPipeline ??= new ComputePipeline(_shaders.RtLightShadows) { FixedSubgroupSize = true });
-        cmd.SetAccelerationStructure(0, res.GetAccelerationStructure(_hRtTlas));
+        cmd.SetAccelerationStructure(0, res.GetAccelerationStructure(_hRtLightTlas));
         cmd.SetStorageBuffer(1, res.GetBuffer(_hRtRecords), writable: false);
         cmd.SetStorageBuffer(2, _scene.Materials.Buffer, writable: false);
         cmd.SetStorageBuffer(3, lights.BoundsBuffer, writable: false);

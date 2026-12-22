@@ -118,7 +118,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
             float3 frontN = dot(smoothN, -rayDir) < 0.0 ? -smoothN : smoothN;
 
             bool thinTrans = RtRecordHasFlag(rec, RT_FLAG_THIN_TRANSMISSIVE);
-            uint cellFlags = thinTrans ? 1u : 0u;
+            uint cellFlags = RtCacheFlags(thinTrans, RtIsTree(RtRecordKind(rec)));
 
             RtCacheInsertOrTouch(
                 HashKeyLo, HashKeyHi, CellData, CellMeta, CellLastUsed,

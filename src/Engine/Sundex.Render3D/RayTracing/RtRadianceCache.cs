@@ -4,6 +4,7 @@ using OpenTK.Mathematics;
 using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.Buffers;
 using Sundex.Engine.Renderer.RayTracing;
+using Sundex.Engine.Renderer.Shaders;
 using Sundex.Engine.Renderer.Textures;
 using BitOperations = System.Numerics.BitOperations;
 
@@ -26,7 +27,8 @@ public sealed class RtRadianceCache : IDisposable
 
     private readonly ComputePipeline _seedPipeline;
     private readonly ComputePipeline _evictPipeline;
-    private readonly ComputePipeline _updateTracedSun, _updateShadowMapSun;
+    private readonly ComputePipeline[] _updatePipelines;
+    private bool? _cacheDirectLight;
     private bool _initialized;
     private bool _forceClearNextFrame;
     private bool _disposed;
@@ -40,22 +42,33 @@ public sealed class RtRadianceCache : IDisposable
     {
         _seedPipeline = new ComputePipeline(shaders.RtCacheSeed) { FixedSubgroupSize = true };
         _evictPipeline = new ComputePipeline(shaders.RtCacheEvict);
-        _updateTracedSun = new ComputePipeline(shaders.RtCacheUpdate) { FixedSubgroupSize = true };
-        _updateShadowMapSun = new ComputePipeline(shaders.RtCacheUpdate, default(ShaderConstants).With("UseShadowMap", true))
-        {
-            FixedSubgroupSize = true
-        };
+        _updatePipelines = CreateBouncePipelines(shaders.RtCacheUpdate);
 
         // Storage | AccelerationStructureBuildInput guarantees SHADER_DEVICE_ADDRESS_BIT in VkBufferResource.
         const BufferUsage bdaStorage = BufferUsage.Storage | BufferUsage.AccelerationStructureBuildInput;
         HashKeyLo = new GpuOnlyBuffer(bdaStorage, TableSize * sizeof(uint));
         HashKeyHi = new GpuOnlyBuffer(bdaStorage, TableSize * sizeof(uint));
-        CellData = new GpuOnlyBuffer(bdaStorage, TableSize * 16); // float4(radR, radG, radB, sampleCount)
+        CellData = new GpuOnlyBuffer(bdaStorage, TableSize * 2 * 16); // float4(radR, radG, radB, sampleCount) of bounced, then of direct light
         CellMeta = new GpuOnlyBuffer(BufferUsage.Storage, TableSize * 16); // RtCacheMeta (16 bytes)
         CellLastUsed = new GpuOnlyBuffer(BufferUsage.Storage, TableSize * sizeof(uint));
         ActiveCellList = new GpuOnlyBuffer(BufferUsage.Storage, MaxActiveListCapacity * sizeof(uint));
         DispatchArgs = new GpuOnlyBuffer(BufferUsage.Storage | BufferUsage.Indirect, 4 * sizeof(uint));
     }
+
+    /// <summary>The variants of a shader that lights ray hits, for <see cref="BouncePipeline" /> to pick from.</summary>
+    internal static ComputePipeline[] CreateBouncePipelines(Shader shader)
+    {
+        var pipelines = new ComputePipeline[4];
+        for (var i = 0; i < pipelines.Length; i++)
+        {
+            var constants = default(ShaderConstants).With("UseShadowMap", (i & 1) != 0).With("CacheDirectLight", (i & 2) != 0);
+            pipelines[i] = new ComputePipeline(shader, constants) { FixedSubgroupSize = true };
+        }
+        return pipelines;
+    }
+
+    internal static int BouncePipeline(bool useShadowMap, bool cacheDirectLight) =>
+        (useShadowMap ? 1 : 0) | (cacheDirectLight ? 2 : 0);
 
     public GpuOnlyBuffer HashKeyLo { get; }
     public GpuOnlyBuffer HashKeyHi { get; }
@@ -202,14 +215,19 @@ public sealed class RtRadianceCache : IDisposable
         uint frameIndex,
         uint recordCount,
         bool atmosphereEnabled,
-        bool useShadowMap)
+        bool useShadowMap,
+        bool cacheDirectLight)
         where TFrameData : unmanaged
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var maxUpdates = (uint)Math.Clamp(MaxUpdatesPerFrame, 64, MaxActiveListCapacity);
         var alphaFloor = ComputeAlphaFloor(in frameData, recordCount);
 
-        cmd.SetComputePipeline(useShadowMap ? _updateShadowMapSun : _updateTracedSun);
+        // The cells would still hold direct light from when it was last on.
+        if (cacheDirectLight && _cacheDirectLight == false) RequestClear();
+        _cacheDirectLight = cacheDirectLight;
+
+        cmd.SetComputePipeline(_updatePipelines[BouncePipeline(useShadowMap, cacheDirectLight)]);
         cmd.SetAccelerationStructure(0, tlas);
         cmd.SetStorageBuffer(1, records, writable: false);
         cmd.SetStorageBuffer(2, materials, writable: false);

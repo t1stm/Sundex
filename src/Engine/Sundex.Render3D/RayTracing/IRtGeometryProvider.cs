@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using OpenTK.Mathematics;
 using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.RayTracing;
 
@@ -51,33 +52,42 @@ public sealed class RtInstanceCollector
     private const uint MaxCustomIndex = 0x00FF_FFFFu;
 
     private readonly List<TlasInstanceData> _instances = [];
+    private readonly List<TlasInstanceData> _lightInstances = [];
     private readonly List<RtGeometryRecord> _records = [];
 
     public int InstanceCount => _instances.Count;
     public int RecordCount => _records.Count;
 
+    /// <summary>The instances that bounced light sees.</summary>
     public ReadOnlySpan<TlasInstanceData> Instances => CollectionsMarshal.AsSpan(_instances);
+
+    /// <summary>The instances that the point and spot lights' shadow rays see.</summary>
+    public ReadOnlySpan<TlasInstanceData> LightInstances => CollectionsMarshal.AsSpan(_lightInstances);
+
     public ReadOnlySpan<RtGeometryRecord> Records => CollectionsMarshal.AsSpan(_records);
 
     public void Clear()
     {
         _instances.Clear();
+        _lightInstances.Clear();
         _records.Clear();
     }
 
     /// <summary>Appends a single-geometry TLAS instance and its corresponding <see cref="RtGeometryRecord" />.</summary>
-    public void AddInstance(TlasInstanceData instance, in RtGeometryRecord record)
+    public void AddInstance(TlasInstanceData instance, in RtGeometryRecord record, Vector2 lightLean = default)
     {
         ReadOnlySpan<RtGeometryRecord> single = MemoryMarshal.CreateReadOnlySpan(in record, 1);
-        AddInstance(instance, single);
+        AddInstance(instance, single, lightLean);
     }
 
     /// <summary>
     ///     Appends a TLAS instance and its <paramref name="records" /> (one per BLAS geometry index).
     ///     Overwrites the low 24-bit <c>customIndex</c> on <paramref name="instance" /> with the base record index while
-    ///     preserving its high 8-bit ray mask.
+    ///     preserving its high 8-bit ray mask, which also decides whether bounced light, the lights' shadow rays or both see it.
+    ///     <paramref name="lightLean" /> is how far the lights' shadow rays see it lean along x and z, per meter of height.
+    ///     Bounced light keeps it upright, as its cache would pulse along with a swaying scene.
     /// </summary>
-    public void AddInstance(TlasInstanceData instance, ReadOnlySpan<RtGeometryRecord> records)
+    public void AddInstance(TlasInstanceData instance, ReadOnlySpan<RtGeometryRecord> records, Vector2 lightLean = default)
     {
         if (records.IsEmpty)
             throw new ArgumentException("At least one RtGeometryRecord is required per TLAS instance.", nameof(records));
@@ -91,7 +101,13 @@ public sealed class RtInstanceCollector
         var mask = (byte)(instance.CustomIndexAndMask >> 24);
         instance.CustomIndexAndMask = TlasInstanceData.PackCustomIndexAndMask(recordBase, mask);
 
-        _instances.Add(instance);
+        if ((mask & RtRayMask.Bounces) != 0) _instances.Add(instance);
+        if ((mask & RtRayMask.LightShadows) != 0)
+        {
+            instance.Row0 += lightLean.X * (instance.Row1 with { W = 0f });
+            instance.Row2 += lightLean.Y * (instance.Row1 with { W = 0f });
+            _lightInstances.Add(instance);
+        }
         foreach (ref readonly var rec in records)
             _records.Add(rec);
     }

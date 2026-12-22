@@ -61,6 +61,12 @@ public static class RtRayMask
     public const byte TreeStemDetail = 0x40;
     public const byte TreeLeafDetail = 0x80;
 
+    /// <summary>What <see cref="RtSceneManager.LightTlas" /> holds. Must cover LightShadowMask in r3d_rt_light_shadows.slang.</summary>
+    public const byte LightShadows = MeshPool | Terrain | TreeStemDetail | TreeLeafDetail;
+
+    /// <summary>What <see cref="RtSceneManager.Tlas" /> holds. RT_MASK_ALL in r3d_rt_common.slang.</summary>
+    public const byte Bounces = 0x3F;
+
     public const byte All = 0xFF;
 }
 

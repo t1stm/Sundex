@@ -126,7 +126,9 @@ public sealed partial class EditorScene
                 sm => _renderer.RtUseShadowMapForBounceSun = sm, ("Shadow map", true), ("Ray traced", false)));
             options.Insert(9, GraphicsOption.Create("rtLightShadows", "Light shadows", () => _renderer.RtLightShadows,
                 on => _renderer.RtLightShadows = on, ("Off", false), ("On", true)));
-            options.Insert(10, GraphicsOption.Create("rtTreeDetail", "Detailed trees in bounces", () => world.RtTreeDetailDistance,
+            options.Insert(10, GraphicsOption.Create("rtCacheDirectLight", "Cached light in bounces", () => _renderer.RtCacheDirectLight,
+                on => _renderer.RtCacheDirectLight = on, ("Off", false), ("On", true)));
+            options.Insert(11, GraphicsOption.Create("rtTreeDetail", "Detailed trees in bounces", () => world.RtTreeDetailDistance,
                 metres => world.RtTreeDetailDistance = metres, ("24 m", 24f), ("48 m", 48f), ("80 m", 80f), ("120 m", 120f)));
             options.Add(GraphicsOption.Create("rtDebugMode", "Ray tracing view", () => _renderer.RtDebugMode,
                 mode => _renderer.RtDebugMode = mode,

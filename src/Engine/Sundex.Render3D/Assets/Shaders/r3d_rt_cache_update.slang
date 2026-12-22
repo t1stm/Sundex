@@ -28,6 +28,9 @@ import r3d_rt_cache_common;
 // The sun's shadows at ray hits: from the shadow map, or traced.
 [SpecializationConstant] const bool UseShadowMap = false;
 
+// Whether cells also hold the direct light at them, for the final gather and the rays here to use at their hits.
+[SpecializationConstant] const bool CacheDirectLight = false;
+
 struct RtCacheUpdatePush
 {
     uint  FrameIndex;
@@ -87,9 +90,19 @@ bool LookupCacheBounce(float3 worldPos, float3 normal, float3 camPos, out float3
     return false;
 }
 
-// The light that ray r of a cell's raysPerCell brings in.
-float3 TraceCellRay(uint slot, uint r, uint raysPerCell, float3 origin, float3 normal, uint cellStep)
+bool LookupCacheDirect(uint slot, out float3 radiance)
 {
+    float4 data = slot < RT_CACHE_TABLE_SIZE ? CellData[slot + RT_CACHE_DIRECT] : float4(0.0);
+    radiance = data.xyz;
+    return data.w >= RT_CACHE_DIRECT_MIN_SAMPLES;
+}
+
+// The light that ray r of a cell's raysPerCell brings in, and through the first one the direct light at the cell itself.
+float3 TraceCellRay(uint slot, uint r, uint raysPerCell, RtCacheMeta meta, float3 normal, uint lod, uint cellFlags,
+    uint cellStep, out float3 cellDirect)
+{
+    cellDirect = float3(0.0);
+    float3 origin = meta.Position + normal * clamp(RtCacheCellSize(lod) * 0.04, 0.022, 0.10);
     float3 camPos = Frame.CameraPosNear.xyz;
     bool atmoEnabled = Push.AtmosphereEnabled != 0u;
     float2 xi = SampleR2(slot, cellStep * raysPerCell + r);
@@ -98,6 +111,8 @@ float3 TraceCellRay(uint slot, uint r, uint raysPerCell, float3 origin, float3 n
     float3 rayDir = SampleCosineHemisphere(normal, u1, xi.y);
 
     float3 rayRad = float3(0.0);
+    RtHitSurface hit = (RtHitSurface)0;
+    bool shadeHit = false;
     RtClosestHit hitInfo;
     if (Push.RecordCount > 0u && TraceRtClosestHit(
             SceneTlas, RtRecords, Push.RecordCount, Materials,
@@ -105,25 +120,24 @@ float3 TraceCellRay(uint slot, uint r, uint raysPerCell, float3 origin, float3 n
             RAY_FLAG_CULL_BACK_FACING_TRIANGLES))
     {
         RtGeometryRecord rec = RtRecords[hitInfo.RecordIndex];
-        RtHitSurface hit = FetchHitSurface(rec, hitInfo, Materials);
+        hit = FetchHitSurface(rec, hitInfo, Materials);
 
         float3 V = -rayDir;
         float3 geoN = dot(hit.GeoNormal, V) < 0.0 ? -hit.GeoNormal : hit.GeoNormal;
         float3 N = dot(hit.Normal, geoN) < 0.0 ? -hit.Normal : hit.Normal;
 
-        float3 direct = EvaluateDirectHitRadianceWithShadowMap(
-            hit, rayDir, Frame, SceneTlas, RtRecords, Push.RecordCount,
-            Materials, LightBounds, LightShades, LightGrid, ShadowMap, UseShadowMap);
-        direct = min(direct, float3(10.0));
-
         // Recursive multi-bounce: CellData stores cosine-weighted incoming radiance (Irradiance / Pi),
         // so Lambertian exitance is simply cacheRadiance * diffuseAlbedo (no extra / Pi!).
         float3 bounce = float3(0.0);
-        float3 cacheFront;
+        float3 cacheFront, directFront;
         uint hitSlot;
-        if (LookupCacheBounce(hit.WorldPos, N, camPos, cacheFront, hitSlot))
+        uint hitFlags = RtCacheFlags((hit.Flags & RT_FLAG_THIN_TRANSMISSIVE) != 0u, RtIsTree(hit.Kind));
+        float3 diffuseAlbedo = hit.Albedo * (1.0 - hit.Metallic);
+        bool found = LookupCacheBounce(hit.WorldPos, N, camPos, cacheFront, hitSlot);
+        bool cached = CacheDirectLight && LookupCacheDirect(hitSlot, directFront);
+        float3 direct = cached ? hit.Emissive + directFront * diffuseAlbedo : float3(0.0);
+        if (found)
         {
-            float3 diffuseAlbedo = hit.Albedo * (1.0 - hit.Metallic);
             // Slightly dampen recursive leaf-to-leaf feedback to eliminate chromatic crown oscillation.
             if (hit.Kind == RT_KIND_TREE_LEAF)
                 diffuseAlbedo *= 0.85;
@@ -134,7 +148,6 @@ float3 TraceCellRay(uint slot, uint r, uint raysPerCell, float3 origin, float3 n
         else if (r == 0u && length(hit.WorldPos - camPos) < 96.0)
         {
             // Opportunistically seed out-of-frustum / backface bounce surfaces so multi-bounce converges globally.
-            uint hitFlags = (hit.Flags & RT_FLAG_THIN_TRANSMISSIVE) != 0u ? 1u : 0u;
             RtCacheInsertOrTouch(
                 HashKeyLo, HashKeyHi, CellData, CellMeta, CellLastUsed,
                 hit.WorldPos, N, camPos, Push.FrameIndex, hitFlags);
@@ -142,9 +155,12 @@ float3 TraceCellRay(uint slot, uint r, uint raysPerCell, float3 origin, float3 n
 
         if ((hit.Flags & RT_FLAG_THIN_TRANSMISSIVE) != 0u && any(hit.TransmissionAlbedo > 0.0))
         {
-            float3 cacheBack;
+            float3 cacheBack, directBack;
             uint backSlot;
-            if (LookupCacheBounce(hit.WorldPos, -N, camPos, cacheBack, backSlot))
+            found = LookupCacheBounce(hit.WorldPos, -N, camPos, cacheBack, backSlot);
+            cached = cached && LookupCacheDirect(backSlot, directBack);
+            if (cached) direct += directBack * hit.TransmissionAlbedo;
+            if (found)
             {
                 bounce += cacheBack * (hit.TransmissionAlbedo * 0.72);
                 if (backSlot < RT_CACHE_TABLE_SIZE)
@@ -154,15 +170,31 @@ float3 TraceCellRay(uint slot, uint r, uint raysPerCell, float3 origin, float3 n
             {
                 RtCacheInsertOrTouch(
                     HashKeyLo, HashKeyHi, CellData, CellMeta, CellLastUsed,
-                    hit.WorldPos, -N, camPos, Push.FrameIndex, 1u);
+                    hit.WorldPos, -N, camPos, Push.FrameIndex, hitFlags);
             }
         }
 
-        rayRad = direct + bounce;
+        shadeHit = !cached;
+        rayRad = min(cached ? direct : float3(0.0), float3(10.0)) + bounce;
     }
     else
     {
         rayRad = EvaluateRtSkyMiss(rayDir, Frame, SkyLut, atmoEnabled, false);
+    }
+
+    // Both points go through one call, as every inlined copy of it makes the shader larger and slower.
+    [loop]
+    for (uint i = 0u; i < (CacheDirectLight ? 2u : 1u); i++)
+    {
+        bool cell = i == 1u;
+        if (cell ? r != 0u || Push.RecordCount == 0u : !shadeHit) continue;
+        RtHitSurface s = hit;
+        if (cell) s = MakeRtCellSurface(meta.Position, normal, (cellFlags & RT_CACHE_FLAG_TREE) != 0u);
+        float3 direct = min(EvaluateDirectHitRadianceWithShadowMap(
+            s, cell ? -normal : rayDir, Frame, SceneTlas, RtRecords, Push.RecordCount,
+            Materials, LightBounds, LightShades, LightGrid, ShadowMap, UseShadowMap), float3(10.0));
+        if (cell) cellDirect = direct;
+        else rayRad += direct;
     }
 
     if (any(isnan(rayRad)) || any(isinf(rayRad)))
@@ -191,13 +223,13 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
     float3 prevRad = float3(0.0);
     float prevCount = 0.0;
     gsRadiance[lane] = float3(0.0);
+    float3 cellDirect = float3(0.0);
     if (live)
     {
         RtCacheMeta meta = CellMeta[slot];
         float3 normal;
         uint lod, faceId, cellFlags;
         RtCacheUnpackMeta(meta.PackedNormalLodFlags, normal, lod, faceId, cellFlags);
-        float3 origin = meta.Position + normal * clamp(RtCacheCellSize(lod) * 0.04, 0.022, 0.10);
 
         float4 prev = CellData[slot];
         prevRad = (any(isnan(prev.xyz)) || any(isinf(prev.xyz))) ? float3(0.0) : max(prev.xyz, float3(0.0));
@@ -208,7 +240,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
         uint cellStep = prevCount < (RT_CACHE_MAX_SAMPLES - 0.5)
             ? uint(prevCount)
             : (uint(RT_CACHE_MAX_SAMPLES) + (Push.FrameIndex & 0xFFFFu));
-        gsRadiance[lane] = TraceCellRay(slot, r, raysPerCell, origin, normal, cellStep);
+        gsRadiance[lane] = TraceCellRay(slot, r, raysPerCell, meta, normal, lod, cellFlags, cellStep, cellDirect);
     }
     GroupMemoryBarrierWithGroupSync();
     if (!live || r != 0u) return;
@@ -242,4 +274,12 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
     float alpha = prevCount < 0.5 ? 1.0 : max(rcp(newCount), alphaFloor);
     float3 newRad = lerp(prevRad, avgRad, alpha);
     CellData[slot] = float4(newRad, newCount);
+
+    if (CacheDirectLight && !any(isnan(cellDirect)) && !any(isinf(cellDirect)))
+    {
+        float4 prevDirect = CellData[slot + RT_CACHE_DIRECT];
+        float count = min(prevDirect.w + 1.0, RT_CACHE_MAX_SAMPLES);
+        float blend = max(max(rcp(count), alphaFloor), RT_CACHE_DIRECT_ALPHA);
+        CellData[slot + RT_CACHE_DIRECT] = float4(lerp(prevDirect.xyz, cellDirect, blend), count);
+    }
 }

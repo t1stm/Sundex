@@ -76,7 +76,7 @@ public readonly struct Render3DContext
 
     /// <summary>
     ///     Single-sample linear HDR opaque + sky color snapshot, populated in <see cref="ICustomGeometry3D.DrawTransparent" />
-    ///     when any registered custom geometry sets <see cref="ICustomGeometry3D.NeedsSceneColor" />.
+    ///     when any registered custom geometry returns true from <see cref="ICustomGeometry3D.NeedsSceneColor" />.
     /// </summary>
     public GPUTexture? SceneColor { get; init; }
 
@@ -138,11 +138,17 @@ public interface ICustomGeometry3D
     /// </summary>
     void DrawForward(ICommandList commands, in Render3DContext context) { }
 
-    /// <summary>Whether <see cref="DrawTransparent" /> reads <see cref="Render3DContext.SceneColor" /> (single-sample opaque+sky HDR snapshot).</summary>
-    bool NeedsSceneColor => false;
+    /// <summary>
+    ///     Whether <see cref="DrawTransparent" /> reads <see cref="Render3DContext.SceneColor" /> this frame (single-sample opaque+sky HDR
+    ///     snapshot). Runs before <see cref="Prepare" />.
+    /// </summary>
+    bool NeedsSceneColor(in Render3DContext context) => false;
 
-    /// <summary>Whether <see cref="DrawTransparent" /> reads <see cref="Render3DContext.SceneDepth" /> (single-sample reversed-Z opaque depth).</summary>
-    bool NeedsSceneDepth => false;
+    /// <summary>
+    ///     Whether <see cref="DrawTransparent" /> reads <see cref="Render3DContext.SceneDepth" /> this frame (single-sample reversed-Z opaque
+    ///     depth). Runs before <see cref="Prepare" />.
+    /// </summary>
+    bool NeedsSceneDepth(in Render3DContext context) => false;
 
     /// <summary>
     ///     Draws alpha-blended custom geometry into the sky/transparent pass (HDR color only, depth tested).

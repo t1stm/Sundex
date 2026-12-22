@@ -20,7 +20,9 @@ public readonly record struct WaterMeshBatch(
     WaterBodyKind Kind,
     float Elevation,
     int FirstIndex,
-    int IndexCount);
+    int IndexCount,
+    Vector3 BoundsCenter,
+    Vector3 BoundsExtent);
 
 /// <summary>CPU mesh builders for adaptive lakes/polygons, spline-extruded river ribbons, and radial ocean grids.</summary>
 public static class WaterMeshBuilder

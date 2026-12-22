@@ -106,6 +106,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
                 HashKeyLo[slot] = RT_CACHE_EMPTY;
                 HashKeyHi[slot] = 0u;
                 CellData[slot] = float4(0.0, 0.0, 0.0, 0.0);
+                CellData[slot + RT_CACHE_DIRECT] = float4(0.0, 0.0, 0.0, 0.0);
                 CellLastUsed[slot] = 0u;
             }
         }
@@ -141,6 +142,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
                 HashKeyLo[slot] = RT_CACHE_TOMBSTONE;
                 HashKeyHi[slot] = 0u;
                 CellData[slot] = float4(0.0, 0.0, 0.0, 0.0);
+                CellData[slot + RT_CACHE_DIRECT] = float4(0.0, 0.0, 0.0, 0.0);
                 CellLastUsed[slot] = 0u;
             }
             else if (sampleCount < 4.0)

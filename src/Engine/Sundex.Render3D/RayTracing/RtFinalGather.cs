@@ -16,7 +16,7 @@ namespace Sundex.Render3D;
 /// </summary>
 public sealed class RtFinalGather : IDisposable
 {
-    private readonly ComputePipeline _gatherTracedSun, _gatherShadowMapSun;
+    private readonly ComputePipeline[] _gatherPipelines;
     private readonly ComputePipeline _temporalPipeline;
     private readonly ComputePipeline _atrousPipeline;
     private readonly ComputePipeline _upsamplePipeline;
@@ -43,11 +43,7 @@ public sealed class RtFinalGather : IDisposable
 
     internal RtFinalGather(Render3DShaders shaders)
     {
-        _gatherTracedSun = new ComputePipeline(shaders.RtFinalGather) { FixedSubgroupSize = true };
-        _gatherShadowMapSun = new ComputePipeline(shaders.RtFinalGather, default(ShaderConstants).With("UseShadowMap", true))
-        {
-            FixedSubgroupSize = true
-        };
+        _gatherPipelines = RtRadianceCache.CreateBouncePipelines(shaders.RtFinalGather);
         _temporalPipeline = new ComputePipeline(shaders.RtDenoiseTemporal);
         _atrousPipeline = new ComputePipeline(shaders.RtDenoiseAtrous);
         _upsamplePipeline = new ComputePipeline(shaders.RtBilateralUpsample);
@@ -160,12 +156,13 @@ public sealed class RtFinalGather : IDisposable
         uint recordCount,
         bool atmosphereEnabled,
         bool useShadowMap,
+        bool cacheDirectLight,
         float rayTMax = 180f)
         where TFrameData : unmanaged
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        cmd.SetComputePipeline(useShadowMap ? _gatherShadowMapSun : _gatherTracedSun);
+        cmd.SetComputePipeline(_gatherPipelines[RtRadianceCache.BouncePipeline(useShadowMap, cacheDirectLight)]);
         cmd.SetAccelerationStructure(0, tlas);
         cmd.SetStorageBuffer(1, records, writable: false);
         cmd.SetStorageBuffer(2, materials, writable: false);

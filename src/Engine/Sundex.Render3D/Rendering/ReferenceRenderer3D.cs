@@ -131,8 +131,8 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private BufferHandle _hDecalClusterCounts, _hDecalClusterIndices, _hProbeClusterCounts, _hProbeClusterIndices;
     private BufferHandle _hMeshPositions, _hMeshPrevPositions, _hMeshAttributes;
     private readonly BufferHandle[] _hCascades = new BufferHandle[ShadowCascades.CascadeCount];
-    private AccelerationStructureHandle _hRtTlas;
-    private BufferHandle _hRtInstances, _hRtRecords;
+    private AccelerationStructureHandle _hRtTlas, _hRtLightTlas;
+    private BufferHandle _hRtInstances, _hRtLightInstances, _hRtRecords;
     private BufferHandle _hRtCacheKeyLo, _hRtCacheKeyHi, _hRtCacheCells, _hRtCacheMeta, _hRtCacheLastUsed;
     private BufferHandle _hRtCacheActiveList, _hRtCacheDispatchArgs;
 
@@ -321,6 +321,12 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     ///     outside the cascades (overridable via <c>SUNDEX_RTGI_SHADOWMAP=0|1</c>). Reference path tracer always rays.
     /// </summary>
     public bool RtUseShadowMapForBounceSun { get; set; } = true;
+
+    /// <summary>
+    ///     Bounced light takes the sun and lamp light on what it bounces off from the radiance cache instead of tracing
+    ///     shadow rays for it. That is faster, and makes the shadows in bounced light as coarse as the cache's cells.
+    /// </summary>
+    public bool RtCacheDirectLight { get; set; } = true;
 
     /// <summary>Enables building and maintaining the unified RT TLAS and radiance cache when supported by the GPU.</summary>
     public bool RtGiEnabled

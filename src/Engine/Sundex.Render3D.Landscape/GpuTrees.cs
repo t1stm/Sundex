@@ -641,6 +641,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         var season = _world.Season;
         var snowW = Seasons.SnowWeight(season);
         var frostW = Seasons.FrostWeight(season);
+        var (swayAxisAmp, swayPhase) = Sway(context.Time);
 
         for (var i = 0; i < count; i++)
         {
@@ -682,6 +683,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             var sxz = treeTrunkRadius / MathF.Max(arch.TrunkRadius, 1e-4f);
             var cs = cosYaw * sxz;
             var ss = sinYaw * sxz;
+            var lean = nearLamp ? SwayLean(tree.Position.Xz, treeTrunkLen, swayAxisAmp, swayPhase.X) : Vector2.Zero;
 
             if (isSnag)
             {
@@ -709,7 +711,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
                     KindAndFlags = RtGeometryRecord.PackKindAndFlags(RtGeometryKind.TreeStem, RtGeometryFlags.None, (byte)species),
                     DequantScale = new Vector4(snagBark, float.Lerp(0.92f, 0.74f, snowW * 0.5f))
                 };
-                collector.AddInstance(inst, in rec);
+                collector.AddInstance(inst, in rec, lean);
                 _rtSnagInstancesLastFrame++;
                 continue;
             }
@@ -740,7 +742,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
                     KindAndFlags = RtGeometryRecord.PackKindAndFlags(RtGeometryKind.TreeStem, RtGeometryFlags.None, (byte)species),
                     DequantScale = barkScale
                 };
-                collector.AddInstance(inst, in rec);
+                collector.AddInstance(inst, in rec, lean);
                 if (wantCoarse) _rtCoarseInstancesLastFrame++;
                 else _rtFullInstancesLastFrame++;
                 continue;
@@ -814,7 +816,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
                     KindAndFlags = RtGeometryRecord.PackKindAndFlags(RtGeometryKind.TreeStem, RtGeometryFlags.None, (byte)species),
                     DequantScale = barkScale
                 };
-                collector.AddInstance(stemInst, in stemRec);
+                collector.AddInstance(stemInst, in stemRec, lean);
 
                 var leafInst = new TlasInstanceData
                 {
@@ -835,7 +837,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
                     DequantScale = leafScale,
                     DequantOffset = leafTransTint
                 };
-                collector.AddInstance(leafInst, in leafRec);
+                collector.AddInstance(leafInst, in leafRec, lean);
                 _rtFullInstancesLastFrame++;
             }
         }
@@ -1607,26 +1609,48 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         cmd.DrawMeshTasks(_shrubCount, 1, 1);
     }
 
+    /// <summary>The wind that TreeWindSway in tree_common.slang takes.</summary>
+    private (Vector4 AxisAmp, Vector4 PhaseTime) Sway(float time)
+    {
+        var windParams = _wind.CurrentParams;
+        var windDir = windParams.GlobalWindDir;
+        var windSpeed = windDir.Length;
+        if (WindStrength <= 1e-5f || windSpeed <= 1e-5f) return default;
+        var invSpeed = 1f / windSpeed;
+        var baseAmp = WindStrength * MathF.Min(windSpeed * 0.38f, 2.2f) * (0.55f + 0.65f * windParams.GustStrength);
+        return (new Vector4(windDir.X * invSpeed, windDir.Y * invSpeed, baseAmp * 0.18f, baseAmp * 0.035f),
+            new Vector4(time * (1.35f + windSpeed * 0.55f), time * (3.6f + windSpeed * 0.6f), 0f, 0f));
+    }
+
+    /// <summary>
+    ///     How far a traced tree leans along x and z per meter of height, so that its top is where TreeWindSway in
+    ///     tree_common.slang draws it.
+    /// </summary>
+    /// ponytail: a straight lean, though the drawn trunk bends, so half-way up it is off by a quarter of the top's sway. If
+    /// trees sway by meters, refit a BLAS per tree near the lamps instead.
+    internal static Vector2 SwayLean(Vector2 basePosition, float height, Vector4 windAxisAmp, float phase)
+    {
+        var axis = windAxisAmp.Xy;
+        var perp = new Vector2(-axis.Y, axis.X);
+        var (s, c) = MathF.SinCos(Vector2.Dot(basePosition, axis) * 0.22f - phase + Vector2.Dot(basePosition, perp) * 0.11f);
+        var h = MathF.Min(height, 28f);
+        return (axis * (0.35f + 0.65f * s) + perp * (c * 0.22f)) * (windAxisAmp.Z * h * h / (18f * 18f) / MathF.Max(height, 1e-4f));
+    }
+
     private void DrawAll(ICommandList cmd, in Render3DContext ctx, Pipeline stemPipeline, Pipeline leafPipeline, uint cascade,
         bool bindHeightAtlas = false, uint occlusion = OcclusionOff)
     {
         if (_treeCount == 0) return;
 
-        var windParams = _wind.CurrentParams;
-        var windDir = windParams.GlobalWindDir;
-        var windSpeed = windDir.Length;
         Vector4 windAxisAmp = Vector4.Zero;
         Vector4 windPhaseTime = Vector4.Zero;
         // Camera pass and near/mid shadow cascades (0..2, 0..55 m) evaluate draw-time wind sway;
         // far cascade 3 (55..130 m, ~13 cm/texel) skips sub-texel sway to keep far shadow cost flat.
-        if (WindStrength > 1e-5f && windSpeed > 1e-5f && (cascade == NoCascade || cascade < 3u))
+        if (cascade == NoCascade || cascade < 3u)
         {
-            var invSpeed = 1f / windSpeed;
-            var baseAmp = WindStrength * MathF.Min(windSpeed * 0.38f, 2.2f) * (0.55f + 0.65f * windParams.GustStrength);
+            (windAxisAmp, windPhaseTime) = Sway(ctx.Time);
             // Enable 2 cm leaf-tip flutter for the camera pass; shadows keep macro crown sway while skipping sub-texel flutter.
-            var flutterAmp = cascade == NoCascade ? baseAmp * 0.035f : 0f;
-            windAxisAmp = new Vector4(windDir.X * invSpeed, windDir.Y * invSpeed, baseAmp * 0.18f, flutterAmp);
-            windPhaseTime = new Vector4(ctx.Time * (1.35f + windSpeed * 0.55f), ctx.Time * (3.6f + windSpeed * 0.6f), 0f, 0f);
+            if (cascade != NoCascade) windAxisAmp.W = 0f;
         }
 
         // Last frame's camera-pass phases ride in zw, so the forward shaders can sway a second time for motion vectors.

@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using OpenTK.Mathematics;
 using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.Buffers;
@@ -22,25 +23,34 @@ public sealed class RtSceneManager : IDisposable
     private readonly RtInstanceCollector _collector = new();
     private MeshPool? _cachedMeshPool;
     private int _cachedMeshPoolGeneration;
-    private bool _buffersInitialized;
+    private TlasInstanceData[] _builtInstances = [];
+    private int _builtCount;
+    private bool _blasesChanged;
     private bool _disposed;
 
     public RtSceneManager()
     {
         Tlas = new GpuAccelerationStructure(topLevel: true);
-        InstanceBuffer = new GpuBuffer<TlasInstanceData>(
-            BufferUsage.Storage | BufferUsage.AccelerationStructureBuildInput)
-        {
-            Placement = MemoryPlacement.DeviceMapped
-        };
+        LightTlas = new GpuAccelerationStructure(topLevel: true);
+        InstanceBuffer = CreateInstanceBuffer();
+        LightInstanceBuffer = CreateInstanceBuffer();
         RecordBuffer = new GpuBuffer<RtGeometryRecord>(BufferUsage.Storage)
         {
             Placement = MemoryPlacement.DeviceMapped
         };
+
+        static GpuBuffer<TlasInstanceData> CreateInstanceBuffer() =>
+            new(BufferUsage.Storage | BufferUsage.AccelerationStructureBuildInput) { Placement = MemoryPlacement.DeviceMapped };
     }
 
+    /// <summary>The scene that bounced light traces. It is only rebuilt when something in it changes.</summary>
     public GpuAccelerationStructure Tlas { get; }
+
+    /// <summary>The scene that the point and spot lights' shadow rays trace, with trees leaning in the wind as they are drawn.</summary>
+    public GpuAccelerationStructure LightTlas { get; }
+
     public GpuBuffer<TlasInstanceData> InstanceBuffer { get; }
+    public GpuBuffer<TlasInstanceData> LightInstanceBuffer { get; }
     public GpuBuffer<RtGeometryRecord> RecordBuffer { get; }
 
     /// <summary>Maximum number of new BLAS builds allowed per frame across MeshPool and custom RT providers.</summary>
@@ -78,6 +88,7 @@ public sealed class RtSceneManager : IDisposable
 
         commands.CompactPendingBlases();
 
+        _blasesChanged = false;
         var budget = new RtBuildBudget(MaxBlasBuildsPerFrame, MaxScratchBytesPerFrame);
         BuildMissingMeshBlases(commands, pool, ref budget);
 
@@ -86,13 +97,15 @@ public sealed class RtSceneManager : IDisposable
             if (custom is IRtGeometryProvider provider)
                 provider.PrepareRtGeometry(commands, in context, ref budget);
         }
+        _blasesChanged |= budget.BuildsUsed > 0;
     }
 
     /// <summary>
     ///     Collects all ready <see cref="GpuScene" /> and <see cref="IRtGeometryProvider" /> instances, uploads
-    ///     <see cref="InstanceBuffer" /> and <see cref="RecordBuffer" />, and builds <see cref="Tlas" />.
+    ///     them and <see cref="RecordBuffer" />, and builds <see cref="Tlas" /> if it changed, and <see cref="LightTlas" /> if
+    ///     <paramref name="lightShadows" /> need it.
     /// </summary>
-    public void BuildTlas(ICommandList commands, in Render3DContext context)
+    public void BuildTlas(ICommandList commands, in Render3DContext context, bool lightShadows = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
@@ -112,24 +125,29 @@ public sealed class RtSceneManager : IDisposable
         InstanceCount = _collector.InstanceCount;
         RecordCount = _collector.RecordCount;
 
-        if (InstanceCount > 0)
+        // Never empty, as an empty buffer has no address to build from or bind.
+        RecordBuffer.SetData(RecordCount > 0 ? _collector.Records : [default]);
+
+        var instances = _collector.Instances;
+        if (!HasBuiltTlas || _blasesChanged
+            || !MemoryMarshal.AsBytes(instances).SequenceEqual(MemoryMarshal.AsBytes(_builtInstances.AsSpan(0, _builtCount))))
         {
-            InstanceBuffer.SetData(_collector.Instances);
-            RecordBuffer.SetData(_collector.Records);
-            _buffersInitialized = true;
-        }
-        else if (!_buffersInitialized)
-        {
-            // Keep valid non-empty GPU backing buffers even when the scene currently has 0 RT instances.
-            TlasInstanceData emptyInstance = default;
-            RtGeometryRecord emptyRecord = default;
-            InstanceBuffer.SetData([emptyInstance]);
-            RecordBuffer.SetData([emptyRecord]);
-            _buffersInitialized = true;
+            if (_builtInstances.Length < instances.Length)
+                _builtInstances = new TlasInstanceData[Math.Max(instances.Length, _builtInstances.Length * 2)];
+            instances.CopyTo(_builtInstances);
+            _builtCount = instances.Length;
+            Build(commands, Tlas, InstanceBuffer, instances);
+            HasBuiltTlas = true;
         }
 
-        commands.BuildTlas(Tlas, InstanceBuffer, InstanceCount, AccelerationStructureFlags.PreferFastTrace);
-        HasBuiltTlas = true;
+        if (lightShadows) Build(commands, LightTlas, LightInstanceBuffer, _collector.LightInstances);
+
+        static void Build(ICommandList commands, GpuAccelerationStructure tlas, GpuBuffer<TlasInstanceData> buffer,
+            ReadOnlySpan<TlasInstanceData> instances)
+        {
+            buffer.SetData(instances.Length > 0 ? instances : [default]);
+            commands.BuildTlas(tlas, buffer, instances.Length, AccelerationStructureFlags.PreferFastTrace);
+        }
     }
 
     private void BuildMissingMeshBlases(ICommandList commands, MeshPool pool, ref RtBuildBudget budget)
@@ -159,6 +177,7 @@ public sealed class RtSceneManager : IDisposable
                 commands.BuildBlas(existing, [geom],
                     AccelerationStructureFlags.PreferFastTrace | AccelerationStructureFlags.AllowUpdate,
                     update: true);
+                _blasesChanged = true;
                 continue;
             }
 
@@ -263,7 +282,9 @@ public sealed class RtSceneManager : IDisposable
         _disposed = true;
         ClearMeshBlases();
         Tlas.Dispose();
+        LightTlas.Dispose();
         InstanceBuffer.Dispose();
+        LightInstanceBuffer.Dispose();
         RecordBuffer.Dispose();
     }
 }

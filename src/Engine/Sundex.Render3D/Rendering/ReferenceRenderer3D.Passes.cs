@@ -98,7 +98,7 @@ public sealed partial class ReferenceRenderer3D
         _rtScene!.MaintainBlases(cmd, in _customContext);
 
     private void BuildRtTlas(ICommandList cmd) =>
-        _rtScene!.BuildTlas(cmd, in _customContext);
+        _rtScene!.BuildTlas(cmd, in _customContext, _lightShadowsActive);
 
     private void DispatchRtCacheSeed(ICommandList cmd, in PassResources res)
     {
@@ -136,7 +136,8 @@ public sealed partial class ReferenceRenderer3D
             (uint)_frameIndex,
             (uint)_rtScene!.RecordCount,
             Atmosphere.Enabled,
-            RtUseShadowMapForBounceSun);
+            RtUseShadowMapForBounceSun,
+            RtCacheDirectLight);
     }
 
     private void DispatchRtFinalGather(ICommandList cmd, in PassResources res)
@@ -158,6 +159,7 @@ public sealed partial class ReferenceRenderer3D
             (uint)_rtScene!.RecordCount,
             Atmosphere.Enabled,
             RtUseShadowMapForBounceSun,
+            RtCacheDirectLight,
             Math.Clamp(RtFinalGatherRayMaxDistance, 8f, 300f));
     }
 

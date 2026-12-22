@@ -637,7 +637,7 @@ public float3 SampleGlobalIndirectDiffuse(float3 worldPos, float3 normal, float2
 
     uint lod = RtCacheComputeLod(dist);
     float3 cacheRad;
-    float sampleCount;
+    uint slot;
     bool found;
     if (filtered)
     {
@@ -651,21 +651,21 @@ public float3 SampleGlobalIndirectDiffuse(float3 worldPos, float3 normal, float2
     {
         found = RtCacheProbeBda(
             Frame.RtCacheKeyLoAddr, Frame.RtCacheKeyHiAddr, Frame.RtCacheCellAddr,
-            worldPos, normal, lod, cacheRad, sampleCount);
+            worldPos, normal, lod, cacheRad, slot);
     }
 
     if (!found && lod < RT_CACHE_MAX_LOD)
     {
         found = RtCacheProbeBda(
             Frame.RtCacheKeyLoAddr, Frame.RtCacheKeyHiAddr, Frame.RtCacheCellAddr,
-            worldPos, normal, lod + 1u, cacheRad, sampleCount);
+            worldPos, normal, lod + 1u, cacheRad, slot);
     }
 
     if (!found && lod > 0u)
     {
         found = RtCacheProbeBda(
             Frame.RtCacheKeyLoAddr, Frame.RtCacheKeyHiAddr, Frame.RtCacheCellAddr,
-            worldPos, normal, lod - 1u, cacheRad, sampleCount);
+            worldPos, normal, lod - 1u, cacheRad, slot);
     }
 
     if (!found)

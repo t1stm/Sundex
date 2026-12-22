@@ -25,6 +25,9 @@ import r3d_rt_cache_common;
 // The sun's shadows at ray hits: from the shadow map, or traced.
 [SpecializationConstant] const bool UseShadowMap = false;
 
+// Whether direct light at ray hits comes from the radiance cache where it has any, instead of from shadow rays.
+[SpecializationConstant] const bool CacheDirectLight = false;
+
 struct RtFinalGatherPush
 {
     float4x4 InvViewProj;
@@ -77,8 +80,16 @@ float3 ReconstructWorldPos(int2 fullPx, float depth)
     return wp.xyz / max(wp.w, 1e-7);
 }
 
-bool LookupCacheBounceBda(float3 worldPos, float3 normal, float3 camPos, out float3 radiance)
+bool LookupCacheDirectBda(uint slot, out float3 radiance)
 {
+    float4 data = slot < RT_CACHE_TABLE_SIZE ? ((float4*)Frame.RtCacheCellAddr)[slot + RT_CACHE_DIRECT] : float4(0.0);
+    radiance = data.xyz;
+    return data.w >= RT_CACHE_DIRECT_MIN_SAMPLES;
+}
+
+bool LookupCacheBounceBda(float3 worldPos, float3 normal, float3 camPos, out float3 radiance, out uint slot)
+{
+    slot = 0xFFFFFFFFu;
     if (Frame.RtCacheKeyLoAddr == 0ull || Frame.RtCacheKeyHiAddr == 0ull || Frame.RtCacheCellAddr == 0ull)
     {
         radiance = float3(0.0);
@@ -93,19 +104,18 @@ bool LookupCacheBounceBda(float3 worldPos, float3 normal, float3 camPos, out flo
     }
 
     uint lod = RtCacheComputeLod(dist);
-    float sc;
     if (RtCacheProbeBda(Frame.RtCacheKeyLoAddr, Frame.RtCacheKeyHiAddr, Frame.RtCacheCellAddr,
-            worldPos, normal, lod, radiance, sc))
+            worldPos, normal, lod, radiance, slot))
         return true;
 
     if (lod < RT_CACHE_MAX_LOD &&
         RtCacheProbeBda(Frame.RtCacheKeyLoAddr, Frame.RtCacheKeyHiAddr, Frame.RtCacheCellAddr,
-            worldPos, normal, lod + 1u, radiance, sc))
+            worldPos, normal, lod + 1u, radiance, slot))
         return true;
 
     if (lod > 0u &&
         RtCacheProbeBda(Frame.RtCacheKeyLoAddr, Frame.RtCacheKeyHiAddr, Frame.RtCacheCellAddr,
-            worldPos, normal, lod - 1u, radiance, sc))
+            worldPos, normal, lod - 1u, radiance, slot))
         return true;
 
     radiance = float3(0.0);
@@ -181,23 +191,32 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
         float3 geoN = dot(hit.GeoNormal, V) < 0.0 ? -hit.GeoNormal : hit.GeoNormal;
         float3 hitN = dot(hit.Normal, geoN) < 0.0 ? -hit.Normal : hit.Normal;
 
-        float3 direct = EvaluateDirectHitRadianceWithShadowMap(
-            hit, rayDir, Frame, SceneTlas, RtRecords, Push.RecordCount,
-            Materials, LightBounds, LightShades, LightGrid, ShadowMap, UseShadowMap);
-        direct = min(direct, float3(10.0));
-
         // Multi-bounce termination into the Phase 5 world-space radiance cache (stored in E/Pi units).
         float3 bounce = float3(0.0);
-        float3 cacheFront;
-        if (LookupCacheBounceBda(hit.WorldPos, hitN, camPos, cacheFront))
-            bounce += cacheFront * (hit.Albedo * (1.0 - hit.Metallic));
+        float3 diffuseAlbedo = hit.Albedo * (1.0 - hit.Metallic);
+        float3 cacheFront, directFront;
+        uint slot;
+        if (LookupCacheBounceBda(hit.WorldPos, hitN, camPos, cacheFront, slot))
+            bounce += cacheFront * diffuseAlbedo;
+        bool cached = CacheDirectLight && LookupCacheDirectBda(slot, directFront);
+        float3 direct = cached ? hit.Emissive + directFront * diffuseAlbedo : float3(0.0);
 
         if ((hit.Flags & RT_FLAG_THIN_TRANSMISSIVE) != 0u && any(hit.TransmissionAlbedo > 0.0))
         {
-            float3 cacheBack;
-            if (LookupCacheBounceBda(hit.WorldPos, -hitN, camPos, cacheBack))
+            float3 cacheBack, directBack;
+            if (LookupCacheBounceBda(hit.WorldPos, -hitN, camPos, cacheBack, slot))
                 bounce += cacheBack * hit.TransmissionAlbedo;
+            cached = cached && LookupCacheDirectBda(slot, directBack);
+            if (cached) direct += directBack * hit.TransmissionAlbedo;
         }
+
+        if (!cached)
+        {
+            direct = EvaluateDirectHitRadianceWithShadowMap(
+                hit, rayDir, Frame, SceneTlas, RtRecords, Push.RecordCount,
+                Materials, LightBounds, LightShades, LightGrid, ShadowMap, UseShadowMap);
+        }
+        direct = min(direct, float3(10.0));
 
         rayRad = direct + bounce;
     }

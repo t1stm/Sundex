@@ -16,8 +16,8 @@ public sealed partial class ReferenceRenderer3D
         var rtFinalGatherActive = RtFinalGatherActive;
         var rtDebugActive = RtDebugActive;
         var rtPathActive = RtPathTracerActive;
-        _needsSceneColor = NeedsCustomSceneColor(scene);
-        _needsSceneDepth = NeedsCustomSceneDepth(scene);
+        _needsSceneColor = NeedsCustomSceneColor(scene, in _customContext);
+        _needsSceneDepth = NeedsCustomSceneDepth(scene, in _customContext);
         _customPostProcessCount = !RtOverridesHdr && ShadingView == ShadingView.Lit ? CountCustomPostProcess(scene, in _customContext) : 0;
         const TextureUsage depthUsage = TextureUsage.DepthTarget | TextureUsage.Sampled;
         const TextureUsage hdrBaseUsage = TextureUsage.Sampled | TextureUsage.RenderTarget;
@@ -98,6 +98,11 @@ public sealed partial class ReferenceRenderer3D
             _hRtTlas = _graph.Import(_rtScene!.Tlas);
             _hRtInstances = _graph.Import(_rtScene.InstanceBuffer);
             _hRtRecords = _graph.Import(_rtScene.RecordBuffer);
+            if (_lightShadowsActive)
+            {
+                _hRtLightTlas = _graph.Import(_rtScene.LightTlas);
+                _hRtLightInstances = _graph.Import(_rtScene.LightInstanceBuffer);
+            }
         }
         if (rtCacheActive)
         {
@@ -195,6 +200,11 @@ public sealed partial class ReferenceRenderer3D
                     b.Read(s.Renderer._hRtInstances, BufferAccess.AccelerationStructureInput);
                     b.Write(s.Renderer._hRtRecords, BufferAccess.StorageWrite);
                     b.Write(s.Renderer._hRtTlas);
+                    if (s.Renderer._lightShadowsActive)
+                    {
+                        b.Read(s.Renderer._hRtLightInstances, BufferAccess.AccelerationStructureInput);
+                        b.Write(s.Renderer._hRtLightTlas);
+                    }
                     b.SideEffects();
                 },
                 static (cmd, in _, in s) => s.Renderer.BuildRtTlas(cmd));
@@ -375,7 +385,7 @@ public sealed partial class ReferenceRenderer3D
                 static (ref b, in s) =>
                 {
                     var r = s.Renderer;
-                    b.Read(r._hRtTlas);
+                    b.Read(r._hRtLightTlas);
                     b.Read(r._hRtRecords, BufferAccess.Storage);
                     b.Read(r._hHiZDepth);
                     if (r.RtFinalGatherActive) b.Read(r._hNormalRoughnessResolved);
@@ -771,17 +781,17 @@ public sealed partial class ReferenceRenderer3D
         return false;
     }
 
-    private static bool NeedsCustomSceneColor(Scene3DData scene)
+    private static bool NeedsCustomSceneColor(Scene3DData scene, in Render3DContext context)
     {
         foreach (var custom in scene.CustomGeometry)
-            if (custom.NeedsSceneColor) return true;
+            if (custom.NeedsSceneColor(in context)) return true;
         return false;
     }
 
-    private static bool NeedsCustomSceneDepth(Scene3DData scene)
+    private static bool NeedsCustomSceneDepth(Scene3DData scene, in Render3DContext context)
     {
         foreach (var custom in scene.CustomGeometry)
-            if (custom.NeedsSceneDepth) return true;
+            if (custom.NeedsSceneDepth(in context)) return true;
         return false;
     }
 

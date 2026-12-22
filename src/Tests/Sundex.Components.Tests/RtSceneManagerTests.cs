@@ -286,6 +286,26 @@ public class RtSceneManagerTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void RtInstanceCollector_LeansOnlyWhatTheLightsSee()
+    {
+        var collector = new RtInstanceCollector();
+        var record = new RtGeometryRecord();
+        collector.AddInstance(TlasInstanceData.Identity(0x1000UL, mask: RtRayMask.TreeStem), in record, new Vector2(0.5f, -0.25f));
+        collector.AddInstance(TlasInstanceData.Identity(0x2000UL, mask: RtRayMask.TreeStemDetail), in record, new Vector2(0.5f, -0.25f));
+        collector.AddInstance(TlasInstanceData.Identity(0x3000UL, mask: RtRayMask.MeshPool), in record);
+
+        Assert.Equal([0x1000UL, 0x3000UL], collector.Instances.ToArray().Select(i => i.BlasDeviceAddress));
+        Assert.Equal([0x2000UL, 0x3000UL], collector.LightInstances.ToArray().Select(i => i.BlasDeviceAddress));
+        Assert.Equal(new Vector4(1f, 0f, 0f, 0f), collector.Instances[0].Row0);
+        // A point 4 m up moves 2 m along x and -1 m along z.
+        var leaning = collector.LightInstances[0];
+        var top = new Vector4(0f, 4f, 0f, 1f);
+        Assert.Equal(new Vector3(2f, 4f, -1f),
+            new Vector3(Vector4.Dot(leaning.Row0, top), Vector4.Dot(leaning.Row1, top), Vector4.Dot(leaning.Row2, top)));
+        Assert.Equal(1u, leaning.CustomIndexAndMask & 0x00FF_FFFFu);
+    }
+
+    [Fact]
     public void RtBuildBudget_EnforcesBuildAndScratchLimits_WithoutStarvingFirstBuild()
     {
         var budget = new RtBuildBudget(maxBlasBuildsPerFrame: 2, maxScratchBytesPerFrame: 1024);

@@ -301,7 +301,7 @@ public sealed class GpuDistantTrees : ICustomGeometry3D, IDisposable
         return x * x + z * z;
     }
 
-    private static void ExtractFrustumPlanes(in Matrix4 vp, Span<Vector4> planes)
+    internal static void ExtractFrustumPlanes(in Matrix4 vp, Span<Vector4> planes)
     {
         var c0 = vp.Column0;
         var c1 = vp.Column1;
@@ -321,7 +321,7 @@ public sealed class GpuDistantTrees : ICustomGeometry3D, IDisposable
         return len > 1e-6f ? p / len : p;
     }
 
-    private static bool AabbInFrustum(Vector3 center, Vector3 ext, ReadOnlySpan<Vector4> planes)
+    internal static bool AabbInFrustum(Vector3 center, Vector3 ext, ReadOnlySpan<Vector4> planes)
     {
         for (var i = 0; i < planes.Length; i++)
         {

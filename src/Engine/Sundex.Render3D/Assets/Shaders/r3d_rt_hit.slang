@@ -422,6 +422,24 @@ public RtHitSurface FetchHitSurface(
     return s;
 }
 
+public bool RtIsTree(uint kind)
+{
+    return kind == RT_KIND_TREE_LEAF || kind == RT_KIND_TREE_STEM;
+}
+
+// The point where a radiance cache cell gathers light, as a white surface, so that the light reflected at it is E/Pi.
+public RtHitSurface MakeRtCellSurface(float3 position, float3 normal, bool tree)
+{
+    RtHitSurface s = (RtHitSurface)0;
+    s.WorldPos = position;
+    s.Normal = normal;
+    s.GeoNormal = normal;
+    s.Albedo = float3(1.0);
+    s.Roughness = 1.0;
+    s.Kind = tree ? RT_KIND_TREE_STEM : RT_KIND_TERRAIN;
+    return s;
+}
+
 float RtDistributionGgx(float nh, float a)
 {
     float a2 = a * a;
@@ -738,8 +756,7 @@ public float3 EvaluateDirectHitRadianceWithShadowMap(
     float3 radiance = hit.Emissive;
     // Static rest-pose RT tree archetypes must not sample wind-swaying rasterized shadow cascades,
     // which otherwise modulate bounce illumination on the ~2.26 s wind sway cycle.
-    bool tree = hit.Kind == RT_KIND_TREE_LEAF || hit.Kind == RT_KIND_TREE_STEM;
-    if (useShadowMap && !tree && any(sun.Radiance > 0.0))
+    if (useShadowMap && !RtIsTree(hit.Kind) && any(sun.Radiance > 0.0))
     {
         // Push toward the sun so thin leaf cards don't self-shadow in the shadow map.
         float3 samplePos = dot(f.N, sun.Direction) > 0.0

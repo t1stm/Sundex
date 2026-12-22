@@ -16,6 +16,21 @@ public static const float RT_CACHE_MAX_SAMPLES    = 80.0;
 public static const uint  RT_CACHE_EVICT_AGE      = 160u;
 public static const float RT_CACHE_EVICT_MAX_DIST = 145.0; // outside RT_CACHE_FADE_END + 8.0 (133 m)
 
+// CellData holds the light that has bounced per slot, then, from this slot on, the light that comes straight from the sun
+// and the lamps, in the same units and with its own sample count. Only the CacheDirectLight pipelines fill and read it.
+public static const uint  RT_CACHE_DIRECT             = RT_CACHE_TABLE_SIZE;
+public static const float RT_CACHE_DIRECT_MIN_SAMPLES = 4.0;  // before that a cell's direct light is too noisy to use
+public static const float RT_CACHE_DIRECT_ALPHA       = 0.04; // how much of it each update replaces
+
+// Cell flags.
+public static const uint  RT_CACHE_FLAG_THIN = 1u;
+public static const uint  RT_CACHE_FLAG_TREE = 2u;
+
+public uint RtCacheFlags(bool thin, bool tree)
+{
+    return (thin ? RT_CACHE_FLAG_THIN : 0u) | (tree ? RT_CACHE_FLAG_TREE : 0u);
+}
+
 // Metadata per hash table slot (exact 16 bytes, std430 stride 16).
 // Kept separate from CellData (float4 radiance + sampleCount) so forward shaders only touch
 // HashKeyLo (4 MB) + HashKeyHi (4 MB) + CellData (16 MB).
@@ -157,6 +172,21 @@ public bool RtCacheProbeCellBda(
     out float3 radiance,
     out float sampleCount)
 {
+    uint slot;
+    return RtCacheProbeCellBda(keyLoAddr, keyHiAddr, cellAddr, cell, faceId, lod, radiance, sampleCount, slot);
+}
+
+public bool RtCacheProbeCellBda(
+    uint64_t keyLoAddr,
+    uint64_t keyHiAddr,
+    uint64_t cellAddr,
+    int3 cell,
+    uint faceId,
+    uint lod,
+    out float3 radiance,
+    out float sampleCount,
+    out uint foundSlot)
+{
     uint keyLo, keyHi, startSlot;
     RtCacheComputeKeys(cell, faceId, lod, keyLo, keyHi, startSlot);
 
@@ -178,6 +208,7 @@ public bool RtCacheProbeCellBda(
             {
                 radiance = max(data.xyz, float3(0.0));
                 sampleCount = data.w;
+                foundSlot = slot;
                 return true;
             }
             break;
@@ -186,6 +217,7 @@ public bool RtCacheProbeCellBda(
 
     radiance = float3(0.0);
     sampleCount = 0.0;
+    foundSlot = 0xFFFFFFFFu;
     return false;
 }
 
@@ -198,11 +230,12 @@ public bool RtCacheProbeBda(
     float3 normal,
     uint lod,
     out float3 radiance,
-    out float sampleCount)
+    out uint foundSlot)
 {
+    float sampleCount;
     uint faceId = RtCacheNormalFace(normal);
     int3 cell = RtCacheCellCoord(worldPos, lod);
-    return RtCacheProbeCellBda(keyLoAddr, keyHiAddr, cellAddr, cell, faceId, lod, radiance, sampleCount);
+    return RtCacheProbeCellBda(keyLoAddr, keyHiAddr, cellAddr, cell, faceId, lod, radiance, sampleCount, foundSlot);
 }
 
 // Smooth 4-tap bilinear lookup in the 2D tangent plane of the quantized normal face.
@@ -432,6 +465,7 @@ public uint RtCacheInsertOrTouch(
             if (prev == curLo)
             {
                 cellBuf[slot] = float4(0.0, 0.0, 0.0, 0.0);
+                cellBuf[slot + RT_CACHE_DIRECT] = float4(0.0, 0.0, 0.0, 0.0);
                 RtCacheMeta m;
                 m.Position = worldPos;
                 m.PackedNormalLodFlags = RtCachePackMeta(normal, lod, faceId, flags);
