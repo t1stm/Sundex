@@ -109,12 +109,12 @@ void meshMain(
         }
 
         GrassForwardVertex o;
-        o.Pos = mul(float4(worldPos, 1.0), View.ViewProjection);
+        o.Pos = ViewClip(worldPos);
         o.WorldPos = worldPos;
         o.Normal = worldNormal;
         o.Uv = float2(sideSign, t);
-        o.CurrClip = mul(float4(worldPos, 1.0), Frame.ViewProjNoJitter);
-        o.PrevClip = mul(float4(prevWorldPos, 1.0), Frame.PrevViewProj);
+        o.CurrClip = ViewClipNoJitter(worldPos);
+        o.PrevClip = PrevViewClip(prevWorldPos);
         o.Meta = float4(b.lushness, b.bladeHash, b.trample, b.camDist);
         o.Meta2 = float4(b.dryness, b.clumpAo, b.biome, b.heightRatio);
         verts[slot * BladeVertices + localV] = o;

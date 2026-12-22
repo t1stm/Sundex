@@ -186,7 +186,7 @@ public sealed partial class ReferenceRenderer3D
         cmd.PushConstants(new UpscaleInputsPush
         {
             // Row vectors: clip to world with this frame's camera, then world to last frame's clip.
-            ClipToPrevClip = _unjitteredInvViewProj * _prevUnjitteredVP,
+            ClipToPrevClip = _clipToPrevClip,
             Width = (uint)size.X,
             Height = (uint)size.Y,
             Exposure = AppliedExposure

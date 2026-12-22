@@ -100,16 +100,25 @@ public float3 evalWorldNormal(float2 p, float eps, int seed)
     return normalize(float3(hL - hR, 2.0 * eps, hD - hU));
 }
 
-public float evalTimberline(float2 p, int seed)
+public float evalTimberline(float2 p, int seed, float treeLine = DefaultTreeLine)
 {
-    return 135.0 + worldFbm(p.x / 180.0, p.y / 180.0, 2, 6, seed) * 35.0;
+    return treeLine + worldFbm(p.x / 180.0, p.y / 180.0, 2, 6, seed) * 35.0;
 }
 
-float standField(float2 p, float h, float tl, int seed)
+// A height as it counts for plants and rock. The same as World.PlantHeight.
+float plantHeight(float h, float treeLine)
 {
-    return worldFbm(p.x / 75.0, p.y / 75.0, 3, 1, seed)
-         + (worldFbm(p.x / 650.0, p.y / 650.0, 2, 12, seed) - 0.5) * 0.28
-         - worldSmoothStep(tl - 35.0, tl, h) * 0.35;
+    float raised = treeLine - DefaultTreeLine;
+    return h + (treeLine - h) * (raised / (raised + 334.0)) - raised;
+}
+
+// real is levelRealForest: measured forest fills in, and the clumps only fray its edges.
+float standField(float2 p, float h, float tl, int seed, float2 real = float2(0.0))
+{
+    float clumps = worldFbm(p.x / 75.0, p.y / 75.0, 3, 1, seed);
+    float stand = clumps + (worldFbm(p.x / 650.0, p.y / 650.0, 2, 12, seed) - 0.5) * 0.28;
+    stand = lerp(stand, 0.28 + 0.60 * real.x + (clumps - 0.5) * 0.30, real.y);
+    return stand - worldSmoothStep(tl - 35.0, tl, h) * 0.35 * (1.0 - real.y);
 }
 
 float standDensity(float stand)
@@ -117,16 +126,16 @@ float standDensity(float stand)
     return 0.07 * worldSmoothStep(0.43, 0.52, stand) + 0.93 * worldSmoothStep(0.50, 0.66, stand);
 }
 
-float standTerrainMask(float h, float ny, float tl)
+float standTerrainMask(float h, float ny, float tl, float treeLine = DefaultTreeLine, float2 real = float2(0.0))
 {
-    float slopeLimit = lerp(0.80, 0.86, worldSmoothStep(60.0, 80.0, h));
-    return worldSmoothStep(slopeLimit - 0.045, slopeLimit + 0.045, ny)
-         * (1.0 - worldSmoothStep(tl - 12.0, tl + 2.0, h));
+    float slopeLimit = lerp(0.80, 0.86, worldSmoothStep(60.0, 80.0, plantHeight(h, treeLine)));
+    float room = worldSmoothStep(slopeLimit - 0.045, slopeLimit + 0.045, ny) * (1.0 - worldSmoothStep(tl - 12.0, tl + 2.0, h));
+    return lerp(room, 1.0, real.y); // measured forest stands however steep or high it is
 }
 
-float standCoverage(float2 p, float h, float ny, float tl, int seed)
+float standCoverage(float2 p, float h, float ny, float tl, int seed, float treeLine = DefaultTreeLine, float2 real = float2(0.0))
 {
-    return standDensity(standField(p, h, tl, seed)) * standTerrainMask(h, ny, tl);
+    return standDensity(standField(p, h, tl, seed, real)) * standTerrainMask(h, ny, tl, treeLine, real);
 }
 
 public float evalVistaTreeCoverage(float2 p, int seed, float spawnHash, out float h)
@@ -180,13 +189,14 @@ public float4 evalVistaSurface(float2 p, int seed, uint features)
     return float4(soil, rock, moisture, coverage);
 }
 
-public uint evalWorldSurface(float2 p, float h, float ny, int seed)
+public uint evalWorldSurface(float2 p, float h, float ny, int seed, float treeLine = DefaultTreeLine, float2 real = float2(0.0))
 {
-    float tl = evalTimberline(p, seed);
-    if (ny < 0.80 || (ny < 0.86 && h > 70.0) || h > tl)
+    float tl = evalTimberline(p, seed, treeLine);
+    float rooted = real.x * real.y;
+    if (ny < 0.80 - rooted || (ny < 0.86 - rooted && plantHeight(h, treeLine) > 70.0) || (h > tl && real.y < 0.5))
         return SurfaceIdStone;
 
-    float forest = standField(p, h, tl, seed);
+    float forest = standField(p, h, tl, seed, real);
     if (forest > 0.55)
         return SurfaceIdTree;
 
@@ -208,9 +218,9 @@ public float evalRawGrassDensity(float2 p, uint surface, int seed)
 }
 
 // Evaluates species index (0 = Oak, 1 = Birch, 2 = Spruce) matching World.PickSpecies.
-public uint evalTreeSpecies(float2 p, float h, int seed, float mix = -1.0)
+public uint evalTreeSpecies(float2 p, float h, int seed, float mix = -1.0, float treeLine = DefaultTreeLine)
 {
-    float stand = worldFbm(p.x / 110.0, p.y / 110.0, 2, 3, seed) + (h - 25.0) / 110.0;
+    float stand = worldFbm(p.x / 110.0, p.y / 110.0, 2, 3, seed) + (plantHeight(h, treeLine) - 25.0) / 110.0;
     if (mix >= 0.0)
     {
         float spruce = worldSmoothStep(0.56, 0.68, stand);
@@ -357,24 +367,35 @@ public float sampleTerrainMeshHeight(Sampler2DArray heightAtlas, float2 worldXZ,
 
 // --- Level-aware terrain & surface evaluators (match World.cs bit-for-bit) ---
 
-public float evalBaseWorldHeight(float2 p, int seed, uint generator)
+public float evalBaseWorldHeight(float2 p, int seed, uint generator, StructuredBuffer<uint> levelData)
 {
     if (generator == LevelGenFlat)
         return 0.0;
-    return evalWorldHeight(p, seed);
+    if (!levelHasRealGround(levelData))
+        return evalWorldHeight(p, seed);
+
+    float weight = levelRealGroundWeight(levelData, p);
+    if (weight <= 0.0)
+        return evalWorldHeight(p, seed) + levelRealGroundLift(levelData);
+    float slope;
+    float h = levelRealGroundHeight(levelData, p, slope);
+    // The bumps between the samples, larger where it's steep.
+    h += (worldFbm(p.x / 46.0, p.y / 46.0, 4, 14, seed) - 0.5) * lerp(1.2, 16.0, worldSmoothStep(0.15, 0.9, slope));
+    return weight >= 1.0 ? h : lerp(evalWorldHeight(p, seed) + levelRealGroundLift(levelData), h, weight);
+}
+
+// Nothing but the Forest generator with its default tree line, so the shorter functions above will do.
+bool levelIsPlainForest(StructuredBuffer<uint> levelData)
+{
+    return levelGenerator(levelData) == LevelGenForest && !levelIsVoidOutside(levelData) && levelChunkCount(levelData) == 0u
+        && !levelHasRealGround(levelData) && levelTreeLine(levelData) == DefaultTreeLine;
 }
 
 public float evalLevelHeight(float2 p, int seed, StructuredBuffer<uint> levelData)
 {
-    uint gen = levelGenerator(levelData);
-    bool isVoid = levelIsVoidOutside(levelData);
-    uint chunks = levelChunkCount(levelData);
-    if (gen == LevelGenForest && !isVoid && chunks == 0u)
-        return evalWorldHeight(p, seed);
-
-    float2 cp = isVoid ? levelClampWorldForVoid(levelData, p) : p;
-    float baseH = evalBaseWorldHeight(cp, seed, gen);
-    return chunks > 0u ? baseH + levelSampleHeightDelta(levelData, cp) : baseH;
+    float2 cp = levelClampWorldForVoid(levelData, p);
+    float baseH = evalBaseWorldHeight(cp, seed, levelGenerator(levelData), levelData);
+    return levelChunkCount(levelData) > 0u ? baseH + levelSampleHeightDelta(levelData, cp) : baseH;
 }
 
 public float3 evalLevelNormal(float2 p, float eps, int seed, StructuredBuffer<uint> levelData)
@@ -399,7 +420,8 @@ public float evalLevelStandCoverage(
         return 0.0;
 
     uint gen = levelGenerator(levelData);
-    float baseCov = gen == LevelGenFlat ? 0.0 : standCoverage(p, h, ny, tl, seed);
+    float baseCov = gen == LevelGenFlat ? 0.0
+        : standCoverage(p, h, ny, tl, seed, levelTreeLine(levelData), levelRealForest(levelData, p));
     if (levelChunkCount(levelData) == 0u)
         return baseCov;
 
@@ -423,9 +445,8 @@ public float evalLevelVistaTreeCoverage(
     }
 
     uint gen = levelGenerator(levelData);
-    bool isVoid = levelIsVoidOutside(levelData);
     uint chunks = levelChunkCount(levelData);
-    if (gen == LevelGenForest && !isVoid && chunks == 0u)
+    if (levelIsPlainForest(levelData))
         return evalVistaTreeCoverage(p, seed, spawnHash, h);
 
     h = evalLevelHeight(p, seed, levelData);
@@ -438,11 +459,14 @@ public float evalLevelVistaTreeCoverage(
     float baseCov = 0.0;
     if (gen != LevelGenFlat)
     {
-        float tl = evalTimberline(p, seed);
-        float density = standDensity(standField(p, h, tl, seed));
-        if (paintWeight <= 0.0 && (spawnHash >= 0.85 * density || h >= tl + 2.0))
+        float treeLine = levelTreeLine(levelData);
+        float2 real = levelRealForest(levelData, p);
+        float tl = evalTimberline(p, seed, treeLine);
+        float density = standDensity(standField(p, h, tl, seed, real));
+        bool tooHigh = real.y <= 0.0 && h >= tl + 2.0;
+        if (paintWeight <= 0.0 && (spawnHash >= 0.85 * density || tooHigh))
             return 0.0;
-        baseCov = h >= tl + 2.0 ? 0.0 : density * standTerrainMask(h, evalLevelNormal(p, 1.0, seed, levelData).y, tl);
+        baseCov = tooHigh ? 0.0 : density * standTerrainMask(h, evalLevelNormal(p, 1.0, seed, levelData).y, tl, treeLine, real);
     }
     return paintWeight > 0.0 ? lerp(baseCov, avgTrees, paintWeight) : baseCov;
 }
@@ -458,16 +482,17 @@ public float4 evalLevelVistaSurface(
         return float4(1.0, 0.0, 0.28, 0.0);
 
     uint gen = levelGenerator(levelData);
-    bool isVoid = levelIsVoidOutside(levelData);
     uint chunks = levelChunkCount(levelData);
     bool excluded = levelIsVegetationExcluded(levelData, p);
-    if (gen == LevelGenForest && !isVoid && chunks == 0u && levelData[15] == 0u && !excluded)
+    if (levelIsPlainForest(levelData) && levelData[15] == 0u && !excluded)
         return evalVistaSurface(p, seed, features);
 
     float h = evalLevelHeight(p, seed, levelData);
-    float tl = evalTimberline(p, seed);
+    float treeLine = levelTreeLine(levelData);
+    float2 real = levelRealForest(levelData, p);
+    float tl = evalTimberline(p, seed, treeLine);
     float coverage = (features & ForestEdges) != 0u
-        ? (gen == LevelGenFlat ? 0.0 : standCoverage(p, h, evalLevelNormal(p, 1.0, seed, levelData).y, tl, seed))
+        ? (gen == LevelGenFlat ? 0.0 : standCoverage(p, h, evalLevelNormal(p, 1.0, seed, levelData).y, tl, seed, treeLine, real))
         : 0.0;
 
     float soil = 0.0;
@@ -490,7 +515,8 @@ public float4 evalLevelVistaSurface(
                           * 0.5 * ny * ny * ny;
         float ridge = worldSmoothStep(0.004, 0.042, curvature);
         float drainage = worldSmoothStep(0.003, 0.036, -curvature);
-        float alpine = worldSmoothStep(tl - 26.0, tl + 14.0, h);
+        // Where the forest is measured, the ground above it may be meadow and needn't be rock.
+        float alpine = worldSmoothStep(tl - 26.0, tl + 14.0, h) * (1.0 - 0.75 * real.y);
         float slope = length(g);
         moisture = saturate(0.28 + drainage * 0.68 - slope * 0.18 - alpine * 0.24);
 
@@ -502,6 +528,7 @@ public float4 evalLevelVistaSurface(
                      + worldNoise(q.x + along.x, q.y + along.y, 207, seed)) * 0.25;
         float streak = 1.0 - abs(2.0 * grain - 1.0);
         rock = worldSmoothStep(0.49, 0.96, slope + 0.23 * ridge + 0.76 * alpine + 0.15 * (streak - 0.5));
+        rock *= 1.0 - 0.8 * real.x * real.y;
         soil = (1.0 - rock) * worldSmoothStep(0.30, 0.71, 0.29 * streak + 0.40 * slope
                                             + 0.36 * ridge + 0.38 * alpine - 0.23 * moisture);
     }
@@ -567,5 +594,5 @@ public uint evalLevelWorldSurface(
     if (levelGenerator(levelData) == LevelGenFlat)
         return SurfaceIdGrass;
 
-    return evalWorldSurface(p, h, ny, seed);
+    return evalWorldSurface(p, h, ny, seed, levelTreeLine(levelData), levelRealForest(levelData, p));
 }

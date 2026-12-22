@@ -25,6 +25,15 @@ public sealed class LevelChunk
     public bool HasSurfaceEdits { get; }
     public bool IsEmpty => !HasHeightEdits && !HasSurfaceEdits;
 
+    /// <summary>What it was composed from, or null when it's simply the ground as it's stored.</summary>
+    internal ChunkSources? Sources { get; init; }
+
+    /// <summary>
+    ///     How far each sample is from the edge of a clearing along a spline: below 128 inside it, up to 2 m either way. Null
+    ///     without one.
+    /// </summary>
+    internal byte[]? Clearing { get; init; }
+
     public ReadOnlySpan<float> HeightDelta => _heightDelta;
     public ReadOnlySpan<uint> Surface => _surface;
 
@@ -86,6 +95,56 @@ public sealed class LevelChunk
         (byte)((packed >> 16) & 0xFFu),
         (byte)((packed >> 24) & 0xFFu));
 
+    /// <summary>In an edit on top of the splines: no paint at all, not even the splines'.</summary>
+    internal const uint NoPaint = 1u;
+
+    /// <summary>The packed surface with a material painted over it.</summary>
+    public static uint BlendSurface(uint current, byte paintId, float alpha)
+    {
+        var (matA, matB, blendB, cover) = UnpackSurface(current);
+        if (cover == 0)
+        {
+            var newCover = (byte)Math.Clamp(MathF.Round(alpha * 255f), 1f, 255f);
+            return PackSurface(paintId, paintId, 0, newCover);
+        }
+
+        var cF = cover / 255f;
+        var bF = blendB / 255f;
+        var wA = cF * (1f - bF);
+        var wB = cF * bF;
+
+        var retain = 1f - alpha;
+        wA *= retain;
+        wB *= retain;
+        var newC = Math.Clamp(cF * retain + alpha, 0f, 1f);
+
+        if (matA == paintId)
+        {
+            wA += alpha;
+        }
+        else if (matB == paintId)
+        {
+            wB += alpha;
+        }
+        else if (wA >= wB)
+        {
+            matB = paintId;
+            wB = alpha;
+        }
+        else
+        {
+            matA = paintId;
+            wA = alpha;
+        }
+
+        var total = wA + wB;
+        var outBlend = total > 1e-5f ? (byte)Math.Clamp(MathF.Round(wB / total * 255f), 0f, 255f) : (byte)0;
+        var outCover = (byte)Math.Clamp(MathF.Round(newC * 255f), 0f, 255f);
+        if (outBlend == 0) matB = matA;
+        else if (outBlend == 255) { matA = matB; outBlend = 0; }
+        return PackSurface(matA, matB, outBlend, outCover);
+    }
+
     /// <summary>The packed surface with one material replaced by another.</summary>
     public static uint RemapSurface(uint packed, byte oldId, byte newId)
     {
@@ -103,3 +162,6 @@ public sealed class LevelChunk
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static int Mod32(int v) => v & 31;
 }
+
+/// <summary>What a chunk with splines in it was composed from: the ground under them, and what was edited on top of them.</summary>
+internal sealed record ChunkSources(LevelChunk? Under, LevelChunk? Over);

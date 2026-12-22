@@ -169,13 +169,14 @@ public float seasonStemSnowMask(float3 worldPos, float3 normal, float season)
 
 // Ground/terrain/proxy snow cover modulated by winter weight, dynamic alpine snowline, slope, canopy shelter, and noise.
 // Returns exact 0.0 everywhere at Season == 2.0 (summer baseline).
-public float seasonGroundSnowCover(float season, float height, float normalY, float canopyShelter, float noise01)
+public float seasonGroundSnowCover(float season, float height, float normalY, float canopyShelter, float noise01,
+    float snowLine = 240.0)
 {
     float snowW = seasonSnowWeight(season);
     float alpineW = seasonAlpineSnowWeight(season);
     if (snowW <= 0.001 && alpineW <= 0.001) return 0.0;
 
-    float snowline = lerp(240.0, 145.0, alpineW);
+    float snowline = snowLine - 95.0 * alpineW;
     float alpineFactor = alpineW * smoothstep(snowline - 22.0, snowline + 38.0, height + (noise01 - 0.5) * 28.0);
     float baseSnow = max(snowW, alpineFactor);
     float slopeMask = smoothstep(0.62, 0.86, normalY);

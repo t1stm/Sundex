@@ -40,7 +40,7 @@ public sealed class WaterGeneratorTests(ITestOutputHelper output)
         {
             level.Splines.Add(course);
             level.WaterBodies.Add(body);
-            Assert.NotNull(SplineLayers.Stamp(world, level, course));
+            Assert.NotNull(SplineLayers.Stamp(level, course));
         }
         level.NotifyWaterBodiesChanged();
         // Every stream has water in the middle of its bed.

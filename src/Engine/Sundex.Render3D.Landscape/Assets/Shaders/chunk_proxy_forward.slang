@@ -83,12 +83,12 @@ void meshMain(
             DrawInfo, WorldHeight, SplatAtlas, VistaAtlas, ProxyAtlas, n, cover);
 
         ProxyForwardVertex o;
-        o.Pos = mul(float4(worldPos, 1.0), View.ViewProjection);
+        o.Pos = ViewClip(worldPos);
         o.WorldPos = worldPos;
         o.Normal = n;
         o.ChunkUv = uv;
-        o.CurrClip = mul(float4(worldPos, 1.0), Frame.ViewProjNoJitter);
-        o.PrevClip = mul(float4(worldPos, 1.0), Frame.PrevViewProj);
+        o.CurrClip = ViewClipNoJitter(worldPos);
+        o.PrevClip = PrevViewClip(worldPos);
         o.Layer = layer;
         o.Cover = cover;
         o.GroundXZ = worldXZ;
@@ -186,7 +186,7 @@ ForwardOutput fragmentMain(ProxyForwardVertex i)
     uncovered = 1.0 - meadowGrassCoverage(dist, handoff, features);
     float3 normal = normalize(i.Normal);
     float snowNoise = 0.65 * macroPatch + 0.35 * fineGrain;
-    float snowCover = seasonGroundSnowCover(season, i.WorldPos.y, normal.y, vista.a, snowNoise);
+    float snowCover = seasonGroundSnowCover(season, i.WorldPos.y, normal.y, vista.a, snowNoise, DrawInfo.seasonParams.w);
     if (detailEnabled)
     {
         MeadowDetailSample detail = sampleMeadowDetail(i.GroundXZ, footprint);

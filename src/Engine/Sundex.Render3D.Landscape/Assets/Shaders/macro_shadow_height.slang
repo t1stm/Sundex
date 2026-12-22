@@ -17,7 +17,7 @@ struct ShadowPush
     int Seed;
     uint Features;
     uint LevelFlags;
-    uint Pad0;
+    float TreeLine;
     float4 LevelBounds; // minX, minZ, maxX, maxZ
 };
 
@@ -73,6 +73,8 @@ HorizonPair sampleHorizon(float2 p, float s)
     // Keep at least one texel of room for bilinear taps at the toroidal boundary.
     uint level = uint(clamp(ceil(log2(max(delta.x, delta.y) + 32.0)) - 6.0, 3.0, 7.0));
     bool valid = resident(p, level);
+    // Past the atlas, 16 km away, measured ground isn't looked up and casts no shadow.
+    if (!valid && (Push.LevelFlags & LevelFlagRealGround) != 0u) return emptyHorizon();
     bool flatBase = (Push.LevelFlags & LevelFlagFlatBase) != 0u;
     float height = valid ? sampleClipmapHeight(HeightAtlas, p, level)
         : (flatBase ? 0.0 : evalWorldHeight(p, Push.Seed));
@@ -96,7 +98,7 @@ HorizonPair sampleHorizon(float2 p, float s)
 
     float crown = smoothstep(0.08, 0.82, density);
     if (crown <= 0.0) return result;
-    uint species = evalTreeSpecies(p, height, Push.Seed);
+    uint species = evalTreeSpecies(p, height, Push.Seed, -1.0, Push.TreeLine);
     float season = seasonEffective(Push.Season, species == 1u ? -0.18 : 0.0, 0.0);
     float leaves = seasonLeafScale(season, species, 0.0);
     float heightScale = lerp(0.55, 1.0, crown);

@@ -36,7 +36,7 @@ public struct TerrainDrawUniforms
     public float4 BrushParams2; // x = innerHardnessRadius, y = contourIntervalMeters, z = maxTerrainHeight, w = brushColorMode
     public float4 RampLine;     // xy = start XZ, zw = end XZ
     public uint LevelFlags;
-    public uint Pad0;
+    public float SnowLine;
     public uint Pad1;
     public uint Pad2;
 };
@@ -117,11 +117,11 @@ void meshMain(
 
         float3 worldPos = float3(worldXZ.x, h, worldXZ.y);
         TerrainForwardVertex o;
-        o.Pos = mul(float4(worldPos, 1.0), View.ViewProjection);
+        o.Pos = ViewClip(worldPos);
         o.WorldPos = worldPos;
         o.Normal = n;
-        o.CurrClip = mul(float4(worldPos, 1.0), Frame.ViewProjNoJitter);
-        o.PrevClip = mul(float4(worldPos, 1.0), Frame.PrevViewProj);
+        o.CurrClip = ViewClipNoJitter(worldPos);
+        o.PrevClip = PrevViewClip(worldPos);
         o.Level = level;
         o.Morph = morph;
         verts[gtid] = o;
@@ -815,7 +815,7 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
 
     float canopyShelter = forestEdges ? vista.a : wTree;
     float snowNoise = 0.65 * nMacro + 0.35 * nMed;
-    float snowCover = seasonGroundSnowCover(season, height, N.y, canopyShelter, snowNoise)
+    float snowCover = seasonGroundSnowCover(season, height, N.y, canopyShelter, snowNoise, DrawInfo.SnowLine)
                     * lerp(1.0, paintSnowMul, totalPaint);
     snowCover *= smoothstep(-0.02, 0.10, aboveWater + 0.08 * (nMed - 0.5)); // it melts in the water
     // Distant conifer slopes keep partial dark canopy contrast poking through winter snow.

@@ -82,6 +82,18 @@ public sealed record RoadProfile
 {
     public const float CurbWidth = 0.15f;
 
+    /// <summary>How far the shoulder or the widest sidewalk reaches from the edge of the roadway.</summary>
+    public float WidestSide
+    {
+        get
+        {
+            var sidewalk = MathF.Max(LeftSidewalk, RightSidewalk);
+            foreach (var stretch in Stretches)
+                sidewalk = MathF.Max(sidewalk, MathF.Max(stretch.LeftSidewalk ?? 0f, stretch.RightSidewalk ?? 0f));
+            return MathF.Max(Shoulder, sidewalk > 0f ? sidewalk + CurbWidth : 0f);
+        }
+    }
+
     /// <summary>How far above the graded ground the edge of the road lies.</summary>
     public const float Lift = 0.03f;
 

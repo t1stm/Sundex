@@ -17,7 +17,7 @@ public struct RoadVertexIn
 
 public float4 roadClipPosition(float3 position)
 {
-    float4 clip = mul(float4(position, 1.0), View.ViewProjection);
+    float4 clip = ViewClip(position);
     // Distant terrain is too coarse to dip under a road, so the road draws as if it were a little closer.
     float distance = length(position - Frame.CameraPosNear.xyz);
     clip.z *= 1.0 + 0.012 * smoothstep(60.0, 400.0, distance);

@@ -34,7 +34,7 @@ void meshMain(uint3 group : SV_GroupID, uint lane : SV_GroupIndex,
         float3 normal;
         float height;
         DepthVertex o;
-        o.Pos = mul(float4(shrubVertex(shrub, scale, lane, normal, height), 1.0), View.ViewProjection);
+        o.Pos = ViewClip(shrubVertex(shrub, scale, lane, normal, height));
 #ifndef DEPTH_ONLY
         o.Normal = normal;
 #endif

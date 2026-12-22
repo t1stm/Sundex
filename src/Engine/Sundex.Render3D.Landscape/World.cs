@@ -163,6 +163,7 @@ public sealed class World
 
     public void BeginVistaFrame(VistaFeatures requested, Vector3 cameraPosition)
     {
+        Level?.ComposeAround(cameraPosition.Xz);
         var features = requested & VistaFeatures.Placement;
         if (features != (PendingPlacement ?? ActivePlacement).Features)
         {
@@ -238,6 +239,7 @@ public sealed class World
         ArgumentNullException.ThrowIfNull(level);
         _level = level;
         Roads.Sync(level);
+        level.SyncSplines();
         Seed = level.Seed;
         Season = level.Environment.Season;
         Weather = level.Environment.Weather;
@@ -263,7 +265,13 @@ public sealed class World
     /// <summary>Monotonic counter incremented whenever a different level is loaded or switched.</summary>
     public long LevelGeneration => Volatile.Read(ref _levelGeneration);
 
-    /// <summary>Bit 0 = flat base generator, bit 1 = void outside fixed bounds.</summary>
+    /// <summary>The level's <see cref="Levels.Level.TreeLine" />.</summary>
+    public float TreeLine => Level?.TreeLine ?? Levels.Level.DefaultTreeLine;
+
+    /// <summary>The level's <see cref="Levels.Level.SnowLine" />.</summary>
+    public float SnowLine => Level?.SnowLine ?? Levels.Level.DefaultSnowLine;
+
+    /// <summary>Bit 0 = flat base generator, bit 1 = void outside fixed bounds, bit 2 = measured ground.</summary>
     public uint LevelFlags
     {
         get
@@ -273,6 +281,7 @@ public sealed class World
             uint flags = 0u;
             if (lvl.Generator == LevelGenerator.Flat) flags |= 1u;
             if (lvl.IsVoidOutside) flags |= 2u;
+            if (lvl.Ground is not null) flags |= 4u;
             return flags;
         }
     }
@@ -308,6 +317,7 @@ public sealed class World
 
         Volatile.Write(ref _level, level);
         Roads.Sync(level);
+        level?.SyncSplines();
         if (level is not null)
         {
             Seed = level.Seed;
@@ -508,6 +518,14 @@ public sealed class World
     /// <summary>Zero-allocation hydrology query at world (x, z), supporting lakes, polygons, spline rivers, and oceans.</summary>
     public WaterSample QueryWater(float x, float z) => QueryWaterWithBody(x, z, out _);
 
+    /// <summary>The height of the ground as it would be if nothing were stamped along splines.</summary>
+    public float HeightWithoutSplines(float x, float z)
+    {
+        var (gx, gz) = ((int)MathF.Round(x), (int)MathF.Round(z));
+        var under = Level?.TryGetChunkUnder(new Vector2i(LevelChunk.FloorDiv32(gx), LevelChunk.FloorDiv32(gz)));
+        return EvalBaseHeight(gx, gz) + (under?.GetHeightDelta(LevelChunk.Mod32(gx), LevelChunk.Mod32(gz)) ?? 0f);
+    }
+
     internal WaterSample QueryWaterWithBody(float x, float z, out LevelWaterBody? body)
     {
         body = null;
@@ -646,13 +664,27 @@ public sealed class World
         return new Vector4(density, heightMul, tint, biome);
     }
 
-    /// <summary>Base generator height before any level chunk deltas (0 for Flat, Forest terrain otherwise).</summary>
+    /// <summary>
+    ///     Height before any level chunk deltas: 0 for Flat, otherwise the Forest terrain with the level's
+    ///     <see cref="Levels.Level.Ground" /> over it.
+    /// </summary>
+    public float EvalBaseHeight(float x, float z) => EvalBaseHeight(Level, x, z);
+
+    // The same as evalBaseWorldHeight in world_terrain.slang.
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public float EvalBaseHeight(float x, float z)
+    private float EvalBaseHeight(Level? lvl, float x, float z)
     {
-        if (Level is { Generator: LevelGenerator.Flat })
+        if (lvl is { Generator: LevelGenerator.Flat })
             return 0f;
-        return EvalForestHeight(x, z);
+        if (lvl?.Ground is not { } ground)
+            return EvalForestHeight(x, z);
+
+        var weight = ground.WeightAt(x, z);
+        if (weight <= 0f) return EvalForestHeight(x, z) + ground.Lift;
+        var h = ground.HeightAt(x, z, out var slope);
+        // The bumps between the samples, larger where it's steep.
+        h += (Fbm(x / 46f, z / 46f, 4, 14) - 0.5f) * float.Lerp(1.2f, 16f, SmoothStep(0.15f, 0.9f, slope));
+        return weight >= 1f ? h : float.Lerp(EvalForestHeight(x, z) + ground.Lift, h, weight);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -678,12 +710,10 @@ public sealed class World
         var lvl = Level;
         if (lvl is null)
             return EvalForestHeight(x, z);
-        if (lvl.Generator == LevelGenerator.Forest && !lvl.IsVoidOutside && lvl.ChunkCount == 0)
-            return EvalForestHeight(x, z);
 
         var p = lvl.IsVoidOutside ? lvl.ClampWorldForVoid(x, z) : new Vector2(x, z);
-        var baseH = lvl.Generator == LevelGenerator.Flat ? 0f : EvalForestHeight(p.X, p.Y);
-        return lvl.ChunkCount > 0 ? baseH + lvl.SampleHeightDelta(p.X, p.Y) : baseH;
+        var baseH = EvalBaseHeight(lvl, p.X, p.Y);
+        return lvl.HasGroundEdits ? baseH + lvl.SampleHeightDelta(p.X, p.Y) : baseH;
     }
 
     public Vector3 EvalNormal(float x, float z, float eps) => Vector3.Normalize(new Vector3(
@@ -950,7 +980,7 @@ public sealed class World
 
     private TreeSpecies PickSpecies(float x, float z, float h, float? mix)
     {
-        var stand = Fbm(x / 110f, z / 110f, 2, 3) + (h - 25f) / 110f;
+        var stand = Fbm(x / 110f, z / 110f, 2, 3) + (PlantHeight(h) - 25f) / 110f;
         if (mix is { } draw)
         {
             var spruce = SmoothStep(0.56f, 0.68f, stand);
@@ -960,7 +990,25 @@ public sealed class World
         return stand > 0.62f ? TreeSpecies.Spruce : stand > 0.45f ? TreeSpecies.Birch : TreeSpecies.Oak;
     }
 
-    private float Timberline(float x, float z) => 135f + Fbm(x / 180f, z / 180f, 2, 6) * 35f;
+    private float Timberline(float x, float z) => TreeLine + Fbm(x / 180f, z / 180f, 2, 6) * 35f;
+
+    /// <summary>
+    ///     A height as it counts for plants and rock: on the scale of a level with the default tree line, which is short
+    ///     as its hills are low. On real mountains, with the line at 1850 m, spruce takes over at about 1250 m.
+    /// </summary>
+    private float PlantHeight(float h)
+    {
+        var raised = TreeLine - Levels.Level.DefaultTreeLine;
+        return h + (TreeLine - h) * (raised / (raised + 334f)) - raised;
+    }
+
+    /// <summary>The measured forest cover at (x, z), and how much it counts against the generator's.</summary>
+    private (float Cover, float Weight) RealForestAt(float x, float z)
+    {
+        if (Level?.Ground is not { HasForest: true } ground) return default;
+        var weight = ground.WeightAt(x, z);
+        return weight > 0f ? (ground.ForestAt(x, z), weight) : default;
+    }
 
     private SurfaceType Classify(float x, float z, float h, float ny)
     {
@@ -969,7 +1017,7 @@ public sealed class World
         {
             if (lvl.IsOutsideVoid(x, z))
                 return SurfaceType.Stone;
-            if (lvl.ChunkCount > 0)
+            if (lvl.HasGroundEdits)
             {
                 lvl.SampleSurfaceResponse(x, z, out var pw, out var avgGrass, out var avgTrees, out var avgRock);
                 if (pw > 0.5f)
@@ -985,18 +1033,24 @@ public sealed class World
         }
 
         var tl = Timberline(x, z);
-        if (ny < 0.80f || (ny < 0.86f && h > 70f) || h > tl) return SurfaceType.Stone;
+        var real = RealForestAt(x, z);
+        var rooted = real.Cover * real.Weight;
+        if (ny < 0.80f - rooted || (ny < 0.86f - rooted && PlantHeight(h) > 70f) || (h > tl && real.Weight < 0.5f)) return SurfaceType.Stone;
 
-        var forest = StandField(x, z, h, tl);
+        var forest = StandField(x, z, h, tl, real);
         if (forest > 0.55f) return SurfaceType.Tree;
         if (Fbm(x / 22f, z / 22f, 3, 2) > 0.65f) return SurfaceType.Dirt;
         return SurfaceType.Grass;
     }
 
-    private float StandField(float x, float z, float h, float tl) =>
-        Fbm(x / 75f, z / 75f, 3, 1)
-        + (Fbm(x / 650f, z / 650f, 2, 12) - 0.5f) * 0.28f
-        - SmoothStep(tl - 35f, tl, h) * 0.35f;
+    private float StandField(float x, float z, float h, float tl, (float Cover, float Weight) real)
+    {
+        var clumps = Fbm(x / 75f, z / 75f, 3, 1);
+        var stand = clumps + (Fbm(x / 650f, z / 650f, 2, 12) - 0.5f) * 0.28f;
+        // Measured forest fills in, and the clumps only fray its edges.
+        stand = float.Lerp(stand, 0.28f + 0.60f * real.Cover + (clumps - 0.5f) * 0.30f, real.Weight);
+        return stand - SmoothStep(tl - 35f, tl, h) * 0.35f * (1f - real.Weight);
+    }
 
     private float StandCoverage(float x, float z, float h, float ny, float tl)
     {
@@ -1008,7 +1062,7 @@ public sealed class World
             ? 0f
             : ForestStandCoverage(x, z, h, ny, tl);
 
-        if (lvl is not { ChunkCount: > 0 })
+        if (lvl is not { HasGroundEdits: true })
             return baseCov;
 
         lvl.SampleSurfaceResponse(x, z, out var paintWeight, out _, out var avgTrees, out _);
@@ -1017,11 +1071,12 @@ public sealed class World
 
     private float ForestStandCoverage(float x, float z, float h, float ny, float tl)
     {
-        var stand = StandField(x, z, h, tl);
+        var real = RealForestAt(x, z);
+        var stand = StandField(x, z, h, tl, real);
         var coverage = 0.07f * SmoothStep(0.43f, 0.52f, stand) + 0.93f * SmoothStep(0.50f, 0.66f, stand);
-        var slopeLimit = float.Lerp(0.80f, 0.86f, SmoothStep(60f, 80f, h));
-        return coverage * SmoothStep(slopeLimit - 0.045f, slopeLimit + 0.045f, ny)
-                        * (1f - SmoothStep(tl - 12f, tl + 2f, h));
+        var slopeLimit = float.Lerp(0.80f, 0.86f, SmoothStep(60f, 80f, PlantHeight(h)));
+        var room = SmoothStep(slopeLimit - 0.045f, slopeLimit + 0.045f, ny) * (1f - SmoothStep(tl - 12f, tl + 2f, h));
+        return coverage * float.Lerp(room, 1f, real.Weight); // measured forest stands however steep or high it is
     }
 
     public Vector4 VistaSurfaceAt(float x, float z, VistaFeatures features)
@@ -1056,7 +1111,9 @@ public sealed class World
                             * 0.5f * ny * ny * ny;
             var ridge = SmoothStep(0.004f, 0.042f, curvature);
             var drainage = SmoothStep(0.003f, 0.036f, -curvature);
-            var alpine = SmoothStep(tl - 26f, tl + 14f, h);
+            var real = RealForestAt(x, z);
+            // Where the forest is measured, the ground above it may be meadow and needn't be rock.
+            var alpine = SmoothStep(tl - 26f, tl + 14f, h) * (1f - 0.75f * real.Weight);
             var slope = MathF.Sqrt(dx * dx + dz * dz);
             moisture = Math.Clamp(0.28f + drainage * 0.68f - slope * 0.18f - alpine * 0.24f, 0f, 1f);
 
@@ -1068,6 +1125,7 @@ public sealed class World
                          + Noise(p.X + along.X, p.Y + along.Y, 207)) * 0.25f;
             var streak = 1f - MathF.Abs(2f * grains - 1f);
             rock = SmoothStep(0.49f, 0.96f, slope + 0.23f * ridge + 0.76f * alpine + 0.15f * (streak - 0.5f));
+            rock *= 1f - 0.8f * real.Cover * real.Weight;
             soil = (1f - rock) * SmoothStep(0.30f, 0.71f, 0.29f * streak + 0.40f * slope
                                 + 0.36f * ridge + 0.38f * alpine - 0.23f * moisture);
         }
@@ -1077,7 +1135,7 @@ public sealed class World
         }
 
         var coverage = baseCoverage;
-        if (lvl is { ChunkCount: > 0 })
+        if (lvl is { HasGroundEdits: true })
         {
             lvl.SampleSurfaceResponse(x, z, out var paintWeight, out var avgGrass, out var avgTrees, out var avgRock);
             if (paintWeight > 0f)

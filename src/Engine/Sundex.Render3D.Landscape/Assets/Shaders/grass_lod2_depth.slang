@@ -52,7 +52,6 @@ void meshMain(
                 GrassDraw, Wind, WindTex0, WindTex1, TerrainSplat, WorldHeight, VistaAtlas,
                 Wind, WindTex0, WindTex1, false);
     }
-    float4x4 vp = CurrentViewProj();
 
     // Only living blades are emitted: dead ones would still cost vertex and primitive exports.
     if (gtid == 0u) sAlive = 0u;
@@ -69,7 +68,7 @@ void meshMain(
     for (uint corner = 0u; corner < 4u; ++corner)
     {
         GrassDepthVertex o;
-        o.Pos = mul(float4(lod2BladeVertex(b, corner, budget, bladeSlot), 1.0), vp);
+        o.Pos = CurrentClip(lod2BladeVertex(b, corner, budget, bladeSlot));
 #ifndef DEPTH_ONLY
         o.Normal = b.groundNormal;
 #endif

@@ -144,8 +144,8 @@ public sealed class LevelNavigation : IDisposable
         if (_level.Bounds is { } b)
             return BakeRegion(b.MinChunk, b.MaxChunk, progress, ct);
 
-        if (_level.ChunkCount > 0)
-            return BakeDirtyTiles(_level.Chunks.Select(c => c.Coord), progress, ct);
+        var edited = _level.EditedCoords.ToList();
+        if (edited.Count > 0) return BakeDirtyTiles(edited, progress, ct);
 
         // Fallback: bake 3x3 around primary spawn.
         var spawnChunk = new Vector2i(

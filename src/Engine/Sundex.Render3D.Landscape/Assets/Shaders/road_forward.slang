@@ -29,7 +29,7 @@ public struct RoadUniforms
     public float Wear;
     public float Season;
     public float Wet;
-    public float Pad0;
+    public float SnowLine;
     public RoadTextures Road, Sidewalk, Curb, Gravel, Manhole, Drain;
     public float4 LevelBounds;
     public uint LevelFlags;
@@ -81,8 +81,8 @@ RoadForwardVertex vertexMain(RoadVertexIn v)
     o.Direction = v.DirectionPartExtra.xy;
     o.Extra = v.DirectionPartExtra.w;
     o.Part = uint(v.DirectionPartExtra.z + 0.5);
-    o.CurrClip = mul(float4(world, 1.0), Frame.ViewProjNoJitter);
-    o.PrevClip = mul(float4(world, 1.0), Frame.PrevViewProj);
+    o.CurrClip = ViewClipNoJitter(world);
+    o.PrevClip = PrevViewClip(world);
     return o;
 }
 
@@ -468,7 +468,7 @@ ForwardOutput fragmentMain(RoadForwardVertex i)
         s.Normal = normalize(lerp(s.Normal, geometryNormal, water));
     }
 
-    float snow = seasonGroundSnowCover(Info.Season, i.WorldPos.y, geometryNormal.y, 0.0, 0.5 + 0.5 * noise(i.WorldPos.xz * 0.6));
+    float snow = seasonGroundSnowCover(Info.Season, i.WorldPos.y, geometryNormal.y, 0.0, 0.5 + 0.5 * noise(i.WorldPos.xz * 0.6), Info.SnowLine);
     if (snow > 0.001)
     {
         // Traffic keeps its tracks clear.

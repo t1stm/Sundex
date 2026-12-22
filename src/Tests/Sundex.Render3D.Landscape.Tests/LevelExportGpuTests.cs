@@ -166,7 +166,7 @@ public sealed class LevelExportGpuTests(ITestOutputHelper output)
                 ]
             };
             level.Splines.Add(road);
-            SplineLayers.Stamp(authorWorld, level, road);
+            SplineLayers.Stamp(level, road);
 
             // Instantiate house prefab from shared .snx.lib at (0, 0, -4).
             using (var tmpRes = new LevelAssetResolver(authorDir, level.Imports))
@@ -402,8 +402,8 @@ public sealed class LevelExportGpuTests(ITestOutputHelper output)
                 ]
             };
             level.Splines.Add(road);
-            Assert.NotNull(SplineLayers.Stamp(authorWorld, level, road));
-            Assert.NotEmpty(level.VegetationExclusions);
+            Assert.NotNull(SplineLayers.Stamp(level, road));
+            Assert.True(level.IsVegetationExcluded(0f, 6f));
 
             brush.BeginStroke("Courtyard", 0f);
             for (var s = 0; s < 6; s++)

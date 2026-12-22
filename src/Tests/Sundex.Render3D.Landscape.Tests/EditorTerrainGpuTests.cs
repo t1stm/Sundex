@@ -275,7 +275,7 @@ public sealed class EditorTerrainGpuTests(ITestOutputHelper output)
                 ]
             };
             level.Splines.Add(road);
-            SplineLayers.Stamp(runtime.World, level, road);
+            SplineLayers.Stamp(level, road);
 
             // 2. Paint textured cobblestone courtyard
             var brush = new TerrainBrush();

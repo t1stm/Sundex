@@ -45,7 +45,7 @@ public sealed class GpuRoads : ICustomGeometry3D, IDisposable
     {
         public float HalfWidth, Lanes;
         public uint CentreLine, Flags;
-        public float Wear, Season, Wet, Pad0;
+        public float Wear, Season, Wet, SnowLine;
         public TexturesGpu Road, Sidewalk, Curb, Gravel, Manhole, Drain;
         public Vector4 LevelBounds;
         public uint LevelFlags;
@@ -71,15 +71,41 @@ public sealed class GpuRoads : ICustomGeometry3D, IDisposable
         }
     }
 
+    // A road that's drawn, and the one that takes its place once it's built.
+    private sealed class Shown(Road road)
+    {
+        public Road Road = road;
+        public RoadBuffers? Buffers;
+        public Road? Next;
+
+        public void Show(Road road)
+        {
+            Release();
+            (Road, Next) = (road, null);
+        }
+
+        public void Release()
+        {
+            Buffers?.Dispose();
+            Buffers = null;
+            Road.ReleaseMesh();
+        }
+    }
+
+    // From there on they're FarRoads.
+    private const float Range = 1200f;
+    private const int UploadsPerFrame = 8;
+
     private readonly World _world;
     private readonly IGraphicsDevice _device;
+    private readonly FarRoads _far;
     private readonly Pipeline _depthPipeline;
     private readonly Pipeline _depthOnlyPipeline;
     private readonly LitPipeline _forwardPipeline;
-    private readonly Dictionary<Road, RoadBuffers> _buffers = [];
-    private readonly List<Road> _gone = [];
-    private readonly List<Road> _shown = [];
-    private readonly List<Road> _next = []; // being built, to be shown once they are
+    private readonly Dictionary<Guid, Shown> _shown = [];
+    private readonly HashSet<Road> _near = [];
+    private Vector2 _nearTo;
+    private int _nearVersion = -1;
     private readonly List<(Road Road, RoadBuffers Buffers, RoadChunk Chunk)> _visible = [];
     private readonly Dictionary<string, GPUTexture> _textures = [];
     private readonly Dictionary<SurfaceMaterial, (uint Albedo, uint Normal, uint Orm)> _materials = new(ReferenceEqualityComparer.Instance);
@@ -88,6 +114,7 @@ public sealed class GpuRoads : ICustomGeometry3D, IDisposable
     {
         _world = world;
         _device = device;
+        _far = new FarRoads(world, shaders, LookOf);
         var layout = new VertexBufferLayout()
             .Push(VertexFormat.Float, 4)
             .Push(VertexFormat.Float, 4)
@@ -116,62 +143,63 @@ public sealed class GpuRoads : ICustomGeometry3D, IDisposable
     internal void ResetForLevelSwitch()
     {
         _materials.Clear();
+        _far.Clear();
+        foreach (var shown in _shown.Values) shown.Release();
         _shown.Clear();
-        _next.Clear();
+        _nearVersion = -1;
     }
 
     public void Prepare(ICommandList commands, in Render3DContext context)
     {
+        _far.Prepare(context);
         _visible.Clear();
-        var roads = _world.Roads.Roads;
-        for (var i = _shown.Count - 1; i >= 0; i--)
-            if (!IsThere(roads, _shown[i].Spline.Id))
-                _shown.RemoveAt(i);
-        foreach (var road in roads) Show(road);
-        foreach (var road in _buffers.Keys)
-            if (!_shown.Contains(road))
-                _gone.Add(road);
-        foreach (var road in _gone)
-            if (_buffers.Remove(road, out var buffers))
-                buffers.Dispose();
-        _gone.Clear();
+        var roads = _world.Roads;
+        var camera = context.Camera.Position.Xz;
+        if (_nearVersion != roads.Version || (camera - _nearTo).LengthSquared > 16f * 16f)
+        {
+            (_nearVersion, _nearTo) = (roads.Version, camera);
+            _near.Clear();
+            roads.Near(camera, Range, _near);
+            foreach (var (id, shown) in _shown)
+                if (roads.Of(id) is not { } road || !_near.Contains(road))
+                {
+                    shown.Release();
+                    _shown.Remove(id);
+                }
+        }
         // The roads read the terrain's maps.
-        if (roads.Count == 0 || _world.GpuTerrain is null) return;
+        if (_near.Count == 0 || _world.GpuTerrain is null) return;
 
+        // The first ones are waited for, and those that come into range later appear as they get done.
+        var first = _shown.Count == 0;
+        if (first)
+            foreach (var road in _near)
+                _ = road.HasMesh;
         Span<Vector4> planes = stackalloc Vector4[6];
         GpuDistantTrees.ExtractFrustumPlanes(context.ViewProjection, planes);
-        foreach (var road in _shown)
+        var uploads = 0;
+        foreach (var road in _near)
         {
-            if (!_buffers.TryGetValue(road, out var buffers)) _buffers[road] = buffers = Upload(road);
-            foreach (var chunk in road.Mesh.Chunks)
+            if (!_shown.TryGetValue(road.Spline.Id, out var shown)) _shown[road.Spline.Id] = shown = new Shown(road);
+            // While a road is being reshaped, the last mesh that got done is drawn until the next one is.
+            if (shown.Road == road) shown.Next = null;
+            else if (shown.Buffers is null || road.HasMesh) shown.Show(road);
+            else if (shown.Next is null) shown.Next = road;
+            else if (shown.Next.HasMesh)
+            {
+                shown.Show(shown.Next);
+                shown.Next = road;
+            }
+            if (shown.Buffers is null)
+            {
+                if (!first && (uploads >= UploadsPerFrame || !shown.Road.HasMesh)) continue;
+                shown.Buffers = Upload(shown.Road);
+                uploads++;
+            }
+            foreach (var chunk in shown.Road.Mesh.Chunks)
                 if (GpuDistantTrees.AabbInFrustum((chunk.Min + chunk.Max) * 0.5f, (chunk.Max - chunk.Min) * 0.5f, planes))
-                    _visible.Add((road, buffers, chunk));
+                    _visible.Add((shown.Road, shown.Buffers, chunk));
         }
-    }
-
-    // While a road is being reshaped, the last mesh that got done is drawn until the next one is.
-    private void Show(Road road)
-    {
-        var shown = _shown.FindIndex(r => r.Spline.Id == road.Spline.Id);
-        if (shown >= 0 && _shown[shown] == road) return;
-        if (shown < 0) _shown.Add(road);
-        else if (road.HasMesh) _shown[shown] = road;
-        else
-        {
-            var next = _next.FindIndex(r => r.Spline.Id == road.Spline.Id);
-            if (next < 0) _next.Add(road);
-            else if (_next[next].HasMesh) (_shown[shown], _next[next]) = (_next[next], road);
-            return;
-        }
-        _next.RemoveAll(r => r.Spline.Id == road.Spline.Id);
-    }
-
-    private static bool IsThere(IReadOnlyList<Road> roads, Guid splineId)
-    {
-        foreach (var road in roads)
-            if (road.Spline.Id == splineId)
-                return true;
-        return false;
     }
 
     private static RoadBuffers Upload(Road road)
@@ -194,12 +222,27 @@ public sealed class GpuRoads : ICustomGeometry3D, IDisposable
         return buffers;
     }
 
-    public void DrawDepth(ICommandList commands, in Render3DContext context) =>
+    public void DrawDepth(ICommandList commands, in Render3DContext context)
+    {
         Draw(commands, context.WritesNormalRoughness ? _depthPipeline : _depthOnlyPipeline, null);
+        _far.DrawDepth(commands, context);
+    }
 
     public void DrawForward(ICommandList commands, in Render3DContext context)
     {
         if (_visible.Count > 0) Draw(commands, _forwardPipeline.For(context.Scene), _world.GpuTerrain);
+        _far.DrawForward(commands, context);
+    }
+
+    // What's painted along a spline that isn't a road looks like that material on average.
+    private FarRoads.Look LookOf(LevelSpline spline)
+    {
+        var material = _world.Level?.Materials[spline.MaterialId];
+        var surface = spline.Road?.Surface ?? new RoadSurface(RoadTexture.Asphalt) { MaterialId = spline.MaterialId };
+        if (spline.Road is null && material is not { AlbedoTexture.Length: > 0 })
+            return material is null ? default : new FarRoads.Look(0, (material.Low + material.High) * 0.5f, material.Roughness);
+        var textures = Textures(surface);
+        return new FarRoads.Look(textures.Color, textures.Tint, textures.Roughness);
     }
 
     private void Draw(ICommandList commands, Pipeline pipeline, GpuTerrain? shadeWith)
@@ -256,6 +299,7 @@ public sealed class GpuRoads : ICustomGeometry3D, IDisposable
             Flags = flags,
             Wear = Math.Clamp(profile.Wear, 0f, 1f),
             Season = _world.Season,
+            SnowLine = _world.SnowLine,
             Wet = rain ? Math.Clamp(intensity * _world.PrecipitationAmount * 1.4f, 0f, 1f) : 0f,
             Road = Textures(profile.Surface),
             Sidewalk = Textures(profile.SidewalkSurface),
@@ -323,9 +367,10 @@ public sealed class GpuRoads : ICustomGeometry3D, IDisposable
 
     public void Dispose()
     {
-        foreach (var buffers in _buffers.Values) buffers.Dispose();
+        _far.Dispose();
+        foreach (var shown in _shown.Values) shown.Release();
         foreach (var texture in _textures.Values) texture.Dispose();
-        _buffers.Clear();
+        _shown.Clear();
         _textures.Clear();
     }
 }

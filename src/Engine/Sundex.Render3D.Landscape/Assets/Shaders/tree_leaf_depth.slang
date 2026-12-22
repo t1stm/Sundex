@@ -64,7 +64,7 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, LEAF_PAYLOA
             TreeDraw.WindAxisAmp, TreeDraw.WindPhaseTime);
 
         LeafDepthVertex o;
-        o.Pos = mul(float4(worldPos, 1.0), View.ViewProjection);
+        o.Pos = ViewClip(worldPos);
         o.Uv = uv;
         o.Meta = leaf.Meta;
         o.Weight = LeafCameraWeight(leaf.PackedCrownNormal);

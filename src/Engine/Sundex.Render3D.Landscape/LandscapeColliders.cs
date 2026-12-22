@@ -25,9 +25,10 @@ public sealed class LandscapeColliders(PhysicsWorld physics, World world) : IDis
 {
     private const int Points = (int)World.ChunkSize + 1;
 
-    // Heights are stored in 16 bits over World.TerrainHeightRange (padded, at least -128..384 m).
-    private const float DefaultMinHeight = -128f;
-    private const float DefaultMaxHeight = 384f;
+    // Heights are stored in 16 bits. Every chunk uses the same step and starts at a multiple of it, so neighbours
+    // round the heights they share the same way.
+    private const float HeightStep = 1f / 128f;
+    private const float HeightSpan = 65535f * HeightStep;
 
     private readonly Dictionary<Vector2i, Patch> _patches = [];
     private readonly ConcurrentDictionary<(Vector2i Coord, long Revision), float[]> _prefetchedHeights = new();
@@ -122,21 +123,22 @@ public sealed class LandscapeColliders(PhysicsWorld physics, World world) : IDis
         return true;
     }
 
-    private (float Min, float Max) HeightBounds()
+    private static (float Min, float Max) HeightBounds(ReadOnlySpan<float> heights)
     {
-        var range = World.TerrainHeightRange;
-        var min = MathF.Min(DefaultMinHeight, range.Min - 16f);
-        var max = MathF.Max(DefaultMaxHeight, range.Max + 16f);
-        return (min, MathF.Max(min + 1f, max));
+        float min = float.MaxValue, max = float.MinValue;
+        foreach (var height in heights)
+        {
+            min = MathF.Min(min, height);
+            max = MathF.Max(max, height);
+        }
+        min = MathF.Floor(min) - 1f;
+        // ponytail: a chunk with a drop over 511 m gets coarser steps than its neighbours.
+        return (min, MathF.Max(min + HeightSpan, max + 1f));
     }
 
-    // Changes when an edit touches the chunk or a neighbour, the world switches level, height range changes, or tree placement changes.
-    private long Revision(Vector2i coord)
-    {
-        var (minH, maxH) = HeightBounds();
-        return HashCode.Combine(World.GetNeighborhoodRevision(coord),
-            World.LevelGeneration, World.ActivePlacement.Features, Trees, minH, maxH);
-    }
+    // Changes when an edit touches the chunk or a neighbour, the world switches level, or tree placement changes.
+    private long Revision(Vector2i coord) => HashCode.Combine(World.GetNeighborhoodRevision(coord),
+        World.LevelGeneration, World.ActivePlacement.Features, Trees);
 
     private void PrefetchAsync(Vector2i coord)
     {
@@ -189,7 +191,7 @@ public sealed class LandscapeColliders(PhysicsWorld physics, World world) : IDis
             heights = _heights;
         }
 
-        var (minHeight, maxHeight) = HeightBounds();
+        var (minHeight, maxHeight) = HeightBounds(heights);
         // Raised half a storage step, since Box3D rounds heights down.
         var halfStep = (maxHeight - minHeight) / 65535f * 0.5f;
         var origin = new Vector3(ox, halfStep, oz);

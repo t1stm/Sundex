@@ -188,8 +188,8 @@ public sealed class LevelChunkStore : IDisposable
             var coord = new Vector2i(cx, cz);
             var cCenter = new Vector2((cx + 0.5f) * LevelChunk.Side, (cz + 0.5f) * LevelChunk.Side);
             if ((cCenter - centerXZ).LengthSquared > loadSq) continue;
-            if (level.TryGetChunk(coord) is not null) continue;
-            if (TryReadChunk(coord, level) is { } chunk && level.TrySetChunk(coord, chunk))
+            if (level.TryGetChunkUnder(coord) is not null) continue;
+            if (TryReadChunk(coord, level) is { } chunk && level.TrySetChunkUnder(coord, chunk))
                 loaded++;
         }
 
@@ -204,7 +204,7 @@ public sealed class LevelChunkStore : IDisposable
                     toUnload.Add(chunk.Coord);
             }
             foreach (var coord in toUnload)
-                level.TrySetChunk(coord, null);
+                level.TrySetChunkUnder(coord, null);
         }
         return loaded;
     }

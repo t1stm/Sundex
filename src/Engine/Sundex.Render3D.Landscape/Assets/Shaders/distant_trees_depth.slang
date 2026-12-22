@@ -76,7 +76,7 @@ void meshMain(
         float3 worldPos = basePos + right * (sideSign * halfWidth) + float3(0.0, topFrac * height, 0.0);
 
         DistantTreeDepthVertex o;
-        o.Pos = mul(float4(worldPos, 1.0), View.ViewProjection);
+        o.Pos = ViewClip(worldPos);
         o.Uv = float2(sideSign, topFrac);
         o.Meta = rec.Meta;
 #ifndef DEPTH_ONLY

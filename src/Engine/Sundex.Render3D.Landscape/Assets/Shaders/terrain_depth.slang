@@ -25,7 +25,7 @@ public struct TerrainDrawUniforms
     public float4 BrushParams2; // x = innerHardnessRadius, y = contourIntervalMeters, z = maxTerrainHeight, w = brushColorMode
     public float4 RampLine;     // xy = start XZ, zw = end XZ
     public uint LevelFlags;
-    public uint Pad0;
+    public float SnowLine;
     public uint Pad1;
     public uint Pad2;
 };
@@ -85,12 +85,8 @@ void meshMain(
         float h = terrainVertexHeight(HeightAtlas, worldXZ, int2(ix, iz), step, level, morph);
         float3 worldPos = float3(worldXZ.x, h, worldXZ.y);
 
-        float4x4 vp = Push.Cascade == NoCascade
-            ? View.ViewProjection
-            : Frame.CascadeVP[min(Push.Cascade, 3u)];
-
         TerrainDepthVertex o;
-        o.Pos = mul(float4(worldPos, 1.0), vp);
+        o.Pos = CurrentClip(worldPos);
 #ifndef DEPTH_ONLY
         float3 n = float3(0.0, 1.0, 0.0);
         if (Push.Cascade == NoCascade)
@@ -130,7 +126,7 @@ void fragmentMain(TerrainDepthVertex i)
 float4 fragmentMain(TerrainDepthVertex i) : SV_Target0
 {
     float3 n = normalize(i.Normal);
-    float snowCover = seasonGroundSnowCover(DrawInfo.Season, i.WorldPos.y, n.y, 0.0, 0.5);
+    float snowCover = seasonGroundSnowCover(DrawInfo.Season, i.WorldPos.y, n.y, 0.0, 0.5, DrawInfo.SnowLine);
     return float4(n, lerp(0.90, 0.65, snowCover));
 }
 #endif

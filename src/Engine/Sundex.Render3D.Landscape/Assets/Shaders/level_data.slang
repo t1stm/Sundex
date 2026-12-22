@@ -10,6 +10,10 @@ public static const uint LevelOutsideVoid = 1u;
 
 public static const uint LevelFlagFlatBase = 1u << 0u;
 public static const uint LevelFlagVoidOutside = 1u << 1u;
+public static const uint LevelFlagRealGround = 1u << 2u;
+
+public static const float DefaultTreeLine = 135.0;
+public static const float DefaultSnowLine = 240.0;
 
 public static const uint VariantMeadow = 0u;
 public static const uint VariantSoil = 1u;
@@ -24,8 +28,9 @@ public static const uint MaterialFlagPresent = 1u << 0u;
 public static const uint MaterialFlagPaintable = 1u << 1u;
 
 static const uint EmptyChunkSlot = 0xFFFFFFFFu;
-static const uint ChunkWords = 2048u;
+static const uint ChunkWords = 2304u;
 static const uint ChunkSurfaceOffsetWords = 1024u;
+static const uint ChunkClearingOffsetWords = 2048u;
 
 public struct SurfaceMaterialGpu
 {
@@ -57,6 +62,95 @@ public bool levelHasBounds(StructuredBuffer<uint> levelData) { return levelData[
 public uint levelChunkCount(StructuredBuffer<uint> levelData) { return levelData[3]; }
 public bool levelIsVoidOutside(StructuredBuffer<uint> levelData) { return levelData[2] != 0u && levelData[1] == LevelOutsideVoid; }
 
+public float levelTreeLine(StructuredBuffer<uint> levelData) { return asfloat(levelData[16]); }
+public float levelSnowLine(StructuredBuffer<uint> levelData) { return asfloat(levelData[17]); }
+
+// --- Measured ground (RealGround.cs) ---
+
+public bool levelHasRealGround(StructuredBuffer<uint> levelData) { return levelData[18] != 0u; }
+public float levelRealGroundLift(StructuredBuffer<uint> levelData) { return asfloat(levelData[32]); }
+
+// 1 inside the measured rectangle, falling to 0 across its margin.
+public float levelRealGroundWeight(StructuredBuffer<uint> levelData, float2 p)
+{
+    float2 innerMin = float2(asfloat(levelData[24]), asfloat(levelData[25]));
+    float2 innerMax = float2(asfloat(levelData[26]), asfloat(levelData[27]));
+    float2 beyond = max(max(innerMin - p, p - innerMax), 0.0);
+    if (all(beyond == 0.0)) return 1.0;
+    float t = min(length(beyond) / asfloat(levelData[29]), 1.0);
+    return 1.0 - t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+}
+
+uint realGroundSample(StructuredBuffer<uint> levelData, int2 at, int2 size)
+{
+    at = clamp(at, 0, size - 1);
+    return levelData[levelData[18] + uint(at.y * size.x + at.x)];
+}
+
+float4 splineWeights(float t)
+{
+    float s = 1.0 - t;
+    return float4(s * s * s, (3.0 * t - 6.0) * t * t + 4.0, (3.0 * s - 6.0) * s * s + 4.0, t * t * t) * (1.0 / 6.0);
+}
+
+float4 splineSlopes(float t)
+{
+    float s = 1.0 - t;
+    return float4(-0.5 * s * s, (1.5 * t - 2.0) * t, (2.0 - 1.5 * s) * s, 0.5 * t * t);
+}
+
+// The measured height and how steep it is there, as rise over run. Matches RealGround.HeightAt.
+public float levelRealGroundHeight(StructuredBuffer<uint> levelData, float2 p, out float slope)
+{
+    int2 size = int2(levelData[19], levelData[20]);
+    float2 g = (p - float2(asfloat(levelData[22]), asfloat(levelData[23]))) * asfloat(levelData[28]);
+    float2 cell = floor(g);
+    float2 f = g - cell;
+    int2 at = int2(cell);
+    float4 wx = splineWeights(f.x), wz = splineWeights(f.y);
+    float4 dx = splineSlopes(f.x), dz = splineSlopes(f.y);
+
+    int middle = int(realGroundSample(levelData, at, size) & 0xFFFFu);
+    float h = 0.0;
+    float2 grad = float2(0.0);
+    [unroll]
+    for (int j = 0; j < 4; j++)
+    {
+        int4 row;
+        [unroll]
+        for (int i = 0; i < 4; i++)
+            row[i] = int(realGroundSample(levelData, at + int2(i - 1, j - 1), size) & 0xFFFFu) - middle;
+        float across = dot(float4(row), wx);
+        h += across * wz[j];
+        grad += float2(dot(float4(row), dx) * wz[j], across * dz[j]);
+    }
+    float heightStep = asfloat(levelData[31]);
+    slope = length(grad) * heightStep * asfloat(levelData[28]);
+    return asfloat(levelData[30]) + float(middle) * heightStep + h * heightStep;
+}
+
+float realForestCell(StructuredBuffer<uint> levelData, int2 at, int2 size)
+{
+    return float((realGroundSample(levelData, at >> 2, size) >> uint(16 + (at.y & 3) * 4 + (at.x & 3))) & 1u);
+}
+
+// x = measured forest cover (0 to 1), y = how much it counts against the generator's.
+public float2 levelRealForest(StructuredBuffer<uint> levelData, float2 p)
+{
+    if (levelData[18] == 0u || levelData[21] == 0u) return float2(0.0);
+    float weight = levelRealGroundWeight(levelData, p);
+    if (weight <= 0.0) return float2(0.0);
+    int2 size = int2(levelData[19], levelData[20]);
+    // A sample's high 16 bits are the 4 by 4 forest cells up to the next one.
+    float2 g = (p - float2(asfloat(levelData[22]), asfloat(levelData[23]))) * asfloat(levelData[28]) * 4.0 - 0.5;
+    float2 cell = floor(g);
+    float2 f = g - cell;
+    int2 at = int2(cell);
+    float4 c = float4(realForestCell(levelData, at, size), realForestCell(levelData, at + int2(1, 0), size),
+        realForestCell(levelData, at + int2(0, 1), size), realForestCell(levelData, at + int2(1, 1), size));
+    return float2(lerp(lerp(c.x, c.y, f.x), lerp(c.z, c.w, f.x), f.y), weight);
+}
+
 public float4 levelWorldBounds(StructuredBuffer<uint> levelData)
 {
     return float4(
@@ -73,8 +167,30 @@ public bool levelPointOutsideVoid(StructuredBuffer<uint> levelData, float2 p)
     return p.x < b.x || p.x > b.z || p.y < b.y || p.y > b.w;
 }
 
+// How far a sample is from the edge of a clearing along a spline: below 128 inside it.
+float clearingSample(StructuredBuffer<uint> levelData, int ix, int iz)
+{
+    uint slot = levelLookupChunkSlot(levelData, floorDiv32(ix), floorDiv32(iz));
+    if (slot == EmptyChunkSlot) return 255.0;
+    uint at = (uint(iz & 31) << 5u) + uint(ix & 31);
+    uint word = levelData[levelData[10] + slot * ChunkWords + ChunkClearingOffsetWords + (at >> 2u)];
+    return float((word >> ((at & 3u) * 8u)) & 0xFFu);
+}
+
+// Matches Level.IsClearedAlongSpline.
+bool levelIsCleared(StructuredBuffer<uint> levelData, float2 p)
+{
+    float2 at = floor(p);
+    float2 f = p - at;
+    int ix = int(at.x), iz = int(at.y);
+    float top = lerp(clearingSample(levelData, ix, iz), clearingSample(levelData, ix + 1, iz), f.x);
+    float bottom = lerp(clearingSample(levelData, ix, iz + 1), clearingSample(levelData, ix + 1, iz + 1), f.x);
+    return lerp(top, bottom, f.y) < 128.0;
+}
+
 public bool levelIsVegetationExcluded(StructuredBuffer<uint> levelData, float2 p)
 {
+    if (levelData[33] != 0u && levelIsCleared(levelData, p)) return true;
     uint count = levelData[13];
     if (count == 0u) return false;
     uint baseWord = levelData[12];
@@ -98,41 +214,40 @@ public bool levelIsVegetationExcluded(StructuredBuffer<uint> levelData, float2 p
 }
 
 // Finds the height of the highest water at a point. With a margin it blends the heights of all water within that many
-// metres instead, and gives the distance to the nearest.
+// metres instead, and gives the distance to the nearest. WaterGpuGrid has to know of the largest margin.
 public bool levelSampleWaterNear(StructuredBuffer<uint> levelData, float2 p, float margin, out float waterY, out float distance)
 {
     waterY = -1e9;
     distance = margin;
-    uint count = levelData[15];
-    if (count == 0u) return false;
-    uint baseWord = levelData[14];
+    if (levelData[15] == 0u) return false;
+    uint boxes = levelData[39];
     float sum = 0.0;
     float total = 0.0;
+
+    // The boxes in this cell of the grid, then the oceans, which come first among the boxes.
+    uint first = 0u, last = 0u;
+    uint side = levelData[37];
+    float2 cell = floor((p - float2(asfloat(levelData[34]), asfloat(levelData[35]))) * asfloat(levelData[36]));
+    if (all(cell >= 0.0) && all(cell < float(side)))
+    {
+        uint starts = levelData[14] + uint(cell.y) * side + uint(cell.x);
+        first = levelData[starts];
+        last = levelData[starts + 1u];
+    }
+    uint lists = levelData[14] + side * side + 1u;
+    uint oceans = levelData[38];
+    uint count = last - first + oceans;
     for (uint i = 0u; i < count; i++)
     {
-        uint w = baseWord + i * 8u;
-        uint flags = levelData[w + 7u];
+        uint w = boxes + 8u * (i < oceans ? i : levelData[lists + first + i - oceans]);
         float elev = asfloat(levelData[w + 6u]);
         float d = 0.0;
-        if ((flags & 1u) == 0u)
+        if (i >= oceans)
         {
-            float cx = asfloat(levelData[w + 0u]);
-            float cz = asfloat(levelData[w + 1u]);
-            float hx = asfloat(levelData[w + 2u]);
-            float hz = asfloat(levelData[w + 3u]);
-            float c  = asfloat(levelData[w + 4u]);
-            float s  = asfloat(levelData[w + 5u]);
-            float dx = p.x - cx;
-            float dz = p.y - cz;
-            float lx = dx * c + dz * s;
-            float lz = -dx * s + dz * c;
-            d = max(max(abs(lx) - hx, abs(lz) - hz), 0.0);
-            if ((flags & 2u) != 0u)
-            {
-                // Bounds of the boxes that follow it.
-                if (d > margin) i += flags >> 8u;
-                continue;
-            }
+            float2 o = p - float2(asfloat(levelData[w]), asfloat(levelData[w + 1u]));
+            float c = asfloat(levelData[w + 4u]);
+            float s = asfloat(levelData[w + 5u]);
+            d = max(max(abs(o.x * c + o.y * s) - asfloat(levelData[w + 2u]), abs(o.y * c - o.x * s) - asfloat(levelData[w + 3u])), 0.0);
             if (d > margin) continue;
         }
         waterY = max(waterY, elev);

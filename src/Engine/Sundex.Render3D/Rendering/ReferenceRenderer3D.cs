@@ -137,6 +137,9 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private BufferHandle _hRtCacheActiveList, _hRtCacheDispatchArgs;
 
     private Matrix4 _prevUnjitteredVP = Matrix4.Identity;
+    private Matrix4 _prevRelativeVP = Matrix4.Identity;
+    private Matrix4 _clipToPrevClip = Matrix4.Identity;
+    private Vector3 _prevCameraPosition;
     private bool _hasPrevVP;
     private int _frameIndex;
     private float _time;
@@ -505,11 +508,19 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         camera.Jitter = Vector2.Zero;
         var unjitteredVP = camera.GetVPMatrix();
         _unjitteredVP = unjitteredVP;
-        _unjitteredInvViewProj = unjitteredVP.Inverted();
-        if (!_hasPrevVP) { _prevUnjitteredVP = unjitteredVP; _hasPrevVP = true; }
+        _unjitteredInvViewProj = camera.GetInverseVPMatrix();
+        var relativeVP = camera.GetRelativeVPMatrix();
+        if (!_hasPrevVP)
+        {
+            _prevUnjitteredVP = unjitteredVP;
+            _prevRelativeVP = relativeVP;
+            _prevCameraPosition = camera.Position;
+            _hasPrevVP = true;
+        }
+        _clipToPrevClip = relativeVP.Inverted() * Matrix4.CreateTranslation(camera.Position - _prevCameraPosition) * _prevRelativeVP;
         JitterCamera(camera, width, height);
         _viewProj = camera.GetVPMatrix();
-        _invViewProj = _viewProj.Inverted();
+        _invViewProj = camera.GetInverseVPMatrix();
         _view = camera.GetViewMatrix();
         var projection = camera.GetProjectionMatrix();
         var viewRotation = _view;
@@ -664,6 +675,8 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         AddPasses(width, height);
         _graph.Execute(commands);
         _prevUnjitteredVP = unjitteredVP;
+        _prevRelativeVP = relativeVP;
+        _prevCameraPosition = camera.Position;
     }
 
     private void WarmCustomPipelines(Scene3DData scene)
@@ -765,7 +778,8 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             ProbeCount = (uint)scene.Probes.Count,
             LightShadowsAddr = _lightShadowsActive ? _lightShadows!.DeviceAddress : 0UL,
             LightShadowFadeStart = _lightShadowReach * 0.8f,
-            LightShadowFadeEnd = _lightShadowReach
+            LightShadowFadeEnd = _lightShadowReach,
+            PrevCameraPos = new Vector4(_prevCameraPosition, 0f)
         };
 
         if (scene.SunShadowHeight is { } macro)

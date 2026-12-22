@@ -211,7 +211,7 @@ public sealed class WorldPartitionStreamer : IDisposable
         while (count < MaxChunkUploadsPerFrame && _readyChunks.TryDequeue(out var chunk))
         {
             _requestedChunks.Remove(chunk.Coord);
-            if (_level.TrySetChunk(chunk.Coord, chunk))
+            if (_level.TrySetChunkUnder(chunk.Coord, chunk))
                 _totalChunksIn++;
             count++;
         }
@@ -404,14 +404,14 @@ public sealed class WorldPartitionStreamer : IDisposable
         if (toUnload.Count > 0)
         {
             foreach (var coord in toUnload)
-                _level.TrySetChunk(coord, null);
+                _level.TrySetChunkUnder(coord, null);
             _totalChunksOut += toUnload.Count;
         }
 
         // Request needed terrain chunks asynchronously on the background worker.
         foreach (var coord in _chunkStore.Coords)
         {
-            if (_level.TryGetChunk(coord) is not null || _requestedChunks.Contains(coord)) continue;
+            if (_level.TryGetChunkUnder(coord) is not null || _requestedChunks.Contains(coord)) continue;
             var center = new Vector2((coord.X + 0.5f) * LevelChunk.Side, (coord.Y + 0.5f) * LevelChunk.Side);
             if ((center - camXZ).LengthSquared > loadSq) continue;
             _requestedChunks.Add(coord);

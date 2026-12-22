@@ -276,7 +276,7 @@ public sealed class ChunkProxySystem : ICustomGeometry3D, IDisposable
             LodDistances = new Vector4(GpuGrass.Lod0End, GpuGrass.Lod1End, GpuGrass.Lod2StartFade, GpuGrass.Lod2Cutoff),
             BladeParams = new Vector4(GpuGrass.ProxyFadeStart, GpuGrass.ProxyFadeEnd, 0f, ctx.Time),
             BucketOrChunkCount = (uint)_drawCount,
-            SeasonParams = new Vector4(_world.Season, 0f, 0f, 0f)
+            SeasonParams = new Vector4(_world.Season, 0f, 0f, _world.SnowLine)
         };
         var push = new DrawPush { FirstBatch = 0u, Cascade = uint.MaxValue };
 

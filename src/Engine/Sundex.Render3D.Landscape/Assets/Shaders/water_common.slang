@@ -25,7 +25,7 @@ public struct WaterDrawPush
     public uint BodyIndex;
     public uint IsOcean;
     public float OceanElevation;
-    public float Pad;
+    public uint IsFar; // it may lie a little above the water, or behind ground too coarse to show it
 };
 
 public struct WaterWaveEval

@@ -455,11 +455,14 @@ public sealed partial class EditorScene
         var min = (float)(_state.HeightRangeMin.Peek ?? level.HeightRange.Min);
         var max = (float)(_state.HeightRangeMax.Peek ?? level.HeightRange.Max);
         if (!float.IsFinite(min) || !float.IsFinite(max) || max <= min + 1f) return;
-        var next = new LevelHeightRange(min, max);
-        var before = level.HeightRange;
+        var treeLine = (float)(_state.TreeLine.Peek ?? level.TreeLine);
+        var snowLine = (float)(_state.SnowLine.Peek ?? level.SnowLine);
+        if (!float.IsFinite(treeLine) || !float.IsFinite(snowLine)) return;
+        var next = new LevelHeights(new LevelHeightRange(min, max), treeLine, snowLine);
+        var before = LevelHeights.Of(level);
         if (next == before) return;
 
-        level.HeightRange = next;
+        next.ApplyTo(level);
         _undo.Push(new HeightRangeEditCommand(level, before, next, () => _state.SyncHeightRangeFromLevel(ActiveLevel)));
         SyncUndoAndChunksUi();
     }
@@ -552,7 +555,7 @@ public sealed partial class EditorScene
         var touched = new List<Guid>();
         // A stamped spline takes its stamp with it: the terrain goes back to how it was, keeping later edits.
         if (sp.Stamp is not null)
-            SplineLayers.Change(_runtime.World, ActiveLevel, sp, sp, SplineStampPlace.Remove, steps, touched: touched);
+            SplineLayers.Change(ActiveLevel, sp, sp, SplineStampPlace.Remove, steps, touched: touched);
         // River water and props along the spline have nothing left to follow, so they go too.
         foreach (var water in ActiveLevel.WaterBodies.Where(w => w.SplineId == sp.Id).ToArray())
             if (_runtime.RemoveWaterBody(water.Id, out var waterIdx) is not null)
@@ -610,7 +613,7 @@ public sealed partial class EditorScene
         if (paves || before.Stamp is not null && ChangesStamp(before, after))
         {
             var place = paves ? SplineStampPlace.Top : SplineStampPlace.Keep;
-            SplineLayers.Change(_runtime.World, ActiveLevel, before, after, place, steps, touched);
+            SplineLayers.Change(ActiveLevel, before, after, place, steps, touched);
         }
         else
         {
@@ -865,7 +868,7 @@ public sealed partial class EditorScene
     {
         var steps = new List<IUndoCommand>();
         var touched = new List<Guid>();
-        SplineLayers.Change(_runtime.World, ActiveLevel, spline, spline, place, steps, touched: touched);
+        SplineLayers.Change(ActiveLevel, spline, spline, place, steps, touched: touched);
         FollowSplines(touched, steps);
         _undo.Push(new CompositeUndoCommand(description, steps));
         SyncSplineUi();
@@ -923,16 +926,65 @@ public sealed partial class EditorScene
         }));
     }
 
+    // As many as the outliner lists. An imported map has tens of thousands, which its search and the view still reach.
+    private const int MaxSplineRows = 200;
+
+    private void SyncSplineRows()
+    {
+        var splines = ActiveLevel.Splines;
+        var filter = splines.Count > MaxSplineRows ? _state.OutlinerFilter.Peek.Trim() : "";
+        var rows = new List<SplineRow>(Math.Min(splines.Count, MaxSplineRows));
+        foreach (var sp in splines)
+        {
+            var active = sp.Id == _activeSplineId;
+            if (!active && (rows.Count >= MaxSplineRows || !sp.Name.Contains(filter, StringComparison.OrdinalIgnoreCase))) continue;
+            rows.Add(new SplineRow(sp.Id, sp.Name, sp.Kind.ToString(), sp.Points.Count, active));
+        }
+        _state.SplineRows.Value = rows;
+        _state.SplineCount.Value = splines.Count;
+    }
+
+    // Beyond this many splines, only those near the camera are drawn as lines and can be clicked.
+    private const int MaxFarSplines = 500;
+    private const float SplineRange = 500f;
+    private readonly List<LevelSpline> _nearSplines = [];
+    private LevelSpline[] _nearSplinesOf = [];
+    private Vector2 _nearSplinesTo;
+    private Guid? _nearSplinesActive;
+
+    private IReadOnlyList<LevelSpline> NearSplines()
+    {
+        var splines = ActiveLevel.Splines;
+        if (splines.Count <= MaxFarSplines) return splines;
+        var camera = CurrentView().Position.Xz;
+        var same = splines.Count == _nearSplinesOf.Length && _activeSplineId == _nearSplinesActive &&
+                   (camera - _nearSplinesTo).LengthSquared < 16f * 16f;
+        for (var i = 0; same && i < splines.Count; i++) same = ReferenceEquals(splines[i], _nearSplinesOf[i]);
+        if (same) return _nearSplines;
+
+        (_nearSplinesTo, _nearSplinesActive, _nearSplinesOf) = (camera, _activeSplineId, [.. splines]);
+        _nearSplines.Clear();
+        foreach (var spline in splines)
+        {
+            var (min, max) = (new Vector2(float.MaxValue), new Vector2(float.MinValue));
+            for (var i = 0; i < spline.Points.Count; i++)
+            {
+                var at = spline.Points[i].Position.Xz;
+                (min, max) = (Vector2.ComponentMin(min, at), Vector2.ComponentMax(max, at));
+            }
+            if (spline.Id == _activeSplineId || (Vector2.Clamp(camera, min, max) - camera).LengthSquared < SplineRange * SplineRange)
+                _nearSplines.Add(spline);
+        }
+        return _nearSplines;
+    }
+
     private void SyncSplineUi()
     {
         var splines = ActiveLevel.Splines;
         if (_activeSplineId is { } aid && ActiveLevel.FindSpline(aid) is null)
             _activeSplineId = splines.Count > 0 ? splines[0].Id : null;
 
-        var rows = new List<SplineRow>(splines.Count);
-        foreach (var sp in splines)
-            rows.Add(new SplineRow(sp.Id, sp.Name, sp.Kind.ToString(), sp.Points.Count, sp.Id == _activeSplineId));
-        _state.SplineRows.Value = rows;
+        SyncSplineRows();
 
         var active = ActiveSpline();
         _state.HasActiveSpline.Value = active is not null;
@@ -978,7 +1030,7 @@ public sealed partial class EditorScene
             CommitSplineEdit(open, open with { Closed = true });
             return;
         }
-        if (SplineTool.PickHandle(ActiveLevel.Splines, _activeSplineId, _selectedSplinePoint,
+        if (SplineTool.PickHandle(NearSplines(), _activeSplineId, _selectedSplinePoint,
                 rayOrigin, rayDir, 0.7f, out var hitSpline, out var hitPoint, out var kind))
         {
             _activeSplineId = hitSpline;
@@ -1004,7 +1056,7 @@ public sealed partial class EditorScene
             return;
         }
 
-        if (sp is null && SplineTool.SplineAt(ActiveLevel.Splines, _cursorHit.Xz) is { } first)
+        if (sp is null && SplineTool.SplineAt(NearSplines(), _cursorHit.Xz) is { } first)
         {
             _activeSplineId = first.Id;
             SyncSplineUi();
@@ -1027,7 +1079,7 @@ public sealed partial class EditorScene
         if (HandleRoadPress()) return;
         _selectedRoadDetail = null;
         _selectedSplinePoint = -1;
-        if (SplineTool.SplineAt(ActiveLevel.Splines, _cursorHit.Xz) is { } under) _activeSplineId = under.Id;
+        if (SplineTool.SplineAt(NearSplines(), _cursorHit.Xz) is { } under) _activeSplineId = under.Id;
         else ShowHud("Pick an end of the spline to extend it, or Shift+click to add a point to it", 3f);
         SyncSplineUi();
     }
@@ -1108,7 +1160,7 @@ public sealed partial class EditorScene
         if (_state.Tool.Peek != EditorTool.Spline || _selectedSplinePoint < 0) return false;
         EditSplinePoint(point => point with
         {
-            Position = point.Position with { Y = SplineLayers.GroundUnder(_runtime.World, ActiveLevel, point.Position.Xz) }
+            Position = point.Position with { Y = _runtime.World.HeightWithoutSplines(point.Position.X, point.Position.Z) }
         });
         return true;
     }

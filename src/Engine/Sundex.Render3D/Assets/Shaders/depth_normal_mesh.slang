@@ -66,7 +66,7 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex,
         float4x4 world = LoadTransform(instance);
         VertexAttributes attr = LoadAttributes(vertex);
         DepthNormalVertex o;
-        o.Pos = mul(mul(float4(LoadPosition(vertex), 1.0), world), CurrentViewProj());
+        o.Pos = CurrentClip(mul(float4(LoadPosition(vertex), 1.0), world).xyz);
         o.Uv = AlphaMask ? attr.Uv : float2(0.0);
         o.Normal = TransformNormal(attr.Normal, world);
         o.Material = LoadMaterialIndex(instance);

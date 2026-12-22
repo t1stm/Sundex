@@ -183,6 +183,17 @@ public sealed class LevelGpuParityTests(ITestOutputHelper output)
             wetLevel.NotifyWaterBodiesChanged();
             VerifyCase("Forest with water", wetLevel);
 
+            // Measured ground, in its middle and across the margin around it, with a chunk edited on top.
+            var realLevel = new Level { Seed = 1337, Ground = RealGroundTests.Mountain(new Vector2(-3600f, 540f)), TreeLine = 1900f, SnowLine = 2300f };
+            Assert.InRange(new World(realLevel).EvalHeight(-1088f, 1008f), 900f, 2500f);
+            VerifyCase("Real ground", realLevel);
+            var (rh, rs) = LevelChunk.CreateEmptyBuffers();
+            Array.Fill(rh, -3.5f);
+            Assert.True(realLevel.TrySetChunk(new Vector2i(-34, 31), new LevelChunk(new Vector2i(-34, 31), rh, rs, 1)));
+            VerifyCase("Real ground, edited", realLevel);
+            VerifyCase("Real ground, margin",
+                new Level { Seed = 1337, Ground = RealGroundTests.Mountain(new Vector2(-6100f, 540f)), TreeLine = 1900f });
+
             // Case 3: Fixed Flat base with Void exterior
             var voidLevel = new Level
             {

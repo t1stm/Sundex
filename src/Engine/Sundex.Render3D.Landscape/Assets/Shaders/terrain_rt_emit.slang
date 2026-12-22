@@ -134,7 +134,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
         snowMul = lerp(1.0, paintSnow, coverF);
     }
 
-    float snowCover = seasonGroundSnowCover(season, h, n.y, canopyShelter, 0.65 * nMacro + 0.35 * nMed) * snowMul;
+    float snowCover = seasonGroundSnowCover(season, h, n.y, canopyShelter, 0.65 * nMacro + 0.35 * nMed, levelSnowLine(LevelData)) * snowMul;
     if (snowCover > 0.001)
         linearAlbedo = lerp(linearAlbedo, SnowAlbedo * lerp(0.94, 1.04, nMed), snowCover);
 

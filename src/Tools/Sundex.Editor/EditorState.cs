@@ -103,6 +103,8 @@ public sealed class EditorState
     // Per-level height range
     public State<double?> HeightRangeMin { get; } = Rx.State<double?>(Level.MinSculptHeight);
     public State<double?> HeightRangeMax { get; } = Rx.State<double?>(Level.MaxSculptHeight);
+    public State<double?> TreeLine { get; } = Rx.State<double?>(Level.DefaultTreeLine);
+    public State<double?> SnowLine { get; } = Rx.State<double?>(Level.DefaultSnowLine);
 
     // Auto-paint rules
     public State<double> AutoMinSlope { get; } = Rx.State(30.0);
@@ -154,6 +156,7 @@ public sealed class EditorState
 
     // Spline authoring state
     public State<IReadOnlyList<SplineRow>> SplineRows { get; } = Rx.State<IReadOnlyList<SplineRow>>([]);
+    public State<int> SplineCount { get; } = Rx.State(0);
     public State<bool> HasActiveSpline { get; } = Rx.State(false);
     public State<string> ActiveSplineName { get; } = Rx.State("");
     public State<SplineKind> ActiveSplineKind { get; } = Rx.State(SplineKind.Road);
@@ -891,6 +894,8 @@ public sealed class EditorState
         {
             HeightRangeMin.Value = Math.Round(level.HeightRange.Min, 1);
             HeightRangeMax.Value = Math.Round(level.HeightRange.Max, 1);
+            TreeLine.Value = Math.Round(level.TreeLine, 1);
+            SnowLine.Value = Math.Round(level.SnowLine, 1);
         }
         finally
         {

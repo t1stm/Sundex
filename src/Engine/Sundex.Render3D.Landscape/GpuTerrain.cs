@@ -112,7 +112,7 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
         public Vector4 BrushParams2; // x = innerHardnessRadius, y = contourIntervalMeters (<=0 off), z = maxTerrainHeight, w = brushColorMode
         public Vector4 RampLine;     // xy = start XZ, zw = end XZ (active when BrushParams.w bit 2 set)
         public uint LevelFlags;
-        public uint Pad0;
+        public float SnowLine;
         public uint Pad1;
         public uint Pad2;
     }
@@ -150,7 +150,7 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
         public int Seed;
         public uint Features;
         public uint LevelFlags;
-        public uint Pad0;
+        public float TreeLine;
         public Vector4 LevelBounds;
     }
     private readonly Pipeline _depthPipeline;
@@ -167,6 +167,7 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
     private readonly Dictionary<Vector2i, int> _rtCoordToSlot = new(RtSlotCount);
     private readonly List<(Vector2i Coord, int DistSq)> _rtMissing = new(RtSlotCount);
     private readonly List<LevelDirtyRect> _dirtyRects = [];
+    private long _lastArrivedGeneration = -1;
     private long _rtFrameStamp;
     private long _lastGlobalRev = -1;
     private long _lastMaterialRev = -1;
@@ -589,7 +590,7 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
             Step = MacroShadowStep, Slope = toSun.Y / horizontal,
             Season = _world.Season, TreeHandoff = GpuTrees.FullDetailRadius,
             Seed = _world.Seed, Features = (uint)_world.FrameFeatures,
-            LevelFlags = _world.LevelFlags, LevelBounds = _world.LevelWorldBounds
+            LevelFlags = _world.LevelFlags, TreeLine = _world.TreeLine, LevelBounds = _world.LevelWorldBounds
         };
         return new SunShadowHeightMap(_macroShadow, origin,
             forward / (MacroShadowSteps * MacroShadowStep), right / (MacroShadowRows * MacroShadowStep),
@@ -645,6 +646,9 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
             _lastGlobalRev = globalRev;
             _lastMaterialRev = matRev;
             lvl.DrainDirtyRects(_dirtyRects);
+            if (_lastArrivedGeneration != _world.LevelGeneration) _arrived.Clear();
+            _lastArrivedGeneration = _world.LevelGeneration;
+            QueueArrived(camXZ);
         }
 
         // 1. Update toroidal clipmap textures incrementally on the GPU (0 dispatches when standing still!).
@@ -656,9 +660,21 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
             Array.Clear(_vistaInitialized);
             _vistaClipmapFeatures = placement;
         }
-        var needVistaPass = placement != VistaFeatures.None || (lvl is { ChunkCount: > 0 });
+        var needVistaPass = placement != VistaFeatures.None || (lvl is { HasGroundEdits: true });
         if (needVistaPass)
             dispatches += UpdateClipmap(cmd, camXZ, _vistaOrigin, _vistaInitialized, VistaTexSize, 1f, placement, isVistaPass: true);
+
+        // 1a. The ground that came with the camera. Rings that start further away than it reaches never show it.
+        if (_arrivedNow.Count > 0)
+        {
+            var levels = lvl!.IsCutEverywhere ? NumLevels : 5;
+            if (!ColdClipmapFill)
+            {
+                dispatches += RefillArrived(cmd, levels, _clipOrigin, TexSize, 0.5f, VistaFeatures.None, isVistaPass: false);
+                if (needVistaPass) dispatches += RefillArrived(cmd, levels, _vistaOrigin, VistaTexSize, 1f, placement, isVistaPass: true);
+            }
+            foreach (var (min, max) in _arrivedNow) InvalidateRtSlots(min, max, heightChanged: true);
+        }
 
         // 1b. Refill any edited world rectangles (padded by 5 m for 4 m curvature stencil, clamped to resident windows).
         if (_dirtyRects.Count > 0)
@@ -749,7 +765,8 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
             BrushParams = BrushParams,
             BrushParams2 = new Vector4(BrushParams2.X, BrushParams2.Y, maxTerrainH, BrushParams2.W),
             RampLine = RampLine,
-            LevelFlags = _world.LevelFlags
+            LevelFlags = _world.LevelFlags,
+            SnowLine = _world.SnowLine
         };
         var push = new DrawPush { FirstBatch = (uint)firstTile, Cascade = cascade };
 
@@ -842,24 +859,65 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
 
     private int RefillDirtyRects(ICommandList cmd, Vector2i[] origins, int size, float baseTexelSize, VistaFeatures features, bool isVistaPass = false)
     {
+        // Merge all dirty rects from this frame into one bounding box to minimize redundant overlapping dispatches.
+        var (min, max) = (new Vector2(float.MaxValue), new Vector2(float.MinValue));
+        foreach (var rect in _dirtyRects)
+        {
+            min = Vector2.ComponentMin(min, rect.MinXZ);
+            max = Vector2.ComponentMax(max, rect.MaxXZ);
+        }
+        return Refill(cmd, min, max, NumLevels, origins, size, baseTexelSize, features, isVistaPass, isFirst: true);
+    }
+
+    // Ground that got composed for the camera, in squares this wide, and how many of them are filled in per frame.
+    private const float ArrivedCell = 256f;
+    private const int ArrivedPerFrame = 4;
+    private readonly Dictionary<Vector2i, (Vector2 Min, Vector2 Max)> _arrived = [];
+    private readonly List<(Vector2 Min, Vector2 Max)> _arrivedNow = [];
+
+    // Takes the ground that came with the camera out of the dirty rects and picks the nearest of it for this frame.
+    private void QueueArrived(Vector2 camera)
+    {
+        foreach (var rect in _dirtyRects)
+        {
+            if (!rect.Arrived) continue;
+            var middle = (rect.MinXZ + rect.MaxXZ) * 0.5f / ArrivedCell;
+            var cell = new Vector2i((int)MathF.Floor(middle.X), (int)MathF.Floor(middle.Y));
+            _arrived[cell] = _arrived.TryGetValue(cell, out var bounds)
+                ? (Vector2.ComponentMin(bounds.Min, rect.MinXZ), Vector2.ComponentMax(bounds.Max, rect.MaxXZ))
+                : (rect.MinXZ, rect.MaxXZ);
+        }
+        _dirtyRects.RemoveAll(static rect => rect.Arrived);
+        _arrivedNow.Clear();
+        while (_arrivedNow.Count < ArrivedPerFrame && _arrived.Count > 0)
+        {
+            var (nearest, distance) = (default(Vector2i), float.MaxValue);
+            foreach (var cell in _arrived.Keys)
+                if (((cell.ToVector2() + new Vector2(0.5f)) * ArrivedCell - camera).LengthSquared is var d && d < distance)
+                    (nearest, distance) = (cell, d);
+            _arrivedNow.Add(_arrived[nearest]);
+            _arrived.Remove(nearest);
+        }
+    }
+
+    private int RefillArrived(ICommandList cmd, int levels, Vector2i[] origins, int size, float baseTexelSize, VistaFeatures features, bool isVistaPass)
+    {
+        var dispatches = 0;
+        foreach (var (min, max) in _arrivedNow)
+            dispatches += Refill(cmd, min, max, levels, origins, size, baseTexelSize, features, isVistaPass, dispatches == 0);
+        return dispatches;
+    }
+
+    private int Refill(ICommandList cmd, Vector2 minW, Vector2 maxW, int levels, Vector2i[] origins, int size, float baseTexelSize,
+        VistaFeatures features, bool isVistaPass, bool isFirst)
+    {
         const float padMeters = 5f;
         var vista = isVistaPass || features != VistaFeatures.None;
         var dispatches = 0;
-
-        // Merge all dirty rects from this frame into one bounding box to minimize redundant overlapping dispatches.
-        var minW = new Vector2(float.MaxValue, float.MaxValue);
-        var maxW = new Vector2(float.MinValue, float.MinValue);
-        foreach (var rect in _dirtyRects)
-        {
-            minW.X = MathF.Min(minW.X, rect.MinXZ.X);
-            minW.Y = MathF.Min(minW.Y, rect.MinXZ.Y);
-            maxW.X = MathF.Max(maxW.X, rect.MaxXZ.X);
-            maxW.Y = MathF.Max(maxW.Y, rect.MaxXZ.Y);
-        }
         minW -= new Vector2(padMeters, padMeters);
         maxW += new Vector2(padMeters, padMeters);
 
-        for (var level = 0; level < NumLevels; level++)
+        for (var level = 0; level < levels; level++)
         {
             var texelSize = baseTexelSize * (1 << level);
             var resMinX = origins[level].X;
@@ -873,7 +931,7 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
             var tz1 = Math.Min(resMaxZ, (int)MathF.Ceiling(maxW.Y / texelSize) + 1);
             if (tx1 <= tx0 || tz1 <= tz0) continue;
 
-            if (dispatches++ == 0)
+            if (dispatches++ == 0 && isFirst)
             {
                 cmd.SetComputePipeline(vista ? _vistaClipmapPipeline : _clipmapPipeline);
                 LevelGpu.Bind(cmd);
@@ -919,22 +977,25 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
 
     private void InvalidateRtSlotsForDirtyRects()
     {
+        foreach (var rect in _dirtyRects)
+            if (rect.HeightChanged || rect.SurfaceChanged) InvalidateRtSlots(rect.MinXZ, rect.MaxXZ, rect.HeightChanged);
+    }
+
+    private void InvalidateRtSlots(Vector2 min, Vector2 max, bool heightChanged)
+    {
         if (_rtSlots is null || _rtCoordToSlot.Count == 0) return;
         const float pad = 5f;
-        foreach (var rect in _dirtyRects)
+        var minCx = (int)MathF.Floor((min.X - pad) / World.ChunkSize);
+        var maxCx = (int)MathF.Floor((max.X + pad) / World.ChunkSize);
+        var minCz = (int)MathF.Floor((min.Y - pad) / World.ChunkSize);
+        var maxCz = (int)MathF.Floor((max.Y + pad) / World.ChunkSize);
+        for (var cz = minCz; cz <= maxCz; cz++)
+        for (var cx = minCx; cx <= maxCx; cx++)
         {
-            var minCx = (int)MathF.Floor((rect.MinXZ.X - pad) / World.ChunkSize);
-            var maxCx = (int)MathF.Floor((rect.MaxXZ.X + pad) / World.ChunkSize);
-            var minCz = (int)MathF.Floor((rect.MinXZ.Y - pad) / World.ChunkSize);
-            var maxCz = (int)MathF.Floor((rect.MaxXZ.Y + pad) / World.ChunkSize);
-            for (var cz = minCz; cz <= maxCz; cz++)
-            for (var cx = minCx; cx <= maxCx; cx++)
-            {
-                if (!_rtCoordToSlot.TryGetValue(new Vector2i(cx, cz), out var slotIdx)) continue;
-                var slot = _rtSlots[slotIdx];
-                if (rect.HeightChanged) slot.NeedsBlasRebuild = true;
-                else if (rect.SurfaceChanged) slot.NeedsVertexReemit = true;
-            }
+            if (!_rtCoordToSlot.TryGetValue(new Vector2i(cx, cz), out var slotIdx)) continue;
+            var slot = _rtSlots[slotIdx];
+            if (heightChanged) slot.NeedsBlasRebuild = true;
+            else slot.NeedsVertexReemit = true;
         }
     }
 

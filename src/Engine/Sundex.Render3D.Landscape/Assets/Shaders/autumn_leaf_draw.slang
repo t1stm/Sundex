@@ -130,7 +130,7 @@ void meshMain(
             float3 toLeaf = p.Pos - camPos;
             float camDist = length(toLeaf);
 
-            float4 centerClip = mul(float4(p.Pos, 1.0), View.ViewProjection);
+            float4 centerClip = ViewClip(p.Pos);
             bool inFrustum = centerClip.w > 0.35 && camDist > 0.40;
             if (inFrustum)
             {
@@ -261,7 +261,7 @@ void meshMain(
         LeafVertex v;
         v.Uv        = float2(float(corner & 1u), float(corner >> 1u));
         v.WorldPos  = center + halfRight * (v.Uv.x * 2.0 - 1.0) + halfForward * (v.Uv.y * 2.0 - 1.0);
-        v.Pos       = mul(float4(v.WorldPos, 1.0), View.ViewProjection);
+        v.Pos       = ViewClip(v.WorldPos);
         v.Normal    = leafNormal;
         v.ColorFade = colorFade;
         v.TileFlags = tileFlags;

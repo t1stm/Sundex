@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using OpenTK.Mathematics;
 using Sundex.Editor.Gizmos;
 using Sundex.Render3D;
@@ -113,6 +114,31 @@ public static class SplineTool
         }
     }
 
+    // The line drawn along a spline, kept until the ground may have changed.
+    private sealed record MiddleLine(World World, long Revision, Vector3[] Points);
+
+    private static readonly ConditionalWeakTable<LevelSpline, MiddleLine> MiddleLines = new();
+
+    private static Vector3[] MiddleOf(World world, LevelSpline spline)
+    {
+        var revision = world.Level?.Revision ?? 0;
+        if (MiddleLines.TryGetValue(spline, out var known) && known.World == world && known.Revision == revision) return known.Points;
+        // Over the crown of a paved road.
+        var lift = spline.Road is null ? 0.25f : 0.15f + RoadProfile.Lift + RoadPath.Camber * MathF.Max(0.25f, spline.Width * 0.5f);
+        var line = LevelSplineMath.SamplePolyline(spline, StepsPerSegment);
+        var points = new Vector3[line.Count];
+        for (var i = 0; i < points.Length; i++)
+        {
+            var at = line[i].Position;
+            if (spline.Stamp is not null) at.Y = LevelSplineMath.EvaluateGradedHeight(spline, line[i].SegmentIndex, line[i].SegmentT);
+            points[i] = LiftAboveGround(world, at, lift);
+        }
+        MiddleLines.AddOrUpdate(spline, new MiddleLine(world, revision, points));
+        return points;
+    }
+
+    private const int StepsPerSegment = 16;
+
     /// <summary>Draws all splines, corridor edges, control points, and tangent handles into <paramref name="debug" />.</summary>
     public static void DrawSplines(
         DebugDraw3D debug,
@@ -129,12 +155,17 @@ public static class SplineTool
 
             if (spline.Points.Count >= 2)
             {
-                var poly = LevelSplineMath.SamplePolyline(spline, stepsPerSegment: 16);
+                var middle = MiddleOf(world, spline);
+                for (var i = 0; i < middle.Length - 1; i++)
+                    debug.Line(middle[i], middle[i + 1], mainCol, width: active ? 3f : 2f);
+            }
+
+            if (active && spline.Points.Count >= 2)
+            {
+                var poly = LevelSplineMath.SamplePolyline(spline, StepsPerSegment);
                 var halfW = MathF.Max(0.25f, spline.Width * 0.5f);
                 var outerW = halfW + MathF.Max(0f, spline.BlendWidth);
                 var stamped = spline.Stamp is not null;
-                // Over the crown of a paved road.
-                var lift = spline.Road is null ? 0.25f : 0.15f + RoadProfile.Lift + RoadPath.Camber * halfW;
 
                 for (var i = 0; i < poly.Count - 1; i++)
                 {
@@ -145,11 +176,6 @@ public static class SplineTool
                         pA.Y = LevelSplineMath.EvaluateGradedHeight(spline, poly[i].SegmentIndex, poly[i].SegmentT);
                         pB.Y = LevelSplineMath.EvaluateGradedHeight(spline, poly[i + 1].SegmentIndex, poly[i + 1].SegmentT);
                     }
-                    var a = LiftAboveGround(world, pA, lift);
-                    var b = LiftAboveGround(world, pB, lift);
-                    debug.Line(a, b, mainCol, width: active ? 3f : 2f);
-
-                    if (!active) continue;
                     var tA = HorizontalRight(poly[i].Tangent);
                     var tB = HorizontalRight(poly[i + 1].Tangent);
 

@@ -62,6 +62,17 @@ public sealed class PerspectiveCamera : Camera
     public Matrix4 GetViewMatrix() => _viewMatrix;
     public Matrix4 GetProjectionMatrix() => _projectionMatrix;
 
+    /// <summary>The view-projection for positions relative to the camera, which stays exact however far out it is.</summary>
+    public Matrix4 GetRelativeVPMatrix()
+    {
+        var rotation = _viewMatrix;
+        rotation.Row3 = Vector4.UnitW;
+        return rotation * _projectionMatrix;
+    }
+
+    /// <summary>The inverse of the view-projection, more exact than inverting it far from the origin.</summary>
+    public Matrix4 GetInverseVPMatrix() => GetRelativeVPMatrix().Inverted() * Matrix4.CreateTranslation(Position);
+
     public override void UpdateMatrix()
     {
         var w = Math.Max(1, Viewport.X);

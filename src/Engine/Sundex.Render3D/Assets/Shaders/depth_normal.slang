@@ -22,7 +22,7 @@ DepthNormalVertex vertexMain(uint vid : SV_VertexID, uint iid : SV_InstanceID,
     float4x4 world = LoadTransform(instance);
     VertexAttributes attr = LoadAttributes(vertex);
     DepthNormalVertex o;
-    o.Pos = mul(mul(float4(LoadPosition(vertex), 1.0), world), CurrentViewProj());
+    o.Pos = CurrentClip(mul(float4(LoadPosition(vertex), 1.0), world).xyz);
     o.Uv = AlphaMask ? attr.Uv : float2(0.0);
     o.Normal = TransformNormal(attr.Normal, world);
     o.Material = LoadMaterialIndex(instance);

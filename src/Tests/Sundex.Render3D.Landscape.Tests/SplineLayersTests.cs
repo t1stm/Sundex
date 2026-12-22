@@ -34,7 +34,7 @@ public class SplineLayersTests
         foreach (var spline in splines)
         {
             level.Splines.Add(spline);
-            SplineLayers.Stamp(world, level, spline);
+            SplineLayers.Stamp(level, spline);
         }
         return (world, level);
     }
@@ -44,7 +44,7 @@ public class SplineLayersTests
     {
         var steps = new List<IUndoCommand>();
         var before = level.Splines.Single(s => s.Name == name);
-        SplineLayers.Change(world, level, before, edit(before), place, steps);
+        SplineLayers.Change(level, before, edit(before), place, steps);
         return steps;
     }
 
@@ -65,6 +65,7 @@ public class SplineLayersTests
             var (height, surface) = TerrainBrush.ReadSample(actual, x, z);
             Assert.True(MathF.Abs(wantHeight - height) < 1e-4f && wantSurface == surface,
                 $"({x}, {z}): height {height}, expected {wantHeight}; surface {surface:X8}, expected {wantSurface:X8}");
+            Assert.Equal(expected.IsVegetationExcluded(x, z), actual.IsVegetationExcluded(x, z));
         }
     }
 
@@ -78,11 +79,10 @@ public class SplineLayersTests
 
         Change(world, level, "A", a => a, SplineStampPlace.Remove);
         AssertSameTerrain(Stamped(NorthSouth()).Level, level);
-        Assert.Equal(Stamped(NorthSouth()).Level.VegetationExclusions, level.VegetationExclusions);
 
         Change(world, level, "B", b => b, SplineStampPlace.Remove);
         AssertSameTerrain(Stamped().Level, level);
-        Assert.Empty(level.VegetationExclusions);
+        Assert.False(level.IsVegetationExcluded(0f, 0f));
     }
 
     [Fact]
@@ -140,7 +140,6 @@ public class SplineLayersTests
             brush.EndStroke(level);
             Assert.True(world.EvalHeight(20f, 12f) > before + 0.2f);
             Assert.Equal(8f - RoadProfile.BedDepth, world.EvalHeight(20f, 0f), 2);
-            Assert.All(originals.Values, original => Assert.NotSame(original.Stamp!.Samples, level.FindSpline(original.Id)!.Stamp!.Samples));
 
             // And all of it comes off again.
             Change(world, level, "A", a => a, SplineStampPlace.Remove);
@@ -227,7 +226,8 @@ public class SplineLayersTests
     {
         var (world, level) = Stamped(EastWest(), NorthSouth());
         Sculpt(level, 15, 0, 1f);
-        var chunks = level.Chunks.ToDictionary(c => c.Coord, c => (c.HeightDelta.ToArray(), c.Surface.ToArray()));
+        var chunks = level.LoadedChunks.ToDictionary(c => c.Coord, c => (c.HeightDelta.ToArray(), c.Surface.ToArray()));
+        Assert.NotEmpty(chunks);
         var found = level.Splines.ToArray();
         var undo = new UndoStack();
 
@@ -245,11 +245,11 @@ public class SplineLayersTests
 
         undo.Undo();
         Assert.Equal(found, level.Splines);
-        Assert.Equal(chunks.Count, level.Chunks.Count());
-        foreach (var chunk in level.Chunks)
+        Assert.Empty(level.Chunks);
+        foreach (var (coord, (heights, surfaces)) in chunks)
         {
-            Assert.Equal(chunks[chunk.Coord].Item1, chunk.HeightDelta.ToArray());
-            Assert.Equal(chunks[chunk.Coord].Item2, chunk.Surface.ToArray());
+            Assert.Equal(heights, level.TryGetChunk(coord)!.HeightDelta.ToArray());
+            Assert.Equal(surfaces, level.TryGetChunk(coord)!.Surface.ToArray());
         }
         undo.Redo();
         Assert.Equal(7f, world.EvalHeight(15f, 0f), 3);
@@ -259,7 +259,7 @@ public class SplineLayersTests
             if (undo.OpenCommand is SplineChangeCommand open) open.TakeBack();
             var start = level.Splines.Single(s => s.Name == "A");
             var steps = new List<IUndoCommand>();
-            SplineLayers.Change(world, level, start, start with { Points = EastWest(z).Points }, SplineStampPlace.Keep, steps);
+            SplineLayers.Change(level, start, start with { Points = EastWest(z).Points }, SplineStampPlace.Keep, steps);
             undo.Push(new SplineChangeCommand(start.Id, "Drag", steps, () => { }));
         }
     }
@@ -310,33 +310,43 @@ public class SplineLayersTests
         Assert.Equal(-3.5f, world.EvalHeight(10f, 0f), 3);
     }
 
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void Stamps_SurviveSaving_AndStampsInTheFirstFormatStillComeOut(bool firstFormat)
+    [Fact]
+    public void Stamps_SurviveSaving_WithWhatWasEditedUnderAndOnTopOfThem()
     {
         var (_, level) = Stamped(EastWest() with { Kind = SplineKind.River, ChannelDepth = 2.5f }, NorthSouth());
+        Sculpt(level, 15, 0, 1f);
+        level.TrySetChunkUnder(new Vector2i(-1, -1), Bump(new Vector2i(-1, -1), 2f));
+        InFolder(folder =>
+        {
+            LevelFile.Save(level, folder);
+            var loaded = LevelFile.Load(folder);
+            Assert.Equal(level.Splines.Select(s => s.Stamp), loaded.Splines.Select(s => s.Stamp));
+            Assert.Equal(level.Splines[1].Joins, loaded.Splines[1].Joins);
+            // The ground along the splines isn't saved, only what was edited.
+            Assert.Equal([new Vector2i(-1, -1)], loaded.Chunks.Select(c => c.Coord));
+            Assert.Equal([new Vector2i(0, 0)], loaded.ChunksOnTop.Select(c => c.Coord));
+            AssertSameTerrain(level, loaded);
+
+            Change(new World(loaded), loaded, "A", a => a, SplineStampPlace.Remove);
+            Change(new World(loaded), loaded, "B", a => a, SplineStampPlace.Remove);
+            Assert.Equal(2f, TerrainBrush.ReadSample(loaded, -5, -5).HeightDelta);
+            Assert.Equal(1f, TerrainBrush.ReadSample(loaded, 15, 0).HeightDelta, 3);
+        });
+    }
+
+    private static LevelChunk Bump(Vector2i coord, float by)
+    {
+        var (heights, surfaces) = LevelChunk.CreateEmptyBuffers();
+        Array.Fill(heights, by);
+        return new LevelChunk(coord, heights, surfaces, 0);
+    }
+
+    private static void InFolder(Action<string> action)
+    {
         var folder = Path.Combine(Path.GetTempPath(), "sundex-layers-" + Guid.NewGuid().ToString("N"));
         try
         {
-            LevelFile.Save(level, folder);
-            if (firstFormat) WriteFirstFormat(Path.Combine(folder, LevelFile.ManifestFileName), level);
-
-            var loaded = LevelFile.Load(folder);
-            var world = new World(loaded);
-            Assert.Equal(2.5f, loaded.Splines[0].ChannelDepth);
-            AssertSameTerrain(level, loaded);
-            for (var i = 0; i < 2; i++)
-            {
-                var samples = loaded.Splines[i].Stamp!.Samples;
-                Assert.Equal(level.Splines[i].Stamp!.Samples.Count, samples.Count);
-                Assert.Equal(level.Splines[i].Joins, loaded.Splines[i].Joins);
-                for (var n = 0; n < samples.Count; n++)
-                    Assert.Equal(level.Splines[i].Stamp!.Samples[n].HeightBefore, samples[n].HeightBefore, 3);
-            }
-
-            Change(world, loaded, "A", a => a, SplineStampPlace.Remove);
-            AssertSameTerrain(Stamped(NorthSouth()).Level, loaded);
+            action(folder);
         }
         finally
         {
@@ -344,31 +354,135 @@ public class SplineLayersTests
         }
     }
 
-    // The manifest as the first format had it: the height each stamp added, and the river's depth in the stamp.
-    private static void WriteFirstFormat(string manifest, Level level)
+    /// <summary>Levels used to hold the ground with the splines in it, and what each had changed.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LevelsFromBefore_LookTheSame_AndTheirStampsStillComeOut(bool firstFormat)
     {
-        var json = JsonNode.Parse(File.ReadAllText(manifest))!;
-        for (var i = 0; i < level.Splines.Count; i++)
+        LevelSpline[] splines = [EastWest() with { Kind = SplineKind.River, ChannelDepth = 2.5f }, NorthSouth()];
+        var ground = Bump(new Vector2i(0, 0), 1.5f);
+
+        // As it was saved then: one stamp after the other, each with its samples before and after.
+        var now = new Level { Name = "Layers", Generator = LevelGenerator.Flat };
+        now.TrySetChunkUnder(ground.Coord, ground);
+        var stamps = new List<string>();
+        for (var i = 0; i < splines.Length; i++)
         {
-            var stamp = level.Splines[i].Stamp!;
+            var before = Samples(now);
+            now.Splines.Add(splines[i]);
+            SplineLayers.Stamp(now, now.Splines[i]);
+            stamps.Add(OldStamp(before, Samples(now), i, firstFormat ? splines[i].ChannelDepth : null));
+        }
+        // On the river. The first format couldn't tell that from the ground.
+        if (!firstFormat) Sculpt(now, 15, 0, 1f);
+        Sculpt(now, 50, 50, 0.7f); // beside them
+        var brush = new TerrainBrush();
+        brush.BeginStroke("Paint", 0f);
+        brush.PaintSample(now, 1, 20, SurfaceMaterialTable.BuiltInGrass, 1f);
+        brush.EndStroke(now);
+        InFolder(folder =>
+        {
+            var old = new Level { Name = "Layers", Generator = LevelGenerator.Flat };
+            old.Splines.AddRange(now.Splines.Select(s => s with { Stamp = null }));
+            old.LoadChunks(now.LoadedChunks.Select(c => new LevelChunk(c.Coord, c.HeightDelta.ToArray(), c.Surface.ToArray(), 0)));
+            var box = VegetationExclusion.FromCenterHalfExtentsYaw(new Vector2(5f, 0f), new Vector2(3f, 3.5f), 0f);
+            old.VegetationExclusions.Add(box);
+            old.VegetationExclusions.Add(VegetationExclusion.FromCenterHalfExtentsYaw(new Vector2(50f, 50f), new Vector2(1f), 0f));
+            LevelFile.Save(old, folder);
+            var manifest = Path.Combine(folder, LevelFile.ManifestFileName);
+            var json = JsonNode.Parse(File.ReadAllText(manifest))!;
+            for (var i = 0; i < splines.Length; i++)
+            {
+                json["splines"]![i]!["stamp"] = stamps[i];
+                if (firstFormat) json["splines"]![i]!.AsObject().Remove("channelDepth");
+            }
+            File.WriteAllText(manifest, json.ToJsonString());
+
+            var loaded = LevelFile.Load(folder);
+            Assert.Equal(2.5f, loaded.Splines[0].ChannelDepth);
+            Assert.Single(loaded.VegetationExclusions); // the one that wasn't a stamp's
+            loaded.VegetationExclusions.Clear();
+            loaded.NotifyExclusionsChanged();
+            AssertSameTerrain(now, loaded);
+
+            var world = new World(loaded);
+            Change(world, loaded, "A", a => a, SplineStampPlace.Remove);
+            Change(world, loaded, "B", b => b, SplineStampPlace.Remove);
+            Assert.Equal(1.5f, world.EvalHeight(10f, 5f), 3);
+            Assert.Equal(0f, world.EvalHeight(-10f, 0f), 3);
+            Assert.Equal(firstFormat ? 1.5f : 2.5f, world.EvalHeight(15f, 0f), 3);
+            Assert.Equal(0.7f, world.EvalHeight(50f, 50f), 3);
+        });
+
+        static Dictionary<(int X, int Z), (float Height, uint Surface)> Samples(Level level)
+        {
+            var samples = new Dictionary<(int X, int Z), (float Height, uint Surface)>();
+            for (var z = -Reach; z <= Reach; z++)
+            for (var x = -Reach; x <= Reach; x++)
+                samples[(x, z)] = TerrainBrush.ReadSample(level, x, z);
+            return samples;
+        }
+
+        static string OldStamp(Dictionary<(int X, int Z), (float Height, uint Surface)> before,
+            Dictionary<(int X, int Z), (float Height, uint Surface)> after, int order, float? depth)
+        {
+            var changed = after.Where(s => s.Value != before[s.Key]).ToList();
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream);
-            writer.Write(stamp.Samples.Count);
-            writer.Write(0);
-            writer.Write(level.Splines[i].Kind == SplineKind.River ? level.Splines[i].ChannelDepth : 0f);
-            foreach (var sample in stamp.Samples)
+            if (depth is null) writer.Write(-2);
+            writer.Write(changed.Count);
+            writer.Write(1);
+            if (depth is { } d) writer.Write(d);
+            else writer.Write(order);
+            foreach (var ((x, z), (height, surface)) in changed)
             {
-                writer.Write(sample.X);
-                writer.Write(sample.Z);
-                writer.Write(sample.HeightAfter - sample.HeightBefore);
-                writer.Write(sample.SurfaceBefore);
-                writer.Write(sample.SurfaceAfter);
+                var (heightBefore, surfaceBefore) = before[(x, z)];
+                writer.Write(x);
+                writer.Write(z);
+                if (depth is null) writer.Write(heightBefore);
+                writer.Write(depth is null ? height : height - heightBefore);
+                writer.Write(surfaceBefore);
+                writer.Write(surface);
             }
-            var spline = json["splines"]![i]!.AsObject();
-            spline["stamp"] = Convert.ToBase64String(stream.ToArray());
-            spline.Remove("channelDepth");
+            foreach (var value in (float[])[5f, 0f, 3f, 3.5f, 1f, 0f, 0f, 0f]) writer.Write(value);
+            return Convert.ToBase64String(stream.ToArray());
         }
-        File.WriteAllText(manifest, json.ToJsonString());
+    }
+
+    /// <summary>Where there are more than are kept at once, the ground near the camera is there and what's far away goes.</summary>
+    [Fact]
+    public void ManyRoads_AreGradedOnlyAroundTheCamera_AndLookTheSameWhenItComesBack()
+    {
+        var level = new Level { Name = "Many", Generator = LevelGenerator.Flat };
+        var world = new World(level);
+        for (var i = 0; i < 40; i++)
+            level.Splines.Add(Road($"R{i}", SurfaceMaterialTable.BuiltInStone, new(-4000f, 5f, i * 200f - 4000f), new(4000f, 5f, i * 200f - 4000f)) with { Stamp = i });
+        level.ComposeAround(Vector2.Zero);
+        var here = level.TryGetLoadedChunk(new Vector2i(0, 0));
+        Assert.Equal(5f, here!.GetHeightDelta(3, 0));
+        Assert.Null(level.TryGetLoadedChunk(new Vector2i(120, 0)));
+        // Asked for, it's there anyway.
+        Assert.Equal(5f, world.EvalHeight(3900f, 0f), 3);
+        var revision = level.GetNeighborhoodRevision(new Vector2i(0, 0));
+
+        ComposeAt(new Vector2(3500f, 0f));
+        Assert.Null(level.TryGetLoadedChunk(new Vector2i(0, 0)));
+        Assert.NotNull(level.TryGetLoadedChunk(new Vector2i(110, 0)));
+        ComposeAt(Vector2.Zero);
+        Assert.Equal(here.HeightDelta.ToArray(), level.TryGetLoadedChunk(new Vector2i(0, 0))!.HeightDelta.ToArray());
+        // Nothing that was grown on it has to be grown again.
+        Assert.Equal(revision, level.GetNeighborhoodRevision(new Vector2i(0, 0)));
+        Assert.Equal(0, level.ChunkCount);
+
+        void ComposeAt(Vector2 at)
+        {
+            Assert.True(SpinWait.SpinUntil(() =>
+            {
+                level.ComposeAround(at);
+                return level.ComposedAround == at;
+            }, TimeSpan.FromSeconds(20)));
+        }
     }
 
     [Fact]
@@ -379,7 +493,7 @@ public class SplineLayersTests
         var custom = level.Materials.AddVariant(level.Materials[SurfaceMaterialTable.BuiltInStone]!, "Cobble");
         level.Materials.Set(custom);
         level.Splines.Add(EastWest() with { MaterialId = custom.Id });
-        SplineLayers.Stamp(world, level, level.Splines[0]);
+        SplineLayers.Stamp(level, level.Splines[0]);
 
         level.RemapMaterialInChunks(custom.Id, SurfaceMaterialTable.BuiltInDirt);
         SplineLayers.RemapMaterial(level, custom.Id, SurfaceMaterialTable.BuiltInDirt, []);
@@ -398,11 +512,11 @@ public class SplineLayersTests
         var world = new World(level);
         var ground = world.EvalHeight(15f, 0f);
         level.Splines.Add(EastWest(y: ground + 5f));
-        SplineLayers.Stamp(world, level, level.Splines[0]);
+        SplineLayers.Stamp(level, level.Splines[0]);
 
         var baked = Level.BakeFixedToFlat(world, bounds);
         baked.Splines.AddRange(level.Splines);
-        SplineLayers.Rebase(world, level, bounds, baked);
+        baked.SyncSplines();
         var bakedWorld = new World(baked);
         Assert.Equal(ground + 5f, bakedWorld.EvalHeight(15f, 0f), 3);
 

@@ -232,7 +232,7 @@ public ScatteredTree scatterTree(uint treeIdx, float2 tileOrigin, float cellSize
     if (!alive) return result;
     if (worldWaterKeepsBare(levelData, treeXZ, groundY, seed))
         return result;
-    uint species = evalTreeSpecies(treeXZ, speciesHeight, seed, speciesDraw);
+    uint species = evalTreeSpecies(treeXZ, speciesHeight, seed, speciesDraw, levelTreeLine(levelData));
     float baseH = impostorBaseHeight(species);
     float baseHalfW = species == 2u ? 3.8 : (species == 1u ? 3.4 : 4.6);
     float ringScale = ring == 0u ? 1.18 : 1.72;

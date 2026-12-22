@@ -33,7 +33,11 @@ public sealed partial class EditorScene
             if (!_locked.Remove(id)) _locked.Add(id);
             RefreshOutliner();
         };
-        _state.OnOutlinerFilterChanged = RefreshOutliner;
+        _state.OnOutlinerFilterChanged = () =>
+        {
+            RefreshOutliner();
+            SyncSplineRows();
+        };
         _state.OnFrameSelection = FrameSelection;
         _state.OnDropToGround = DropSelectionToGround;
         _state.OnDuplicate = DuplicateSelection;

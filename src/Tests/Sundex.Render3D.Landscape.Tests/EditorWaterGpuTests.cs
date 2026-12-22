@@ -108,7 +108,7 @@ public sealed class EditorWaterGpuTests(ITestOutputHelper output)
                 new LevelRuntimeOptions { EnableGrass = true, EnablePhysics = false });
 
             // Carve the riverbed into the terrain chunks.
-            SplineLayers.Stamp(runtime.World, level, riverSpline);
+            SplineLayers.Stamp(level, riverSpline);
 
             // Verify spawn at (0, 0) inside the 4 m deep lake triggers SpawnIssues.Underwater!
             var spawnVal = runtime.ValidateSpawn(level.Spawn);

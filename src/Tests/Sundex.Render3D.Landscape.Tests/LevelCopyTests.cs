@@ -10,7 +10,7 @@ public sealed class LevelCopyTests
     // The ground, where the level is stored, and the first spawn under another name.
     private static readonly string[] NotCopied =
     [
-        nameof(Level.Bounds), nameof(Level.Outside), nameof(Level.Generator), nameof(Level.Seed),
+        nameof(Level.Bounds), nameof(Level.Outside), nameof(Level.Generator), nameof(Level.Seed), nameof(Level.Ground),
         nameof(Level.FolderPath), nameof(Level.ArchivePath), nameof(Level.Spawn)
     ];
 
@@ -25,7 +25,7 @@ public sealed class LevelCopyTests
         var source = new Level
         {
             Name = "Source", Author = "Someone", Description = "A level",
-            HeightRange = new LevelHeightRange(-20f, 90f),
+            HeightRange = new LevelHeightRange(-20f, 90f), TreeLine = 1900f, SnowLine = 2300f,
             WorldPartition = new WorldPartitionConfig { CellSize = 64f },
             Environment = new LevelEnvironment(Seasons.Autumn, 3f)
         };

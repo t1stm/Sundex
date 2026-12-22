@@ -76,11 +76,11 @@ void meshMain(
         float3 worldPos = basePos + right * (sideSign * halfWidth) + float3(0.0, topFrac * height, 0.0);
 
         DistantTreeForwardVertex o;
-        o.Pos = mul(float4(worldPos, 1.0), View.ViewProjection);
+        o.Pos = ViewClip(worldPos);
         o.WorldPos = worldPos;
         o.Uv = float2(sideSign, topFrac);
-        o.CurrClip = mul(float4(worldPos, 1.0), Frame.ViewProjNoJitter);
-        o.PrevClip = mul(float4(worldPos, 1.0), Frame.PrevViewProj);
+        o.CurrClip = ViewClipNoJitter(worldPos);
+        o.PrevClip = PrevViewClip(worldPos);
         o.RightVec = right;
         o.ToCamVec = toCam;
         o.Meta = rec.Meta;

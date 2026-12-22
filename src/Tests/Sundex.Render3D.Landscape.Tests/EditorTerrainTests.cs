@@ -165,9 +165,9 @@ public sealed class EditorTerrainTests
         }
 
         // Stamp to terrain and verify centerline elevations climb monotonically and surface is painted.
-        var stampCmd = SplineLayers.Stamp(world, level, spline);
+        level.Splines.Add(spline);
+        var stampCmd = SplineLayers.Stamp(level, spline);
         Assert.NotNull(stampCmd);
-        Assert.True(level.VegetationExclusions.Count > 0);
         Assert.True(level.IsVegetationExcluded(0f, 10f));
 
         var prevH = world.EvalHeight(0f, 0f);

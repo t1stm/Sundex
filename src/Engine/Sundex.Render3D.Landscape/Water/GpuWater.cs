@@ -55,7 +55,7 @@ public sealed class GpuWater : ICustomGeometry3D, IDisposable
         public uint BodyIndex;
         public uint IsOcean;
         public float OceanElevation;
-        public float Pad;
+        public uint IsFar;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -95,21 +95,17 @@ public sealed class GpuWater : ICustomGeometry3D, IDisposable
     private readonly ComputePipeline _underwaterPipeline;
 
     private readonly GPUTexture[] _rippleTex = [CreateRippleTexture(), CreateRippleTexture()];
-    private readonly GpuBuffer<WaterVertex> _meshVertices = new(BufferUsage.Vertex) { Placement = MemoryPlacement.DeviceMapped };
-    private readonly GpuBuffer<uint> _meshIndices = new(BufferUsage.Index) { Placement = MemoryPlacement.DeviceMapped };
     private readonly GpuBuffer<WaterBodyParamsGpu> _bodyParamsBuffer = new(BufferUsage.Storage) { Placement = MemoryPlacement.DeviceMapped };
 
     private readonly GpuBuffer<WaterVertex> _oceanVertices = new(BufferUsage.Vertex);
     private readonly GpuBuffer<uint> _oceanIndices = new(BufferUsage.Index);
     private readonly int _oceanIndexCount;
 
-    private readonly List<WaterMeshBatch> _batches = [];
+    private readonly WaterStream _stream;
     private readonly List<(int BodyIndex, float Elevation)> _oceans = [];
 
     private long _builtWaterRev = -1;
     private long _builtLevelGen = -1;
-    private int _vertexCount;
-    private int _indexCount;
     private int _activeBodyCount;
 
     private int _ripplePingPong;
@@ -127,6 +123,7 @@ public sealed class GpuWater : ICustomGeometry3D, IDisposable
         _world = world;
         _wind = wind;
         _precipitation = precipitation;
+        _stream = new WaterStream(world);
 
         _rippleSimPipeline = new ComputePipeline(shaders.GetOrLoad("Assets/Shaders/water_ripple_sim"));
         _underwaterPipeline = new ComputePipeline(shaders.GetOrLoad("Assets/Shaders/water_underwater"));
@@ -185,13 +182,13 @@ public sealed class GpuWater : ICustomGeometry3D, IDisposable
     private bool WaterInView(in Render3DContext ctx)
     {
         if (!HasWater) return false;
-        // Prepare hasn't run yet, so after an edit the batches are still the old ones.
+        // Prepare hasn't run yet, so after an edit the meshes are still the old ones.
         if (_oceans.Count > 0 || _world.Level!.GetWaterIndex().Revision != _builtWaterRev || _world.LevelGeneration != _builtLevelGen)
             return true;
         Span<Vector4> planes = stackalloc Vector4[6];
         GpuDistantTrees.ExtractFrustumPlanes(ctx.ViewProjection, planes);
-        foreach (var batch in _batches)
-            if (GpuDistantTrees.AabbInFrustum(batch.BoundsCenter, batch.BoundsExtent, planes)) return true;
+        foreach (var (_, mesh, _, _) in _stream.Drawn)
+            if (GpuDistantTrees.AabbInFrustum(mesh.Center, mesh.Extent, planes)) return true;
         return false;
     }
 
@@ -217,11 +214,9 @@ public sealed class GpuWater : ICustomGeometry3D, IDisposable
         _cameraUnderwater = false;
         _cameraSubmergeDepth = 0f;
         _underwaterBody = null;
-        _batches.Clear();
+        _stream.Clear();
         _oceans.Clear();
         _activeBodyCount = 0;
-        _vertexCount = 0;
-        _indexCount = 0;
     }
 
     public void Prepare(ICommandList cmd, in Render3DContext ctx)
@@ -231,20 +226,25 @@ public sealed class GpuWater : ICustomGeometry3D, IDisposable
         if (!HasWater)
         {
             _activeBodyCount = 0;
-            _batches.Clear();
+            _stream.Clear();
+            _builtWaterRev = -1;
             _oceans.Clear();
             LastStats = new GpuWaterStats(0, 0, 0, 0, false, false, 0f);
             return;
         }
 
-        EnsureMeshesBuilt();
-        DispatchRippleSimulation(cmd, in ctx);
+        TakeUpBodies();
+        _stream.Update(_world.Level!, _world.Level!.GetWaterIndex(), ctx.Camera.Position.Xz);
+        if (_stream.Drawn.Count + _oceans.Count > 0) DispatchRippleSimulation(cmd, in ctx);
+        else _rippleInitialized = false;
 
+        var (vertexCount, indexCount) = (0, 0);
+        foreach (var (_, mesh, _, _) in _stream.Drawn) (vertexCount, indexCount) = (vertexCount + mesh.Vertices.Length, indexCount + mesh.Indices.Length);
         LastStats = new GpuWaterStats(
             _activeBodyCount,
-            _batches.Count + _oceans.Count,
-            _vertexCount,
-            (_indexCount + (_oceans.Count > 0 ? _oceanIndexCount * _oceans.Count : 0)) / 3,
+            _stream.Drawn.Count + _oceans.Count,
+            vertexCount,
+            (indexCount + (_oceans.Count > 0 ? _oceanIndexCount * _oceans.Count : 0)) / 3,
             _oceans.Count > 0,
             _cameraUnderwater,
             _cameraSubmergeDepth);
@@ -252,12 +252,12 @@ public sealed class GpuWater : ICustomGeometry3D, IDisposable
 
     public void DrawTransparent(ICommandList cmd, in Render3DContext ctx)
     {
-        if (!HasWater || (_batches.Count == 0 && _oceans.Count == 0))
+        if (!HasWater || (_stream.Drawn.Count == 0 && _oceans.Count == 0))
             return;
         if (ctx.SceneColor is null || ctx.SceneDepth is null || ctx.SkyLut is null || ctx.Clouds is null)
             return;
 
-        Matrix4.Invert(ctx.ViewProjection, out var invVp);
+        var invVp = ctx.Camera.GetInverseVPMatrix();
         var width = MathF.Max(1f, ctx.ScreenProj.X);
         var height = MathF.Max(1f, ctx.ScreenProj.Y);
 
@@ -283,21 +283,15 @@ public sealed class GpuWater : ICustomGeometry3D, IDisposable
         cmd.SetTexture(19, ctx.Clouds, Sampler.LinearClamp);
 
         // Draw finite lakes, polygons, and spline rivers.
-        if (_batches.Count > 0 && _indexCount > 0)
+        Span<Vector4> planes = stackalloc Vector4[6];
+        GpuDistantTrees.ExtractFrustumPlanes(ctx.ViewProjection, planes);
+        foreach (var (bodyIndex, mesh, vertices, indices) in _stream.Drawn)
         {
-            cmd.SetVertexBuffer(0, _meshVertices);
-            cmd.SetIndexBuffer(_meshIndices);
-            foreach (var batch in _batches)
-            {
-                if (batch.IndexCount <= 0) continue;
-                cmd.PushConstants(new WaterDrawPushGpu
-                {
-                    BodyIndex = (uint)batch.BodyIndex,
-                    IsOcean = 0u,
-                    OceanElevation = batch.Elevation
-                });
-                cmd.DrawIndexed(batch.IndexCount, 1, batch.FirstIndex, 0, 0);
-            }
+            if (!GpuDistantTrees.AabbInFrustum(mesh.Center, mesh.Extent, planes)) continue;
+            cmd.SetVertexBuffer(0, vertices);
+            cmd.SetIndexBuffer(indices);
+            cmd.PushConstants(new WaterDrawPushGpu { BodyIndex = (uint)bodyIndex, IsFar = mesh.IsFar ? 1u : 0u });
+            cmd.DrawIndexed(mesh.Indices.Length);
         }
 
         // Draw global oceans using the camera-centered radial grid.
@@ -323,7 +317,7 @@ public sealed class GpuWater : ICustomGeometry3D, IDisposable
         if (!_cameraUnderwater || ctx.SceneDepth is null || ctx.SkyLut is null)
             return;
 
-        Matrix4.Invert(ctx.ViewProjection, out var invVp);
+        var invVp = ctx.Camera.GetInverseVPMatrix();
         var lights = ctx.Scene.Lights;
         var body = _underwaterBody;
         var shallow = body?.ShallowColor ?? new Vector3(0.15f, 0.17f, 0.11f);
@@ -355,8 +349,7 @@ public sealed class GpuWater : ICustomGeometry3D, IDisposable
     {
         _rippleTex[0].Dispose();
         _rippleTex[1].Dispose();
-        _meshVertices.Dispose();
-        _meshIndices.Dispose();
+        _stream.Dispose();
         _bodyParamsBuffer.Dispose();
         _oceanVertices.Dispose();
         _oceanIndices.Dispose();
@@ -380,11 +373,10 @@ public sealed class GpuWater : ICustomGeometry3D, IDisposable
         }
     }
 
-    private void EnsureMeshesBuilt()
+    // Everything about the bodies but their shape.
+    private void TakeUpBodies()
     {
-        var level = _world.Level;
-        if (level is null) return;
-
+        var level = _world.Level!;
         var waterRev = level.GetWaterIndex().Revision;
         var levelGen = _world.LevelGeneration;
         if (waterRev == _builtWaterRev && levelGen == _builtLevelGen)
@@ -392,22 +384,15 @@ public sealed class GpuWater : ICustomGeometry3D, IDisposable
 
         _builtWaterRev = waterRev;
         _builtLevelGen = levelGen;
-
-        _batches.Clear();
+        _activeBodyCount = 0;
         _oceans.Clear();
-
-        var vertices = new List<WaterVertex>(2048);
-        var indices = new List<uint>(8192);
-        var bodyParams = new List<WaterBodyParamsGpu>(Math.Max(1, level.WaterBodies.Count));
-
-        for (var i = 0; i < level.WaterBodies.Count; i++)
+        var bodyParams = new WaterBodyParamsGpu[level.WaterBodies.Count];
+        for (var i = 0; i < bodyParams.Length; i++)
         {
             var body = level.WaterBodies[i];
             if (!body.Enabled) continue;
-
-            var gpuIndex = bodyParams.Count;
-            var firstVertex = vertices.Count;
-            bodyParams.Add(new WaterBodyParamsGpu
+            _activeBodyCount++;
+            bodyParams[i] = new WaterBodyParamsGpu
             {
                 ShallowColorAndClarity = new Vector4(body.ShallowColor, MathF.Max(0.25f, body.Clarity)),
                 DeepColorAndWaveScale = new Vector4(body.DeepColor, MathF.Max(0f, body.WaveScale)),
@@ -417,51 +402,10 @@ public sealed class GpuWater : ICustomGeometry3D, IDisposable
                     Math.Clamp(body.RefractionStrength, 0f, 0.25f),
                     Math.Clamp(body.Roughness, 0.02f, 0.65f)),
                 SurfaceInfo = new Vector4(body.Elevation, (float)body.Kind, 1f, 0f)
-            });
-
-            switch (body.Kind)
-            {
-                case WaterBodyKind.Lake:
-                {
-                    WaterMeshBuilder.AppendLakeMesh(body, gpuIndex, vertices, indices, out var first, out var count);
-                    if (count > 0) AddBatch(WaterBodyKind.Lake, first, count);
-                    break;
-                }
-                case WaterBodyKind.River:
-                {
-                    if (body.SplineId is { } sid && level.FindSpline(sid) is { } spline)
-                    {
-                        WaterMeshBuilder.AppendRiverMesh(body, spline, gpuIndex, vertices, indices, out var first, out var count, level.WaterBodies);
-                        if (count > 0) AddBatch(WaterBodyKind.River, first, count);
-                    }
-                    break;
-                }
-                case WaterBodyKind.Ocean:
-                {
-                    _oceans.Add((gpuIndex, body.Elevation));
-                    break;
-                }
-            }
-
-            void AddBatch(WaterBodyKind kind, int first, int count)
-            {
-                var (center, extent) = WaveBounds(CollectionsMarshal.AsSpan(vertices)[firstVertex..], body.WaveScale);
-                _batches.Add(new WaterMeshBatch(gpuIndex, kind, body.Elevation, first, count, center, extent));
-            }
+            };
+            if (body.Kind == WaterBodyKind.Ocean) _oceans.Add((i, body.Elevation));
         }
-
-        _activeBodyCount = bodyParams.Count;
-        if (bodyParams.Count == 0)
-            bodyParams.Add(default);
-        _bodyParamsBuffer.SetData(CollectionsMarshal.AsSpan(bodyParams));
-
-        _vertexCount = vertices.Count;
-        _indexCount = indices.Count;
-        if (_vertexCount > 0 && _indexCount > 0)
-        {
-            _meshVertices.SetData(CollectionsMarshal.AsSpan(vertices));
-            _meshIndices.SetData(CollectionsMarshal.AsSpan(indices));
-        }
+        _bodyParamsBuffer.SetData(bodyParams);
     }
 
     private void DispatchRippleSimulation(ICommandList cmd, in Render3DContext ctx)

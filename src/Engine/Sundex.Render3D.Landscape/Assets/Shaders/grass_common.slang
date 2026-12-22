@@ -37,7 +37,7 @@ public struct GrassDrawUniforms
     public float4 lodDistances; // inner/outer detail fade end, LOD2 fade start and cutoff
     public float4 bladeParams;  // x = baseHeight, y = baseWidth, z = flexibility, w = time
     public uint4  counts;       // x = bucket (chunk count in the proxy shaders), y = unused, z = lodLevel (0/1/2), w = vegetation feature flags
-    public float4 seasonParams; // x = Season, y = 1 when an upscaler needs last frame's wind for motion vectors, z = patches per LOD2 mesh group
+    public float4 seasonParams; // x = Season, y = 1 when an upscaler needs last frame's wind for motion vectors, z = patches per LOD2 mesh group, w = snow line
 };
 
 public struct GrassBlade
@@ -267,7 +267,7 @@ public GrassBlade evaluateGrassBlade(
     if (snowW > 0.001 || seasonAlpineSnowWeight(season) > 0.001)
     {
         float snowNoise = worldNoise(bladeXZ.x * 0.035, bladeXZ.y * 0.035, 71, draw.terrainSeed);
-        snowCover = seasonGroundSnowCover(season, groundY, groundNormal.y, stand, snowNoise);
+        snowCover = seasonGroundSnowCover(season, groundY, groundNormal.y, stand, snowNoise, draw.seasonParams.w);
         // Progressively bury most grass blades under winter snow while leaving weathered stalks poking through.
         if (snowCover > 0.12 && grassHashFloat(seed + 311u) < snowCover * 0.84)
             return b;

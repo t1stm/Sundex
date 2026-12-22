@@ -22,7 +22,7 @@ struct FallingLeafSimUniforms
     float4 boxCenterAndDt;   // xyz = camPos + (0, 2.5, 0), w = dt (s)
     float4 boxSizeAndTime;   // xyz = (36, 18, 36), w = time (s)
     uint4  countsAndFlags;   // x = activeCount, y = prevActiveCount, z = flags (bit 0 = reset), w = frameIndex
-    int4   worldParams;      // x = worldSeed, y = vistaFeatures, z = 0, w = 0
+    int4   worldParams;      // x = worldSeed, y = vistaFeatures, z = tree line in metres as float bits, w = 0
 };
 
 [[vk::binding(1, 0)]] ConstantBuffer<FallingLeafSimUniforms> Sim;
@@ -64,7 +64,7 @@ float evalStandCoverage(float2 xz, int worldSeed, uint vistaFeatures)
 
     float h = sampleClipmapHeight(HeightAtlas, xz, 0u);
     float3 n = sampleClipmapNormal(HeightAtlas, xz, 0u);
-    return evalWorldSurface(xz, h, n.y, worldSeed) == SurfaceIdTree ? 0.85 : 0.0;
+    return evalWorldSurface(xz, h, n.y, worldSeed, asfloat(Sim.worldParams.z)) == SurfaceIdTree ? 0.85 : 0.0;
 }
 
 // Local organic drift-pile concentration field in [0..1] for clustered ground leaf piles.
@@ -120,7 +120,7 @@ bool findDeciduousCandidate(
 
         float gy = sampleClipmapHeight(HeightAtlas, candXZ, 0u);
         float speciesMix = leafHash01(h ^ 0x517CC1B7u);
-        uint species = evalTreeSpecies(candXZ, gy, worldSeed, speciesMix);
+        uint species = evalTreeSpecies(candXZ, gy, worldSeed, speciesMix, asfloat(Sim.worldParams.z));
         if (species == 2u) // Skip evergreen Spruce stands
             continue;
 

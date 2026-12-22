@@ -70,7 +70,7 @@ void meshMain(
             DrawInfo, WorldHeight, SplatAtlas, VistaAtlas, ProxyAtlas, n, cover);
 
         ProxyDepthVertex o;
-        o.Pos = mul(float4(worldPos, 1.0), View.ViewProjection);
+        o.Pos = ViewClip(worldPos);
         o.Cover = cover;
 #ifndef DEPTH_ONLY
         o.Normal = n;
@@ -102,7 +102,7 @@ float4 fragmentMain(ProxyDepthVertex i) : SV_Target0
 {
     if (!proxyCoversPixel(i.Pos.xy, i.Cover, DrawInfo.vistaFeatures)) discard;
     float3 n = normalize(i.Normal);
-    float snowCover = seasonGroundSnowCover(DrawInfo.seasonParams.x, i.WorldPos.y, n.y, 0.0, 0.5);
+    float snowCover = seasonGroundSnowCover(DrawInfo.seasonParams.x, i.WorldPos.y, n.y, 0.0, 0.5, DrawInfo.seasonParams.w);
     return float4(n, lerp(0.90, 0.65, snowCover));
 }
 #endif

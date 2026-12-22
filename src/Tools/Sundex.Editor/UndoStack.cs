@@ -234,6 +234,7 @@ public sealed class SplineEditCommand(Level level, LevelSpline? before, LevelSpl
         {
             level.Splines.Insert(Math.Clamp(index, 0, level.Splines.Count), state);
         }
+        level.SyncSplines();
         onApplied();
     }
 }
@@ -276,23 +277,38 @@ public sealed class SplineChangeCommand(Guid splineId, string description, IRead
     }
 }
 
-/// <summary>Changes <see cref="Level.HeightRange" />.</summary>
-public sealed class HeightRangeEditCommand(Level level, LevelHeightRange before, LevelHeightRange after, Action onApplied)
+/// <summary>A level's height range and the heights its trees end and its snow stays at.</summary>
+public readonly record struct LevelHeights(LevelHeightRange Range, float TreeLine, float SnowLine)
+{
+    public static LevelHeights Of(Level level) => new(level.HeightRange, level.TreeLine, level.SnowLine);
+
+    public void ApplyTo(Level level)
+    {
+        level.HeightRange = Range;
+        if (level.TreeLine == TreeLine && level.SnowLine == SnowLine) return;
+        level.TreeLine = TreeLine;
+        level.SnowLine = SnowLine;
+        level.NotifyStructureChanged();
+    }
+}
+
+/// <summary>Changes a level's <see cref="LevelHeights" />.</summary>
+public sealed class HeightRangeEditCommand(Level level, LevelHeights before, LevelHeights after, Action onApplied)
     : IMergeableUndoCommand
 {
-    private LevelHeightRange _after = after;
+    private LevelHeights _after = after;
 
     public string Description => "Edit height range";
 
     public void Undo()
     {
-        level.HeightRange = before;
+        before.ApplyTo(level);
         onApplied();
     }
 
     public void Redo()
     {
-        level.HeightRange = _after;
+        _after.ApplyTo(level);
         onApplied();
     }
 

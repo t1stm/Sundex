@@ -24,7 +24,7 @@ level.PrepareFrame(camera.Position);
 renderer.RenderFrame(commands, level.Scene, camera, width, height, dt, target);
 ```
 
-`level.World`, `QuerySurface` and `QueryTreesInRadius` answer gameplay queries. Placed objects without a mesh act as groups, and `SetHidden` toggles whether an object is drawn. With `LevelRuntimeOptions.EnablePhysics`, `level.Physics` holds the level's collision in a [Sundex.Physics](../Sundex.Physics/README.md) world: the ground and tree trunks near the points its `Update` is given, and the colliders of placed objects whose `Collider` is set. A level folder holds `level.snx.json`, `chunks.snx.bin` and its cooked models in `Assets/`; version 1 folders (`level.json`, `chunks.bin`, `.sxms`) still load. A level can import shared asset folders and refer to their files as `$alias/path`; `LevelRuntimeOptions.AssetSearchPaths` lists where imports are looked up besides the level folder.
+`level.World`, `QuerySurface` and `QueryTreesInRadius` answer gameplay queries. Placed objects without a mesh act as groups, and `SetHidden` toggles whether an object is drawn. With `LevelRuntimeOptions.EnablePhysics`, `level.Physics` holds the level's collision in a [Sundex.Physics](../Sundex.Physics/README.md) world: the ground and tree trunks near the points its `Update` is given, and the colliders of placed objects whose `Collider` is set. A level folder holds `level.snx.json`, `chunks.snx.bin`, `chunks-on-top.snx.bin` if ground was edited on top of stamped splines, `ground.snx.bin` if the level has measured ground, and its cooked models in `Assets/`; version 1 folders (`level.json`, `chunks.bin`, `.sxms`) still load. A level can import shared asset folders and refer to their files as `$alias/path`; `LevelRuntimeOptions.AssetSearchPaths` lists where imports are looked up besides the level folder.
 
 Debug builds reload edited shaders automatically.
 
@@ -56,6 +56,10 @@ Debug builds reload edited shaders automatically.
 - `Levels/LevelWatcher.cs` and `Levels/LiveCameraLink.cs` watch level saves for live hot-reload and sync editor camera poses over loopback UDP.
 - `Levels/LevelPhysics.cs` holds a level's collision, placed objects' colliders and blocker/trigger volumes.
 - `LandscapeColliders.cs` streams the ground and tree trunks into a physics world.
+- `Levels/RealGround.cs` holds a level's measured heights and forests, with generated terrain beyond them.
+- `Levels/SplineGround.cs` shapes the ground along stamped roads, trails and rivers.
+- `Levels/SampledStamp.cs` converts levels that were saved with that ground in their chunks.
+- `Levels/WaterSpatialIndex.cs` finds the water at a place.
 - `Levels/` also holds the level format (`Level.cs`, `LevelLight.cs`, `LevelVolume.cs`, `LevelSpline.cs`, `LevelRoad.cs`, `LevelPrefab.cs`), immutable edited chunks, 256-entry material table, file I/O and GPU sync.
 - `Assets/Shaders/` holds the Slang shaders.
 - `Assets/Textures/Roads/` holds the paving textures, credited in its `CREDITS.md`.

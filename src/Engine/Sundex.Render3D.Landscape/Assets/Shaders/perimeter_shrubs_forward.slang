@@ -42,9 +42,9 @@ void meshMain(uint3 group : SV_GroupID, uint lane : SV_GroupIndex,
     {
         ShrubForwardVertex o;
         o.WorldPos = shrubVertex(shrub, scale, lane, o.Normal, o.Height);
-        o.Pos = mul(float4(o.WorldPos, 1.0), View.ViewProjection);
-        o.CurrClip = mul(float4(o.WorldPos, 1.0), Frame.ViewProjNoJitter);
-        o.PrevClip = mul(float4(o.WorldPos, 1.0), Frame.PrevViewProj);
+        o.Pos = ViewClip(o.WorldPos);
+        o.CurrClip = ViewClipNoJitter(o.WorldPos);
+        o.PrevClip = PrevViewClip(o.WorldPos);
         o.Tint = float((shrub.Seed >> 24u) & 255u) * (1.0 / 255.0);
         vertices[lane] = o;
     }

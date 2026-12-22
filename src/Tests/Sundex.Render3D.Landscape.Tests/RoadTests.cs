@@ -31,7 +31,7 @@ public class RoadTests
         var level = new Level { Generator = LevelGenerator.Flat, Bounds = new LevelBounds(new Vector2i(-4, -4), new Vector2i(4, 4)) };
         level.Splines.Add(spline);
         var world = new World(level);
-        SplineLayers.Change(world, level, spline, spline, SplineStampPlace.Top, []);
+        SplineLayers.Change(level, spline, spline, SplineStampPlace.Top, []);
         world.Roads.Sync(level);
         return (world, level);
     }
@@ -122,7 +122,7 @@ public class RoadTests
             Id = Guid.NewGuid(), Points = [new LevelSplinePoint(new Vector3(-40f, 6f, 50f)), new LevelSplinePoint(new Vector3(-10f, 9f, -50f))], Road = RoadProfile.Street
         };
         level.Splines.Add(crossing);
-        SplineLayers.Change(world, level, crossing, crossing, SplineStampPlace.Top, []);
+        SplineLayers.Change(level, crossing, crossing, SplineStampPlace.Top, []);
         world.Roads.Sync(level);
         foreach (var road in world.Roads.Roads)
             for (var along = 0f; along <= road.Path.Length; along += 0.7f)
@@ -180,5 +180,31 @@ public class RoadTests
         {
             Directory.Delete(folder, recursive: true);
         }
+    }
+
+    /// <summary>From far away roads are strips in square tiles, which together hold each road once and all of it.</summary>
+    [Fact]
+    public void FarRoads_AreWholeAcrossTheirTiles_WithTheWideOnesFirst()
+    {
+        LevelSpline Straight(string name, float width, float z) => new()
+        {
+            Name = name, Width = width, Road = RoadProfile.Country, Points = [new(new Vector3(-700f, 4f, z)), new(new Vector3(1500f, 4f, z + 30f))]
+        };
+        var (wide, narrow) = (Straight("Wide", 8f, 100f), Straight("Narrow", 4f, 300f));
+        var (all, onlyWide) = (0f, 0f);
+        for (var tile = -1; tile <= 1; tile++)
+        {
+            var mesh = FarRoads.Build([(wide, default), (narrow, default)], new Vector2(tile * 1024f, 0f), null);
+            for (var i = 0; i < mesh.Indices.Length; i += 3)
+            {
+                var (a, b, c) = (mesh.Vertices[mesh.Indices[i]].Position, mesh.Vertices[mesh.Indices[i + 1]].Position, mesh.Vertices[mesh.Indices[i + 2]].Position);
+                var area = Vector3.Cross(b - a, c - a).Length * 0.5f;
+                all += area;
+                if (i < mesh.WideIndices) onlyWide += area;
+            }
+        }
+        var length = MathF.Sqrt(2200f * 2200f + 30f * 30f);
+        Assert.InRange(onlyWide / (length * 8f), 0.995f, 1.005f);
+        Assert.InRange(all / (length * 12f), 0.995f, 1.005f);
     }
 }

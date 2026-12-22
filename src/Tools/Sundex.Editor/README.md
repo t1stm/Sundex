@@ -22,6 +22,8 @@ Hold right mouse button to look, `W` `A` `S` `D` `Q` `E` to fly (`Shift` faster,
 
 **Add light emitter**, in the Edit menu and an object's right-click menu, puts a light under the selected object. It moves with the object, and prefabs made from the object include it.
 
+The Sculpt tool's height settings also hold the level's tree line and snow line.
+
 Click with the **Spline** tool to draw a path. Pick an end and click the ground to extend it, or click the other end to close it; `Esc` stops drawing. `Shift`+click adds a point between others, and `Shift`+drag or **Point height** raises or lowers one. Drag a handle to bend the path, with `Ctrl` for one side only. Where stamped paths meet, the later one takes the height of the earlier one, or of a paved road.
 
 The tool also scatters a model or a prefab along a path, such as lamp posts beside a road, with a spacing and an offset to the side, up and along. They follow the path and the ground as either changes.

@@ -27,7 +27,7 @@ struct WaterVertIn
     [[vk::location(0)]] float3 Position : POSITION;
     [[vk::location(1)]] float2 FlowDir : TEXCOORD0;
     [[vk::location(2)]] float2 RiverUV : TEXCOORD1;
-    [[vk::location(3)]] float2 Meta : TEXCOORD2; // x = bodyIndex, y = edgeFeather
+    [[vk::location(3)]] float2 Meta : TEXCOORD2; // y = edgeFeather
 };
 
 struct WaterVertOut
@@ -43,7 +43,7 @@ struct WaterVertOut
 [shader("vertex")]
 WaterVertOut vertexMain(WaterVertIn v)
 {
-    uint bodyIdx = WaterPush.IsOcean != 0u ? WaterPush.BodyIndex : uint(v.Meta.x + 0.5);
+    uint bodyIdx = WaterPush.BodyIndex;
     WaterBodyParamsGpu body = WaterBodies[bodyIdx];
 
     float3 worldPos = v.Position;
@@ -73,7 +73,9 @@ WaterVertOut vertexMain(WaterVertIn v)
     worldPos += wave.Offset * (bankMask * v.Meta.y);
 
     WaterVertOut o;
-    o.Pos = mul(float4(worldPos, 1.0), View.ViewProjection);
+    o.Pos = ViewClip(worldPos);
+    // As in roadClipPosition.
+    if (WaterPush.IsFar != 0u) o.Pos.z *= 1.0 + 0.012 * smoothstep(400.0, 1000.0, dist);
     o.WorldPos = worldPos;
     o.FlowDir = v.FlowDir;
     o.RiverUV = v.RiverUV;
@@ -105,7 +107,7 @@ float4 traceWaterSsr(float3 worldPos, float3 reflDir)
     float t = 0.35;
     for (int i = 0; i < 34; i++)
     {
-        float4 clip = mul(float4(worldPos + reflDir * t, 1.0), View.ViewProjection);
+        float4 clip = ViewClip(worldPos + reflDir * t);
         if (clip.w <= nearP)
             break;
         float2 uv = waterScreenUv(clip);
@@ -124,7 +126,7 @@ float4 traceWaterSsr(float3 worldPos, float3 reflDir)
                 for (int j = 0; j < 5; j++)
                 {
                     float middle = 0.5 * (near + far);
-                    float4 c = mul(float4(worldPos + reflDir * middle, 1.0), View.ViewProjection);
+                    float4 c = ViewClip(worldPos + reflDir * middle);
                     float2 at = waterScreenUv(c);
                     if (SceneDepth.SampleLevel(at, 0.0).r * c.w > c.z)
                     {
@@ -186,6 +188,13 @@ float4 fragmentMain(WaterVertOut i, bool isFrontFace : SV_IsFrontFace) : SV_Targ
         ? reconstructWorldPos(screenUv, rawSceneZ)
         : i.WorldPos - float3(0.0, 25.0, 0.0);
     float vertDepth = max(i.WorldPos.y - sceneWorld.y, 0.0);
+    // It covers the ground it's drawn on.
+    if (WaterPush.IsFar != 0u)
+    {
+        float unseen = smoothstep(400.0, 1000.0, linWaterZ);
+        viewDepth = max(viewDepth, 4.0 * unseen);
+        vertDepth = max(vertDepth, 2.0 * unseen);
+    }
     // Combine vertical and view-ray depths so shallow glancing edges stay soft while deep drop-offs absorb accurately.
     float effDepth = min(viewDepth, max(vertDepth * 1.45, viewDepth * 0.35));
 

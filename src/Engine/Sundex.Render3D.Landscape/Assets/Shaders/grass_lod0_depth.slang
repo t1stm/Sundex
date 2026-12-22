@@ -48,7 +48,6 @@ void meshMain(
     }
 
     GrassPatch patch = Patches[GrassDraw.counts.x * GrassBucketCapacity + patchIdx];
-    float4x4 vp = CurrentViewProj();
 
     GrassBlade b = evaluateGrassBlade(
         patch, gtid, Frame.CameraPosNear.xyz,
@@ -81,7 +80,7 @@ void meshMain(
         }
 
         GrassDepthVertex o;
-        o.Pos = mul(float4(worldPos, 1.0), vp);
+        o.Pos = CurrentClip(worldPos);
 #ifndef DEPTH_ONLY
         o.Normal = b.groundNormal;
 #endif

@@ -85,7 +85,7 @@ public sealed partial class ReferenceRenderer3D
         cmd.SetStorageTexture(4, rates);
         cmd.PushConstants(new ShadingRatePush
         {
-            ClipToPrevClip = _unjitteredInvViewProj * _prevUnjitteredVP,
+            ClipToPrevClip = _clipToPrevClip,
             Size = size,
             TexelSize = (uint)_device.Capabilities.ShadingRateTexelSize,
             MaxError = _shadingErrorsValid ? RenderRates.CoarseShadingMaxError : -1f,

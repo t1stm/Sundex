@@ -96,13 +96,13 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, STEM_PAYLOA
         p.Position += snow;
 
         StemForwardVertex o;
-        o.Pos = mul(float4(p.Position, 1.0), View.ViewProjection);
+        o.Pos = ViewClip(p.Position);
         o.WorldPos = lit;
         o.Normal = p.Normal - p.Along * p.RootSlope;
         o.Tangent = cross(p.Along, p.Normal);
         o.BarkCoord = float3(p.Angle / TwoPi, lerp(seg.V0, seg.V1, p.V), TwoPi * p.Radius);
-        o.CurrClip = mul(float4(p.Position, 1.0), Frame.ViewProjNoJitter);
-        o.PrevClip = mul(float4(p.Position + lerp(prevShift0, prevShift1, p.V), 1.0), Frame.PrevViewProj);
+        o.CurrClip = ViewClipNoJitter(p.Position);
+        o.PrevClip = PrevViewClip(p.Position + lerp(prevShift0, prevShift1, p.V));
         o.Meta = seg.Meta;
         o.SeedHash = seg.SeedHash;
         o.RestPos = lit - lerp(tube.Sway0, tube.Sway1, p.V);

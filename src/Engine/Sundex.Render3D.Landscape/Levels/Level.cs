@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
+using System.Diagnostics.CodeAnalysis;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using OpenTK.Mathematics;
+using Machine = System.Environment;
 
 namespace Sundex.Render3D.Landscape.Levels;
 
@@ -168,7 +170,11 @@ public readonly record struct LevelDirtyRect(
     Vector2 MaxXZ,
     bool HeightChanged,
     bool SurfaceChanged,
-    long Revision);
+    long Revision)
+{
+    /// <summary>Nothing changed: ground or water that had been too far from the camera to be drawn right now is.</summary>
+    internal bool Arrived { get; init; }
+}
 
 /// <summary>
 ///     In-memory level: base generator, optional fixed bounds, 256-entry material table, placed objects,
@@ -180,6 +186,8 @@ public sealed class Level
     public const int MaxChunks = 16_384;
     public const float MinSculptHeight = -80f;
     public const float MaxSculptHeight = 310f;
+    public const float DefaultTreeLine = 135f;
+    public const float DefaultSnowLine = 240f;
 
     private sealed record EditedChunkBounds(int MinX, int MinZ, int MaxX, int MaxZ)
     {
@@ -195,7 +203,12 @@ public sealed class Level
                     Math.Max(MaxX, c.X), Math.Max(MaxZ, c.Y));
     }
 
+    // The ground that's there to read. Chunks with splines in them come and go, as they're composed from the next two.
     private readonly ConcurrentDictionary<Vector2i, LevelChunk> _chunks = new();
+    private readonly ConcurrentDictionary<Vector2i, LevelChunk> _under = new();
+    private readonly ConcurrentDictionary<Vector2i, LevelChunk> _over = new();
+    private readonly HashSet<Vector2i> _touched = [];
+    private World? _bare;
     private readonly ConcurrentDictionary<Vector2i, long> _chunkRevisions = new();
     private readonly object _dirtyLock = new();
     private readonly List<LevelDirtyRect> _dirtyRects = [];
@@ -216,6 +229,8 @@ public sealed class Level
 
     private WaterSpatialIndex? _waterIndex;
     private WaterSpatialIndex? _notifiedWater;
+    private WaterGpuGrid? _waterGpu;
+    private Vector2 _waterAround;
 
     private sealed record ExclusionSnapshot(VegetationExclusion[] Boxes, Vector2 MinXZ, Vector2 MaxXZ);
     private ExclusionSnapshot? _exclusionSnapshot;
@@ -228,12 +243,35 @@ public sealed class Level
     public string Description { get; set; } = "";
     public List<string> Tags { get; } = [];
     public List<LevelImport> Imports { get; } = [];
-    public LevelHeightRange HeightRange { get; set; } = new(MinSculptHeight, MaxSculptHeight);
+    public LevelHeightRange HeightRange
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            DropComposed();
+        }
+    } = new(MinSculptHeight, MaxSculptHeight);
+
     public LevelBounds? Bounds { get; set; }
     public WorldPartitionConfig? WorldPartition { get; set; }
     public LevelOutside Outside { get; set; } = LevelOutside.Base;
     public LevelGenerator Generator { get; set; } = LevelGenerator.Forest;
     public int Seed { get; set; } = 1337;
+
+    /// <summary>Measured ground over the generator's, or null. Call <see cref="NotifyStructureChanged" /> after changing it.</summary>
+    public RealGround? Ground { get; set; }
+
+    /// <summary>
+    ///     The height forests thin out at, in metres. How high each species and bare rock start follows from it.
+    ///     Call <see cref="NotifyStructureChanged" /> after changing it.
+    /// </summary>
+    public float TreeLine { get; set; } = DefaultTreeLine;
+
+    /// <summary>The height snow lies above in spring and autumn, in metres.</summary>
+    public float SnowLine { get; set; } = DefaultSnowLine;
+
     public List<LevelSpawn> Spawns { get; } = [new(new Vector2(-1104f, 996f))];
 
     /// <summary>The first spawn, which editors and games start at unless they ask for one by tag.</summary>
@@ -358,7 +396,17 @@ public sealed class Level
     /// <summary>Path to the packed <c>.snx.lvl</c> archive when loaded from a single-file level bundle.</summary>
     public string? ArchivePath { get; set; }
 
+    /// <summary>The splines stamped into the ground, by where they are.</summary>
+    public SplineGround Stamps { get; } = new();
+
+    /// <summary>How many chunks of sculpted or painted ground the level has, not counting what its splines do to it.</summary>
     public int ChunkCount => Volatile.Read(ref _chunkCount);
+
+    /// <summary>The chunks whose ground may differ from the generator's: those that were edited, and those that splines pass.</summary>
+    public IEnumerable<Vector2i> EditedCoords => _under.Keys.Union(_over.Keys).Union(Stamps.Coords);
+
+    /// <summary>Whether any ground may differ from the generator's.</summary>
+    internal bool HasGroundEdits => Volatile.Read(ref _editedBounds) is not null;
     public long Revision => Volatile.Read(ref _revision);
     public long GlobalRevision => Volatile.Read(ref _globalRevision);
     public long MaterialRevision => Volatile.Read(ref _materialRevision);
@@ -368,64 +416,56 @@ public sealed class Level
     public long WaterRevision => Volatile.Read(ref _waterRevision);
     public long WaterBoxRevision => Volatile.Read(ref _waterBoxRevision);
 
-    /// <summary>GPU water surface primitives mirrored into <see cref="LevelGpu" /> for wet shores and vegetation suppression.</summary>
-    public ReadOnlySpan<WaterGpuBox> ActiveWaterBoxes => GetWaterIndex().GpuBoxes;
+    /// <summary>
+    ///     The water near the camera for <see cref="LevelGpu" />, for wet shores and to keep plants out of it. For the thread
+    ///     that edits the level.
+    /// </summary>
+    internal WaterGpuGrid WaterForGpu()
+    {
+        var index = GetWaterIndex(everyBody: true);
+        if (_waterGpu is { } last && last.Suits(index, _waterAround)) return last;
+        var next = index.GridAround(_waterAround);
+        // What came into range is on the ground already as far as anything but the GPU knows.
+        if (next.Around is not null)
+        {
+            var before = new HashSet<WaterGpuBox>(_waterGpu?.Boxes ?? []);
+            lock (_dirtyLock)
+                foreach (var box in next.Boxes)
+                    if (!before.Contains(box) && box.WorldAabb() is var (min, max))
+                        _dirtyRects.Add(new LevelDirtyRect(min, max, HeightChanged: false, SurfaceChanged: true, Revision) { Arrived = true });
+        }
+        Interlocked.Increment(ref _waterBoxRevision);
+        return _waterGpu = next;
+    }
 
     /// <summary>Rebuilds the spatial water index and marks GPU water/clipmap data dirty after editing <see cref="WaterBodies" /> or river splines.</summary>
     public void NotifyWaterBodiesChanged()
     {
         var wRev = Interlocked.Increment(ref _waterRevision);
-        var built = WaterSpatialIndex.Build(this, wRev);
-        Volatile.Write(ref _waterIndex, built);
         var before = _notifiedWater;
+        var built = WaterSpatialIndex.Build(this, wRev, Volatile.Read(ref _waterIndex));
+        Volatile.Write(ref _waterIndex, built);
         _notifiedWater = built;
 
-        var beforeBoxes = before?.GpuBoxes ?? [];
-        var afterBoxes = built.GpuBoxes;
-        var boxesEqual = before is not null && beforeBoxes.AsSpan().SequenceEqual(afterBoxes);
-        if (boxesEqual && WaterPolygonsEqual(before!.SourceBodies, built.SourceBodies))
+        List<WaterGpuBox> was = [], now = [];
+        if (!built.GroundChanged(before, was, now))
         {
             // Only water-rendering properties changed (color, clarity, waves, flow, name, etc.) — ground/clipmaps unaffected.
+            if (_waterGpu is { } grid && ReferenceEquals(grid.Index, before)) _waterGpu = grid.For(built);
             return;
         }
-
         Interlocked.Increment(ref _waterBoxRevision);
-        var rev = Interlocked.Increment(ref _revision);
-        if (boxesEqual)
-        {
-            // A lake polygon's interior shape changed without altering its AABB; dirty the affected lake boxes.
-            MarkChangedGround([], afterBoxes,
-                box => new VegetationExclusion(box.CenterX, box.CenterZ, box.HalfExtentX, box.HalfExtentZ, box.CosYaw, box.SinYaw).WorldAabb(), rev);
-            return;
-        }
-        MarkChangedGround(beforeBoxes, afterBoxes,
-            box => new VegetationExclusion(box.CenterX, box.CenterZ, box.HalfExtentX, box.HalfExtentZ, box.CosYaw, box.SinYaw).WorldAabb(), rev);
+        MarkChangedGround([.. was], [.. now], box => box.WorldAabb(), Interlocked.Increment(ref _revision));
     }
 
-    private static bool WaterPolygonsEqual(LevelWaterBody[] a, LevelWaterBody[] b)
-    {
-        if (a.Length != b.Length) return false;
-        for (var i = 0; i < a.Length; i++)
-        {
-            var pa = a[i].Polygon;
-            var pb = b[i].Polygon;
-            if (ReferenceEquals(pa, pb)) continue;
-            if (pa.Count != pb.Count) return false;
-            for (var j = 0; j < pa.Count; j++)
-                if (pa[j] != pb[j])
-                    return false;
-        }
-        return true;
-    }
-
-    internal WaterSpatialIndex GetWaterIndex()
+    internal WaterSpatialIndex GetWaterIndex(bool everyBody = false)
     {
         var snap = Volatile.Read(ref _waterIndex);
-        if (snap is not null && snap.Revision == Volatile.Read(ref _waterRevision) && snap.MatchesLevel(this))
+        if (snap is not null && (snap.Revision == Volatile.Read(ref _waterRevision) || WaterBodies.Count == 0) && snap.MatchesLevel(this, everyBody))
             return snap;
 
         var wRev = Interlocked.Increment(ref _waterRevision);
-        var built = WaterSpatialIndex.Build(this, wRev);
+        var built = WaterSpatialIndex.Build(this, wRev, snap);
         Volatile.Write(ref _waterIndex, built);
         Interlocked.Increment(ref _waterBoxRevision);
         lock (_dirtyLock)
@@ -443,6 +483,7 @@ public sealed class Level
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool IsVegetationExcluded(float x, float z)
     {
+        if (Stamps.Count > 0 && IsClearedAlongSpline(x, z)) return true;
         var snap = Volatile.Read(ref _exclusionSnapshot);
         if (snap is null) return false;
         if (x < snap.MinXZ.X || x > snap.MaxXZ.X || z < snap.MinXZ.Y || z > snap.MaxXZ.Y) return false;
@@ -451,6 +492,22 @@ public sealed class Level
             if (boxes[i].ContainsXZ(x, z))
                 return true;
         return false;
+    }
+
+    // Matches levelIsCleared in level_data.slang.
+    private bool IsClearedAlongSpline(float x, float z)
+    {
+        var (ix, iz) = ((int)MathF.Floor(x), (int)MathF.Floor(z));
+        var (fx, fz) = (x - ix, z - iz);
+        var top = float.Lerp(At(ix, iz), At(ix + 1, iz), fx);
+        var bottom = float.Lerp(At(ix, iz + 1), At(ix + 1, iz + 1), fx);
+        return float.Lerp(top, bottom, fz) < 128f;
+
+        float At(int gx, int gz)
+        {
+            var chunk = TryGetChunk(new Vector2i(LevelChunk.FloorDiv32(gx), LevelChunk.FloorDiv32(gz)));
+            return chunk?.Clearing?[(LevelChunk.Mod32(gz) << 5) | LevelChunk.Mod32(gx)] ?? 255f;
+        }
     }
 
     /// <summary>Publishes the per-object exclusion boxes computed by <see cref="LevelRuntime" /> and refreshes the active snapshot.</summary>
@@ -547,7 +604,7 @@ public sealed class Level
     public int CountMaterialUsage(byte materialId)
     {
         var count = 0;
-        foreach (var chunk in _chunks.Values)
+        foreach (var chunk in _under.Values.Concat(_over.Values))
         {
             if (!chunk.HasSurfaceEdits) continue;
             var surf = chunk.Surface;
@@ -567,43 +624,232 @@ public sealed class Level
     public List<(Vector2i Coord, LevelChunk? Before, LevelChunk? After)> RemapMaterialInChunks(byte oldId, byte newId)
     {
         var changes = new List<(Vector2i Coord, LevelChunk? Before, LevelChunk? After)>();
-        foreach (var chunk in _chunks.Values.ToArray())
+        foreach (var coord in _under.Keys.Union(_over.Keys))
         {
-            if (!chunk.HasSurfaceEdits) continue;
-            var src = chunk.Surface;
-            var touched = false;
-            for (var i = 0; i < src.Length; i++)
-            {
-                var packed = src[i];
-                if (packed == 0u) continue;
-                var (matA, matB, blendB, cover) = LevelChunk.UnpackSurface(packed);
-                if (cover > 0 && (matA == oldId || (blendB > 0 && matB == oldId)))
-                {
-                    touched = true;
-                    break;
-                }
-            }
-            if (!touched) continue;
+            var (under, over) = (_under.GetValueOrDefault(coord), _over.GetValueOrDefault(coord));
+            var (newUnder, newOver) = (Remap(under), Remap(over));
+            if (ReferenceEquals(under, newUnder) && ReferenceEquals(over, newOver)) continue;
+            var before = TryGetChunk(coord);
+            if (TrySetSources(coord, newUnder, newOver, heightChanged: false, surfaceChanged: true))
+                changes.Add((coord, before, TryGetChunk(coord)));
+        }
+        return changes;
 
+        LevelChunk? Remap(LevelChunk? chunk)
+        {
+            if (chunk is not { HasSurfaceEdits: true }) return chunk;
             var (heights, surfaces) = chunk.CloneBuffers();
             for (var i = 0; i < surfaces.Length; i++)
                 surfaces[i] = LevelChunk.RemapSurface(surfaces[i], oldId, newId);
-            var updated = new LevelChunk(chunk.Coord, heights, surfaces, 0);
-            if (TrySetChunk(chunk.Coord, updated, heightChanged: false, surfaceChanged: true))
-                changes.Add((chunk.Coord, chunk, TryGetChunk(chunk.Coord)));
+            return surfaces.AsSpan().SequenceEqual(chunk.Surface) ? chunk : new LevelChunk(chunk.Coord, heights, surfaces, 0);
         }
-        return changes;
     }
 
     public bool IsVoidOutside => Bounds.HasValue && Outside == LevelOutside.Void;
 
-    public IEnumerable<LevelChunk> Chunks => _chunks.Values;
+    /// <summary>The sculpted and painted ground, as it is under the stamped splines.</summary>
+    public IEnumerable<LevelChunk> Chunks => _under.Values;
 
+    /// <summary>
+    ///     What was edited on top of the stamped splines: metres to add, and paint to put over theirs.
+    /// </summary>
+    public IEnumerable<LevelChunk> ChunksOnTop => _over.Values;
+
+    /// <summary>The chunks to draw, which are all that are there to read without composing any.</summary>
+    internal IEnumerable<LevelChunk> LoadedChunks => _chunks.Values;
+
+    internal LevelChunk? TryGetLoadedChunk(Vector2i coord) => _chunks.GetValueOrDefault(coord);
+
+    /// <summary>The ground of a chunk with the splines in it, or null when nothing has changed it.</summary>
     public LevelChunk? TryGetChunk(Vector2i coord)
     {
         var eb = Volatile.Read(ref _editedBounds);
         if (eb is null || !eb.ContainsChunk(coord.X, coord.Y)) return null;
-        return _chunks.TryGetValue(coord, out var chunk) ? chunk : null;
+        return _chunks.TryGetValue(coord, out var chunk) || Stamps.Count > 0 && TryCompose(coord, out chunk) ? chunk : null;
+    }
+
+    /// <summary>The ground of a chunk without the splines in it, or null when nothing has changed it.</summary>
+    public LevelChunk? TryGetChunkUnder(Vector2i coord) => _under.GetValueOrDefault(coord);
+
+    // The level's ground without its chunks, for as long as what makes it is the same.
+    private World Bare()
+    {
+        var bare = Volatile.Read(ref _bare);
+        if (bare?.Level is { } of && of.Generator == Generator && of.Seed == Seed && ReferenceEquals(of.Ground, Ground)) return bare;
+        bare = new World(new Level { Generator = Generator, Seed = Seed, Ground = Ground });
+        Volatile.Write(ref _bare, bare);
+        return bare;
+    }
+
+    // Composes a chunk that a spline passes and that isn't there to read. Others see it as if it always had been, so it
+    // counts as no change: only what's drawn from the GPU's copy has to be drawn again.
+    private bool TryCompose(Vector2i coord, [NotNullWhen(true)] out LevelChunk? chunk)
+    {
+        while (true)
+        {
+            chunk = null;
+            if (Stamps.At(coord) is not { } pieces || !CanEditChunk(coord)) return false;
+            var (under, over) = (_under.GetValueOrDefault(coord), _over.GetValueOrDefault(coord));
+            var range = HeightRange;
+            var composed = SplineGround.Compose(this, Bare(), coord, pieces, under, over, Revision);
+            lock (_dirtyLock)
+            {
+                if (_chunks.TryGetValue(coord, out chunk)) return true;
+                if (!ReferenceEquals(pieces, Stamps.At(coord)) || !ReferenceEquals(under, _under.GetValueOrDefault(coord)) ||
+                    !ReferenceEquals(over, _over.GetValueOrDefault(coord)) || range != HeightRange) continue;
+                _chunks[coord] = chunk = composed;
+                _gpuDirtyChunks.Add(coord);
+                _dirtyRects.Add(ChunkDirtyRect(coord, true, true, composed.Revision) with { Arrived = true });
+                return true;
+            }
+        }
+    }
+
+    // What a chunk is with these sources, or null when that's nothing.
+    private LevelChunk? ChunkOf(Vector2i coord, LevelChunk? under, LevelChunk? over, long revision)
+    {
+        var pieces = Stamps.At(coord);
+        return pieces is not null || over is not null ? SplineGround.Compose(this, Bare(), coord, pieces, under, over, revision)
+            : under is null || under.Revision == revision ? under
+            : new LevelChunk(coord, under.HeightDelta.ToArray(), under.Surface.ToArray(), revision);
+    }
+
+    private void DropComposed()
+    {
+        lock (_dirtyLock)
+        {
+            foreach (var chunk in _chunks.Values)
+                if (chunk.Sources is not null) _chunks.TryRemove(chunk.Coord, out _);
+            if (Stamps.Count > 0 || !_over.IsEmpty) _gpuNeedsFullRebuild = true;
+            foreach (var over in _over.Values)
+                _chunks[over.Coord] = ChunkOf(over.Coord, _under.GetValueOrDefault(over.Coord), over, Revision)!;
+        }
+    }
+
+    /// <summary>
+    ///     Brings the ground in step with <see cref="Splines" />. Call it after changing any that's stamped; cheap when none
+    ///     changed.
+    /// </summary>
+    public void SyncSplines()
+    {
+        _touched.Clear();
+        if (!Stamps.Sync(Splines, _touched) || _touched.Count == 0) return;
+        var rev = Interlocked.Increment(ref _revision);
+        var again = new List<LevelChunk>();
+        lock (_dirtyLock)
+        {
+            foreach (var coord in _touched)
+            {
+                _splineTiles[new Vector2i(coord.X >> SplineTileShift, coord.Y >> SplineTileShift)] = rev;
+                Volatile.Write(ref _editedBounds, _editedBounds?.Expand(coord) ?? new EditedChunkBounds(coord.X, coord.Y, coord.X, coord.Y));
+                if (_chunks.TryGetValue(coord, out var chunk)) again.Add(chunk);
+                else _chunkRevisions[coord] = rev;
+            }
+            if (Stamps.Count == 0 && _under.IsEmpty && _over.IsEmpty) Volatile.Write(ref _editedBounds, null);
+            Volatile.Write(ref _hasChunkRevisions, 1);
+        }
+        Parallel.ForEach(again, before =>
+        {
+            var coord = before.Coord;
+            var now = ChunkOf(coord, _under.GetValueOrDefault(coord), _over.GetValueOrDefault(coord), rev);
+            var height = !before.HeightDelta.SequenceEqual(now is null ? new float[LevelChunk.SampleCount] : now.HeightDelta);
+            var surface = !before.Surface.SequenceEqual(now is null ? new uint[LevelChunk.SampleCount] : now.Surface) ||
+                          !before.Clearing.AsSpan().SequenceEqual(now?.Clearing);
+            lock (_dirtyLock) Publish(coord, now, height, surface, rev);
+        });
+    }
+
+    // Under the lock. Puts a chunk there to read and marks what has to be built again.
+    private void Publish(Vector2i coord, LevelChunk? chunk, bool heightChanged, bool surfaceChanged, long rev)
+    {
+        if (chunk is null) _chunks.TryRemove(coord, out _);
+        else
+        {
+            // Before the chunk, so that readers never miss it.
+            Volatile.Write(ref _editedBounds, _editedBounds?.Expand(coord) ?? new EditedChunkBounds(coord.X, coord.Y, coord.X, coord.Y));
+            _chunks[coord] = chunk;
+        }
+        if (!heightChanged && !surfaceChanged) return;
+        _chunkRevisions[coord] = rev;
+        Volatile.Write(ref _hasChunkRevisions, 1);
+        _gpuDirtyChunks.Add(coord);
+        _dirtyRects.Add(ChunkDirtyRect(coord, heightChanged, surfaceChanged, rev));
+    }
+
+    private const int SplineTileShift = 5;
+    internal const int SplineTileChunks = 1 << SplineTileShift;
+    private readonly ConcurrentDictionary<Vector2i, long> _splineTiles = new();
+
+    /// <summary>Changes whenever a stamped spline did in a square of <see cref="SplineTileChunks" />². 0 where none ever was.</summary>
+    internal long SplineTileRevision(Vector2i tile) => _splineTiles.GetValueOrDefault(tile);
+
+    // Chunks with splines in them that are kept however far away they are, and how far around the camera more are.
+    private const int MaxFarComposed = 4096;
+    private const float ComposeRange = 1200f;
+    private const float KeepRange = ComposeRange * 1.2f;
+    private const float FirstRange = 200f;
+
+    // As many as fit in KeepRange.
+    private const int MaxComposed = (int)(MathF.PI * (KeepRange / LevelChunk.Side + 1f) * (KeepRange / LevelChunk.Side + 1f));
+
+    private Vector2 _composedAround = new(float.NaN);
+    private long _composedRevision = -1;
+    private Task _composing = Task.CompletedTask;
+
+    /// <summary>The place whose surroundings are all composed, or no number while they aren't.</summary>
+    internal Vector2 ComposedAround => _composing.IsCompleted ? _composedAround : new Vector2(float.NaN);
+
+    /// <summary>Whether the ground along the splines is there however far away, and not only around the camera.</summary>
+    internal bool IsCutEverywhere => Stamps.Count <= MaxFarComposed;
+
+    /// <summary>The most chunks with splines in them that <see cref="ComposeAround" /> gets ready at once.</summary>
+    internal int ComposedCapacity => Math.Min(Stamps.Count, MaxComposed);
+
+    /// <summary>
+    ///     Gets the ground that splines pass ready to draw around a place, on other threads, and lets go of what's far from it.
+    ///     Call it every frame from the thread that edits the level.
+    /// </summary>
+    public void ComposeAround(Vector2 at)
+    {
+        SyncSplines();
+        _waterAround = at;
+        if (Stamps.Count == 0 || !_composing.IsCompleted) return;
+        var revision = Revision;
+        if (revision == _composedRevision && (at - _composedAround).LengthSquared < LevelChunk.Side * LevelChunk.Side) return;
+        var isFirst = _composedRevision < 0;
+        (_composedAround, _composedRevision) = (at, revision);
+
+        var all = IsCutEverywhere;
+        var wanted = new List<(float Distance, Vector2i Coord)>();
+        if (all) foreach (var coord in Stamps.Coords) Want(coord);
+        else
+        {
+            const int reach = (int)(ComposeRange / LevelChunk.Side) + 1;
+            var (cx, cz) = (LevelChunk.FloorDiv32((int)MathF.Floor(at.X)), LevelChunk.FloorDiv32((int)MathF.Floor(at.Y)));
+            for (var z = cz - reach; z <= cz + reach; z++)
+            for (var x = cx - reach; x <= cx + reach; x++)
+                if (Stamps.At(new Vector2i(x, z)) is not null) Want(new Vector2i(x, z));
+            foreach (var (_, chunk) in _chunks)
+                if (chunk.Sources is { Over: null } && DistanceTo(chunk.Coord) > KeepRange)
+                    lock (_dirtyLock)
+                        if (_chunks.TryRemove(chunk.Coord, out _)) _gpuDirtyChunks.Add(chunk.Coord);
+        }
+        if (wanted.Count == 0) return;
+        wanted.Sort(static (a, b) => a.Distance.CompareTo(b.Distance));
+        var near = isFirst ? wanted.FindIndex(w => w.Distance > FirstRange) is >= 0 and var i ? i : wanted.Count : 0;
+        Parallel.For(0, near, i => TryGetChunk(wanted[i].Coord));
+        // Not on every core, so that frames stay even.
+        var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Machine.ProcessorCount / 2) };
+        _composing = Task.Run(() => Parallel.For(near, wanted.Count, options, i => TryGetChunk(wanted[i].Coord)));
+
+        void Want(Vector2i coord)
+        {
+            if (_chunks.ContainsKey(coord) || !CanEditChunk(coord)) return;
+            var distance = DistanceTo(coord);
+            if (all || distance <= ComposeRange) wanted.Add((distance, coord));
+        }
+
+        float DistanceTo(Vector2i coord) => (new Vector2(coord.X + 0.5f, coord.Y + 0.5f) * LevelChunk.Side - at).Length;
     }
 
     /// <summary>Strictly monotonic revision covering the 3×3 chunk neighborhood plus global vegetation/structure changes.</summary>
@@ -641,102 +887,153 @@ public sealed class Level
     }
 
     /// <summary>
-    ///     Publishes an immutable chunk (or removes it when <paramref name="chunk" /> is null / empty).
-    ///     Returns false if adding a new chunk would exceed <see cref="MaxChunks" />.
+    ///     Makes the ground of a chunk what <paramref name="chunk" /> holds, or the generator's when that's null or empty.
+    ///     Where splines pass, what differs from what they do counts as edited on top of them. Returns false if adding a new
+    ///     chunk would exceed <see cref="MaxChunks" />.
     /// </summary>
     public bool TrySetChunk(Vector2i coord, LevelChunk? chunk, bool heightChanged = true, bool surfaceChanged = true)
     {
+        if (chunk is { IsEmpty: true }) chunk = null;
+        if (Stamps.At(coord) is not { } pieces) return TrySetSources(coord, chunk, null, heightChanged, surfaceChanged);
+        if (!CanEditChunk(coord)) return false;
+
+        var under = _under.GetValueOrDefault(coord);
+        var graded = SplineGround.Compose(this, Bare(), coord, pieces, under, null, 0);
+        var (heights, surfaces) = LevelChunk.CreateEmptyBuffers();
+        for (var i = 0; i < LevelChunk.SampleCount; i++)
+        {
+            var by = (chunk is null ? 0f : chunk.HeightDelta[i]) - graded.HeightDelta[i];
+            // What's left of adding and taking away the ground's height isn't an edit.
+            if (MathF.Abs(by) > 2e-4f) heights[i] = by;
+            var paint = chunk is null ? 0u : chunk.Surface[i];
+            if (paint != graded.Surface[i]) surfaces[i] = paint == 0u ? LevelChunk.NoPaint : paint;
+        }
+        return TrySetSources(coord, under, new LevelChunk(coord, heights, surfaces, 0), heightChanged, surfaceChanged);
+    }
+
+    /// <summary>Makes the ground under the splines of a chunk what <paramref name="chunk" /> holds.</summary>
+    public bool TrySetChunkUnder(Vector2i coord, LevelChunk? chunk, bool heightChanged = true, bool surfaceChanged = true) =>
+        TrySetSources(coord, chunk, _over.GetValueOrDefault(coord), heightChanged, surfaceChanged);
+
+    /// <summary>Restores a chunk that <see cref="TryGetChunk" /> gave, e.g. from undo/redo.</summary>
+    public bool TryRestoreChunk(Vector2i coord, LevelChunk? snapshot) =>
+        snapshot?.Sources is { } sources ? TrySetSources(coord, sources.Under, sources.Over, true, true)
+            : TrySetSources(coord, snapshot, null, true, true);
+
+    private bool TrySetSources(Vector2i coord, LevelChunk? under, LevelChunk? over, bool heightChanged, bool surfaceChanged)
+    {
         if (!CanEditChunk(coord))
             return false;
-
-        var empty = chunk is null || chunk.IsEmpty;
-        if (!empty && !_chunks.ContainsKey(coord) && Volatile.Read(ref _chunkCount) >= MaxChunks)
+        if (under is { IsEmpty: true }) under = null;
+        if (over is { IsEmpty: true }) over = null;
+        if (under is not null && !_under.ContainsKey(coord) && Volatile.Read(ref _chunkCount) >= MaxChunks ||
+            over is not null && !_over.ContainsKey(coord) && _over.Count >= MaxChunks)
             return false;
 
         var rev = Interlocked.Increment(ref _revision);
-        if (empty)
-        {
-            lock (_dirtyLock)
-            {
-                var removed = _chunks.TryRemove(coord, out _);
-                _chunkRevisions[coord] = rev;
-                Volatile.Write(ref _hasChunkRevisions, 1);
-                if (removed)
-                {
-                    var remaining = Interlocked.Decrement(ref _chunkCount);
-                    if (remaining == 0)
-                        Volatile.Write(ref _editedBounds, null);
-                    _gpuNeedsFullRebuild = true;
-                    _dirtyRects.Add(ChunkDirtyRect(coord, heightChanged, surfaceChanged, rev));
-                }
-            }
-            return true;
-        }
-
-        // Ensure the published chunk carries the monotonic revision assigned here.
-        var published = chunk!.Revision == rev
-            ? chunk
-            : new LevelChunk(coord, chunk.HeightDelta.ToArray(), chunk.Surface.ToArray(), rev);
-
-        // Expand bounding box before publishing the chunk so concurrent readers never miss a newly added chunk.
+        var composed = ChunkOf(coord, under, over, rev);
         lock (_dirtyLock)
         {
-            var eb = _editedBounds;
-            Volatile.Write(ref _editedBounds, eb is null
-                ? new EditedChunkBounds(coord.X, coord.Y, coord.X, coord.Y)
-                : eb.Expand(coord));
-            var isNew = !_chunks.ContainsKey(coord);
-            _chunks[coord] = published;
-            if (isNew) Interlocked.Increment(ref _chunkCount);
-            _chunkRevisions[coord] = rev;
-            Volatile.Write(ref _hasChunkRevisions, 1);
-            _gpuDirtyChunks.Add(coord);
-            if (isNew) _gpuNeedsFullRebuild = true;
-            _dirtyRects.Add(ChunkDirtyRect(coord, heightChanged, surfaceChanged, rev));
+            if (under is null) _under.TryRemove(coord, out _);
+            // The same as what's there to read when that's all there is.
+            else _under[coord] = composed is { Sources: null } ? composed : under;
+            if (over is null) _over.TryRemove(coord, out _);
+            else _over[coord] = over;
+            Volatile.Write(ref _chunkCount, _under.Count);
+            Publish(coord, composed, heightChanged, surfaceChanged, rev);
+            if (Stamps.Count == 0 && _under.IsEmpty && _over.IsEmpty) Volatile.Write(ref _editedBounds, null);
         }
         return true;
     }
 
-    /// <summary>Directly restores a chunk snapshot (e.g. from undo/redo) with a fresh monotonic revision.</summary>
-    public bool TryRestoreChunk(Vector2i coord, LevelChunk? snapshot) =>
-        TrySetChunk(coord, snapshot, heightChanged: true, surfaceChanged: true);
-
-    /// <summary>Bulk-loads chunks (e.g. from disk or bake) and flags a full GPU upload.</summary>
-    public void LoadChunks(IEnumerable<LevelChunk> chunks)
+    /// <summary>
+    ///     Makes what was edited on top of splines part of the ground in the chunks between two corners that no spline passes
+    ///     any more.
+    /// </summary>
+    public void MergeLooseEdits(Vector2 min, Vector2 max)
     {
-        _chunks.Clear();
-        _chunkRevisions.Clear();
-        var rev = Interlocked.Increment(ref _revision);
-        var count = 0;
-        EditedChunkBounds? eb = null;
-        foreach (var chunk in chunks)
+        if (_over.IsEmpty) return;
+        for (var z = LevelChunk.FloorDiv32((int)MathF.Floor(min.Y)); z <= LevelChunk.FloorDiv32((int)MathF.Ceiling(max.Y)); z++)
+        for (var x = LevelChunk.FloorDiv32((int)MathF.Floor(min.X)); x <= LevelChunk.FloorDiv32((int)MathF.Ceiling(max.X)); x++)
+            if (new Vector2i(x, z) is var coord && _over.ContainsKey(coord) && Stamps.At(coord) is null)
+                TrySetChunk(coord, TryGetChunk(coord), heightChanged: false, surfaceChanged: false);
+    }
+
+    /// <summary>Takes over the ground of another level's chunks, touching only those that differ.</summary>
+    internal void TakeChunksOf(Level other)
+    {
+        foreach (var coord in _under.Keys.Union(_over.Keys).Union(other._under.Keys).Union(other._over.Keys))
         {
-            if (count >= MaxChunks)
-                throw new InvalidOperationException($"Level exceeds maximum of {MaxChunks} chunks.");
-            if (!CanEditChunk(chunk.Coord))
-                throw new InvalidOperationException($"Chunk {chunk.Coord} is outside fixed level bounds.");
-            if (!chunk.IsEmpty)
-            {
-                if (_chunks.TryAdd(chunk.Coord, chunk))
-                    count++;
-                else
-                    _chunks[chunk.Coord] = chunk;
-                _chunkRevisions[chunk.Coord] = rev;
-                eb = eb is null
-                    ? new EditedChunkBounds(chunk.Coord.X, chunk.Coord.Y, chunk.Coord.X, chunk.Coord.Y)
-                    : eb.Expand(chunk.Coord);
-            }
+            var (under, over) = (other._under.GetValueOrDefault(coord), other._over.GetValueOrDefault(coord));
+            if (!Same(under, _under.GetValueOrDefault(coord)) || !Same(over, _over.GetValueOrDefault(coord)))
+                TrySetSources(coord, under, over, true, true);
         }
-        Volatile.Write(ref _editedBounds, eb);
-        Volatile.Write(ref _chunkCount, count);
-        Volatile.Write(ref _hasChunkRevisions, count > 0 ? 1 : 0);
-        Volatile.Write(ref _globalRevision, rev);
-        Interlocked.Increment(ref _structureRevision);
+
+        static bool Same(LevelChunk? a, LevelChunk? b) =>
+            ReferenceEquals(a, b) || a is not null && b is not null && a.HeightDelta.SequenceEqual(b.HeightDelta) && a.Surface.SequenceEqual(b.Surface);
+    }
+
+    /// <summary>
+    ///     Moves what was edited on top of the ground that <paramref name="spline" />'s stamp reaches to under it, and gives
+    ///     the chunks that changed.
+    /// </summary>
+    public List<(Vector2i Coord, LevelChunk? Before, LevelChunk? After)> PutEditsUnder(LevelSpline spline)
+    {
+        var changes = new List<(Vector2i Coord, LevelChunk? Before, LevelChunk? After)>();
+        if (_over.IsEmpty) return changes;
+        foreach (var (coord, pieces) in SplineGround.PiecesOf(spline))
+        {
+            if (!_over.TryGetValue(coord, out var over) ||
+                SplineGround.EditsUnder(spline, coord, pieces, _under.GetValueOrDefault(coord), over) is not { } sources) continue;
+            var before = TryGetChunk(coord);
+            if (TrySetSources(coord, sources.Under, sources.Over, true, true)) changes.Add((coord, before, TryGetChunk(coord)));
+        }
+        return changes;
+    }
+
+    /// <summary>
+    ///     Bulk-loads the <see cref="Chunks" />, and the <see cref="ChunksOnTop" /> if there are any, and flags a full GPU upload.
+    /// </summary>
+    public void LoadChunks(IEnumerable<LevelChunk> chunks, IEnumerable<LevelChunk>? onTop = null)
+    {
         lock (_dirtyLock)
         {
+            _chunks.Clear();
+            _under.Clear();
+            _over.Clear();
+            _chunkRevisions.Clear();
+            var rev = Interlocked.Increment(ref _revision);
+            EditedChunkBounds? eb = null;
+            Load(chunks, _under);
+            Load(onTop ?? [], _over);
+            foreach (var coord in Stamps.Coords) eb = eb?.Expand(coord) ?? new EditedChunkBounds(coord.X, coord.Y, coord.X, coord.Y);
+            foreach (var chunk in _under.Values)
+                if (Stamps.At(chunk.Coord) is null) _chunks[chunk.Coord] = chunk;
+            foreach (var over in _over.Values)
+                _chunks[over.Coord] = ChunkOf(over.Coord, _under.GetValueOrDefault(over.Coord), over, rev)!;
+            Volatile.Write(ref _editedBounds, eb);
+            Volatile.Write(ref _chunkCount, _under.Count);
+            Volatile.Write(ref _hasChunkRevisions, eb is not null ? 1 : 0);
+            Volatile.Write(ref _globalRevision, rev);
+            Interlocked.Increment(ref _structureRevision);
             _gpuDirtyChunks.Clear();
             _dirtyRects.Clear();
             _gpuNeedsFullRebuild = true;
+
+            void Load(IEnumerable<LevelChunk> from, ConcurrentDictionary<Vector2i, LevelChunk> into)
+            {
+                foreach (var chunk in from)
+                {
+                    if (into.Count >= MaxChunks)
+                        throw new InvalidOperationException($"Level exceeds maximum of {MaxChunks} chunks.");
+                    if (!CanEditChunk(chunk.Coord))
+                        throw new InvalidOperationException($"Chunk {chunk.Coord} is outside fixed level bounds.");
+                    if (chunk.IsEmpty) continue;
+                    into[chunk.Coord] = chunk;
+                    _chunkRevisions[chunk.Coord] = rev;
+                    eb = eb?.Expand(chunk.Coord) ?? new EditedChunkBounds(chunk.Coord.X, chunk.Coord.Y, chunk.Coord.X, chunk.Coord.Y);
+                }
+            }
         }
     }
 
@@ -768,6 +1065,7 @@ public sealed class Level
         var rev = Interlocked.Increment(ref _revision);
         Volatile.Write(ref _globalRevision, rev);
         Interlocked.Increment(ref _structureRevision);
+        DropComposed();
         lock (_dirtyLock)
         {
             _gpuDirtyChunks.Clear();
@@ -825,7 +1123,7 @@ public sealed class Level
         var cx = LevelChunk.FloorDiv32(ix);
         var cz = LevelChunk.FloorDiv32(iz);
         if (!eb.ContainsChunk(cx, cz)) return 0f;
-        if (!_chunks.TryGetValue(new Vector2i(cx, cz), out var chunk) || !chunk.HasHeightEdits)
+        if (TryGetChunk(new Vector2i(cx, cz)) is not { HasHeightEdits: true } chunk)
             return 0f;
         return chunk.GetHeightDelta(LevelChunk.Mod32(ix), LevelChunk.Mod32(iz));
     }
@@ -855,7 +1153,7 @@ public sealed class Level
         var lz = LevelChunk.Mod32(iz);
         if (lx < LevelChunk.Side - 1 && lz < LevelChunk.Side - 1 && !IsVoidOutside)
         {
-            if (!_chunks.TryGetValue(new Vector2i(cx, cz), out var chunk) || !chunk.HasHeightEdits)
+            if (TryGetChunk(new Vector2i(cx, cz)) is not { HasHeightEdits: true } chunk)
                 return 0f;
             var d00s = chunk.GetHeightDelta(lx, lz);
             var d10s = chunk.GetHeightDelta(lx + 1, lz);
@@ -885,7 +1183,7 @@ public sealed class Level
         var cx = LevelChunk.FloorDiv32(ix);
         var cz = LevelChunk.FloorDiv32(iz);
         if (!eb.ContainsChunk(cx, cz)) return 0u;
-        if (!_chunks.TryGetValue(new Vector2i(cx, cz), out var chunk) || !chunk.HasSurfaceEdits)
+        if (TryGetChunk(new Vector2i(cx, cz)) is not { HasSurfaceEdits: true } chunk)
             return 0u;
         return chunk.GetSurface(LevelChunk.Mod32(ix), LevelChunk.Mod32(iz));
     }
@@ -973,7 +1271,7 @@ public sealed class Level
     /// <summary>
     ///     Copies everything but the ground into <paramref name="target" />, a new level: metadata, environment,
     ///     materials and all that's placed. The ground is <see cref="Generator" />, <see cref="Seed" />,
-    ///     <see cref="Bounds" />, <see cref="Outside" /> and the chunks.
+    ///     <see cref="Bounds" />, <see cref="Outside" />, <see cref="Ground" /> and the chunks.
     /// </summary>
     public void CopyContentTo(Level target)
     {
@@ -983,6 +1281,8 @@ public sealed class Level
         target.Description = Description;
         target.WorldPartition = WorldPartition;
         target.HeightRange = HeightRange;
+        target.TreeLine = TreeLine;
+        target.SnowLine = SnowLine;
         target.Environment = Environment;
         target.Tags.AddRange(Tags);
         target.Imports.AddRange(Imports);
@@ -1002,6 +1302,7 @@ public sealed class Level
         target.OffMeshLinks.AddRange(OffMeshLinks);
         target.PrefabInstances.AddRange(PrefabInstances);
         target.VegetationExclusions.AddRange(VegetationExclusions);
+        target.SyncSplines();
         target.NotifyExclusionsChanged();
         target.NotifyWaterBodiesChanged();
     }
@@ -1013,6 +1314,19 @@ public sealed class Level
     public static Level BakeFixedToFlat(World sourceWorld, LevelBounds bounds, string name = "Baked level",
         LevelOutside outside = LevelOutside.Void)
     {
+        var onTop = Array.Empty<LevelChunk>();
+        if (sourceWorld.Level is { } source && source.Splines.Exists(s => s.Stamp is not null))
+        {
+            // The ground without the stamped splines, which go on grading it.
+            var bare = new Level { Bounds = source.Bounds, Outside = source.Outside, Generator = source.Generator, Seed = source.Seed, Ground = source.Ground };
+            source.CopyContentTo(bare);
+            for (var i = 0; i < bare.Splines.Count; i++) bare.Splines[i] = bare.Splines[i] with { Stamp = null };
+            bare.LoadChunks(source.Chunks);
+            bare.SyncSplines();
+            bare.NotifyWaterBodiesChanged();
+            sourceWorld = new World(bare);
+            onTop = [.. source.ChunksOnTop];
+        }
         var heightRange = sourceWorld.Level?.HeightRange ?? new LevelHeightRange();
         var baked = new Level
         {
@@ -1020,6 +1334,8 @@ public sealed class Level
             Bounds = bounds,
             Outside = outside,
             HeightRange = heightRange,
+            TreeLine = sourceWorld.TreeLine,
+            SnowLine = sourceWorld.SnowLine,
             Generator = LevelGenerator.Flat,
             Seed = sourceWorld.Seed,
             Spawn = new LevelSpawn(sourceWorld.SpawnPosition),
@@ -1056,7 +1372,7 @@ public sealed class Level
             chunks.Add(new LevelChunk(new Vector2i(cx, cz), heights, surfaces, 1));
         }
 
-        baked.LoadChunks(chunks);
+        baked.LoadChunks(chunks, onTop.Where(c => bounds.ContainsChunk(c.Coord)));
         return baked;
     }
 

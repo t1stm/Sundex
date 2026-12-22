@@ -107,12 +107,12 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, LEAF_PAYLOA
             TreeDraw.WindAxisAmp, TreeDraw.WindPhaseTime.zwzw);
 
         LeafForwardVertex o;
-        o.Pos = mul(float4(worldPos, 1.0), View.ViewProjection);
+        o.Pos = ViewClip(worldPos);
         o.WorldPos = worldPos;
         o.CrownNormal = crownN;
         o.Uv = uv;
-        o.CurrClip = mul(float4(worldPos, 1.0), Frame.ViewProjNoJitter);
-        o.PrevClip = mul(float4(prevWorldPos, 1.0), Frame.PrevViewProj);
+        o.CurrClip = ViewClipNoJitter(worldPos);
+        o.PrevClip = PrevViewClip(prevWorldPos);
         o.Meta = leaf.Meta;
         o.FaceNormal = faceN;
         o.PackedSide = leaf.PackedSide;

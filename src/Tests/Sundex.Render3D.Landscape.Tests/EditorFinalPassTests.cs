@@ -91,10 +91,9 @@ public sealed class EditorFinalPassTests
     }
 
     [Fact]
-    public void SplineStamp_UndoRestoresExclusionsAndRestampDoesNotDuplicate()
+    public void SplineStamp_KeepsPlantsOffIt_UntilItIsUndone()
     {
         var level = new Level { Name = "SplineUndo", Generator = LevelGenerator.Flat };
-        var world = new World(level);
         var spline = new LevelSpline
         {
             Name = "Road",
@@ -104,21 +103,21 @@ public sealed class EditorFinalPassTests
             ClearVegetation = true,
             Points = [new(new Vector3(0, 2, 0)), new(new Vector3(20, 2, 0))]
         };
+        level.Splines.Add(spline);
 
-        var cmd1 = SplineLayers.Stamp(world, level, spline);
-        Assert.NotNull(cmd1);
-        var exclCount = level.VegetationExclusions.Count;
-        Assert.True(exclCount > 0);
+        var stamp = SplineLayers.Stamp(level, spline);
+        Assert.NotNull(stamp);
+        AssertCleared(true);
+        stamp!.Undo();
+        AssertCleared(false);
+        stamp.Redo();
+        AssertCleared(true);
 
-        // Re-stamping the same spline should not append duplicate exclusion boxes.
-        SplineLayers.Stamp(world, level, spline);
-        Assert.Equal(exclCount, level.VegetationExclusions.Count);
-
-        // Undoing the stamp removes the added vegetation exclusions too.
-        cmd1!.Undo();
-        Assert.Empty(level.VegetationExclusions);
-        cmd1.Redo();
-        Assert.Equal(exclCount, level.VegetationExclusions.Count);
+        void AssertCleared(bool cleared)
+        {
+            Assert.Equal(cleared, level.IsVegetationExcluded(10f, 2.4f));
+            Assert.False(level.IsVegetationExcluded(10f, 2.6f));
+        }
     }
 
     [Fact]

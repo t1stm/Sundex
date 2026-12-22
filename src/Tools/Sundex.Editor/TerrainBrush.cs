@@ -37,6 +37,9 @@ public sealed class TerrainBrush
 
     public bool HitChunkLimit { get; private set; }
 
+    /// <summary>Whether it reads and edits the ground under the stamped splines. Flush the frame before changing it.</summary>
+    public bool Under { get; set; }
+
     public void BeginStroke(string description, float flattenTargetHeight)
     {
         _strokeOriginals.Clear();
@@ -345,7 +348,7 @@ public sealed class TerrainBrush
         if (!TryGetMutableChunk(level, coord, heightEdit: false, surfaceEdit: true, out _, out var surfaces))
             return false;
         var idx = (LevelChunk.Mod32(gz) << 5) | LevelChunk.Mod32(gx);
-        surfaces[idx] = BlendPaintedSurface(surfaces[idx], materialId, Math.Clamp(alpha, 0f, 1f));
+        surfaces[idx] = LevelChunk.BlendSurface(surfaces[idx], materialId, Math.Clamp(alpha, 0f, 1f));
         return true;
     }
 
@@ -378,10 +381,12 @@ public sealed class TerrainBrush
     public (float HeightDelta, uint Surface) Read(Level level, int gx, int gz)
     {
         var coord = new Vector2i(LevelChunk.FloorDiv32(gx), LevelChunk.FloorDiv32(gz));
-        if (!_frameEdits.TryGetValue(coord, out var edit)) return ReadSample(level, gx, gz);
         var idx = (LevelChunk.Mod32(gz) << 5) | LevelChunk.Mod32(gx);
-        return (edit.Heights[idx], edit.Surfaces[idx]);
+        if (_frameEdits.TryGetValue(coord, out var edit)) return (edit.Heights[idx], edit.Surfaces[idx]);
+        return ChunkAt(level, coord) is { } chunk ? (chunk.HeightDelta[idx], chunk.Surface[idx]) : (0f, 0u);
     }
+
+    private LevelChunk? ChunkAt(Level level, Vector2i coord) => Under ? level.TryGetChunkUnder(coord) : level.TryGetChunk(coord);
 
     /// <summary>World height at an integer grid sample, including unpublished edits in this stroke.</summary>
     public float ReadWorldHeight(World world, Level level, int gx, int gz) =>
@@ -464,7 +469,7 @@ public sealed class TerrainBrush
             var curH = baseH + heights[idx];
             var nextH = Math.Clamp(float.Lerp(curH, targetHeight, weight), range.Min, range.Max);
             heights[idx] = nextH - baseH;
-            surfaces[idx] = BlendPaintedSurface(surfaces[idx], materialId, weight);
+            surfaces[idx] = LevelChunk.BlendSurface(surfaces[idx], materialId, weight);
         }
 
         brush.EndStroke(level);
@@ -477,7 +482,8 @@ public sealed class TerrainBrush
         foreach (var (coord, edit) in _frameEdits)
         {
             var published = new LevelChunk(coord, edit.Heights, edit.Surfaces, 0);
-            if (!level.TrySetChunk(coord, published, edit.HeightChanged, edit.SurfaceChanged))
+            if (!(Under ? level.TrySetChunkUnder(coord, published, edit.HeightChanged, edit.SurfaceChanged)
+                    : level.TrySetChunk(coord, published, edit.HeightChanged, edit.SurfaceChanged)))
                 HitChunkLimit = true;
         }
         _frameEdits.Clear();
@@ -504,7 +510,7 @@ public sealed class TerrainBrush
 
             var coord = new Vector2i(LevelChunk.FloorDiv32(gx), LevelChunk.FloorDiv32(gz));
             // Don't allocate untouched chunks when erasing back to base.
-            if (!_frameEdits.ContainsKey(coord) && level.TryGetChunk(coord) is null)
+            if (!_frameEdits.ContainsKey(coord) && ChunkAt(level, coord) is null)
                 continue;
 
             var falloff = BrushOptions.EvaluateFalloff(MathF.Sqrt(dSq), radius, options.Hardness, options.Falloff);
@@ -698,7 +704,7 @@ public sealed class TerrainBrush
             return false;
         }
 
-        var current = level.TryGetChunk(coord);
+        var current = ChunkAt(level, coord);
         if (current is null && level.ChunkCount + _frameEdits.Count >= Level.MaxChunks)
         {
             HitChunkLimit = true;
@@ -708,57 +714,11 @@ public sealed class TerrainBrush
         }
 
         if (_strokeActive && !_strokeOriginals.ContainsKey(coord))
-            _strokeOriginals[coord] = current;
+            _strokeOriginals[coord] = level.TryGetChunk(coord);
 
         (heights, surfaces) = current is not null ? current.CloneBuffers() : LevelChunk.CreateEmptyBuffers();
         _frameEdits[coord] = (heights, surfaces, heightEdit, surfaceEdit);
         return true;
-    }
-
-    private static uint BlendPaintedSurface(uint current, byte paintId, float alpha)
-    {
-        var (matA, matB, blendB, cover) = LevelChunk.UnpackSurface(current);
-        if (cover == 0)
-        {
-            var newCover = (byte)Math.Clamp(MathF.Round(alpha * 255f), 1f, 255f);
-            return LevelChunk.PackSurface(paintId, paintId, 0, newCover);
-        }
-
-        var cF = cover / 255f;
-        var bF = blendB / 255f;
-        var wA = cF * (1f - bF);
-        var wB = cF * bF;
-
-        var retain = 1f - alpha;
-        wA *= retain;
-        wB *= retain;
-        var newC = Math.Clamp(cF * retain + alpha, 0f, 1f);
-
-        if (matA == paintId)
-        {
-            wA += alpha;
-        }
-        else if (matB == paintId)
-        {
-            wB += alpha;
-        }
-        else if (wA >= wB)
-        {
-            matB = paintId;
-            wB = alpha;
-        }
-        else
-        {
-            matA = paintId;
-            wA = alpha;
-        }
-
-        var total = wA + wB;
-        var outBlend = total > 1e-5f ? (byte)Math.Clamp(MathF.Round(wB / total * 255f), 0f, 255f) : (byte)0;
-        var outCover = (byte)Math.Clamp(MathF.Round(newC * 255f), 0f, 255f);
-        if (outBlend == 0) matB = matA;
-        else if (outBlend == 255) { matA = matB; outBlend = 0; }
-        return LevelChunk.PackSurface(matA, matB, outBlend, outCover);
     }
 
     private static float SmoothFalloff(float t)
@@ -780,7 +740,7 @@ public sealed class TerrainBrush
         float sum = 0f, total = 0f, amp = 0.5f;
         for (var o = 0; o < 4; o++)
         {
-            var n = AutoPaint.ValueNoise(x, z, seed + o * 31);
+            var n = SplineGround.ValueNoise(x, z, seed + o * 31);
             if (ridged) n = 1f - MathF.Abs(n * 2f - 1f);
             sum += n * amp;
             total += amp;

@@ -62,7 +62,7 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex,
     {
         uint vertex = LoadMeshletVertex(m.VertexOffset + lane);
         DepthVertex o;
-        o.Pos = mul(mul(float4(LoadPosition(vertex), 1.0), LoadTransform(instance)), CurrentViewProj());
+        o.Pos = CurrentClip(mul(float4(LoadPosition(vertex), 1.0), LoadTransform(instance)).xyz);
         o.Uv = AlphaMask ? LoadAttributes(vertex).Uv : float2(0.0);
         o.Material = LoadMaterialIndex(instance);
         verts[lane] = o;

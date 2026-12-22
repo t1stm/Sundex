@@ -54,6 +54,7 @@ public sealed partial class ReferenceRenderer3D
         public uint DecalCount, ProbeCount, DecalProbePad0, DecalProbePad1;
         public ulong LightShadowsAddr;
         public float LightShadowFadeStart, LightShadowFadeEnd;
+        public Vector4 PrevCameraPos;
     }
 
     [StructLayout(LayoutKind.Sequential)]

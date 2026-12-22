@@ -27,13 +27,13 @@ public ForwardVertex BuildForwardVertex(uint vertex, uint instance)
     float4 prevWorld = mul(float4(prevLocal, 1.0), LoadPrevTransform(instance));
 
     ForwardVertex o;
-    o.Pos = mul(worldPos, View.ViewProjection);
+    o.Pos = ViewClip(worldPos.xyz);
     o.WorldPos = worldPos.xyz;
     o.Normal = TransformNormal(a.Normal, world);
     o.Tangent = float4(TransformDirection(a.Tangent.xyz, world), a.Tangent.w);
     o.Uv = a.Uv;
-    o.CurrClip = mul(worldPos, Frame.ViewProjNoJitter);
-    o.PrevClip = mul(prevWorld, Frame.PrevViewProj);
+    o.CurrClip = ViewClipNoJitter(worldPos.xyz);
+    o.PrevClip = PrevViewClip(prevWorld.xyz);
     o.Material = LoadMaterialIndex(instance);
     return o;
 }

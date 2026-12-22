@@ -629,7 +629,7 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
             LodLevel = (uint)Math.Min(bucket, 2),
             Features = _world.Vegetation,
             // y: the forward shaders evaluate last frame's wind only for an upscaler, as it costs a second wind sample.
-            SeasonParams = new Vector4(_world.Season, forward && ctx.Upscaling ? 1f : 0f, bucket == FarBucket ? FarPatchesPerGroup : 1, 0f)
+            SeasonParams = new Vector4(_world.Season, forward && ctx.Upscaling ? 1f : 0f, bucket == FarBucket ? FarPatchesPerGroup : 1, _world.SnowLine)
         };
         var windParams = _wind.CurrentParams;
         var push = new DrawPush { FirstBatch = 0u, Cascade = NoCascade };

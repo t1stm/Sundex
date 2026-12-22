@@ -12,14 +12,16 @@ namespace Sundex.Render3D.Landscape.Levels;
 public sealed record LevelMetadata(Guid Id, string Name, string Author, string Description, IReadOnlyList<string> Tags);
 
 /// <summary>
-///     Atomic save and strictly validated load for Sundex level folders (<c>level.snx.json</c> + <c>chunks.snx.bin</c>)
-///     and packed <c>.snx.lvl</c> shipping archives. Loading also reads version 1 folders (<c>level.json</c> + <c>chunks.bin</c>);
+///     Atomic save and strictly validated load for Sundex level folders (<c>level.snx.json</c> + <c>chunks.snx.bin</c>, and
+///     <c>ground.snx.bin</c> for measured ground) and packed <c>.snx.lvl</c> shipping archives. Loading also reads version 1 folders (<c>level.json</c> + <c>chunks.bin</c>);
 ///     saving always writes version 2.
 /// </summary>
 public static class LevelFile
 {
     public const string ManifestFileName = "level.snx.json";
     public const string ChunksFileName = "chunks.snx.bin";
+    public const string GroundFileName = "ground.snx.bin";
+    public const string ChunksOnTopFileName = "chunks-on-top.snx.bin";
     public const string LegacyManifestFileName = "level.json";
     public const string LegacyChunksFileName = "chunks.bin";
     public const string AssetsDirName = "Assets";
@@ -53,7 +55,7 @@ public static class LevelFile
         var chunks = new List<LevelChunk>(level.ChunkCount);
         chunks.AddRange(level.Chunks);
         chunks.Sort((a, b) => a.Coord.Y != b.Coord.Y ? a.Coord.Y.CompareTo(b.Coord.Y) : a.Coord.X.CompareTo(b.Coord.X));
-        return new LevelSnapshot(ToDto(level), chunks);
+        return new LevelSnapshot(ToDto(level), chunks, [.. level.ChunksOnTop], level.Ground);
     }
 
     /// <summary>A level's saved state, taken by <see cref="Capture" />.</summary>
@@ -61,11 +63,16 @@ public static class LevelFile
     {
         private readonly LevelDto _dto;
         private readonly List<LevelChunk> _chunks;
+        private readonly List<LevelChunk> _onTop;
 
-        internal LevelSnapshot(LevelDto dto, List<LevelChunk> chunks)
+        private readonly RealGround? _ground;
+
+        internal LevelSnapshot(LevelDto dto, List<LevelChunk> chunks, List<LevelChunk> onTop, RealGround? ground)
         {
             _dto = dto;
+            _ground = ground;
             _chunks = chunks;
+            _onTop = onTop;
         }
 
         /// <summary>Serializes the level manifest JSON bytes.</summary>
@@ -76,6 +83,15 @@ public static class LevelFile
         {
             using var ms = new MemoryStream();
             LevelChunkStore.WriteV2(ms, _chunks);
+            return ms.ToArray();
+        }
+
+        /// <summary>Serializes what was edited on top of the splines like the chunks, or gives null when nothing was.</summary>
+        public byte[]? SerializeChunksOnTopBytes()
+        {
+            if (_onTop.Count == 0) return null;
+            using var ms = new MemoryStream();
+            LevelChunkStore.WriteV2(ms, _onTop);
             return ms.ToArray();
         }
 
@@ -91,7 +107,15 @@ public static class LevelFile
             var fullFolder = Path.GetFullPath(folderPath);
             Directory.CreateDirectory(fullFolder);
 
+            // Before the manifest, which says there is one.
+            var groundPath = Path.Combine(fullFolder, GroundFileName);
+            if (_ground is not null) WriteAtomic(groundPath, _ground.Encode());
             WriteAtomic(Path.Combine(fullFolder, ManifestFileName), SerializeManifestBytes());
+            if (_ground is null) TryDelete(groundPath);
+
+            var onTopPath = Path.Combine(fullFolder, ChunksOnTopFileName);
+            if (SerializeChunksOnTopBytes() is { } onTop) WriteAtomic(onTopPath, onTop);
+            else TryDelete(onTopPath);
 
             var chunksPath = Path.Combine(fullFolder, ChunksFileName);
             var chunksTmp = chunksPath + ".tmp";
@@ -197,9 +221,18 @@ public static class LevelFile
         if (dto is null)
             throw new InvalidDataException($"{manifestName} deserialized to null.");
 
-        var level = FromDto(dto);
+        var level = FromDto(dto, out var stamps);
         level.FolderPath = fullFolder;
+        if (dto.Base?.Ground == true)
+        {
+            var groundPath = Path.Combine(fullFolder, GroundFileName);
+            if (!File.Exists(groundPath)) throw new InvalidDataException($"{GroundFileName} is missing in {fullFolder}.");
+            level.Ground = RealGround.Decode(File.ReadAllBytes(groundPath));
+        }
 
+        var onTopPath = Path.Combine(fullFolder, ChunksOnTopFileName);
+        var onTop = File.Exists(onTopPath) ? File.ReadAllBytes(onTopPath) : null;
+        List<LevelChunk> chunks = [];
         if (loadChunks)
         {
             var chunksPath = Path.Combine(fullFolder, ChunksFileName);
@@ -208,13 +241,20 @@ public static class LevelFile
             if (File.Exists(chunksPath))
             {
                 using var fs = new FileStream(chunksPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-                var chunks = LevelChunkStore.ReadAllFromStream(fs, level, Path.GetFileName(chunksPath));
-                level.LoadChunks(chunks);
+                chunks = LevelChunkStore.ReadAllFromStream(fs, level, Path.GetFileName(chunksPath));
             }
-            SplineStamp.UpgradeFirstFormat(level);
         }
-
+        LoadGround(level, chunks, onTop, stamps, loadChunks);
         return level;
+    }
+
+    private static void LoadGround(Level level, List<LevelChunk> chunks, byte[]? onTop, Dictionary<Guid, SampledStamp> stamps, bool all)
+    {
+        using var stream = onTop is null ? null : new MemoryStream(onTop, writable: false);
+        level.LoadChunks(chunks, stream is null ? null : LevelChunkStore.ReadAllFromStream(stream, level, ChunksOnTopFileName));
+        // Without its chunks, a level from before the splines were kept out of them just draws those as they are.
+        if (stamps.Count > 0 && all) SampledStamp.Upgrade(level, stamps);
+        level.SyncSplines();
     }
 
     /// <summary>
@@ -264,17 +304,22 @@ public static class LevelFile
         if (dto is null)
             throw new InvalidDataException($"{ManifestFileName} deserialized to null.");
 
-        var level = FromDto(dto);
+        var level = FromDto(dto, out var stamps);
         level.FolderPath = Path.GetDirectoryName(archivePath);
         level.ArchivePath = archivePath;
+        if (dto.Base?.Ground == true)
+        {
+            if (!archive.Contains(GroundFileName)) throw new InvalidDataException($"Level archive '{archivePath}' is missing {GroundFileName}.");
+            level.Ground = RealGround.Decode(archive.ReadBytes(GroundFileName));
+        }
 
+        List<LevelChunk> chunks = [];
         if (loadChunks && archive.Contains(ChunksFileName))
         {
             using var chunksStream = archive.OpenRead(ChunksFileName);
-            var chunks = LevelChunkStore.ReadAllFromStream(chunksStream, level, ChunksFileName);
-            level.LoadChunks(chunks);
+            chunks = LevelChunkStore.ReadAllFromStream(chunksStream, level, ChunksFileName);
         }
-        if (loadChunks) SplineStamp.UpgradeFirstFormat(level);
+        LoadGround(level, chunks, archive.Contains(ChunksOnTopFileName) ? archive.ReadBytes(ChunksOnTopFileName) : null, stamps, loadChunks);
 
         return level;
     }
@@ -728,7 +773,7 @@ public static class LevelFile
                     Points = pts,
                     Even = sp.Even ? true : null,
                     Joins = sp.Joins.Count > 0 ? [.. sp.Joins.SelectMany(j => (float[])[j.At, j.Height])] : null,
-                    Stamp = sp.Stamp?.Encode()
+                    Layer = sp.Stamp
                 });
             }
         }
@@ -795,7 +840,10 @@ public static class LevelFile
             Base = new BaseDto
             {
                 Generator = level.Generator == LevelGenerator.Flat ? "flat" : "forest",
-                Seed = level.Seed
+                Seed = level.Seed,
+                Ground = level.Ground is not null ? true : null,
+                TreeLine = level.TreeLine != Level.DefaultTreeLine ? level.TreeLine : null,
+                SnowLine = level.SnowLine != Level.DefaultSnowLine ? level.SnowLine : null
             },
             Environment = new EnvironmentDto
             {
@@ -842,8 +890,10 @@ public static class LevelFile
         };
     }
 
-    private static Level FromDto(LevelDto dto)
+    // Gives the stamps of splines from before the ground was graded along them as it's needed, too.
+    private static Level FromDto(LevelDto dto, out Dictionary<Guid, SampledStamp> stamps)
     {
+        stamps = [];
         if (dto.Version is not (1 or Level.FormatVersion))
             throw new InvalidDataException($"Unsupported level version {dto.Version} (expected 1 or {Level.FormatVersion}).");
         var v1 = dto.Version == 1;
@@ -893,8 +943,12 @@ public static class LevelFile
                 : null,
             Outside = outside,
             Generator = generator,
-            Seed = dto.Base?.Seed ?? 1337
+            Seed = dto.Base?.Seed ?? 1337,
+            TreeLine = dto.Base?.TreeLine ?? Level.DefaultTreeLine,
+            SnowLine = dto.Base?.SnowLine ?? Level.DefaultSnowLine
         };
+        if (!(level.TreeLine >= 1f) || !float.IsFinite(level.TreeLine) || !float.IsFinite(level.SnowLine))
+            throw new InvalidDataException("base.treeLine must be at least 1 and base.snowLine a number.");
         if (dto.Metadata?.Tags is { } levelTags)
             level.Tags.AddRange(ReadTags(levelTags, "metadata.tags"));
 
@@ -1165,7 +1219,8 @@ public static class LevelFile
                 }
 
                 float? stampedDepth = null;
-                var stamp = sp.Stamp is { Length: > 0 } text ? SplineStamp.Decode(text, out stampedDepth) : null;
+                var stamp = sp.Stamp is { Length: > 0 } text ? SampledStamp.Decode(text, out stampedDepth) : null;
+                if (stamp is not null) stamps[id] = stamp;
                 var channelDepth = sp.ChannelDepth ?? stampedDepth;
                 var road = sp.Road?.ToProfile($"Spline '{sp.Name}'", level.Materials);
                 level.Splines.Add(new LevelSpline
@@ -1186,9 +1241,9 @@ public static class LevelFile
                     ScatterOffset = ReadOffset(sp.ScatterOffset),
                     ScatterAlignTangent = sp.ScatterAlignTangent ?? true,
                     Points = pts,
-                    Even = sp.Even ?? stamp is null,
+                    Even = sp.Even ?? (stamp is null && sp.Layer is null),
                     Joins = ReadJoins(sp),
-                    Stamp = stamp
+                    Stamp = sp.Layer is >= 0 and var layer ? layer : null
                 });
             }
         }
@@ -1931,6 +1986,9 @@ public static class LevelFile
     {
         public string? Generator { get; set; }
         public int Seed { get; set; }
+        public bool? Ground { get; set; }
+        public float? TreeLine { get; set; }
+        public float? SnowLine { get; set; }
     }
 
     internal sealed class SpawnDto
@@ -2062,9 +2120,10 @@ public static class LevelFile
         /// <summary>Place and height of every <see cref="SplineJoin" />, one after another.</summary>
         public float[]? Joins { get; set; }
 
-        /// <summary><see cref="SplineStamp.Encode" />'s base64, while the spline is stamped into the terrain.</summary>
-        // ponytail: about 32 bytes of JSON per square metre a stamp touched (a 1 km road is ~0.4 MB); move stamps to
-        // a binary file beside chunks.snx.bin if levels with many long roads get slow to save or load.
+        /// <summary>The <see cref="LevelSpline.Stamp" />.</summary>
+        public int? Layer { get; set; }
+
+        /// <summary>What <see cref="SampledStamp" /> reads, in levels saved before <see cref="Layer" /> was there.</summary>
         public string? Stamp { get; set; }
     }
 

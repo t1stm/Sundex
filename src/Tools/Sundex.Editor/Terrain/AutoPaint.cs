@@ -112,7 +112,7 @@ public static class AutoPaint
         var wNoise = 1f;
         if (rule.NoiseScale > 1e-4f && rule.NoiseThreshold > 0f)
         {
-            var n = ValueNoise(x * rule.NoiseScale, z * rule.NoiseScale, seed);
+            var n = SplineGround.ValueNoise(x * rule.NoiseScale, z * rule.NoiseScale, seed);
             wNoise = SmoothStep(rule.NoiseThreshold - f * 0.5f, rule.NoiseThreshold + f * 0.5f, n);
         }
 
@@ -127,30 +127,5 @@ public static class AutoPaint
         if (e1 <= e0) return x >= e1 ? 1f : 0f;
         var t = Math.Clamp((x - e0) / (e1 - e0), 0f, 1f);
         return t * t * (3f - 2f * t);
-    }
-
-    internal static float ValueNoise(float x, float z, int seed)
-    {
-        var x0 = (int)MathF.Floor(x);
-        var z0 = (int)MathF.Floor(z);
-        var fx = x - x0;
-        var fz = z - z0;
-        fx = fx * fx * (3f - 2f * fx);
-        fz = fz * fz * (3f - 2f * fz);
-        var a = Hash(x0, z0, seed);
-        var b = Hash(x0 + 1, z0, seed);
-        var c = Hash(x0, z0 + 1, seed);
-        var d = Hash(x0 + 1, z0 + 1, seed);
-        return float.Lerp(float.Lerp(a, b, fx), float.Lerp(c, d, fx), fz);
-
-        static float Hash(int ix, int iz, int s)
-        {
-            unchecked
-            {
-                var h = (uint)ix * 374761393u + (uint)iz * 668265263u + (uint)s * 1442695041u;
-                h = (h ^ (h >> 13)) * 1274126177u;
-                return (h ^ (h >> 16)) * (1f / 4294967295f);
-            }
-        }
     }
 }

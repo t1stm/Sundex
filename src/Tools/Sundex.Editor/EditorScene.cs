@@ -303,7 +303,6 @@ public sealed partial class EditorScene(
         {
             var baked = Level.BakeFixedToFlat(_runtime.World, bounds, before.Name, before.Outside);
             before.CopyContentTo(baked);
-            SplineLayers.Rebase(_runtime.World, before, bounds, baked);
             baked.FolderPath = before.FolderPath;
             baked.ArchivePath = before.ArchivePath;
             ShowLevel(baked, jumpToSpawn: false);

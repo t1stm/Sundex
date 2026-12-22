@@ -65,7 +65,7 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, STEM_PAYLOA
         p.Position += snow;
 
         StemDepthVertex o;
-        o.Pos = mul(float4(p.Position, 1.0), View.ViewProjection);
+        o.Pos = ViewClip(p.Position);
         o.Weight = float(TreeCameraCoverage(seg.Meta)) * (1.0 / 63.0);
 #ifndef DEPTH_ONLY
         o.Normal = p.Normal;

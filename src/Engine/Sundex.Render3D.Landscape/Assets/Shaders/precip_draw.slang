@@ -87,7 +87,7 @@ void meshMain(
         float camDist = length(toPart);
 
         // Quick distance & frustum rejection before height/shadow lookups.
-        float4 centerClip = mul(float4(p.Pos, 1.0), View.ViewProjection);
+        float4 centerClip = ViewClip(p.Pos);
         bool inFrustum = centerClip.w > 0.45 && camDist > 0.50;
         if (inFrustum)
         {
@@ -264,7 +264,7 @@ void meshMain(
     {
         PrecipVertex v;
         v.LocalUv  = float2((corner & 1u) != 0u ? 1.0 : -1.0, (corner & 2u) != 0u ? 1.0 : -1.0);
-        v.Pos      = mul(float4(center + halfU * v.LocalUv.x + halfV * v.LocalUv.y, 1.0), View.ViewProjection);
+        v.Pos      = ViewClip(center + halfU * v.LocalUv.x + halfV * v.LocalUv.y);
         v.ColorAlp = colorAlpha;
         v.Meta     = float2(seed, isRain ? 1.0 : 0.0);
         verts[vBase + corner] = v;

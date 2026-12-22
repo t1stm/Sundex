@@ -7,6 +7,9 @@ namespace Sundex.Render3D.Landscape;
 /// <summary>Creates renderers with the settings the landscape is authored for.</summary>
 public static class LandscapeRenderer
 {
+    /// <summary>The height the haze is thickest at over generated ground.</summary>
+    internal const float HazeBaseHeight = -15f;
+
     public static ReferenceRenderer3D Create(IGraphicsDevice device)
     {
         var renderer = new ReferenceRenderer3D(device)
@@ -33,7 +36,7 @@ public static class LandscapeRenderer
         // Tune aerial haze for 10+ km mountain/valley depth layering.
         renderer.Atmosphere.HazeDensity = 0.00024f;
         renderer.Atmosphere.HazeHeightFalloff = 0.0095f;
-        renderer.Atmosphere.HazeBaseHeight = -15f;
+        renderer.Atmosphere.HazeBaseHeight = HazeBaseHeight;
         return renderer;
     }
 }

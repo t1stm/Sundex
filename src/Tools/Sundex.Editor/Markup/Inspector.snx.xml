@@ -311,6 +311,13 @@
                 <scrub-field class="prop-num" step="10" value="{Context.HeightRangeMax.Value}"
                                on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.HeightRangeMax.Value = ni.Value; Context.OnHeightRangeChanged?.Invoke(); } }}"/>
               </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Tree / Snow"/>
+                <scrub-field class="prop-num" step="10" value="{Context.TreeLine.Value}"
+                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.TreeLine.Value = ni.Value; Context.OnHeightRangeChanged?.Invoke(); } }}"/>
+                <scrub-field class="prop-num" step="10" value="{Context.SnowLine.Value}"
+                               on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput ni) { Context.SnowLine.Value = ni.Value; Context.OnHeightRangeChanged?.Invoke(); } }}"/>
+              </flex>
 
               <label class="section-title" value="Heightmap &amp; splatmap I/O"/>
               <flex class="mode-row">

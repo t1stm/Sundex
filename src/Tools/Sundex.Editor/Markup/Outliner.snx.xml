@@ -121,7 +121,7 @@
               <details class="group" open="{true}">
                 <flex class="group-head">
                   <label class="group-title" value="Splines"/>
-                  <label class="group-count" value="{Context.SplineRows.Value.Count.ToString()}"/>
+                  <label class="group-count" value="{Context.SplineCount.Value.ToString()}"/>
                   <panel class="spacer"/>
                   <tooltip text="Add">
                     <button class="add-btn" on.click="{b => Context.OnAddMenu?.Invoke(&quot;splines&quot;, b)}"><label class="icon" value="{EditorIcons.Plus}"/></button>

@@ -19,6 +19,7 @@
       Assets/Shaders/meadow_surface.slang;
       Assets/Shaders/perimeter_shrubs.slang;
       Assets/Shaders/road_common.slang;
+      Assets/Shaders/road_far_common.slang;
       Assets/Shaders/seasons.slang;
       Assets/Shaders/surface_materials.slang;
       Assets/Shaders/surface_noise.slang;

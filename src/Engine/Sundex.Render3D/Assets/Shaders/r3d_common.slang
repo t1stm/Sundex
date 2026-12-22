@@ -73,6 +73,7 @@ public struct FrameData
     public uint64_t LightShadowsAddr; // the point and spot lights' shadow bits per pixel (r3d_rt_light_shadows or light_shadows), or 0
     public float LightShadowFadeStart; // meters from the camera where those shadows start to fade, and where they end
     public float LightShadowFadeEnd;
+    public float4 PrevCameraPos; // xyz, last frame's CameraPosNear
 };
 [[vk::binding(8, 0)]] public ConstantBuffer<FrameData> Frame;
 
@@ -115,6 +116,30 @@ public struct DrawPush
     public uint Cascade;
 };
 [[vk::push_constant]] public ConstantBuffer<DrawPush> Push;
+
+// A world position in clip space, seen from the camera. Taking the camera's position off first keeps what's near it
+// steady far from the world's origin, where the matrix's own translation would round to millimetres. Passes that test
+// against each other's depth must all use this.
+public float4 ViewClip(float3 world)
+{
+    return mul(float4(world - Frame.CameraPosNear.xyz, 0.0), View.ViewProjection) + float4(0.0, 0.0, Frame.CameraPosNear.w, 0.0);
+}
+
+public float4 ViewClipNoJitter(float3 world)
+{
+    return mul(float4(world - Frame.CameraPosNear.xyz, 0.0), Frame.ViewProjNoJitter) + float4(0.0, 0.0, Frame.CameraPosNear.w, 0.0);
+}
+
+public float4 PrevViewClip(float3 world)
+{
+    return mul(float4(world - Frame.PrevCameraPos.xyz, 0.0), Frame.PrevViewProj) + float4(0.0, 0.0, Frame.CameraPosNear.w, 0.0);
+}
+
+// The same for what the pass draws, the camera's view or a shadow cascade.
+public float4 CurrentClip(float3 world)
+{
+    return Push.Cascade == NoCascade ? ViewClip(world) : mul(float4(world, 1.0), Frame.CascadeVP[Push.Cascade]);
+}
 
 public float4x4 CurrentViewProj()
 {

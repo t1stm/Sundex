@@ -64,7 +64,7 @@ public sealed class LevelPhysics : IDisposable
     // Objects that are part of a moving one's body, and their shapes on it.
     private readonly Dictionary<Guid, ShapeId> _attached = [];
     private readonly Dictionary<Road, RoadBody> _roads = [];
-    private readonly List<Road> _goneRoads = [];
+    private readonly HashSet<Road> _nearRoads = [];
     private Vector3[] _points = [];
     private float _accumulator;
 
@@ -113,8 +113,9 @@ public sealed class LevelPhysics : IDisposable
     public void Update(float dt, ReadOnlySpan<Vector3> points)
     {
         _triggerEvents.Clear();
-        SyncRoads();
-        Landscape.Update(WithMovingObjects(points));
+        points = WithMovingObjects(points);
+        SyncRoads(points);
+        Landscape.Update(points);
         _accumulator = MathF.Min(_accumulator + dt, TimeStep * MaxStepsPerUpdate);
         while (_accumulator >= TimeStep)
         {
@@ -135,21 +136,25 @@ public sealed class LevelPhysics : IDisposable
                 RemoveObject(_moving[i].Id);
     }
 
-    // The world's roads collide as they're drawn, potholes and curbs included.
-    private void SyncRoads()
-    {
-        var roads = Landscape.World.Roads.Roads;
-        foreach (var road in _roads.Keys)
-            if (!roads.Contains(road))
-                _goneRoads.Add(road);
-        foreach (var road in _goneRoads)
-            if (_roads.Remove(road, out var gone))
-                DestroyRoad(gone);
-        _goneRoads.Clear();
+    private const float RoadRange = 128f;
 
-        for (var i = 0; i < roads.Count; i++)
+    // The world's roads collide as they're drawn, potholes and curbs included, near what can touch them.
+    private void SyncRoads(ReadOnlySpan<Vector3> points)
+    {
+        if (_roads.Count == 0 && Landscape.World.Roads.Roads.Count == 0) return;
+        _nearRoads.Clear();
+        foreach (var point in points) Landscape.World.Roads.Near(point.Xz, RoadRange * 1.5f, _nearRoads);
+        foreach (var (road, body) in _roads)
+            if (!_nearRoads.Contains(road))
+            {
+                _roads.Remove(road);
+                DestroyRoad(body);
+            }
+
+        _nearRoads.Clear();
+        foreach (var point in points) Landscape.World.Roads.Near(point.Xz, RoadRange, _nearRoads);
+        foreach (var road in _nearRoads)
         {
-            var road = roads[i];
             if (_roads.ContainsKey(road)) continue;
             var userData = LandscapeColliders.UserData(ColliderKind.Terrain);
             var body = Physics.CreateBody(BodyType.Static, Vector3d.Zero, Quaternion.Identity, userData);

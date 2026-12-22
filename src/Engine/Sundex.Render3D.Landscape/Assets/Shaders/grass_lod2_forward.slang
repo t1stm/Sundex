@@ -85,12 +85,12 @@ void meshMain(
         float3 worldPos = lod2BladeVertex(b, corner, budget, bladeSlot);
         float t = corner >= 2u ? 1.0 : 0.0;
         GrassForwardVertex o;
-        o.Pos = mul(float4(worldPos, 1.0), View.ViewProjection);
+        o.Pos = ViewClip(worldPos);
         o.WorldPos = worldPos;
         o.Normal = normalize(lerp(b.groundNormal, leanDir, 0.30 * t));
         o.Uv = float2((corner & 1u) == 0u ? -1.0 : 1.0, t);
-        o.CurrClip = mul(float4(worldPos, 1.0), Frame.ViewProjNoJitter);
-        o.PrevClip = mul(float4(lod2BladeVertex(prevBlade, corner, budget, bladeSlot), 1.0), Frame.PrevViewProj);
+        o.CurrClip = ViewClipNoJitter(worldPos);
+        o.PrevClip = PrevViewClip(lod2BladeVertex(prevBlade, corner, budget, bladeSlot));
         o.Meta = float4(b.lushness, b.bladeHash, b.trample, b.camDist);
         o.Meta2 = float4(b.dryness, b.clumpAo, b.biome, b.heightRatio);
         verts[vBase + corner] = o;

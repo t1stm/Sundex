@@ -36,7 +36,8 @@ float coarsestHeight(Sampler2DArray heightAtlas, float2 worldXZ, int seed, uint 
     const float step = 0.5 * float(1u << LastLevel);
     float weight = atlasInteriorWeight(worldXZ, step, ClipmapTexSize * 0.5);
     if (weight >= 1.0) return sampleClipmapHeight(heightAtlas, worldXZ, LastLevel);
-    float analyticHeight = (levelFlags & LevelFlagFlatBase) != 0u ? 0.0 : evalWorldHeight(worldXZ, seed);
+    // ponytail: measured ground isn't bound here, so past the atlas (16 km) it shades nothing.
+    float analyticHeight = (levelFlags & LevelFlagRealGround) != 0u ? -4096.0 : (levelFlags & LevelFlagFlatBase) != 0u ? 0.0 : evalWorldHeight(worldXZ, seed);
     if (weight <= 0.0) return analyticHeight;
     return lerp(analyticHeight, sampleClipmapHeight(heightAtlas, worldXZ, LastLevel), weight);
 }
@@ -63,7 +64,7 @@ float coarsestCoverage(Sampler2DArray vistaAtlas, float2 worldXZ, int seed, uint
     if (outsideVoidBounds(worldXZ, levelFlags, levelBounds)) return 0.0;
     float weight = atlasInteriorWeight(worldXZ, float(1u << LastLevel), 128.0);
     if (weight >= 1.0) return sampleVistaSurface(vistaAtlas, worldXZ, LastLevel).a;
-    float coverage = (levelFlags & LevelFlagFlatBase) != 0u ? 0.0 : evalVistaSurface(worldXZ, seed, ForestEdges).a;
+    float coverage = (levelFlags & (LevelFlagFlatBase | LevelFlagRealGround)) != 0u ? 0.0 : evalVistaSurface(worldXZ, seed, ForestEdges).a;
     if (weight <= 0.0) return coverage;
     return lerp(coverage, sampleVistaSurface(vistaAtlas, worldXZ, LastLevel).a, weight);
 }
@@ -71,7 +72,7 @@ float coarsestCoverage(Sampler2DArray vistaAtlas, float2 worldXZ, int seed, uint
 float coverageAtTap(Sampler2DArray vistaAtlas, float2 worldXZ, float minLevel, int seed, bool hasStandAtlas, uint levelFlags, float4 levelBounds)
 {
     if (outsideVoidBounds(worldXZ, levelFlags, levelBounds)) return 0.0;
-    if (!hasStandAtlas) return (levelFlags & LevelFlagFlatBase) != 0u ? 0.0 : evalVistaSurface(worldXZ, seed, ForestEdges).a;
+    if (!hasStandAtlas) return (levelFlags & (LevelFlagFlatBase | LevelFlagRealGround)) != 0u ? 0.0 : evalVistaSurface(worldXZ, seed, ForestEdges).a;
     float level = queryLevel(worldXZ, minLevel);
     uint lo = uint(level);
     if (lo == LastLevel) return coarsestCoverage(vistaAtlas, worldXZ, seed, levelFlags, levelBounds);

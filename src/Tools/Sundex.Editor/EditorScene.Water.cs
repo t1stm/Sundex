@@ -126,7 +126,7 @@ public sealed partial class EditorScene
         {
             steps.Add(new SplineEditCommand(ActiveLevel, null, course, ActiveLevel.Splines.Count, () => { }));
             ActiveLevel.Splines.Add(course);
-            SplineLayers.Change(_runtime.World, ActiveLevel, course, course, SplineStampPlace.Top, steps, touched);
+            SplineLayers.Change(ActiveLevel, course, course, SplineStampPlace.Top, steps, touched);
             Add(body);
         }
         FollowSplines(touched, steps);

@@ -40,7 +40,7 @@ public sealed class GpuFallingLeaves : ICustomGeometry3D, IDisposable
         public Vector4 BoxCenterAndDt;  // xyz = camPos + (0, 2.5, 0), w = dt
         public Vector4 BoxSizeAndTime;  // xyz = (36, 18, 36), w = time
         public Vector4i CountsAndFlags; // x = activeCount, y = prevActiveCount, z = flags, w = frameIndex
-        public Vector4i WorldParams;    // x = worldSeed, y = vistaFeatures, z = 0, w = 0
+        public Vector4i WorldParams;    // x = worldSeed, y = vistaFeatures, z = tree line as float bits, w = 0
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -141,7 +141,8 @@ public sealed class GpuFallingLeaves : ICustomGeometry3D, IDisposable
                 reset ? 0 : _prevActiveCount,
                 reset ? 1 : 0,
                 ctx.FrameIndex),
-            WorldParams = new Vector4i(_world.Seed, (int)_world.FrameFeatures, 0, 0)
+            WorldParams = new Vector4i(_world.Seed, (int)_world.FrameFeatures,
+                BitConverter.SingleToInt32Bits(_world.TreeLine), 0)
         };
         var turbParams = _turbulence.CurrentParams;
         var windParams = _wind.CurrentParams;

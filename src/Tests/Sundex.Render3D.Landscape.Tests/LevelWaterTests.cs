@@ -443,7 +443,7 @@ public class LevelWaterTests
         level.NotifyWaterBodiesChanged();
 
         var world = new World(level, VistaFeatures.None);
-        var cmd = SplineLayers.Stamp(world, level, riverSpline);
+        var cmd = SplineLayers.Stamp(level, riverSpline);
         Assert.NotNull(cmd);
 
         // Centerline carved ~2 m down while outer bank stays near 0 m.

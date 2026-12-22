@@ -292,7 +292,12 @@ public sealed class LevelRuntime : IDisposable
 
         _renderer.Atmosphere.CloudWindVelocity = new Vector2(MathF.Cos(windAngle), MathF.Sin(windAngle)) * (25f * windStrength);
         _renderer.Atmosphere.HazeDensity = Math.Clamp(env.HazeDensity, 0f, 0.05f);
-        _renderer.Atmosphere.HazeHeightFalloff = Math.Clamp(env.HazeHeightFalloff, 0.001f, 1f);
+        // Measured ground is higher and has more relief than the generated hills the haze and clouds are set for.
+        var range = Level.Ground?.HeightRange ?? new LevelHeightRange();
+        var relief = MathF.Max(1f, (range.Max - range.Min) / (Level.MaxSculptHeight - Level.MinSculptHeight));
+        _renderer.Atmosphere.HazeHeightFalloff = Math.Clamp(env.HazeHeightFalloff, 0.001f, 1f) / relief;
+        _renderer.Atmosphere.HazeBaseHeight = range.Min + (LandscapeRenderer.HazeBaseHeight - Level.MinSculptHeight) * relief;
+        _renderer.Atmosphere.CloudAltitude = MathF.Max(1400f, range.Max + 200f);
         _renderer.Atmosphere.CloudCoverage = Math.Clamp(env.CloudCoverage, 0f, 1f);
         _renderer.Atmosphere.CloudDensity = Math.Clamp(env.CloudDensity, 0f, 2f);
         _renderer.Atmosphere.CloudShadowStrength = Math.Clamp(env.CloudShadowStrength, 0f, 1f);
@@ -349,11 +354,16 @@ public sealed class LevelRuntime : IDisposable
         Level.Description = updated.Description;
         Level.HeightRange = updated.HeightRange;
         var structureChanged = Level.Bounds != updated.Bounds || Level.Outside != updated.Outside
-                               || Level.Generator != updated.Generator || Level.Seed != updated.Seed;
+                               || Level.Generator != updated.Generator || Level.Seed != updated.Seed
+                               || Level.TreeLine != updated.TreeLine || Level.SnowLine != updated.SnowLine
+                               || !RealGround.Same(Level.Ground, updated.Ground);
         Level.Bounds = updated.Bounds;
         Level.Outside = updated.Outside;
         Level.Generator = updated.Generator;
         Level.Seed = updated.Seed;
+        Level.Ground = updated.Ground;
+        Level.TreeLine = updated.TreeLine;
+        Level.SnowLine = updated.SnowLine;
 
         if (!Level.Imports.SequenceEqual(updated.Imports))
         {
@@ -403,7 +413,7 @@ public sealed class LevelRuntime : IDisposable
         if (streaming)
         {
             foreach (var oldChunk in Level.Chunks.ToArray())
-                Level.TrySetChunk(oldChunk.Coord, null, heightChanged: true, surfaceChanged: true);
+                Level.TrySetChunkUnder(oldChunk.Coord, null);
             var prevPos = _lastStreamPos;
             SetupChunkStreaming();
             if (float.IsFinite(prevPos.X))
@@ -411,19 +421,7 @@ public sealed class LevelRuntime : IDisposable
         }
         else
         {
-            var seenChunks = new HashSet<Vector2i>();
-            foreach (var newChunk in updated.Chunks)
-            {
-                seenChunks.Add(newChunk.Coord);
-                var oldChunk = Level.TryGetChunk(newChunk.Coord);
-                if (oldChunk is null || !ChunksEqual(oldChunk, newChunk))
-                    Level.TrySetChunk(newChunk.Coord, newChunk, heightChanged: true, surfaceChanged: true);
-            }
-            foreach (var oldChunk in Level.Chunks.ToArray())
-            {
-                if (!seenChunks.Contains(oldChunk.Coord))
-                    Level.TrySetChunk(oldChunk.Coord, null, heightChanged: true, surfaceChanged: true);
-            }
+            Level.TakeChunksOf(updated);
         }
 
         if (structureChanged)
@@ -434,6 +432,7 @@ public sealed class LevelRuntime : IDisposable
         Level.Spawns.AddRange(updated.Spawns);
         Level.Splines.Clear();
         Level.Splines.AddRange(updated.Splines);
+        Level.SyncSplines();
         Level.PrefabInstances.Clear();
         Level.PrefabInstances.AddRange(updated.PrefabInstances);
         Level.VegetationExclusions.Clear();
@@ -500,9 +499,6 @@ public sealed class LevelRuntime : IDisposable
         HotReloadCount++;
         OnHotReloaded?.Invoke();
     }
-
-    private static bool ChunksEqual(LevelChunk a, LevelChunk b) =>
-        a.HeightDelta.SequenceEqual(b.HeightDelta) && a.Surface.SequenceEqual(b.Surface);
 
     private void SetupChunkStreaming()
     {
