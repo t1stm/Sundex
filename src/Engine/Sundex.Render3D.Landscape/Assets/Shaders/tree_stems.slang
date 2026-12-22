@@ -5,6 +5,7 @@ module tree_stems;
 import r3d_common;
 import seasons;
 import tree_common;
+import tree_bark;
 
 // A segment swayed by the wind, and how many sides and rows its tube has.
 public struct StemTube
@@ -21,10 +22,35 @@ public struct StemTube
     public uint Sides1;
     public uint Sides;
     public uint Rows;
+    // The patch of it that one mesh group draws, in quads. A tube of few triangles is one patch.
+    public uint FirstSide;
+    public uint FirstRow;
+    public uint PatchSides;
+    public uint PatchRows;
 
-    public property uint VertexCount { get { return (Sides + 1u) * (Rows + 1u); } }
-    public property uint TriangleCount { get { return Sides * Rows * 2u; } }
+    public property uint VertexCount { get { return (PatchSides + 1u) * (PatchRows + 1u); } }
+    public property uint TriangleCount { get { return PatchSides * PatchRows * 2u; } }
+    public property uint Patches { get { return Rows > 4u || Sides > 10u ? divideUp(Sides) * divideUp(Rows) : 1u; } }
+
+    static uint divideUp(uint quads) { return (quads + PatchQuads - 1u) / PatchQuads; }
+
+    [mutating]
+    public void SelectPatch(uint patch)
+    {
+        FirstSide = 0u;
+        FirstRow = 0u;
+        PatchSides = Sides;
+        PatchRows = Rows;
+        if (Patches == 1u) return;
+        uint across = divideUp(Sides);
+        FirstSide = (patch % across) * PatchQuads;
+        FirstRow = (patch / across) * PatchQuads;
+        PatchSides = min(Sides - FirstSide, PatchQuads);
+        PatchRows = min(Rows - FirstRow, PatchQuads);
+    }
 };
+
+static const uint PatchQuads = 7u; // 8 x 8 vertices
 
 public struct StemPoint
 {
@@ -35,6 +61,7 @@ public struct StemPoint
     public float Angle;
     public float Radius;
     public float RootSlope;
+    public uint Sides; // of its ring
 };
 
 StemTube SwayedTube(StemSegmentRecord seg, TreeDrawUniforms draw)
@@ -52,25 +79,57 @@ StemTube SwayedTube(StemSegmentRecord seg, TreeDrawUniforms draw)
     return tube;
 }
 
-uint CameraRingSides(float3 pos, float radius, uint maxSides, TreeDrawUniforms draw)
+// Depends on nothing but the ring itself, so the segments on both of its sides agree. Where the bark has relief, the count
+// goes up in doubling steps from 14 to 224, all of them whole patches.
+uint CameraRingSides(float3 pos, float radius, uint maxSides, bool relief, TreeDrawUniforms draw)
 {
     float circumPx = TwoPi * ProjectRadiusPx(pos, radius, Frame.CameraPosNear.xyz, Frame.ScreenProj);
     float f = circumPx / max(draw.PixelsPerTri, 1.0);
+    if (relief && f >= 14.0) return 14u << min(uint(log2(f / 14.0) + 0.5), 4u);
     return clamp(uint(ceil(f)), 3u, min(maxSides, 10u));
 }
 
 // The tube for the camera, as detailed as the segment is large on screen.
-public StemTube CameraStemTube(StemSegmentRecord seg, TreeDrawUniforms draw)
+public StemTube CameraStemTube(StemSegmentRecord seg, bool relief, TreeDrawUniforms draw)
 {
     StemTube tube = SwayedTube(seg, draw);
     uint maxSides = SegmentMaxSides(seg.Meta);
-    tube.Sides0 = CameraRingSides(tube.P0, seg.R0, maxSides, draw);
-    tube.Sides1 = CameraRingSides(tube.P1, seg.R1, maxSides, draw);
+    tube.Sides0 = CameraRingSides(tube.P0, seg.R0, maxSides, relief, draw);
+    tube.Sides1 = CameraRingSides(tube.P1, seg.R1, maxSides, relief, draw);
     tube.Sides = max(tube.Sides0, tube.Sides1);
     float lenPx = ProjectRadiusPx(0.5 * (tube.P0 + tube.P1), length(tube.P1 - tube.P0),
         Frame.CameraPosNear.xyz, Frame.ScreenProj);
     tube.Rows = clamp(uint(ceil(lenPx / max(draw.PixelsPerTri * 3.0, 4.0))), 1u, 4u);
+    if (relief && tube.Sides > 10u)
+        tube.Rows = clamp(uint(ceil(lenPx / max(draw.PixelsPerTri * 1.5, 4.0))), 4u, 112u);
+    tube.SelectPatch(0u);
     return tube;
+}
+
+// Whether the camera passes give a segment's bark real relief.
+public bool StemHasRelief(StemSegmentRecord seg, TreeSpeciesGpu species)
+{
+    return UnpackLevel(seg.Meta) == 0u && HasBakedBark(species.BarkVariant);
+}
+
+// How many mesh groups draw a segment.
+public uint CameraStemPatches(StemSegmentRecord seg, TreeSpeciesGpu species, TreeDrawUniforms draw)
+{
+    return StemHasRelief(seg, species) ? CameraStemTube(seg, true, draw).Patches : 1u;
+}
+
+// Whether the current patch of a tube faces away from the camera, with room for its relief.
+public bool StemPatchHidden(StemSegmentRecord seg, StemTube tube)
+{
+    if (tube.Patches == 1u) return false;
+    uint last = tube.VertexCount - 1u;
+    uint corners[5] = { 0u, tube.PatchSides, last - tube.PatchSides, last, last / 2u };
+    for (uint i = 0u; i < 5u; i++)
+    {
+        StemPoint p = StemTubePoint(seg, tube, corners[i]);
+        if (dot(p.Normal, normalize(Frame.CameraPosNear.xyz - p.Position)) > -0.3) return false;
+    }
+    return true;
 }
 
 public StemTube ShadowStemTube(StemSegmentRecord seg, TreeDrawUniforms draw, uint cascade)
@@ -80,15 +139,16 @@ public StemTube ShadowStemTube(StemSegmentRecord seg, TreeDrawUniforms draw, uin
     tube.Sides0 = tube.Sides;
     tube.Sides1 = tube.Sides;
     tube.Rows = 1u;
+    tube.SelectPatch(0u);
     return tube;
 }
 
 // A vertex of the tube, without snow.
 public StemPoint StemTubePoint(StemSegmentRecord seg, StemTube tube, uint vertex)
 {
-    uint cols = tube.Sides + 1u;
-    uint row = vertex / cols;
-    uint col = vertex % cols;
+    uint cols = tube.PatchSides + 1u;
+    uint row = tube.FirstRow + vertex / cols;
+    uint col = tube.FirstSide + vertex % cols;
     StemPoint p;
     p.V = float(row) / float(tube.Rows);
 
@@ -102,6 +162,7 @@ public StemPoint StemTubePoint(StemSegmentRecord seg, StemTube tube, uint vertex
 
     // Snap start/end rings to each ring's own deterministic side count so adjacent segments join without cracks.
     uint sides = row == 0u ? tube.Sides0 : (row == tube.Rows ? tube.Sides1 : tube.Sides);
+    p.Sides = sides;
     p.Angle = col == tube.Sides ? TwoPi : (float((col * sides) / tube.Sides) / float(sides)) * TwoPi;
     p.Normal = right * cos(p.Angle) + up * sin(p.Angle);
     p.Radius = StemRadius(seg, p.V, p.Angle, p.RootSlope);
@@ -119,8 +180,8 @@ public float3 StemSnowOffset(StemPoint p, float season)
 public uint3 StemTubeTriangle(StemTube tube, uint n)
 {
     uint quad = n >> 1u;
-    uint cols = tube.Sides + 1u;
-    uint a = (quad / tube.Sides) * cols + quad % tube.Sides;
+    uint cols = tube.PatchSides + 1u;
+    uint a = (quad / tube.PatchSides) * cols + quad % tube.PatchSides;
     uint c = a + cols;
     return (n & 1u) == 0u ? uint3(a, a + 1u, c + 1u) : uint3(a, c + 1u, c);
 }

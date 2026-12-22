@@ -3,10 +3,13 @@ import sundex;
 import r3d_common;
 import tree_common;
 import tree_stems;
+import tree_bark_maps;
 import seasons;
 import tree_occlusion;
 
 #include "tree_stem_groups.slang"
+
+[[vk::binding(10, 0)]] StructuredBuffer<TreeSpeciesGpu> Species;
 
 struct StemDepthVertex
 {
@@ -23,26 +26,43 @@ bool DrawsStem(uint place, uint perGroup, out uint idx)
     return CameraDrawsStem(Segments, Counters, TreeDraw, place, perGroup, idx);
 }
 
+uint StemPatches(uint idx)
+{
+    StemSegmentRecord seg = Segments[idx];
+    return CameraStemPatches(seg, Species[UnpackSpecies(seg.Meta)], TreeDraw);
+}
+
 [shader("mesh")]
 [outputtopology("triangle")]
 [numthreads(64, 1, 1)]
 void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, STEM_PAYLOAD
     OutputVertices<StemDepthVertex, 64> verts, OutputIndices<uint3, 124> tris)
 {
-    uint idx = GROUP_STEM;
+    uint patch;
+    uint idx = GROUP_STEM(patch);
     if (idx == NoStem)
     {
         SetMeshOutputCounts(0u, 0u);
         return;
     }
     StemSegmentRecord seg = Segments[idx];
-    StemTube tube = CameraStemTube(seg, TreeDraw);
+    TreeSpeciesGpu species = Species[UnpackSpecies(seg.Meta)];
+    bool relief = StemsHavePatches && StemHasRelief(seg, species);
+    StemTube tube = CameraStemTube(seg, relief, TreeDraw);
+    tube.SelectPatch(patch);
+    if (StemPatchHidden(seg, tube))
+    {
+        SetMeshOutputCounts(0u, 0u);
+        return;
+    }
     SetMeshOutputCounts(tube.VertexCount, tube.TriangleCount);
 
     if (lane < tube.VertexCount)
     {
         StemPoint p = StemTubePoint(seg, tube, lane);
-        p.Position += StemSnowOffset(p, TreeDraw.Season);
+        float3 snow = StemSnowOffset(p, TreeDraw.Season);
+        if (relief) p.Position += StemRelief(seg, tube, p, species);
+        p.Position += snow;
 
         StemDepthVertex o;
         o.Pos = mul(float4(p.Position, 1.0), View.ViewProjection);

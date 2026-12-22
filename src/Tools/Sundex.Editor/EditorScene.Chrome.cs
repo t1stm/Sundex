@@ -269,7 +269,8 @@ public sealed partial class EditorScene
         "water" =>
         [
             Item("Lake", () => _state.OnAddWaterBody?.Invoke(WaterBodyKind.Lake)),
-            Item("Ocean", () => _state.OnAddWaterBody?.Invoke(WaterBodyKind.Ocean))
+            Item("Ocean", () => _state.OnAddWaterBody?.Invoke(WaterBodyKind.Ocean)),
+            Item("Natural lakes and streams", _state.OnGenerateWater)
         ],
         "splines" => [Item("New spline", _state.OnNewSpline)],
         "spawns" => [Item("Spawn at camera", _state.OnAddSpawnAtCamera)],

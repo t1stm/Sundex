@@ -1,5 +1,5 @@
 // One-time startup pass: fits a tight, conservative 8-vertex convex cutout octagon
-// to each of the 6 baked twig atlas tiles (128x256) from TwigColor's alpha channel.
+// to each of the 6 baked twig atlas tiles (256x512) from TwigColor's alpha channel.
 // Eliminates ~55-65% of empty-alpha candidate ray hits in tree leaf BLASes.
 import tree_twigs;
 
@@ -27,9 +27,9 @@ void computeMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex)
     float vMin = 2.0, vMax = -1.0;
     float dBR = -10.0, dTR = -10.0, dTL = -10.0, dBL = -10.0;
 
-    // 256 rows / 64 lanes = 4 rows per lane.
-    uint rowStart = lane * 4u;
-    for (uint r = 0u; r < 4u; r++)
+    uint rows = TwigTileSize.y / 64u;
+    uint rowStart = lane * rows;
+    for (uint r = 0u; r < rows; r++)
     {
         uint y = rowStart + r;
         float v = (float(y) + 0.5) * invTileH;

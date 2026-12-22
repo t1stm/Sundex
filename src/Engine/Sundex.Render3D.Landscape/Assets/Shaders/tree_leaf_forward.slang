@@ -18,9 +18,9 @@ import tree_occlusion;
 [[vk::binding(18, 0)]] Sampler2D TwigMaterial;
 
 static const uint BackLightCells = 1u; // radiance cache cells read for the light on the back of a leaf: 1, or 4 to blend them
-static const float CrownNormalBlend = 0.58;
+static const float CrownNormalBlend = 0.45;
 static const float CrownAoFloor = 0.10;
-static const float CrownSunOcclusion = 0.42;
+static const float CrownSunOcclusion = 0.55;
 static const float CrownBounceStrength = 0.028;
 static const float3 ClusterTintVariation = float3(0.055, 0.042, 0.025);
 
@@ -133,7 +133,7 @@ TreeForwardOutput fragmentMain(LeafForwardVertex i, bool isFrontFace : SV_IsFron
     float4 material = saturate(TwigMaterial.SampleGrad(grad.AtlasUv, grad.Ddx, grad.Ddy) * inverseAlpha);
     float thickness = material.b;
     float blade = 1.0 - smoothstep(0.76, 1.0, thickness);
-    float detail = 1.0 - smoothstep(3.0, 6.0, grad.Lod);
+    float detail = 1.0 - smoothstep(4.0, 7.0, grad.Lod);
     float2 slope = (material.rg * 2.0 - 1.0) * detail;
     uint species = LeafSpecies(i.Meta);
     bool spruce = species == 2u;

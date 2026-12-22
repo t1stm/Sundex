@@ -10,7 +10,7 @@ public static const float TwoPi = 6.28318530718;
 public static const float GoldenAngleRad = 2.39996322973; // 137.5 deg
 public static const uint MaxGroupsPerDimension = 65535u;
 public static const uint StemTaskGroupSize = 32u;
-public static const uint LeafTaskGroupSize = 32u;
+public static const uint LeafTaskGroupSize = 128u;
 public static const uint LeavesPerMeshGroup = 16u;
 
 // Counter buffer indices.
@@ -190,6 +190,9 @@ public uint PackSegmentExtra(uint sides, float stand)
 {
     return (clamp(sides, 3u, 15u) & 0xFu) | ((uint(round(saturate(stand) * 15.0)) & 0xFu) << 4u);
 }
+// How often the baked bark goes around a trunk, in the three bits that no view uses.
+public uint PackBarkTurns(uint turns) { return min(turns, 7u) << 13u; }
+public uint SegmentBarkTurns(uint meta) { return (meta >> 13u) & 7u; }
 public uint SegmentMaxSides(uint meta) { return max((meta >> 24u) & 0xFu, 3u); }
 public float SegmentStandCoverage(uint meta) { return float((meta >> 28u) & 0xFu) * (1.0 / 15.0); }
 public uint PackTreeCoverage(float camera, float shadow)
@@ -253,7 +256,7 @@ public struct TreeCoverageOutput
 public float2 TwigCardSize(TreeSpeciesGpu species, bool spruce)
 {
     return float2(species.LeafLength, species.LeafWidth)
-        * (spruce ? float2(1.32, 2.15) : float2(1.46, 1.58));
+        * (spruce ? float2(1.32, 3.40) : float2(1.46, 1.58));
 }
 
 public float StemRadius(StemSegmentRecord seg, float v, float angle, out float rootSlope)

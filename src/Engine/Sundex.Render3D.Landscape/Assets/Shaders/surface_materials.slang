@@ -3,6 +3,7 @@ module surface_materials;
 import r3d_lighting;
 import surface_noise;
 import level_data;
+import tree_bark;
 
 public struct ProceduralSurface
 {
@@ -10,6 +11,7 @@ public struct ProceduralSurface
     public float AmbientOcclusion;
     public float Height;
     public float Displacement;
+    public float Cover; // of moss and litter, over the ground's bare soil
 };
 
 ProceduralSurface materialSurface(float3 albedo, float3 normal, float roughness, float ao, float height, float coarseHeight)
@@ -24,6 +26,7 @@ ProceduralSurface materialSurface(float3 albedo, float3 normal, float roughness,
     result.AmbientOcclusion = ao;
     result.Height = height;
     result.Displacement = coarseHeight;
+    result.Cover = 1.0;
     return result;
 }
 
@@ -249,7 +252,9 @@ public ProceduralSurface evaluateGroundSurface(
     float roughness = 0.82 + 0.17 * lightness - 0.12 * h.Pebble + 0.18 * relief.Cavity;
     float3 bumped = heightToNormal(normal, float3(relief.Gradient.x, 0.0, relief.Gradient.y), settings.NormalIntensity);
 
-    return materialSurface(albedo, bumped, roughness, relief.AmbientOcclusion, h.Full, h.Coarse);
+    ProceduralSurface surface = materialSurface(albedo, bumped, roughness, relief.AmbientOcclusion, h.Full, h.Coarse);
+    surface.Cover = max(h.Moss, smoothstep(0.012, 0.16, h.Litter.x));
+    return surface;
 }
 
 public ProceduralSurface evaluateGroundSurfaceRecord(
@@ -276,7 +281,9 @@ public ProceduralSurface evaluateGroundSurfaceRecord(
     float roughness = clamp(mat.LowColorRoughness.w + 0.12 * (lightness - 0.5) - 0.10 * h.Pebble + 0.16 * relief.Cavity, 0.45, 0.99);
     float3 bumped = heightToNormal(normal, float3(relief.Gradient.x, 0.0, relief.Gradient.y), settings.NormalIntensity);
 
-    return materialSurface(albedo, bumped, roughness, relief.AmbientOcclusion, h.Full, h.Coarse);
+    ProceduralSurface surface = materialSurface(albedo, bumped, roughness, relief.AmbientOcclusion, h.Full, h.Coarse);
+    surface.Cover = max(h.Moss, smoothstep(0.012, 0.16, h.Litter.x));
+    return surface;
 }
 
 static const float BarkCavityStrength = 0.72;
@@ -332,31 +339,21 @@ struct BarkField
     float2 P;
     float2 Footprint;
     int Period;
-    uint Species;
     uint Octaves;
     float BaseMask;
     float2 Warp;
     float2x2 WarpSlope;
     float3 Undulation;   // value and slope, as all of these
-    float3 FurrowDepth;  // oak
-    float FurrowFade;
-    Furrows Broad;
-    float3 SplitBreakup;
-    float SplitFade;
-    Furrows Splits;
-    float3 LenticelSpacing; // birch
+    float3 LenticelSpacing;
     float LenticelFade;
     float3 Paper;
-    float PlateFade;     // spruce
-    FeaturePoints Plates;
 
-    static BarkField around(float2 p, float2 footprint, int period, uint species, float baseMask, SurfaceMaterialSettings settings)
+    static BarkField around(float2 p, float2 footprint, int period, float baseMask, SurfaceMaterialSettings settings)
     {
         BarkField field = (BarkField)0;
         field.P = p;
         field.Footprint = footprint;
         field.Period = period;
-        field.Species = species;
         field.Octaves = settings.NoiseOctaves;
         field.BaseMask = baseMask;
         float pixel = barkFootprint(footprint);
@@ -366,96 +363,40 @@ struct BarkField
         field.WarpSlope = settings.WarpStrength * warp.Slope;
         float2 q = p + field.Warp;
         field.Undulation = surfaceFbmSlope(q, slowOctaves, pixel, period);
-        if (species == 0u)
-        {
-            field.FurrowFade = frequencyFade(pixel * 1.7);
-            if (field.FurrowFade > 0.0)
-            {
-                field.FurrowDepth = surfacePerlinSlope(q * float2(1.0, 0.72) + float2(8.13, 30.75), period) * float3(1.0, 1.0, 0.72);
-                field.Broad = Furrows::around(q.x, period);
-            }
-            field.SplitFade = frequencyFade(barkFootprint(footprint * float2(3.6, 1.8)));
-            if (field.SplitFade > 0.0)
-            {
-                field.SplitBreakup = surfacePerlinSlope(p * float2(2.0, 1.8) + float2(19.2, 11.4), period * 2) * float3(1.0, 2.0, 1.8);
-                field.Splits = Furrows::around(q.x * 2.0 + 0.38 * (field.SplitBreakup.x - 0.5) + 9.21, period * 2);
-            }
-        }
-        else if (species == 1u)
-        {
-            field.LenticelFade = frequencyFade(barkFootprint(footprint * float2(1.0, 27.0)));
-            if (field.LenticelFade > 0.0)
-                field.LenticelSpacing = surfacePerlinSlope(p * float2(2.0, 3.2) + float2(37.91, 48.51), period * 2) * float3(1.0, 2.0, 3.2);
-            field.Paper = surfacePerlinSlope(q * float2(2.0, 2.7) + 0.37, period * 2) * float3(1.0, 2.0, 2.7);
-        }
-        else
-        {
-            field.PlateFade = frequencyFade(pixel);
-            if (field.PlateFade > 0.0) field.Plates = FeaturePoints::around(q, period);
-        }
+        field.LenticelFade = frequencyFade(barkFootprint(footprint * float2(1.0, 27.0)));
+        if (field.LenticelFade > 0.0)
+            field.LenticelSpacing = surfacePerlinSlope(p * float2(2.0, 3.2) + float2(37.91, 48.51), period * 2) * float3(1.0, 2.0, 3.2);
+        field.Paper = surfacePerlinSlope(q * float2(2.0, 2.7) + 0.37, period * 2) * float3(1.0, 2.0, 2.7);
         return field;
     }
 
-    float coarseHeight(float2 offset, out float2 warped, out float plate)
+    float coarseHeight(float2 offset, out float2 warped)
     {
         warped = offset + mul(WarpSlope, offset);
-        plate = 0.0;
-        float height = 0.52 + 0.24 * (extend(Undulation, warped) - 0.5);
-        if (Species == 0u)
-        {
-            if (FurrowFade > 0.0)
-                height -= 0.34 * Broad.groove(warped.x) * smoothstep(0.24, 0.64, extend(FurrowDepth, warped)) * FurrowFade;
-        }
-        else if (Species == 2u && PlateFade > 0.0)
-        {
-            plate = 1.0 - smoothstep(0.08, 0.76, Plates.nearestSquare(warped));
-            height += (plate - 0.45) * PlateFade * 0.28;
-        }
-        return height;
+        return 0.52 + 0.24 * (extend(Undulation, warped) - 0.5);
     }
 
     BarkHeight sample(float2 offset)
     {
         float2 warped;
-        float plate;
-        float coarse = coarseHeight(offset, warped, plate);
+        float coarse = coarseHeight(offset, warped);
         float2 p = P + offset;
-        float2 grainScale = Species == 1u ? float2(8.0, 28.0) : float2(4.0, Species == 0u ? 9.0 : 5.0);
+        const float2 grainScale = float2(8.0, 28.0);
         float grain = surfaceFbm(p * grainScale, Octaves, barkFootprint(Footprint * grainScale), Period * int(grainScale.x)) - 0.5;
 
         BarkHeight h;
         h.Coarse = coarse;
         h.Lenticel = 0.0;
-        h.Peel = 0.0;
-        if (Species == 0u)
+        if (LenticelFade > 0.0)
         {
-            float splits = 0.0;
-            if (SplitFade > 0.0)
-            {
-                float x = warped.x * 2.0 + 0.38 * dot(SplitBreakup.yz, offset);
-                splits = Splits.groove(x) * smoothstep(0.30, 0.68, extend(SplitBreakup, offset)) * SplitFade;
-            }
-            h.Full = saturate(coarse + grain * 0.58 - splits * 0.21);
+            float2 streakPos = p * float2(1.0, 27.0) + (Warp + warped - offset) * float2(0.7, 1.3);
+            float streak = surfacePerlin(streakPos + float2(12.37, 7.11), Period);
+            h.Lenticel = smoothstep(0.63, 0.81, streak) * smoothstep(0.35, 0.62, extend(LenticelSpacing, offset)) * LenticelFade;
         }
-        else if (Species == 1u)
-        {
-            if (LenticelFade > 0.0)
-            {
-                float2 streakPos = p * float2(1.0, 27.0) + (Warp + warped - offset) * float2(0.7, 1.3);
-                float streak = surfacePerlin(streakPos + float2(12.37, 7.11), Period);
-                h.Lenticel = smoothstep(0.63, 0.81, streak) * smoothstep(0.35, 0.62, extend(LenticelSpacing, offset)) * LenticelFade;
-            }
-            float paper = extend(Paper, warped);
-            h.Peel = BaseMask * smoothstep(0.52, 0.72, paper);
-            float curl = BaseMask * smoothstep(0.43, 0.56, paper) * (1.0 - smoothstep(0.56, 0.66, paper));
-            h.Full = saturate(coarse + grain * (0.18 + 0.32 * h.Peel) + 0.10 * curl - 0.18 * h.Peel - 0.19 * h.Lenticel);
-        }
-        else
-        {
-            float tier = plate * 4.0;
-            float stepped = (floor(tier) + smoothstep(0.26, 0.74, frac(tier))) * 0.25;
-            h.Full = saturate(coarse + (stepped - plate) * PlateFade * 0.34 + grain * 0.49);
-        }
+        float paper = extend(Paper, warped);
+        h.Peel = BaseMask * smoothstep(0.52, 0.72, paper);
+        float curl = BaseMask * smoothstep(0.43, 0.56, paper) * (1.0 - smoothstep(0.56, 0.66, paper));
+        h.Full = saturate(coarse + grain * (0.18 + 0.32 * h.Peel) + 0.10 * curl - 0.18 * h.Peel - 0.19 * h.Lenticel);
         return h;
     }
 };
@@ -647,10 +588,98 @@ struct BarkMacroField
 
 public ProceduralSurface evaluateBarkSurface(
     float3 barkCoord, float2 pixelSize, float seed, uint species, bool trunk,
+    float3 normal, float3 tangent, float3 toCamera, float distance, float4 barkColor, SurfaceMaterialSettings settings,
+    BakedBark baked, float pixelAngle)
+{
+    float3 bitangent = cross(normal, tangent);
+    BarkFine fine = HasBakedBark(species)
+        ? bakedBark(baked, species, normal, tangent, bitangent, barkColor)
+        : birchBark(barkCoord, pixelSize, seed, trunk, normal, tangent, toCamera, distance, barkColor, settings);
+    float3 albedo = fine.Albedo;
+    float3 bumped = fine.Normal;
+    float ao = fine.AmbientOcclusion;
+    float crevice = fine.Crevice;
+    float roughness = fine.Roughness;
+    float2 metresPerUv = float2(max(barkCoord.z, 0.06), 1.0);
+
+    // Macro layer: centimetre-to-decimetre structure that stays resolvable after the fine marks filter out.
+    float macroWeight = 1.0 - smoothstep(40.0, 50.0, distance);
+    if (macroWeight > 0.0)
+    {
+        BarkMacroPoint at;
+        at.Uv = barkCoord.xy;
+        at.Footprint = pixelSize;
+        at.Seed = seed;
+        at.Species = species;
+        at.Trunk = trunk;
+        BarkMacroField macro = BarkMacroField::around(at);
+        // The baked bark has furrows of its own, until they are too small to see.
+        if (HasBakedBark(species)) macro.FurrowFade *= smoothstep(0.004, 0.016, distance * pixelAngle);
+        BarkMacro m = macro.sample(0.0);
+        // The step follows the pixel but never drops below 12 mm, so broad grooves keep a slope.
+        float2 metres = max(pixelSize * metresPerUv, float2(0.012));
+        float2 d = metres / metresPerUv;
+        float left = macro.sample(float2(-d.x, 0.0)).Height;
+        float right = macro.sample(float2(d.x, 0.0)).Height;
+        float below = macro.sample(float2(0.0, -d.y)).Height;
+        float above = macro.sample(float2(0.0, d.y)).Height;
+        float2 slope = heightGradient(float2(left, below), float2(right, above), metres);
+        bumped = heightToNormal(bumped, tangent * slope.x + bitangent * slope.y, macroWeight * BarkMacroRelief);
+        // Fine bark leads up close on oak and spruce; macro colour reaches full strength by 14 m.
+        float colourWeight = macroWeight * (species == 1u ? 1.0 : lerp(0.45, 1.0, smoothstep(4.0, 14.0, distance)));
+        albedo = lerp(albedo, albedo * m.Tint, colourWeight);
+        albedo = lerp(albedo, m.Cover.rgb, m.Cover.a * colourWeight);
+        ao *= 1.0 - 1.35 * m.Cavity * colourWeight;
+        crevice = max(crevice, saturate(m.Cavity * colourWeight * 2.0));
+        // Filtered-out fine relief becomes roughness, so distant trunks do not turn glossy.
+        float lost = 1.0 - frequencyFade(barkFootprint(pixelSize * settings.Scale * 2.0));
+        roughness += 0.10 * lost * macroWeight;
+    }
+    return materialSurface(albedo * (1.0 - BarkCavityAlbedo * crevice), bumped, roughness, ao, fine.Height, fine.Coarse);
+}
+
+// The bark's look up close, before the macro layer.
+struct BarkFine
+{
+    float3 Albedo;
+    float3 Normal;
+    float Roughness;
+    float AmbientOcclusion;
+    float Crevice;
+    float Height;
+    float Coarse;
+};
+
+BarkFine bakedBark(BakedBark baked, uint species, float3 normal, float3 tangent, float3 bitangent, float4 barkColor)
+{
+    BarkFine fine;
+    float plate = smoothstep(0.22, 0.78, baked.Height);
+    float3 deep = barkColor.rgb * float3(0.46, 0.36, 0.27);
+    // The oldest cork on top has greyed, and what has flaked off shows the browner layers below.
+    float3 weathered = barkColor.rgb * lerp(float3(1.05, 0.95, 0.84), float3(2.15, 2.28, 2.52), baked.Tone);
+    if (species == 2u)
+    {
+        // A spruce sheds its grey scales, and the bark under them is redder.
+        deep = barkColor.rgb * float3(0.66, 0.54, 0.48);
+        weathered = barkColor.rgb * lerp(float3(0.92, 1.02, 1.10), float3(1.62, 2.12, 2.72), baked.Tone);
+    }
+    fine.Albedo = lerp(deep, weathered, plate);
+    fine.Normal = normalize(tangent * baked.Normal.x + bitangent * baked.Normal.y + normal * baked.Normal.z);
+    fine.Roughness = barkColor.w;
+    fine.AmbientOcclusion = baked.Occlusion;
+    fine.Crevice = saturate(1.0 - baked.Occlusion);
+    fine.Height = baked.Height;
+    fine.Coarse = baked.Height;
+    return fine;
+}
+
+// Birch: smooth paper with dark streaks across it, peeling near the ground.
+BarkFine birchBark(
+    float3 barkCoord, float2 pixelSize, float seed, bool trunk,
     float3 normal, float3 tangent, float3 toCamera, float distance, float4 barkColor, SurfaceMaterialSettings settings)
 {
     int period = int(clamp(round(settings.Scale), 1.0, 128.0));
-    float axialScale = float(period) * (species == 0u ? 0.11 : (species == 1u ? 0.14 : 0.48));
+    float axialScale = float(period) * 0.14;
     float2 scale = float2(float(period), axialScale);
     float2 p = (barkCoord.xy + float2(seed, seed * 31.7)) * scale;
     float2 footprint = pixelSize * scale;
@@ -658,13 +687,12 @@ public ProceduralSurface evaluateBarkSurface(
     float2 metresPerUv = float2(max(barkCoord.z, 0.06), 1.0);
 
     float baseMask = trunk ? 1.0 - smoothstep(0.22, 1.45, barkCoord.y) : 0.0;
-    BarkField field = BarkField::around(p, footprint, period, species, baseMask, settings);
+    BarkField field = BarkField::around(p, footprint, period, baseMask, settings);
     float2 shift = 0.0;
     if (distance < 12.0 && settings.DisplacementHeight > 0.0 && dot(toCamera, normal) > 0.15)
     {
         float2 warped;
-        float plate;
-        float coarse = field.coarseHeight(0.0, warped, plate);
+        float coarse = field.coarseHeight(0.0, warped);
         // Bark has its own 8..12 m fade, so pass distance 0 to skip the shared ground fade.
         float relief = (coarse - 0.5) * settings.DisplacementHeight * (1.0 - smoothstep(8.0, 12.0, distance));
         float3 offset = surfaceParallax(relief, 0.0, toCamera, normal);
@@ -683,62 +711,25 @@ public ProceduralSurface evaluateBarkSurface(
     float ao = 1.0 - BarkCavityStrength * crevice;
     float3 bumped = heightToNormal(normal, tangent * gradient.x + bitangent * gradient.y, settings.NormalIntensity);
 
-    float3 albedo;
-    if (species == 0u)
-    {
-        float weathered = smoothstep(0.34, 0.66, h.Full);
-        albedo = barkColor.rgb * lerp(float3(0.63, 0.57, 0.52), float3(1.48, 1.48, 1.54), weathered);
-    }
-    else if (species == 1u)
-    {
-        albedo = barkColor.rgb * (0.76 + 0.52 * h.Full);
-        albedo = lerp(albedo, float3(0.115, 0.078, 0.057), h.Peel * 0.78);
-        albedo = lerp(albedo, float3(0.031, 0.024, 0.019), h.Lenticel * 0.92);
-    }
-    else
-    {
-        float3 tint = lerp(float3(1.0), float3(1.32, 1.14, 0.96), smoothstep(0.45, 0.76, h.Full));
-        albedo = barkColor.rgb * (0.56 + 0.94 * h.Full) * tint;
-    }
+    float3 albedo = barkColor.rgb * (0.76 + 0.52 * h.Full);
+    albedo = lerp(albedo, float3(0.115, 0.078, 0.057), h.Peel * 0.78);
+    albedo = lerp(albedo, float3(0.031, 0.024, 0.019), h.Lenticel * 0.92);
     float roughness = barkColor.w + (h.Full - 0.5) * 0.18 + h.Peel * 0.22 + cavity * 0.22;
 
-    // Macro layer: centimetre-to-decimetre structure that stays resolvable after the fine marks filter out.
-    float macroWeight = 1.0 - smoothstep(40.0, 50.0, distance);
-    if (macroWeight > 0.0)
-    {
-        BarkMacroPoint at;
-        at.Uv = barkCoord.xy;
-        at.Footprint = pixelSize;
-        at.Seed = seed;
-        at.Species = species;
-        at.Trunk = trunk;
-        BarkMacroField macro = BarkMacroField::around(at);
-        BarkMacro m = macro.sample(0.0);
-        // The step follows the pixel but never drops below 12 mm, so broad grooves keep a slope.
-        float2 metres = max(pixelSize * metresPerUv, float2(0.012));
-        float2 d = metres / metresPerUv;
-        float left = macro.sample(float2(-d.x, 0.0)).Height;
-        float right = macro.sample(float2(d.x, 0.0)).Height;
-        float below = macro.sample(float2(0.0, -d.y)).Height;
-        float above = macro.sample(float2(0.0, d.y)).Height;
-        float2 slope = heightGradient(float2(left, below), float2(right, above), metres);
-        bumped = heightToNormal(bumped, tangent * slope.x + bitangent * slope.y, macroWeight * BarkMacroRelief);
-        // Fine bark leads up close on oak and spruce; macro colour reaches full strength by 14 m.
-        float colourWeight = macroWeight * (species == 1u ? 1.0 : lerp(0.45, 1.0, smoothstep(4.0, 14.0, distance)));
-        albedo = lerp(albedo, albedo * m.Tint, colourWeight);
-        albedo = lerp(albedo, m.Cover.rgb, m.Cover.a * colourWeight);
-        ao *= 1.0 - 1.35 * m.Cavity * colourWeight;
-        crevice = max(crevice, saturate(m.Cavity * colourWeight * 2.0));
-        // Filtered-out fine relief becomes roughness, so distant trunks do not turn glossy.
-        float lost = 1.0 - frequencyFade(barkFootprint(footprint * 2.0));
-        roughness += 0.10 * lost * macroWeight;
-    }
-    return materialSurface(albedo * (1.0 - BarkCavityAlbedo * crevice), bumped, roughness, ao, h.Full, h.Coarse);
+    BarkFine fine;
+    fine.Albedo = albedo;
+    fine.Normal = bumped;
+    fine.Roughness = roughness;
+    fine.AmbientOcclusion = ao;
+    fine.Crevice = crevice;
+    fine.Height = h.Full;
+    fine.Coarse = h.Coarse;
+    return fine;
 }
 
 public ProceduralSurface evaluateBarkSurfaceRecord(
     float3 barkCoord, float2 pixelSize, float seed, SurfaceMaterialGpu mat, bool trunk,
-    float3 normal, float3 tangent, float3 toCamera, float distance)
+    float3 normal, float3 tangent, float3 toCamera, float distance, BakedBark baked, float pixelAngle)
 {
     uint barkSpecies = mat.Variant == VariantPaperyBark ? 1u
                      : (mat.Variant == VariantPlatedBark ? 2u : 0u);
@@ -752,5 +743,5 @@ public ProceduralSurface evaluateBarkSurfaceRecord(
 
     float4 barkColor = float4(mat.HighColorGrass.rgb, mat.LowColorRoughness.w);
     return evaluateBarkSurface(barkCoord, pixelSize, seed, barkSpecies, trunk,
-        normal, tangent, toCamera, distance, barkColor, settings);
+        normal, tangent, toCamera, distance, barkColor, settings, baked, pixelAngle);
 }

@@ -1186,6 +1186,21 @@
                 <label class="btn-small" value="Attach water to river spline"/>
               </button>
 
+              <label class="section-title" value="Natural water"/>
+              <flex class="prop-row">
+                <label class="prop-label" value="Radius m"/>
+                <scrub-field class="prop-num" min="50" max="1000" step="10" value="{Context.WaterGenerateRadius.Value}"
+                             on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) Context.WaterGenerateRadius.Value = v; }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Wetness"/>
+                <scrub-field class="prop-num" min="0" max="1" step="0.01" value="{Context.WaterGenerateWetness.Value}"
+                             on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) Context.WaterGenerateWetness.Value = v; }}"/>
+              </flex>
+              <button id="generate-water" class="full-btn" on.click="{() => Context.OnGenerateWater?.Invoke()}">
+                <label class="btn-small" value="Generate lakes and streams"/>
+              </button>
+
               <if condition="{Context.HasSelectedWaterBody.Value}">
                 <label class="section-title" value="Water body"/>
                 <flex class="prop-row">

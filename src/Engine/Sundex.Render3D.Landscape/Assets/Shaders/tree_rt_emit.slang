@@ -326,7 +326,7 @@ void EmitTerminalLeaves(
 {
     bool spruce = spIdx == 2u;
     uint fullCount = TwigCardCount(sp, spruce, Fullness(sp, trunkLen, level, stemLen));
-    uint count = max(CardClusters(spruce), uint(round(float(fullCount) * Push.LeafKeep)));
+    uint count = max(MinTwigCards(spruce), uint(round(float(fullCount) * Push.LeafKeep)));
 
     uint rng = HashU32(stemSeed ^ (level * 0x9E3779B1u) ^ 0x4CF5AD43u);
     float turn = NextFloat(rng) * TwoPi;

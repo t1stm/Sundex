@@ -14,7 +14,8 @@ static const float TrunkDiameterVariation = 0.16;
 static const float3 TrunkLean = float3(0.10, 0.16, 0.06); // Oak, birch, spruce.
 static const float3 TrunkSweep = float3(0.13, 0.22, 0.07);
 static const float SnagBranchScale = 0.32;
-static const float TerminalClusterSpan = 0.18; // Fraction of the terminal stem length per cluster.
+static const float SpruceCardStart = 0.12; // Where along a terminal stem its twig cards begin.
+static const float BroadleafCardStart = 0.22;
 static const float TerminalTipRadiusFraction = 0.008;
 static const float BroadleafCardCount = 0.80;
 static const float SpruceCardCount = 0.68;
@@ -178,11 +179,11 @@ public TreeBranch BranchTwig<let N : int>(TreeSpeciesGpu sp, uint level, float l
     return twig;
 }
 
-public uint CardClusters(bool spruce) { return spruce ? 3u : 2u; }
+public uint MinTwigCards(bool spruce) { return spruce ? 3u : 2u; }
 
 public uint TwigCardCount(TreeSpeciesGpu sp, bool spruce, float density)
 {
-    return max(CardClusters(spruce), uint(round(float(sp.Leaves) * density * (spruce ? SpruceCardCount : BroadleafCardCount))));
+    return max(MinTwigCards(spruce), uint(round(float(sp.Leaves) * density * (spruce ? SpruceCardCount : BroadleafCardCount))));
 }
 
 // Where twig card l of count sits on its stem. Returns how far along the stem that is, from 0 to 1.
@@ -190,12 +191,7 @@ public float PlaceTwigCard<let N : int>(bool spruce, uint l, uint count, float t
     uint segCount, float3 points[N], float3 dirs[N], float3 rights[N],
     out float3 at, out float3 cardDir, out float3 side)
 {
-    uint clusterCount = CardClusters(spruce);
-    uint cluster = l % clusterCount;
-    uint cardsInCluster = (count + clusterCount - 1u - cluster) / clusterCount;
-    float withinCluster = (float(l / clusterCount) + 0.5) / float(cardsInCluster) - 0.5;
-    float clusterCenter = lerp(spruce ? 0.33 : 0.52, 0.86, float(cluster) / float(clusterCount - 1u));
-    float t = saturate(clusterCenter + TerminalClusterSpan * withinCluster);
+    float t = lerp(spruce ? SpruceCardStart : BroadleafCardStart, 1.0, (float(l) + 0.5) / float(count));
     float3 pDir, pRight;
     StemFrame(points, dirs, rights, segCount, t, at, pDir, pRight);
 

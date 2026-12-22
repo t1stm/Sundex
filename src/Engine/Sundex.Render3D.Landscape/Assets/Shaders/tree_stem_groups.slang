@@ -1,18 +1,25 @@
 // Picks the stem segment each mesh group draws, for the tree stem passes, which include this file. A pass defines
-// DrawsStem(place, perGroup, out idx): whether it draws the segment at a place in the dispatch, and that segment's record.
-// The task stage packs the drawn segments together; with NO_TASK each mesh group tests its own.
+// DrawsStem(place, perGroup, out idx): whether it draws the segment at a place in the dispatch, and that segment's record,
+// and StemPatches(idx): how many mesh groups draw it. The task stage packs the drawn segments together; with NO_TASK each
+// mesh group tests its own and draws it whole. GROUP_STEM(patch) gives the segment a group draws and which patch of it.
 [[vk::binding(11, 0)]] StructuredBuffer<StemSegmentRecord> Segments;
 [[vk::binding(12, 0)]] StructuredBuffer<uint> Counters;
 [[vk::binding(13, 0)]] ConstantBuffer<TreeDrawUniforms> TreeDraw;
 
 static const uint NoStem = 0xFFFFFFFFu;
+#ifdef NO_TASK
+static const bool StemsHavePatches = false;
+#else
+static const bool StemsHavePatches = true;
+#endif
 
 #ifdef NO_TASK
 groupshared uint sStem;
 
 // One lane tests the segment, so a hidden one goes on the late list once.
-uint TestStem(uint group, uint lane)
+uint TestStem(uint group, uint lane, out uint patch)
 {
+    patch = 0u;
     if (lane == 0u)
     {
         uint idx;
@@ -23,15 +30,18 @@ uint TestStem(uint group, uint lane)
 }
 
 #define STEM_PAYLOAD
-#define GROUP_STEM TestStem(groupId.x + groupId.y * MaxGroupsPerDimension, lane)
+#define GROUP_STEM(patch) TestStem(groupId.x + groupId.y * MaxGroupsPerDimension, lane, patch)
 #else
 struct StemPayload
 {
+    uint Count;
     uint Indices[StemTaskGroupSize];
+    uint FirstGroup[StemTaskGroupSize]; // the first mesh group of each segment, ascending
 };
 
 groupshared StemPayload sPayload;
-groupshared uint sStemCount;
+groupshared uint sStemCount; // the segments in the top bits and their mesh groups below, counted together
+static const uint StemCountShift = 26u;
 
 [shader("amplification")]
 [numthreads(StemTaskGroupSize, 1, 1)]
@@ -43,13 +53,25 @@ void taskMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex)
     if (DrawsStem((groupId.x + groupId.y * MaxGroupsPerDimension) * StemTaskGroupSize + lane, StemTaskGroupSize, idx))
     {
         uint slot;
-        InterlockedAdd(sStemCount, 1u, slot);
-        sPayload.Indices[slot] = idx;
+        InterlockedAdd(sStemCount, (1u << StemCountShift) | StemPatches(idx), slot);
+        sPayload.FirstGroup[slot >> StemCountShift] = slot & ((1u << StemCountShift) - 1u);
+        sPayload.Indices[slot >> StemCountShift] = idx;
     }
     GroupMemoryBarrierWithGroupSync();
-    DispatchMesh(sStemCount, 1, 1, sPayload);
+    if (lane == 0u) sPayload.Count = sStemCount >> StemCountShift;
+    GroupMemoryBarrierWithGroupSync();
+    DispatchMesh(sStemCount & ((1u << StemCountShift) - 1u), 1, 1, sPayload);
+}
+
+uint PayloadStem(in StemPayload payload, uint group, out uint patch)
+{
+    uint slot = 0u;
+    for (uint step = StemTaskGroupSize / 2u; step > 0u; step /= 2u)
+        if (slot + step < payload.Count && payload.FirstGroup[slot + step] <= group) slot += step;
+    patch = group - payload.FirstGroup[slot];
+    return min(payload.Indices[slot], max(TreeDraw.MaxSegments, 1u) - 1u);
 }
 
 #define STEM_PAYLOAD in payload StemPayload payload,
-#define GROUP_STEM (groupId.x < StemTaskGroupSize ? min(payload.Indices[groupId.x], max(TreeDraw.MaxSegments, 1u) - 1u) : NoStem)
+#define GROUP_STEM(patch) PayloadStem(payload, groupId.x, patch)
 #endif

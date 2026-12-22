@@ -165,6 +165,24 @@ public sealed class LevelGpuParityTests(ITestOutputHelper output)
             }
             VerifyCase("Edited Forest", editedLevel);
 
+            // Water keeps trees away from the same places, in lakes of any shape and along rivers.
+            var wetLevel = new Level { Generator = LevelGenerator.Forest, Seed = 1337 };
+            var middle = new World(wetLevel).EvalHeight(-1088f, 1008f);
+            wetLevel.WaterBodies.Add(new LevelWaterBody
+            {
+                Kind = WaterBodyKind.Lake, Center = new Vector2(-1088f, 1008f), Elevation = middle,
+                Polygon = [new(-60f, -60f), new(20f, -60f), new(20f, 60f), new(-60f, 60f)]
+            });
+            var river = new LevelSpline
+            {
+                Kind = SplineKind.River, Width = 12f,
+                Points = [new(new Vector3(-1050f, middle, 950f)), new(new Vector3(-1055f, middle, 1060f))]
+            };
+            wetLevel.Splines.Add(river);
+            wetLevel.WaterBodies.Add(new LevelWaterBody { Kind = WaterBodyKind.River, SplineId = river.Id, Elevation = 0f });
+            wetLevel.NotifyWaterBodiesChanged();
+            VerifyCase("Forest with water", wetLevel);
+
             // Case 3: Fixed Flat base with Void exterior
             var voidLevel = new Level
             {

@@ -70,6 +70,11 @@ public sealed class RtTreeDetailGpuTests(ITestOutputHelper output)
                 var verts = MemoryMarshal.Cast<byte, float>(Read(leafVerts));
                 for (var v = 0; v < verts.Length; v += 4 * 6)
                     if (!float.IsNaN(verts[v])) leaves++;
+
+                // Lamp shadows see every drawn twig, eight vertices each, so none may fall off the end of the buffer.
+                var lampVerts = MemoryMarshal.Cast<byte, float>(Read(Buffer("LampLeafVerts")!));
+                Assert.False(float.IsNaN(lampVerts[0]));
+                Assert.True(float.IsNaN(lampVerts[^(8 * 6)]), "The lamp leaves don't fit their buffer.");
                 var indices = MemoryMarshal.Cast<byte, uint>(Read(Buffer("FullStemIndices")!));
                 for (var t = 0; t < indices.Length; t += 3)
                     if (indices[t] != 0) bark++;

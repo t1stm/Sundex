@@ -230,8 +230,7 @@ public ScatteredTree scatterTree(uint treeIdx, float2 tileOrigin, float cellSize
         speciesHeight = groundY;
     }
     if (!alive) return result;
-    float waterY;
-    if (levelSampleWaterSurface(levelData, treeXZ, waterY) && (waterY - groundY) > 0.05)
+    if (worldWaterKeepsBare(levelData, treeXZ, groundY, seed))
         return result;
     uint species = evalTreeSpecies(treeXZ, speciesHeight, seed, speciesDraw);
     float baseH = impostorBaseHeight(species);

@@ -288,6 +288,8 @@ public sealed class EditorState
 
     // Water & Hydrology authoring state
     public State<IReadOnlyList<WaterBodyRow>> WaterBodyRows { get; } = Rx.State<IReadOnlyList<WaterBodyRow>>([]);
+    public State<double> WaterGenerateRadius { get; } = Rx.State(400.0);
+    public State<double> WaterGenerateWetness { get; } = Rx.State(0.5);
     public State<bool> HasSelectedWaterBody { get; } = Rx.State(false);
     public State<string> WaterName { get; } = Rx.State("");
     public State<WaterBodyKind> WaterKind { get; } = Rx.State(WaterBodyKind.Lake);
@@ -305,9 +307,9 @@ public sealed class EditorState
     public State<double> WaterRefractionStrength { get; } = Rx.State(0.035);
     public State<double> WaterRoughness { get; } = Rx.State(0.04);
     public State<string> WaterColorSlot { get; } = Rx.State("shallow");
-    public State<Vector3> WaterActiveColor { get; } = Rx.State(new Vector3(0.14f, 0.42f, 0.38f));
-    public State<Vector3> WaterShallowColor { get; } = Rx.State(new Vector3(0.14f, 0.42f, 0.38f));
-    public State<Vector3> WaterDeepColor { get; } = Rx.State(new Vector3(0.02f, 0.08f, 0.14f));
+    public State<Vector3> WaterActiveColor { get; } = Rx.State(new Vector3(0.15f, 0.17f, 0.11f));
+    public State<Vector3> WaterShallowColor { get; } = Rx.State(new Vector3(0.15f, 0.17f, 0.11f));
+    public State<Vector3> WaterDeepColor { get; } = Rx.State(new Vector3(0.010f, 0.032f, 0.022f));
     public State<bool> WaterEnabled { get; } = Rx.State(true);
     public State<string> WaterTags { get; } = Rx.State("swimmable");
 
@@ -538,6 +540,7 @@ public sealed class EditorState
     public Action? OnAuditionSelectedAudioEmitter { get; set; }
 
     public Action<WaterBodyKind>? OnAddWaterBody { get; set; }
+    public Action? OnGenerateWater { get; set; }
     public Action<Guid>? OnSelectWaterBody { get; set; }
     public Action? OnWaterBodyChanged { get; set; }
     public Action? OnDeleteSelectedWaterBody { get; set; }

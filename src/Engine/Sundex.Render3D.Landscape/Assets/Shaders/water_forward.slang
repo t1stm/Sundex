@@ -90,48 +90,56 @@ float3 reconstructWorldPos(float2 screenUv, float rawDepth)
     return world.xyz / max(abs(world.w), 1e-6);
 }
 
-// Lightweight hierarchical screen-space reflection raymarch over SceneDepth + SceneColor.
-float4 traceWaterSsr(float3 worldPos, float3 reflDir, float2 startUv)
+float2 waterScreenUv(float4 clip)
 {
-    if (reflDir.y < -0.25)
-        return float4(0.0, 0.0, 0.0, 0.0);
+    float2 ndc = clip.xy / clip.w;
+    return float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+}
 
-    float maxDist = 42.0;
-    float t = 0.45;
-    float stepMul = 1.38;
+// Follows a reflected ray over SceneDepth, in steps that grow with the distance, to the shore across a lake.
+float4 traceWaterSsr(float3 worldPos, float3 reflDir)
+{
+    const float growth = 1.24;
     float nearP = Frame.CameraPosNear.w;
-
-    for (int i = 0; i < 12; i++)
+    float before = 0.0;
+    float t = 0.35;
+    for (int i = 0; i < 34; i++)
     {
-        float3 samplePos = worldPos + reflDir * t;
-        float4 clip = mul(float4(samplePos, 1.0), View.ViewProjection);
+        float4 clip = mul(float4(worldPos + reflDir * t, 1.0), View.ViewProjection);
         if (clip.w <= nearP)
             break;
-        float3 ndc = clip.xyz / clip.w;
-        float2 uv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-        if (any(uv < 0.01) || any(uv > 0.99))
+        float2 uv = waterScreenUv(clip);
+        if (any(uv < 0.0) || any(uv > 1.0))
             break;
-
-        float rayZ = ndc.z;
         float sceneZ = SceneDepth.SampleLevel(uv, 0.0).r;
-        // Reversed-Z: sceneZ > rayZ means scene surface is closer than the ray (ray passed behind geometry).
-        if (sceneZ > 1e-5 && sceneZ > rayZ)
+        // Reversed-Z: the scene is closer than the ray, so the ray has passed behind something.
+        if (sceneZ * clip.w > clip.z)
         {
-            float linRay = nearP / max(rayZ, 1e-6);
-            float linScene = nearP / max(sceneZ, 1e-6);
-            float thickness = linRay - linScene;
-            if (thickness > 0.0 && thickness < max(1.2, t * 0.22))
+            // What's further in front of the ray than the step is long was never reached.
+            if (clip.w - nearP / sceneZ < max(0.6, (t - before) * 1.6))
             {
-                float2 edge = min(uv, 1.0 - uv);
-                float edgeFade = smoothstep(0.01, 0.14, min(edge.x, edge.y));
-                float distFade = 1.0 - smoothstep(maxDist * 0.55, maxDist, t);
-                float3 hitColor = SceneColor.SampleLevel(uv, 0.0).rgb;
-                return float4(hitColor, edgeFade * distFade * 0.85);
+                float2 hit = uv;
+                float near = before;
+                float far = t;
+                for (int j = 0; j < 5; j++)
+                {
+                    float middle = 0.5 * (near + far);
+                    float4 c = mul(float4(worldPos + reflDir * middle, 1.0), View.ViewProjection);
+                    float2 at = waterScreenUv(c);
+                    if (SceneDepth.SampleLevel(at, 0.0).r * c.w > c.z)
+                    {
+                        far = middle;
+                        hit = at;
+                    }
+                    else near = middle;
+                }
+                float edge = min(min(hit.x, 1.0 - hit.x) * 1.6, hit.y);
+                return float4(SceneColor.SampleLevel(hit, 0.0).rgb, smoothstep(0.0, 0.08, edge));
             }
         }
-        t = min(t * stepMul + 0.35, maxDist);
+        before = t;
+        t *= growth;
     }
-
     return float4(0.0, 0.0, 0.0, 0.0);
 }
 
@@ -182,7 +190,7 @@ float4 fragmentMain(WaterVertOut i, bool isFrontFace : SV_IsFrontFace) : SV_Targ
     float effDepth = min(viewDepth, max(vertDepth * 1.45, viewDepth * 0.35));
 
     // Soft shoreline feathering (zero hard intersection edge).
-    float edgeAlpha = smoothstep(0.0, 0.08, viewDepth) * i.EdgeFeather;
+    float edgeAlpha = smoothstep(0.0, 0.045, viewDepth) * i.EdgeFeather;
     if (edgeAlpha <= 0.001)
         discard;
 
@@ -196,10 +204,10 @@ float4 fragmentMain(WaterVertOut i, bool isFrontFace : SV_IsFrontFace) : SV_Targ
     WindSample wind = sampleWindCascaded(WindTex0, WindTex1, Wind, i.WorldPos.xz);
     WaterWaveEval wave = evalGerstnerWaves(i.WorldPos.xz, time, waveScale, wind.velocity, wind.gust, distFade);
 
-    float detailFade = 1.0 - smoothstep(45.0, 220.0, camDist);
-    float2 detailGrad = float2(0.0);
-    if (detailFade > 0.0)
-        detailGrad = evalDetailRippleGrad(i.WorldPos.xz, i.FlowDir, flowSpeed, wind.velocity, time, waveScale) * detailFade;
+    float footprint = sqrt(max(length(ddx(i.WorldPos.xz)) * length(ddy(i.WorldPos.xz)), 1e-8));
+    float variance;
+    float2 detailGrad = evalDetailRippleGrad(
+        i.WorldPos.xz, i.FlowDir, flowSpeed, wind.velocity, time, waveScale, footprint, variance);
     float2 interGrad = sampleInteractiveRippleGrad(RippleTex, WaterFrame.RippleOriginAndInvSize, i.WorldPos.xz);
     float3 N = normalize(float3(
         wave.Normal.x - detailGrad.x - interGrad.x,
@@ -218,7 +226,8 @@ float4 fragmentMain(WaterVertOut i, bool isFrontFace : SV_IsFrontFace) : SV_Targ
     }
 
     // 2. Depth-guarded refraction & Beer-Lambert optical absorption.
-    float2 refractOffset = N.xz * (refractStrength * saturate(effDepth / 1.4));
+    float4 bend = mul(float4(-N.x, 0.0, -N.z, 0.0), View.ViewProjection);
+    float2 refractOffset = float2(bend.x, -bend.y) * (5.0 * refractStrength * min(effDepth, 1.5) * 0.5 / linWaterZ);
     float2 refrUv = clamp(screenUv + refractOffset, float2(0.002), float2(0.998));
     float refrRawZ = SceneDepth.SampleLevel(refrUv, 0.0).r;
     // Foreground guard: if refracted sample is closer than water pixel (reversed-Z: refrRawZ > i.Pos.z), reject offset.
@@ -233,6 +242,9 @@ float4 fragmentMain(WaterVertOut i, bool isFrontFace : SV_IsFrontFace) : SV_Targ
 
     float3 sigma = waterExtinctionCoeffs(shallowColor, deepColor, clarity);
     float3 transmittance = exp(-sigma * refrDepth);
+    // Light is absorbed on its way down to the bed too.
+    float bedDepth = refrDepth * saturate(vertDepth / max(viewDepth, 1e-3));
+    float3 toBed = exp(-sigma * bedDepth * 1.15);
 
     // Subtle sunlit underwater caustics on shallow beds.
     float sunUp = smoothstep(-0.02, 0.18, sunL.y);
@@ -242,35 +254,46 @@ float4 fragmentMain(WaterVertOut i, bool isFrontFace : SV_IsFrontFace) : SV_Targ
         Frame.CloudShadowInfo.w, Frame.HorizonColor.w, Frame.CloudShadowContrast);
     float sunVis = shadow * cloudShadow * sunUp;
 
-    float causticsFade = exp(-refrDepth * (0.45 / max(clarity * 0.25, 0.5))) * smoothstep(0.04, 0.25, refrDepth) * detailFade;
-    float caustics = evalWaterCaustics(sceneWorld.xz, time, sunL) * causticsFade * sunVis;
-    float3 bedLit = bgColor + Frame.SunColor.rgb * (Frame.SunDirIntensity.w * 0.18 * caustics);
+    float3 refrWorld = refrRawZ > 1e-6 ? reconstructWorldPos(refrUv, refrRawZ) : sceneWorld;
+    float causticsFade = smoothstep(0.05, 0.45, bedDepth) * exp(-bedDepth * 0.35) * (1.0 - smoothstep(0.02, 0.12, footprint));
+    float caustics = causticsFade * sunVis > 0.002 ? evalWaterCaustics(refrWorld.xz, time, sunL) : 0.0;
+    float3 bedLit = bgColor * toBed * (1.0 + causticsFade * sunVis * (7.0 * caustics - 0.35));
 
-    // In-scattered water volume radiance blending shallow -> deep.
-    float3 ambientWater = (Frame.AmbientSky.rgb * Frame.AmbientSky.w + Frame.SunColor.rgb * (Frame.SunDirIntensity.w * 0.24 * sunVis));
-    float3 scatterColor = lerp(shallowColor, deepColor, 1.0 - exp(-refrDepth / clarity)) * ambientWater;
+    // Fresh water scatters back a few percent of the light, so it's dark where the bed is out of sight.
+    float3 ambientWater = Frame.AmbientSky.rgb * Frame.AmbientSky.w + Frame.SunColor.rgb * (Frame.SunDirIntensity.w * 0.24 * sunVis);
+    float3 scatterColor = lerp(shallowColor * 0.20, deepColor * 0.60, 1.0 - exp(-refrDepth / clarity)) * ambientWater;
     float3 refracted = bedLit * transmittance + scatterColor * (1.0 - transmittance);
 
     // 3. Reflections: SkyLut + cloud hint + SSR raymarch with Schlick Fresnel (F0 = 0.02).
+    // Waves too small to see tilt what is reflected upwards and make the water less of a mirror near the horizon.
+    float unseen = sqrt(variance);
     float NdotV = saturate(dot(N, V));
-    float fresnel = 0.02 + 0.98 * pow(1.0 - NdotV, 5.0);
+    float fresnel = 0.02 + 0.98 * pow(1.0 - NdotV, 5.0 * exp(-2.69 * unseen)) / (1.0 + 22.7 * pow(unseen, 1.5));
     float3 R = reflect(-V, N);
+    R.y = 0.5 * (R.y + sqrt(R.y * R.y + 0.006)) + 0.9 * unseen;
+    R = normalize(R);
     float3 skyRay = normalize(float3(R.x, max(R.y, 0.008), R.z));
     float3 skyRefl = SkyLut.SampleLevel(DirectionToSkyLutUv(skyRay), 0.0).rgb;
     float cloudCov = Frame.CloudShadowInfo.z;
     if (cloudCov > 0.01 && R.y > 0.02)
     {
-        float2 clUv = float2(screenUv.x, saturate(1.0 - screenUv.y));
-        float4 clouds = CloudsTex.SampleLevel(clUv, 0.0);
-        skyRefl = skyRefl * clouds.a + clouds.rgb * 0.85;
+        float4 ahead = mul(float4(R, 0.0), View.ViewProjection);
+        if (ahead.w > 1e-3)
+        {
+            float2 clUv = waterScreenUv(ahead);
+            float seen = smoothstep(0.0, 0.1, min(clUv.x, 1.0 - clUv.x)) * smoothstep(-0.5, 0.0, clUv.y);
+            float4 clouds = CloudsTex.SampleLevel(saturate(clUv), 0.0);
+            skyRefl = lerp(skyRefl, skyRefl * clouds.a + clouds.rgb, seen);
+        }
     }
 
-    float4 ssr = traceWaterSsr(i.WorldPos, R, screenUv);
+    float4 ssr = traceWaterSsr(i.WorldPos, R);
     float3 reflection = lerp(skyRefl, ssr.rgb, ssr.a);
 
     float3 color = lerp(refracted, reflection, fresnel);
 
     // 4. Direct Sun/Moon GGX specular shimmer + clustered point/spot lights.
+    roughness = sqrt(sqrt(roughness * roughness * roughness * roughness + 2.0 * variance));
     if (sunVis > 0.001)
     {
         float spec = waterGgxSpecular(N, V, sunL, roughness);
@@ -301,11 +324,16 @@ float4 fragmentMain(WaterVertOut i, bool isFrontFace : SV_IsFrontFace) : SV_Targ
     if (foamThreshold > 0.001)
     {
         float foamNoise = evalShoreFoam(i.WorldPos.xz, i.FlowDir, flowSpeed, time);
+        // Small waves leave little foam on the shore. In rivers it gathers where fast water runs over a shallow bed.
+        bool river = body.SurfaceInfo.y > 0.5 && body.SurfaceInfo.y < 1.5;
+        float churn = river ? smoothstep(1.2, 3.4, flowSpeed) : saturate(waveScale * 1.1);
         float shoreMask = 1.0 - smoothstep(0.0, foamThreshold, vertDepth);
-        float shoreBand = smoothstep(0.28, 0.68, shoreMask * (0.55 + 0.75 * foamNoise)) * smoothstep(0.0, 0.04, viewDepth);
+        float shoreBand = smoothstep(0.70, 1.05, shoreMask * 0.35 + foamNoise * 0.80) * shoreMask * shoreMask
+                        * smoothstep(0.0, 0.03, viewDepth) * churn;
+        float rapids = river ? smoothstep(0.66, 0.92, foamNoise) * churn * (1.0 - smoothstep(0.15, 0.6, vertDepth)) : 0.0;
         float crestFoam = smoothstep(0.45, 0.85, wave.Crest * foamNoise) * 0.55;
         float rippleFoam = smoothstep(0.18, 0.55, length(interGrad)) * 0.35;
-        float foam = saturate(max(shoreBand, max(crestFoam, rippleFoam)));
+        float foam = saturate(max(max(shoreBand, rapids), max(crestFoam, rippleFoam)));
         float3 foamLit = float3(0.92, 0.96, 0.98) * (Frame.AmbientSky.rgb * Frame.AmbientSky.w + Frame.SunColor.rgb * (Frame.SunDirIntensity.w * 0.35 * sunVis) + 0.08);
         color = lerp(color, foamLit, foam * 0.85);
     }

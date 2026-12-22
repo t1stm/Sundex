@@ -13,6 +13,7 @@
       Assets/Shaders/foliage_lighting.slang;
       Assets/Shaders/forest_crown.slang;
       Assets/Shaders/grass_common.slang;
+      Assets/Shaders/ground_maps.slang;
       Assets/Shaders/level_data.slang;
       Assets/Shaders/meadow_lighting.slang;
       Assets/Shaders/meadow_surface.slang;
@@ -20,6 +21,9 @@
       Assets/Shaders/seasons.slang;
       Assets/Shaders/surface_materials.slang;
       Assets/Shaders/surface_noise.slang;
+      Assets/Shaders/tiling_noise.slang;
+      Assets/Shaders/tree_bark.slang;
+      Assets/Shaders/tree_bark_maps.slang;
       Assets/Shaders/tree_common.slang;
       Assets/Shaders/tree_growth.slang;
       Assets/Shaders/tree_leaf_groups.slang;

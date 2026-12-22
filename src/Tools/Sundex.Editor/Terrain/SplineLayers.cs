@@ -345,7 +345,9 @@ public static class SplineLayers
             }
             else if (spline.Kind == SplineKind.River)
             {
-                var across = distance / halfRoad;
+                // The banks come in here and there.
+                var narrow = 1f + 0.45f * AutoPaint.ValueNoise(x / 6f, z / 6f, 7151);
+                var across = MathF.Min(distance / halfRoad * narrow, 1f);
                 target -= MathF.Max(0f, spline.ChannelDepth) * (1f - across * across);
             }
 

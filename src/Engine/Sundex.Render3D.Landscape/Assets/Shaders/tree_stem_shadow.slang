@@ -22,13 +22,16 @@ bool DrawsStem(uint place, uint perGroup, out uint idx)
     return Push.Cascade < 2u || max(seg.R0, seg.R1) >= (Push.Cascade == 2u ? 0.022 : 0.055);
 }
 
+uint StemPatches(uint idx) { return 1u; }
+
 [shader("mesh")]
 [outputtopology("triangle")]
 [numthreads(64, 1, 1)]
 void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, STEM_PAYLOAD
     OutputVertices<StemShadowVertex, 64> verts, OutputIndices<uint3, 124> tris)
 {
-    uint idx = GROUP_STEM;
+    uint patch;
+    uint idx = GROUP_STEM(patch);
     if (idx == NoStem)
     {
         SetMeshOutputCounts(0u, 0u);

@@ -10,6 +10,7 @@ import world_terrain;
 import level_data;
 import surface_noise;
 import surface_materials;
+import ground_maps;
 import meadow_surface;
 import distant_lighting;
 import meadow_lighting;
@@ -52,6 +53,8 @@ public struct TerrainDrawUniforms
 [[vk::binding(21, 0)]] StructuredBuffer<uint> LevelData;
 [[vk::binding(22, 0)]] StructuredBuffer<SurfaceMaterialGpu> SurfaceMaterials;
 [[vk::binding(23, 0)]] Sampler2DArray MaterialAtlas;
+
+static const float BareGroundEdge = 9.0; // how sharply bare ground's relief cuts into what lies next to it
 
 struct TerrainForwardVertex
 {
@@ -226,6 +229,12 @@ float3 sampleTriplanarNormal(uint texIdx, float3 worldPos, float3 dpdx, float3 d
         blended += float3(t.x, t.y, nz * sign(N.z)) * w.z;
     }
     return normalize(lerp(N, normalize(blended), saturate(strength)));
+}
+
+// Moss and litter lie in the soil's hollows first, and its lumps and stones stick out.
+float coverOver(float cover, BareGround soil)
+{
+    return smoothstep(0.32, 0.68, cover + 1.6 * (0.5 - soil.Height) * saturate(4.0 * cover * (1.0 - cover) + 0.35));
 }
 
 float valueNoise2D(float2 p)
@@ -418,6 +427,66 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
         wTree = (1.0 - wStone) * vista.a;
     }
 
+    // Sample MaterialAtlas (4 nearest texels across level & level+1). When untouched, keep Forest's path unchanged.
+    uint paintIds[3] = { 0u, 0u, 0u };
+    float paintWeights[3] = { 0.0, 0.0, 0.0 };
+    float totalPaint = 0.0;
+    if (i.Morph > 0.01 && level < ClipmapLevels - 1u)
+    {
+        sampleMaterialAtlasLevel(i.WorldPos.xz, level, 1.0 - i.Morph, paintIds, paintWeights, totalPaint);
+        sampleMaterialAtlasLevel(i.WorldPos.xz, level + 1u, i.Morph, paintIds, paintWeights, totalPaint);
+    }
+    else
+    {
+        sampleMaterialAtlasLevel(i.WorldPos.xz, level, 1.0, paintIds, paintWeights, totalPaint);
+    }
+    totalPaint = saturate(totalPaint);
+
+    float3 dpdxW = ddx(i.WorldPos);
+    float3 dpdyW = ddy(i.WorldPos);
+    float footprint = max(length(dpdxW.xz), length(dpdyW.xz));
+    float3 sunL = -normalize(Frame.SunDirIntensity.xyz);
+
+    // Steep rocky slopes show exposed stone regardless of bilinear splat bleed.
+    float cliffMask = geology ? 0.0 : smoothstep(0.84, 0.72, N.y);
+
+    // Bare soil and rock, wherever there is any. Where they meet something else, their high points stay uncovered longest.
+    float soilShare = wDirt * (1.0 - totalPaint);
+    float rockShare = max(wStone, cliffMask) * (1.0 - totalPaint);
+    for (int k = 0; k < 3; k++)
+    {
+        uint variant = SurfaceMaterials[paintIds[k]].Variant;
+        if (variant == VariantSoil) soilShare += paintWeights[k];
+        else if (variant == VariantRock) rockShare += paintWeights[k];
+    }
+    BareGround soil = FlatGround();
+    BareGround rock = FlatGround();
+    // Soil also shows between moss and litter close by.
+    float nearFade = 1.0 - smoothstep(16.0, 46.0, dist);
+    if (max(soilShare, nearFade) > 0.004)
+        soil = SampleSoil(i.WorldPos, dpdxW, dpdyW, N, toCamera / max(dist, 1e-4), sunL, dist);
+    if (rockShare > 0.004)
+        rock = SampleRock(i.WorldPos, dpdxW, dpdyW, N, toCamera / max(dist, 1e-4), sunL, dist);
+    float soilRise = exp2(BareGroundEdge * (soil.Height - 0.5));
+    float rockRise = exp2(BareGroundEdge * (rock.Height - 0.5));
+    wDirt *= soilRise;
+    wStone *= rockRise;
+    wSum = max(wStone + wDirt + wTree + wGrass, 1e-4);
+    wStone /= wSum; wDirt /= wSum; wTree /= wSum; wGrass /= wSum;
+    if (totalPaint > 0.0005)
+    {
+        float before = paintWeights[0] + paintWeights[1] + paintWeights[2];
+        float after = 0.0;
+        for (int k = 0; k < 3; k++)
+        {
+            uint variant = SurfaceMaterials[paintIds[k]].Variant;
+            if (variant == VariantSoil) paintWeights[k] *= soilRise;
+            else if (variant == VariantRock) paintWeights[k] *= rockRise;
+            after += paintWeights[k];
+        }
+        totalPaint = saturate(after / max(after + max(before / max(totalPaint, 1e-4) - before, 0.0), 1e-4));
+    }
+
     // Distance-filtered procedural multi-scale texture (eliminates plastic smooth hills at every range!).
     float2 pFine = i.WorldPos.xz * 1.6;
     float fineFade = 1.0 - smoothstep(0.35, 1.75, length(fwidth(pFine)));
@@ -433,6 +502,7 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
     float detailMod = lerp(1.0, 0.80 + 0.40 * nFine, fineFade * 0.75)
                     * lerp(1.0, 0.84 + 0.32 * nMed, medFade * 0.85)
                     * (0.86 + 0.28 * nMacro);
+    float bareMod = (0.90 + 0.20 * nMed) * (0.86 + 0.28 * nMacro);
 
     float season = DrawInfo.Season;
     float springW = seasonSpringWeight(season);
@@ -501,13 +571,13 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
     }
     float3 treeCol = lerp(forestFloor, farCanopy, farCanopyT);
 
-    float3 baseColor = (grassCol * wGrass + dirtCol * wDirt + stoneCol * wStone + treeCol * wTree) * detailMod;
+    dirtCol *= soil.Tint * bareMod;
+    stoneCol *= rock.Tint * bareMod;
+    float3 baseColor = (grassCol * wGrass + treeCol * wTree) * detailMod + dirtCol * wDirt + stoneCol * wStone;
     // Subtle regional warmth/coolness variation across multi-km vistas.
     baseColor *= lerp(0.90, 1.12, nUltra);
 
-    // Steep rocky slopes show exposed stone regardless of bilinear splat bleed.
-    float cliffMask = geology ? 0.0 : smoothstep(0.84, 0.72, N.y);
-    baseColor = lerp(baseColor, stoneCol * detailMod, cliffMask * 0.85);
+    baseColor = lerp(baseColor, stoneCol, cliffMask * 0.85);
 
     Surface s;
     s.BaseColor = baseColor;
@@ -517,30 +587,13 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
     s.Roughness = lerp(0.95, 0.88, wStone * 0.5 + cliffMask * 0.5);
     s.Emissive = 0.0;
 
-    // Sample MaterialAtlas (4 nearest texels across level & level+1). When untouched, keep Forest's path unchanged.
-    uint paintIds[3] = { 0u, 0u, 0u };
-    float paintWeights[3] = { 0.0, 0.0, 0.0 };
-    float totalPaint = 0.0;
-    if (i.Morph > 0.01 && level < ClipmapLevels - 1u)
-    {
-        sampleMaterialAtlasLevel(i.WorldPos.xz, level, 1.0 - i.Morph, paintIds, paintWeights, totalPaint);
-        sampleMaterialAtlasLevel(i.WorldPos.xz, level + 1u, i.Morph, paintIds, paintWeights, totalPaint);
-    }
-    else
-    {
-        sampleMaterialAtlasLevel(i.WorldPos.xz, level, 1.0, paintIds, paintWeights, totalPaint);
-    }
-    totalPaint = saturate(totalPaint);
-
     float ao = 1.0;
-    float3 dpdxW = ddx(i.WorldPos);
-    float3 dpdyW = ddy(i.WorldPos);
-    float footprint = max(length(dpdxW.xz), length(dpdyW.xz));
     float paintSnowMul = 1.0;
     float paintRockW = 0.0;
     float paintSoilW = 0.0;
-    float paintMeadowW = 0.0;
     float paintTexturedW = 0.0;
+    float soilBetween = 0.0;
+    float soilUnder = 0.0;
     float3 paintTexNormal = N;
     float paintTexAo = 1.0;
     float paintTexMetallic = 0.0;
@@ -553,8 +606,8 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
         float3 texNormAccum = float3(0.0);
         float texAoAccum = 0.0;
         float texMetalAccum = 0.0;
-        uint strongestNonRockId = 0u;
-        float strongestNonRockW = 0.0;
+        uint strongestCoveredId = 0u;
+        float strongestCoveredW = 0.0;
         [unroll]
         for (int k = 0; k < 3; k++)
         {
@@ -593,16 +646,24 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
                 mCol = shadeMaterialMacro(m, lush, heightFactor, nFine, fineFade, nMed, nMacro,
                     strata, strataFilter, alpineScree, farMeadowT, farCanopyT, farCanopy,
                     season, autumnW, snowW, coniferMix, geology, forestEdges, vista, mRough);
-                mCol *= detailMod * lerp(0.90, 1.12, nUltra);
-                if (m.Variant == VariantRock) paintRockW += wk;
+                mCol *= lerp(0.90, 1.12, nUltra);
+                if (m.Variant == VariantRock)
+                {
+                    mCol *= rock.Tint * bareMod;
+                    paintRockW += wk;
+                }
+                else if (m.Variant == VariantSoil)
+                {
+                    mCol *= soil.Tint * bareMod;
+                    paintSoilW += wk;
+                }
                 else
                 {
-                    if (m.Variant == VariantSoil) paintSoilW += wk;
-                    else if (m.Variant == VariantMeadow) paintMeadowW += wk;
-                    if (wk > strongestNonRockW)
+                    mCol *= detailMod;
+                    if (wk > strongestCoveredW)
                     {
-                        strongestNonRockW = wk;
-                        strongestNonRockId = paintIds[k];
+                        strongestCoveredW = wk;
+                        strongestCoveredId = paintIds[k];
                     }
                 }
             }
@@ -616,18 +677,12 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
         {
             float3 uphill = float3(0.0, 1.0, 0.0) - N * N.y;
             float stratified = (valueNoise2D(strataP + float2(0.18, 0.0)) - strataNoise) * strataFilter;
-            float2 grainP = i.WorldPos.xz * 0.68;
-            float grain = surfacePerlin(grainP);
-            float2 grainSlope = float2(surfacePerlin(grainP + float2(0.19, 0.0)),
-                                      surfacePerlin(grainP + float2(0.0, 0.19))) - grain;
-            float grainFade = frequencyFade(footprint * 0.68);
             float effStone = lerp(wStone, paintRockW, totalPaint);
             float effDirt = lerp(wDirt, paintSoilW, totalPaint);
-            s.Normal = normalize(s.Normal - uphill * (0.32 * stratified * effStone)
-                                 - float3(grainSlope.x, 0.0, grainSlope.y) * (0.20 * grainFade * effDirt));
+            s.Normal = normalize(s.Normal - uphill * (0.32 * stratified * effStone));
             s.Roughness = clamp(lerp(s.Roughness, paintRough, totalPaint)
                                + (strata - 1.0) * strataFilter * effStone * 0.33
-                               + ((grain - 0.5) * grainFade * 0.26 - vista.b * 0.15) * effDirt, 0.05, 0.98);
+                               - vista.b * 0.15 * effDirt, 0.05, 0.98);
         }
         else
         {
@@ -647,19 +702,24 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
             s.Metallic = lerp(s.Metallic, paintTexMetallic, texBlend);
         }
 
-        // Near procedural ground detail for painted non-rock, non-textured materials.
-        float nearPaintW = totalPaint * (1.0 - paintRockW - paintTexturedW) * (1.0 - smoothstep(16.0, 46.0, dist));
-        if (nearPaintW > 0.01 && strongestNonRockW > 0.05)
+        // Near procedural ground detail for painted grass and forest floors.
+        float nearPaintW = totalPaint * (1.0 - paintRockW - paintSoilW - paintTexturedW) * nearFade;
+        if (nearPaintW > 0.01 && strongestCoveredW > 0.05)
         {
-            SurfaceMaterialGpu dom = SurfaceMaterials[strongestNonRockId];
+            SurfaceMaterialGpu dom = SurfaceMaterials[strongestCoveredId];
             float domUnder = saturate(dom.HighColorGrass.w + dom.AccentColorTrees.w);
             ProceduralSurface pGround = evaluateGroundSurfaceRecord(i.WorldPos.xz, footprint, N,
                 toCamera / max(dist, 1e-4), dist, dom, DrawInfo.Seed, domUnder);
             float3 pNear = pGround.Lighting.BaseColor;
             if (dom.Variant == VariantMeadow)
                 pNear = lerp(pNear, pNear * seasonMeadowProxyTint(season), 0.75);
-            else if (dom.Variant == VariantSoil && geology)
-                pNear *= lerp(1.08, 0.72, vista.b);
+            pGround.Cover = coverOver(pGround.Cover, soil);
+            float pBare = nearPaintW * (1.0 - pGround.Cover);
+            soilBetween += pBare;
+            s.BaseColor = lerp(s.BaseColor, dirtCol, pBare);
+            nearPaintW *= pGround.Cover;
+            soilUnder += nearPaintW;
+            pNear *= lerp(1.0, soil.Tint.g, 0.6);
             s.BaseColor = lerp(s.BaseColor, pNear, nearPaintW * 0.75);
             s.Normal = normalize(lerp(s.Normal, pGround.Lighting.Normal, nearPaintW));
             s.Roughness = lerp(s.Roughness, pGround.Lighting.Roughness, nearPaintW);
@@ -671,33 +731,65 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
         // Strata bump runs along the tangent component of world up on exposed slopes.
         float3 uphill = float3(0.0, 1.0, 0.0) - N * N.y;
         float stratified = (valueNoise2D(strataP + float2(0.18, 0.0)) - strataNoise) * strataFilter;
-        float2 grainP = i.WorldPos.xz * 0.68;
-        float grain = surfacePerlin(grainP);
-        float2 grainSlope = float2(surfacePerlin(grainP + float2(0.19, 0.0)),
-                                  surfacePerlin(grainP + float2(0.0, 0.19))) - grain;
-        float grainFade = frequencyFade(footprint * 0.68);
-        s.Normal = normalize(s.Normal - uphill * (0.32 * stratified * wStone)
-                             - float3(grainSlope.x, 0.0, grainSlope.y) * (0.20 * grainFade * wDirt));
+        s.Normal = normalize(s.Normal - uphill * (0.32 * stratified * wStone));
         s.Roughness = clamp(s.Roughness + (strata - 1.0) * strataFilter * wStone * 0.33
-                           + ((grain - 0.5) * grainFade * 0.26 - vista.b * 0.15) * wDirt, 0.65, 0.98);
+                           - vista.b * 0.15 * wDirt, 0.65, 0.98);
     }
 
     float baseDetailMask = 1.0 - totalPaint;
-    float materialWeight = baseDetailMask * (1.0 - wStone) * (1.0 - cliffMask * 0.85) * (1.0 - smoothstep(16.0, 46.0, dist));
+    float materialWeight = baseDetailMask * (wGrass + wTree) * (1.0 - cliffMask * 0.85) * nearFade;
     if (materialWeight > 0.0)
     {
-        float understory = saturate((wGrass + wTree) / max(1.0 - wStone, 1e-4));
         ProceduralSurface ground = evaluateGroundSurface(i.WorldPos.xz, footprint, N, toCamera / max(dist, 1e-4),
-            dist, GroundMaterial, DrawInfo.Seed, understory);
+            dist, GroundMaterial, DrawInfo.Seed, 1.0);
         float3 nearColor = ground.Lighting.BaseColor * lerp(1.0, 0.68, wTree);
         nearColor = lerp(nearColor, nearColor * seasonMeadowProxyTint(season), wGrass * 0.75);
-        if (geology) nearColor *= lerp(1.0, lerp(1.08, 0.72, vista.b), wDirt);
         if (forestEdges) nearColor = lerp(nearColor, forestFloor, wTree);
+        ground.Cover = coverOver(ground.Cover, soil);
+        float bare = materialWeight * (1.0 - ground.Cover) * (forestEdges ? 1.0 - wTree : 1.0);
+        soilBetween += bare;
+        s.BaseColor = lerp(s.BaseColor, dirtCol, bare);
+        materialWeight *= ground.Cover;
+        soilUnder += materialWeight;
+        nearColor *= lerp(1.0, soil.Tint.g, 0.6);
         s.BaseColor = lerp(s.BaseColor, nearColor, materialWeight);
         s.Normal = normalize(lerp(s.Normal, ground.Lighting.Normal, materialWeight));
         s.Roughness = lerp(s.Roughness, ground.Lighting.Roughness, materialWeight);
-        ao = lerp(1.0, ground.AmbientOcclusion, materialWeight);
+        ao = lerp(ao, ground.AmbientOcclusion, materialWeight);
     }
+
+    // Mud and gravel along the water, and silt over the bed further down.
+    float shoreWaterY;
+    float fromWater;
+    float aboveWater = 1e3;
+    if (levelSampleWaterNear(LevelData, i.WorldPos.xz, 3.0, shoreWaterY, fromWater))
+    {
+        aboveWater = i.WorldPos.y - shoreWaterY;
+        // Lower ground just outside of the water is behind whatever holds the water in.
+        if (aboveWater < 0.0 && fromWater > 0.0) aboveWater = 1e3;
+        aboveWater += 0.8 * smoothstep(0.8, 3.0, fromWater + 1.2 * (nMed - 0.5));
+    }
+    float shoreW = 0.0;
+    if (aboveWater < 1.0)
+    {
+        shoreW = 1.0 - smoothstep(0.12, 0.55, aboveWater + 0.55 * (nMed - 0.5) + 0.25 * (nFine - 0.5) - 0.22 * (soil.Height - 0.5));
+        shoreW *= (1.0 - totalPaint * saturate(paintRockW + paintSoilW + paintTexturedW))
+                * (1.0 - lerp(wStone, 1.0, cliffMask * 0.85) * (1.0 - totalPaint));
+        float3 shoreCol = lerp(float3(0.092, 0.074, 0.050), float3(0.190, 0.165, 0.122), smoothstep(0.3, 0.7, nMacro));
+        shoreCol = lerp(shoreCol, float3(0.135, 0.087, 0.048), totalPaint);
+        float silt = smoothstep(0.1, 1.6, -aboveWater + 0.6 * (nMed - 0.5));
+        shoreCol = lerp(shoreCol, float3(0.070, 0.066, 0.038), 0.8 * silt);
+        s.BaseColor = lerp(s.BaseColor, shoreCol * soil.Tint * bareMod, shoreW);
+        s.Normal = normalize(lerp(s.Normal, N, shoreW));
+        s.Roughness = lerp(s.Roughness, 0.92, shoreW);
+        ao = lerp(ao, 1.0, shoreW);
+    }
+
+    float bareSoil = saturate(lerp(wDirt * (1.0 - cliffMask * 0.85), paintSoilW, totalPaint) + soilBetween + shoreW);
+    float soilRelief = saturate(bareSoil + 0.6 * soilUnder); // thin moss follows the soil below it
+    float bareRock = lerp(lerp(wStone, 1.0, cliffMask * 0.85), paintRockW, totalPaint);
+    ao *= lerp(1.0, soil.Occlusion, soilRelief) * lerp(1.0, rock.Occlusion, bareRock);
+    s.Roughness = clamp(s.Roughness + soil.Roughness * bareSoil + rock.Roughness * bareRock, 0.05, 1.0);
 
     float meadowMatch = 0.0;
     float meadowWeight = 0.0;
@@ -713,23 +805,19 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
         ao = lerp(ao, 0.96, meadowMatch);
     }
 
-    // Wet shoreline darkening + glossiness within 0.4 m above active water surfaces (and submerged bed).
-    float shoreWaterY;
-    if (levelSampleWaterSurface(LevelData, i.WorldPos.xz, shoreWaterY))
+    // Wet ground is darker and shines where water fills the gaps between its grains.
+    if (aboveWater < 0.6)
     {
-        float heightAboveWater = i.WorldPos.y - shoreWaterY;
-        float wetness = 1.0 - smoothstep(-0.05, 0.42, heightAboveWater);
-        if (wetness > 0.001)
-        {
-            s.BaseColor *= lerp(1.0, 0.48, wetness);
-            s.Roughness = lerp(s.Roughness, 0.15, wetness * 0.88);
-        }
+        float wetness = 1.0 - smoothstep(-0.02, 0.30, aboveWater + 0.16 * (nMed - 0.5) + 0.12 * (soil.Height - 0.5));
+        s.BaseColor *= lerp(1.0, 0.50, wetness);
+        s.Roughness = lerp(s.Roughness, lerp(0.22, 0.45, soil.Height), wetness * 0.9 * smoothstep(-0.10, 0.0, aboveWater));
     }
 
     float canopyShelter = forestEdges ? vista.a : wTree;
     float snowNoise = 0.65 * nMacro + 0.35 * nMed;
     float snowCover = seasonGroundSnowCover(season, height, N.y, canopyShelter, snowNoise)
                     * lerp(1.0, paintSnowMul, totalPaint);
+    snowCover *= smoothstep(-0.02, 0.10, aboveWater + 0.08 * (nMed - 0.5)); // it melts in the water
     // Distant conifer slopes keep partial dark canopy contrast poking through winter snow.
     snowCover *= 1.0 - farCanopyT * wTree * coniferMix * 0.58;
 
@@ -749,6 +837,10 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
         ao = lerp(ao, 1.0, snowCover * 0.35);
     }
 
+    // Snow fills in the relief below it.
+    float bareRelief = 1.0 - 0.75 * snowCover;
+    s.Normal = normalize(s.Normal + (soil.Normal * soilRelief + rock.Normal * bareRock) * bareRelief);
+
     {
         float rtGiWeight = ((Frame.RtGiFlags & 1u) != 0u) ? (1.0 - smoothstep(95.0, 125.0, dist)) : 0.0;
         float coverage = canopyShelter * (1.0 - snowW * (1.0 - coniferMix) * 0.55);
@@ -758,8 +850,8 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
     float distantSun = distantGroundSun(HeightAtlas, VistaAtlas, i.WorldPos, DrawInfo.Seed, DrawInfo.Features,
         DrawInfo.LevelFlags, DrawInfo.LevelBounds, DrawInfo.BrushParams2.z);
     float3 v = normalize(toCamera);
-    float3 sunL = -normalize(Frame.SunDirIntensity.xyz);
-    float sunVisibility = 1.0 - 0.07 * meadowMatch * (1.0 - snowCover);
+    float sunVisibility = (1.0 - 0.07 * meadowMatch * (1.0 - snowCover))
+        * lerp(1.0, lerp(1.0, soil.SunVisible, soilRelief) * lerp(1.0, rock.SunVisible, bareRock), bareRelief);
     DirectSurfaceLighting direct = (DirectSurfaceLighting)0;
     applyDistantMeadow(s, direct, sunVisibility, i.WorldPos.xz, N, v, sunL, footprint,
         meadowWeight * (1.0 - snowCover), geology ? vista.b : lush, vista.a, Wind, WindTex0, WindTex1);

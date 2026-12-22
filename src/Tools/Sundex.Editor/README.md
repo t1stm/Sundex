@@ -24,6 +24,8 @@ Hold right mouse button to look, `W` `A` `S` `D` `Q` `E` to fly (`Shift` faster,
 
 The **Spline** tool scatters a model or a prefab along a path, such as lamp posts beside a road, with a spacing and an offset to the side, up and along. They follow the path and the ground as either changes.
 
+The **Water** tool adds lakes, rivers and oceans. **Generate lakes and streams** fills the hollows around the camera with natural lakes and carves the streams that connect them.
+
 **View > Graphics settings** changes how the editor draws: VSync, render scale, upscaling, anti-aliasing, ray-traced lighting and landscape detail. The settings belong to the editor, not to the level.
 
 Unsaved changes are autosaved to the level's `.autosave/` folder, and the editor offers to recover them after a crash. Recent levels, the graphics and control settings, the recovery marker and the assets of levels not saved yet live in `$LOCAL/SundexEditor`.

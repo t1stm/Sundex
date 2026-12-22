@@ -1362,10 +1362,10 @@ public static class LevelFile
                 var clarity = w.Clarity ?? 6.0f;
                 var shallowColor = w.ShallowColor is { Length: 3 } && Array.TrueForAll(w.ShallowColor, float.IsFinite)
                     ? new Vector3(w.ShallowColor[0], w.ShallowColor[1], w.ShallowColor[2])
-                    : new Vector3(0.14f, 0.42f, 0.38f);
+                    : new Vector3(0.15f, 0.17f, 0.11f);
                 var deepColor = w.DeepColor is { Length: 3 } && Array.TrueForAll(w.DeepColor, float.IsFinite)
                     ? new Vector3(w.DeepColor[0], w.DeepColor[1], w.DeepColor[2])
-                    : new Vector3(0.02f, 0.08f, 0.14f);
+                    : new Vector3(0.010f, 0.032f, 0.022f);
                 var foamThreshold = w.FoamThreshold ?? 0.45f;
                 var flowSpeed = w.FlowSpeed ?? 0.0f;
                 var refractionStrength = w.RefractionStrength ?? 0.035f;

@@ -79,9 +79,9 @@ internal sealed record TreeSpecies
             },
             new() { Length = 0.4f, LengthV = 0.1f, CurveV = 60f, Branches = 9, DownAngle = 45f, DownAngleV = 15f, RotateV = 40f, Sides = 3 }
         ],
-        Leaves = 10,
-        LeafLength = 0.55f,
-        LeafWidth = 0.38f,
+        Leaves = 32,
+        LeafLength = 0.45f,
+        LeafWidth = 0.32f,
         BarkColor = new Vector3(0.115f, 0.092f, 0.069f),
         BarkMaterial = new(scale: 64, noiseOctaves: 4, warpStrength: 0.20f, displacementHeight: 0.008f, normalIntensity: 0.026f),
         LeafColor = new Vector3(0.064f, 0.122f, 0.037f),
@@ -108,9 +108,9 @@ internal sealed record TreeSpecies
             },
             new() { Length = 0.55f, CurveV = 40f, Branches = 7, DownAngle = 45f, DownAngleV = 15f, Sides = 3 }
         ],
-        Leaves = 9,
-        LeafLength = 0.4f,
-        LeafWidth = 0.28f,
+        Leaves = 29,
+        LeafLength = 0.34f,
+        LeafWidth = 0.24f,
         BarkColor = new Vector3(0.44f, 0.42f, 0.37f),
         BarkMaterial = new(scale: 12, noiseOctaves: 3, warpStrength: 0.15f, displacementHeight: 0.003f, normalIntensity: 0.009f),
         LeafColor = new Vector3(0.116f, 0.186f, 0.048f),
@@ -135,8 +135,8 @@ internal sealed record TreeSpecies
                 DownAngleV = 10f, RotateV = 20f
             }
         ],
-        Leaves = 28,
-        LeafLength = 0.5f,
+        Leaves = 72,
+        LeafLength = 0.48f,
         LeafWidth = 0.12f,
         BarkColor = new Vector3(0.095f, 0.066f, 0.047f),
         BarkMaterial = new(scale: 39, noiseOctaves: 4, warpStrength: 0.18f, displacementHeight: 0.006f, normalIntensity: 0.016f),

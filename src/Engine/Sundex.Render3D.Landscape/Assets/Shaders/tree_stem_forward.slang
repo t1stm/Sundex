@@ -6,6 +6,8 @@ import r3d_atmosphere;
 import r3d_lighting;
 import tree_common;
 import tree_stems;
+import tree_bark_maps;
+import tree_bark;
 import forest_crown;
 import distant_lighting;
 import surface_materials;
@@ -45,20 +47,35 @@ bool DrawsStem(uint place, uint perGroup, out uint idx)
     return CameraDrawsStem(Segments, Counters, TreeDraw, place, perGroup, idx);
 }
 
+uint StemPatches(uint idx)
+{
+    StemSegmentRecord seg = Segments[idx];
+    return CameraStemPatches(seg, Species[UnpackSpecies(seg.Meta)], TreeDraw);
+}
+
 [shader("mesh")]
 [outputtopology("triangle")]
 [numthreads(64, 1, 1)]
 void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, STEM_PAYLOAD
     OutputVertices<StemForwardVertex, 64> verts, OutputIndices<uint3, 124> tris)
 {
-    uint idx = GROUP_STEM;
+    uint patch;
+    uint idx = GROUP_STEM(patch);
     if (idx == NoStem)
     {
         SetMeshOutputCounts(0u, 0u);
         return;
     }
     StemSegmentRecord seg = Segments[idx];
-    StemTube tube = CameraStemTube(seg, TreeDraw);
+    TreeSpeciesGpu species = Species[UnpackSpecies(seg.Meta)];
+    bool relief = StemsHavePatches && StemHasRelief(seg, species);
+    StemTube tube = CameraStemTube(seg, relief, TreeDraw);
+    tube.SelectPatch(patch);
+    if (StemPatchHidden(seg, tube))
+    {
+        SetMeshOutputCounts(0u, 0u);
+        return;
+    }
     SetMeshOutputCounts(tube.VertexCount, tube.TriangleCount);
 
     // Last frame's sway at the segment ends, for motion vectors.
@@ -72,11 +89,15 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, STEM_PAYLOA
     if (lane < tube.VertexCount)
     {
         StemPoint p = StemTubePoint(seg, tube, lane);
-        p.Position += StemSnowOffset(p, TreeDraw.Season);
+        float3 snow = StemSnowOffset(p, TreeDraw.Season);
+        // Lit as if it had no relief, which the shadow maps don't have either.
+        float3 lit = p.Position + snow;
+        if (relief) p.Position += StemRelief(seg, tube, p, species);
+        p.Position += snow;
 
         StemForwardVertex o;
         o.Pos = mul(float4(p.Position, 1.0), View.ViewProjection);
-        o.WorldPos = p.Position;
+        o.WorldPos = lit;
         o.Normal = p.Normal - p.Along * p.RootSlope;
         o.Tangent = cross(p.Along, p.Normal);
         o.BarkCoord = float3(p.Angle / TwoPi, lerp(seg.V0, seg.V1, p.V), TwoPi * p.Radius);
@@ -84,7 +105,7 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, STEM_PAYLOA
         o.PrevClip = mul(float4(p.Position + lerp(prevShift0, prevShift1, p.V), 1.0), Frame.PrevViewProj);
         o.Meta = seg.Meta;
         o.SeedHash = seg.SeedHash;
-        o.RestPos = p.Position - lerp(tube.Sway0, tube.Sway1, p.V);
+        o.RestPos = lit - lerp(tube.Sway0, tube.Sway1, p.V);
         verts[lane] = o;
     }
 
@@ -109,6 +130,9 @@ TreeForwardOutput fragmentMain(StemForwardVertex i)
     s.Emissive = 0.0;
 
     float2 pixelSize = fwidth(i.BarkCoord.xy);
+    float2 barkUv = BarkUv(sp, i.Meta, i.SeedHash, i.BarkCoord.x, i.BarkCoord.y);
+    float2 barkUvDx = ddx(barkUv);
+    float2 barkUvDy = ddy(barkUv);
     float3 toCamera = Frame.CameraPosNear.xyz - i.WorldPos;
     float distance = length(toCamera);
     float fade = 1.0 - smoothstep(40.0, 90.0, distance);
@@ -117,15 +141,23 @@ TreeForwardOutput fragmentMain(StemForwardVertex i)
     if (fade > 0.0)
     {
         float3 t = normalize(i.Tangent - s.Normal * dot(s.Normal, i.Tangent));
+        BakedBark baked = (BakedBark)0;
+        if (HasBakedBark(sp.BarkVariant))
+            baked = SampleBakedBark(sp.BarkVariant, barkUv, barkUvDx, barkUvDy,
+                sp.BarkMaterial.NormalIntensity / StandardBarkIntensity(sp.BarkVariant));
+        // A pixel's size a metre away. Not from derivatives, which jump when several pixels share a shaded color.
+        float pixelAngle = 2.0 / (Frame.ScreenProj.y * Frame.ScreenProj.w);
         ProceduralSurface bark = useMatRecord
             ? evaluateBarkSurfaceRecord(i.BarkCoord, pixelSize, i.SeedHash, barkMat, trunk,
-                s.Normal, t, toCamera / max(distance, 1e-4), distance)
+                s.Normal, t, toCamera / max(distance, 1e-4), distance, baked, pixelAngle)
             : evaluateBarkSurface(i.BarkCoord, pixelSize, i.SeedHash, sp.BarkVariant, trunk,
-                s.Normal, t, toCamera / max(distance, 1e-4), distance, sp.BarkColor, sp.BarkMaterial);
+                s.Normal, t, toCamera / max(distance, 1e-4), distance, sp.BarkColor, sp.BarkMaterial, baked, pixelAngle);
         s.BaseColor = lerp(s.BaseColor, bark.Lighting.BaseColor, fade);
         s.Normal = normalize(lerp(s.Normal, bark.Lighting.Normal, fade));
         s.Roughness = lerp(s.Roughness, bark.Lighting.Roughness, fade);
         ao = lerp(1.0, bark.AmbientOcclusion, fade);
+        // No shadow map is fine enough for furrows, so they shade themselves from the sun.
+        if (HasBakedBark(sp.BarkVariant)) sunVisibility = lerp(1.0, smoothstep(0.15, 0.85, baked.Occlusion), fade);
     }
     float season = TreeDraw.Season;
     float snowW = seasonSnowWeight(season);

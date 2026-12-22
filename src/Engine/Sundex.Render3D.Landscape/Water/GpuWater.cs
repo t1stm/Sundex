@@ -326,8 +326,8 @@ public sealed class GpuWater : ICustomGeometry3D, IDisposable
         Matrix4.Invert(ctx.ViewProjection, out var invVp);
         var lights = ctx.Scene.Lights;
         var body = _underwaterBody;
-        var shallow = body?.ShallowColor ?? new Vector3(0.14f, 0.42f, 0.38f);
-        var deep = body?.DeepColor ?? new Vector3(0.02f, 0.08f, 0.14f);
+        var shallow = body?.ShallowColor ?? new Vector3(0.15f, 0.17f, 0.11f);
+        var deep = body?.DeepColor ?? new Vector3(0.010f, 0.032f, 0.022f);
         var clarity = body?.Clarity ?? 6.0f;
 
         var u = new WaterUnderwaterUniformsGpu
@@ -431,7 +431,7 @@ public sealed class GpuWater : ICustomGeometry3D, IDisposable
                 {
                     if (body.SplineId is { } sid && level.FindSpline(sid) is { } spline)
                     {
-                        WaterMeshBuilder.AppendRiverMesh(body, spline, gpuIndex, vertices, indices, out var first, out var count);
+                        WaterMeshBuilder.AppendRiverMesh(body, spline, gpuIndex, vertices, indices, out var first, out var count, level.WaterBodies);
                         if (count > 0) AddBatch(WaterBodyKind.River, first, count);
                     }
                     break;

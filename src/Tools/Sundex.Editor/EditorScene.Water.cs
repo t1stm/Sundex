@@ -1,6 +1,8 @@
 using OpenTK.Mathematics;
+using Sundex.Editor.Terrain;
 using Sundex.Render3D;
 using Sundex.Render3D.Landscape.Levels;
+using Sundex.Render3D.Landscape.Water;
 
 namespace Sundex.Editor;
 
@@ -23,6 +25,7 @@ public sealed partial class EditorScene
         {
             PlaceWaterBodyAt(AddTarget(0f, 18f), kind);
         };
+        _state.OnGenerateWater = GenerateWater;
         _state.OnSelectWaterBody = id => SelectWaterBody(id);
         _state.OnWaterBodyChanged = ApplyWaterBodyFromUi;
         _state.OnDeleteSelectedWaterBody = DeleteSelectedWaterBody;
@@ -93,6 +96,8 @@ public sealed partial class EditorScene
             HalfExtents = new Vector2(24f, 24f),
             WaveScale = kind == WaterBodyKind.Ocean ? 1.35f : 0.85f,
             Clarity = kind == WaterBodyKind.Ocean ? 9.0f : 6.0f,
+            ShallowColor = kind == WaterBodyKind.Ocean ? new Vector3(0.10f, 0.28f, 0.30f) : new Vector3(0.15f, 0.17f, 0.11f),
+            DeepColor = kind == WaterBodyKind.Ocean ? new Vector3(0.012f, 0.050f, 0.085f) : new Vector3(0.010f, 0.032f, 0.022f),
             FlowSpeed = 0f
         };
         _runtime.AddWaterBody(body);
@@ -101,6 +106,42 @@ public sealed partial class EditorScene
         SelectWaterBody(body.Id);
         SyncUndoAndChunksUi();
         _state.StatusMessage.Value = $"Added {body.Name} at Y={body.Elevation:F1}m";
+    }
+
+    /// <summary>Fills the hollows around the camera with lakes and carves the streams between them, as one undo step.</summary>
+    private void GenerateWater()
+    {
+        var radius = Math.Clamp((float)_state.WaterGenerateRadius.Peek, 50f, 1000f);
+        var water = WaterGenerator.Generate(_runtime.World, _camera.Position.Xz, radius, (float)_state.WaterGenerateWetness.Peek);
+        if (water.Lakes.Count == 0 && water.Streams.Count == 0)
+        {
+            _state.StatusMessage.Value = "Found no room for water here. Try a larger radius or more wetness";
+            return;
+        }
+
+        var steps = new List<IUndoCommand>();
+        var touched = new List<Guid>();
+        foreach (var lake in water.Lakes) Add(lake);
+        foreach (var (course, body) in water.Streams)
+        {
+            steps.Add(new SplineEditCommand(ActiveLevel, null, course, ActiveLevel.Splines.Count, () => { }));
+            ActiveLevel.Splines.Add(course);
+            SplineLayers.Change(_runtime.World, ActiveLevel, course, course, SplineStampPlace.Top, steps, touched);
+            Add(body);
+        }
+        FollowSplines(touched, steps);
+        _undo.Push(new CompositeUndoCommand("Generate water", steps));
+        SyncMarkersUi();
+        SyncSplineUi();
+        SyncUndoAndChunksUi();
+        _state.StatusMessage.Value = $"Added {water.Lakes.Count} lakes and {water.Streams.Count} streams";
+
+        void Add(LevelWaterBody body)
+        {
+            steps.Add(new WaterBodyEditCommand(_runtime, null, body, ActiveLevel.WaterBodies.Count,
+                () => { SyncMarkersUi(); SyncUndoAndChunksUi(); }));
+            _runtime.AddWaterBody(body);
+        }
     }
 
     private void AttachWaterToActiveSpline()

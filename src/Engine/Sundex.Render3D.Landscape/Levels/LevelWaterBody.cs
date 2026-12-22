@@ -58,8 +58,8 @@ public sealed record LevelWaterBody
 
     public float WaveScale { get; init; } = 1.0f;
     public float Clarity { get; init; } = 6.0f;
-    public Vector3 ShallowColor { get; init; } = new(0.14f, 0.42f, 0.38f);
-    public Vector3 DeepColor { get; init; } = new(0.02f, 0.08f, 0.14f);
+    public Vector3 ShallowColor { get; init; } = new(0.15f, 0.17f, 0.11f);
+    public Vector3 DeepColor { get; init; } = new(0.010f, 0.032f, 0.022f);
     public float FoamThreshold { get; init; } = 0.45f;
     public float FlowSpeed { get; init; } = 0.0f;
     public float RefractionStrength { get; init; } = 0.035f;
@@ -105,6 +105,10 @@ public readonly record struct WaterGpuBox(
     uint Flags)
 {
     public const uint FlagGlobalOcean = 1u << 0;
+
+    /// <summary>Not water, but the bounds of the next boxes. How many there are is in the bits from <see cref="CountShift" /> up.</summary>
+    public const uint FlagBounds = 1u << 1;
+    public const int CountShift = 8;
 }
 
 /// <summary>
@@ -281,7 +285,11 @@ internal sealed class WaterSpatialIndex
                     lakes.Add(entry);
                     var center = (entry.MinXZ + entry.MaxXZ) * 0.5f;
                     var half = (entry.MaxXZ - entry.MinXZ) * 0.5f;
-                    if (half.X > 1e-3f && half.Y > 1e-3f)
+                    if (entry.WorldPolygon is { } outline)
+                    {
+                        AddPolygonBoxes(outline, entry.MinXZ, entry.MaxXZ, body.Elevation, gpuBoxes);
+                    }
+                    else if (half.X > 1e-3f && half.Y > 1e-3f)
                     {
                         gpuBoxes.Add(new WaterGpuBox(center.X, center.Y, half.X, half.Y, 1f, 0f, body.Elevation, 0u));
                     }
@@ -294,6 +302,8 @@ internal sealed class WaterSpatialIndex
                     {
                         rivers.Add(entry);
                         var samples = LevelSplineMath.SampleBySpacing(spline, MathF.Max(2.5f, entry.HalfWidth * 1.5f));
+                        var bounds = gpuBoxes.Count;
+                        gpuBoxes.Add(default);
                         for (var s = 0; s < samples.Count - 1; s++)
                         {
                             var a = samples[s].Position.Xz;
@@ -306,8 +316,9 @@ internal sealed class WaterSpatialIndex
                             var c = MathF.Cos(yaw);
                             var sn = MathF.Sin(yaw);
                             var elev = (samples[s].Position.Y + samples[s + 1].Position.Y) * 0.5f + body.Elevation;
-                            gpuBoxes.Add(new WaterGpuBox(mid.X, mid.Y, len * 0.5f + 0.5f, entry.HalfWidth + 0.35f, c, sn, elev, 0u));
+                            gpuBoxes.Add(new WaterGpuBox(mid.X, mid.Y, len * 0.5f + 0.5f, entry.HalfWidth, c, sn, elev, 0u));
                         }
+                        SetBounds(gpuBoxes, bounds, entry.MinXZ - new Vector2(1f), entry.MaxXZ + new Vector2(1f));
                     }
                     break;
                 }
@@ -328,6 +339,41 @@ internal sealed class WaterSpatialIndex
             [.. oceans],
             [.. gpuBoxes],
             revision);
+    }
+
+    // Rows of boxes that cover a polygon.
+    private static void AddPolygonBoxes(Vector2[] polygon, Vector2 min, Vector2 max, float elevation, List<WaterGpuBox> boxes)
+    {
+        var bounds = boxes.Count;
+        boxes.Add(default);
+        var rows = Math.Clamp((int)MathF.Ceiling((max.Y - min.Y) / 2f), 1, 64);
+        var height = (max.Y - min.Y) / rows;
+        var crossings = new List<float>();
+        for (var row = 0; row < rows; row++)
+        {
+            var z = min.Y + (row + 0.5f) * height;
+            crossings.Clear();
+            for (int i = 0, j = polygon.Length - 1; i < polygon.Length; j = i++)
+            {
+                var a = polygon[i];
+                var b = polygon[j];
+                if (a.Y > z != b.Y > z) crossings.Add((b.X - a.X) * (z - a.Y) / (b.Y - a.Y) + a.X);
+            }
+            crossings.Sort();
+            for (var i = 0; i + 1 < crossings.Count; i += 2)
+                boxes.Add(new WaterGpuBox((crossings[i] + crossings[i + 1]) * 0.5f, z,
+                    (crossings[i + 1] - crossings[i]) * 0.5f, height * 0.5f, 1f, 0f, elevation, 0u));
+        }
+        SetBounds(boxes, bounds, min, max);
+    }
+
+    private static void SetBounds(List<WaterGpuBox> boxes, int at, Vector2 min, Vector2 max)
+    {
+        var center = (min + max) * 0.5f;
+        var half = (max - min) * 0.5f;
+        var count = (uint)(boxes.Count - at - 1);
+        boxes[at] = new WaterGpuBox(center.X, center.Y, half.X, half.Y, 1f, 0f, 0f,
+            WaterGpuBox.FlagBounds | count << WaterGpuBox.CountShift);
     }
 
     public bool MatchesLevel(Level level)

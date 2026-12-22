@@ -157,6 +157,7 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
     private readonly Pipeline _depthOnlyPipeline;
     private readonly Pipeline _shadowPipeline;
     private readonly LitPipeline _forwardPipeline;
+    private readonly GroundMaps _ground;
 
     // Lazy-initialized RT terrain BLAS LRU state (zero allocation when RT unsupported or disabled).
     private bool _rtInitialized;
@@ -191,6 +192,7 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
         _shaders = shaders;
         _world = world;
         _wind = wind;
+        _ground = new GroundMaps(shaders);
         _rtSupported = device.Capabilities.SupportsRayQuery && device.Capabilities.SupportsAccelerationStructure;
 
         HeightAtlas = new GPUTexture
@@ -623,6 +625,7 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
         // 0. Upload any dirty level chunks / material table to GPU before clipmaps sample them.
         var lvl = _world.Level;
         LevelGpu.Sync(cmd, lvl, _world.Seed);
+        _ground.Bake(cmd);
 
         _dirtyRects.Clear();
         if (lvl is not null)
@@ -766,6 +769,7 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
             cmd.SetTexture(23, MaterialAtlas, Sampler.NearestClamp);
             var material = GroundMaterial;
             cmd.PushUniforms(18, in material);
+            _ground.Bind(cmd);
         }
         cmd.PushConstants(in push);
         cmd.DrawMeshTasks(tileCount, 1, 1);
@@ -1037,6 +1041,7 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
         VistaAtlas.Dispose();
         MaterialAtlas.Dispose();
         LevelGpu.Dispose();
+        _ground.Dispose();
         _macroShadow.Dispose();
         _cameraTileBuffer.Dispose();
         _shadowTileBuffer.Dispose();

@@ -37,9 +37,9 @@ public struct WaterWaveEval
 
 float waterHash21(float2 p)
 {
-    p = frac(p * float2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return frac(p.x * p.y);
+    uint2 q = uint2(int2(p)) * uint2(1597334677u, 3812015801u);
+    uint n = (q.x ^ q.y) * 1597334677u;
+    return float((n ^ (n >> 15u)) & 0xFFFFFFu) * (1.0 / 16777216.0);
 }
 
 float waterNoise2(float2 p)
@@ -99,6 +99,12 @@ public float2 waterFbm3Slope(float2 p)
     return slope;
 }
 
+// Where gusts ruffle the water and where it stays calm.
+float gustPatches(float2 worldXZ, float time)
+{
+    return waterFbm3(worldXZ * float2(0.021, 0.034) - float2(0.82, 0.57) * (time * 0.035));
+}
+
 // 6 directional Gerstner waves modulated by local WindField velocity and gust intensity.
 public WaterWaveEval evalGerstnerWaves(
     float2 worldXZ,
@@ -117,9 +123,10 @@ public WaterWaveEval evalGerstnerWaves(
     if (ampScale <= 1e-4)
         return res;
 
+    // The waves keep their direction: turning them with the wind from place to place bends them into rings.
     float windSpeed = length(windVel);
-    float2 windDir = windSpeed > 0.05 ? windVel / windSpeed : float2(0.82, 0.57);
-    float2 windPerp = float2(-windDir.y, windDir.x);
+    const float2 windDir = float2(0.82, 0.57);
+    const float2 windPerp = float2(-0.57, 0.82);
     float windMul = clamp(0.45 + windSpeed * 0.22 + gust * 0.28, 0.35, 2.2);
 
     // 6 waves oriented around the local wind axis (cos/sin spread, wavelength, amplitude, speed).
@@ -132,6 +139,9 @@ public WaterWaveEval evalGerstnerWaves(
         float4( 0.92, -0.39,  1.35, 0.0055)
     };
 
+    // Small waters have no room for long waves.
+    ampScale *= lerp(0.35, 1.0, smoothstep(0.28, 0.58, gustPatches(worldXZ, time)));
+    float room = clamp(waveScale * 1.2, 0.3, 1.0);
     float3 offset = float3(0.0, 0.0, 0.0);
     float2 grad = float2(0.0, 0.0);
     float crest = 0.0;
@@ -139,12 +149,14 @@ public WaterWaveEval evalGerstnerWaves(
     for (int i = 0; i < 6; i++)
     {
         float2 d = normalize(windDir * waves[i].x + windPerp * waves[i].y);
-        float wavelength = waves[i].z;
+        float wavelength = waves[i].z * room;
         float k = 6.2831853 / wavelength;
         float c = sqrt(9.81 / k);
-        float a = waves[i].w * ampScale * windMul;
+        float a = waves[i].w * ampScale * windMul * sqrt(room);
         float steep = min(0.32, k * a * 2.4);
-        float phase = k * (dot(d, worldXZ) - c * time) + float(i) * 1.37;
+        float phase = k * (dot(d, worldXZ) - c * time) + float(i) * 1.37
+                    // Keeps the crests from running on in straight lines.
+                    + 6.0 * waterNoise2(worldXZ * 0.062 + float2(17.3, 9.1) * float(i));
         float s = sin(phase);
         float cs = cos(phase);
 
@@ -163,37 +175,82 @@ public WaterWaveEval evalGerstnerWaves(
     return res;
 }
 
-// High-frequency detail ripple gradient using dual-phase flow advection for flowing rivers
-// or wind-advected multi-scale detail ripples for lakes/oceans.
+// The slope of the small waves at a point. Waves too short for the pixel's footprint only add to the lost variance.
+float2 rippleSlope(float2 p, float time, float footprint, inout float variance)
+{
+    // Direction, wave number and frequency.
+    static const float4 ripples[12] = {
+        float4(0.6694, 0.7429, 2.027, 4.459),
+        float4(0.3648, 0.9311, 2.656, 5.105),
+        float4(0.4386, 0.8987, 3.415, 5.788),
+        float4(0.8993, -0.4374, 4.398, 6.569),
+        float4(-0.0891, 0.9960, 5.923, 7.624),
+        float4(-0.0384, 0.9993, 7.834, 8.768),
+        float4(0.8649, 0.5019, 10.938, 10.363),
+        float4(0.7469, 0.6649, 15.064, 12.167),
+        float4(0.7019, -0.7123, 20.071, 14.053),
+        float4(0.9985, -0.0545, 27.727, 16.540),
+        float4(0.1330, 0.9911, 35.730, 18.811),
+        float4(-0.0019, 1.0000, 49.650, 22.271)
+    };
+    float2 slope = float2(0.0);
+    // Keeps the crests from running on in straight lines.
+    p += 2.2 * float2(waterNoise2(p * 0.17), waterNoise2(p * 0.17 + 31.7));
+    for (int i = 0; i < 12; i++)
+    {
+        float4 r = ripples[i];
+        float seen = 1.0 - smoothstep(0.9, 2.6, footprint * r.z);
+        variance += 0.0004 * (1.0 - seen);
+        if (seen <= 0.0) continue;
+        float phase = r.z * dot(r.xy, p) - r.w * time + float(i) * 2.4;
+        // Narrow crests and wide troughs.
+        float push = exp(sin(phase) - 1.0) * cos(phase);
+        slope += r.xy * (push * seen);
+        // Each wave bunches up the shorter ones that ride on it.
+        p -= r.xy * (push * 0.32 / r.z);
+    }
+    return slope * 0.05;
+}
+
+// The slope of ripples that the wind raises on lakes and that rivers carry along.
 public float2 evalDetailRippleGrad(
     float2 worldXZ,
     float2 flowDir,
     float flowSpeed,
     float2 windVel,
     float time,
-    float waveScale)
+    float waveScale,
+    float footprint,
+    out float variance)
 {
-    float scale = max(waveScale, 0.15);
-    float2 dir = length(flowDir) > 0.01 ? normalize(flowDir) : normalize(windVel + float2(0.001, 0.0));
-    float speed = flowSpeed > 0.01 ? flowSpeed : clamp(length(windVel) * 0.28 + 0.18, 0.15, 1.4);
-
-    // Dual-phase flowmap advection (two half-cycle offset layers prevent stretching or popping).
-    float cycle = 2.4;
-    float p0 = frac(time / cycle);
-    float p1 = frac(time / cycle + 0.5);
-    float blend = abs(2.0 * p0 - 1.0);
-
-    float2 adv0 = worldXZ - dir * (p0 * speed * cycle);
-    float2 adv1 = worldXZ - dir * (p1 * speed * cycle);
-
-    float2 g0 = waterFbm3Slope(adv0 * 1.65);
-    float2 g1 = waterFbm3Slope(adv1 * 1.65 + float2(19.7, -13.1));
-
-    // Secondary finer capillary ripples
-    float2 gf = waterNoiseSlope(worldXZ * 4.2 - dir * (time * speed * 1.25));
-
-    float strength = (flowSpeed > 0.01 ? 0.11 : 0.075) * clamp(scale, 0.25, 2.0);
-    return (lerp(g0, g1, blend) * 0.72 + gf * 0.28) * strength;
+    variance = 0.0;
+    float2 slope;
+    float strength;
+    if (flowSpeed > 0.01 && dot(flowDir, flowDir) > 1e-4)
+    {
+        // Dual-phase flowmap advection (two half-cycle offset layers prevent stretching or popping).
+        float2 dir = normalize(flowDir);
+        const float cycle = 2.4;
+        float p0 = frac(time / cycle);
+        float p1 = frac(time / cycle + 0.5);
+        float unused = 0.0;
+        float2 s0 = rippleSlope(worldXZ - dir * (p0 * flowSpeed * cycle), time * 0.35, footprint, variance);
+        float2 s1 = rippleSlope(worldXZ - dir * (p1 * flowSpeed * cycle) + float2(19.7, -13.1), time * 0.35, footprint, unused);
+        slope = lerp(s0, s1, abs(2.0 * p0 - 1.0));
+        // Fast water is rough in some places and smooth in others, where the bed below it is.
+        float rough = waterFbm3(worldXZ * 0.55 - dir * (time * 0.08));
+        strength = clamp(0.35 + 0.65 * flowSpeed, 0.4, 2.2) * lerp(0.35, 1.7, smoothstep(0.25, 0.65, rough));
+    }
+    else
+    {
+        slope = rippleSlope(worldXZ, time, footprint, variance);
+        // Gusts ruffle the surface in patches, with calm water between them.
+        float wind = saturate(length(windVel) * 0.16);
+        strength = clamp(0.30 + 0.75 * waveScale, 0.30, 1.6) * (0.65 + 0.6 * wind)
+                 * lerp(0.22, 1.25, smoothstep(0.28, 0.58, gustPatches(worldXZ, time)));
+    }
+    variance *= strength * strength;
+    return slope * strength;
 }
 
 // Samples the 256x256 toroidal interactive ripple heightfield and returns its XZ slope gradient.
@@ -218,18 +275,32 @@ public float2 sampleInteractiveRippleGrad(
     return float2(hR - hL, hU - hD) * (2.2 * mask);
 }
 
-// Dual-layer animated underwater caustics pattern [0..1+].
+float causticLayer(float2 p, float time)
+{
+    const float tau = 6.2831853;
+    float2 at = p - tau * floor(p / tau) - 250.0;
+    float2 bent = at;
+    float c = 1.0;
+    const float width = 0.005;
+    for (int n = 0; n < 4; n++)
+    {
+        float t = time * (1.0 - 3.5 / float(n + 1));
+        bent = at + float2(cos(t - bent.x) + sin(t + bent.y), sin(t - bent.y) + cos(t + bent.x));
+        c += 1.0 / length(float2(at.x * width / sin(bent.x + t), at.y * width / cos(bent.y + t)));
+    }
+    c = 1.17 - pow(c * 0.25, 1.4);
+    float c2 = c * c;
+    return saturate(c2 * c2 * c2 * c2);
+}
+
+// Light that the waves focus onto the bed, in thin bright lines [0..1].
 public float evalWaterCaustics(float2 worldXZ, float time, float3 toSun)
 {
-    float2 proj = worldXZ - toSun.xz / max(toSun.y, 0.25) * 0.6;
-    float2 p1 = proj * 0.68 + float2(time * 0.22, -time * 0.16);
-    float2 p2 = proj * 0.92 + float2(-time * 0.19, time * 0.24) + float2(7.3, 4.1);
-
-    float a = abs(waterNoise2(p1) * 2.0 - 1.0);
-    float b = abs(waterNoise2(p2) * 2.0 - 1.0);
-    float c1 = pow(saturate(1.0 - a), 3.6);
-    float c2 = pow(saturate(1.0 - b), 3.6);
-    return saturate((c1 + c2) * 0.85);
+    float2 p = worldXZ - toSun.xz / max(toSun.y, 0.25) * 0.6;
+    const float2x2 turned = float2x2(0.80, -0.60, 0.60, 0.80);
+    float a = causticLayer(p * 4.6, time * 0.55 + 23.0);
+    float b = causticLayer(mul(turned, p) * 2.9 + 3.1, time * 0.45 + 51.0);
+    return saturate(0.65 * (a + b));
 }
 
 // Animated shoreline & crest foam pattern [0..1].
@@ -237,8 +308,9 @@ public float evalShoreFoam(float2 worldXZ, float2 flowDir, float flowSpeed, floa
 {
     float2 drift = length(flowDir) > 0.01 ? normalize(flowDir) * max(flowSpeed, 0.35) : float2(0.18, 0.11);
     float n1 = waterFbm3(worldXZ * 1.45 - drift * (time * 0.45));
-    float n2 = waterFbm3(worldXZ * 3.60 + float2(-drift.y, drift.x) * (time * 0.32) + float2(5.2, 8.7));
-    return saturate(n1 * 0.65 + n2 * 0.55);
+    float n2 = waterFbm3(worldXZ * 7.0 - drift * (time * 0.9) + float2(5.2, 8.7));
+    float bubbles = waterNoise2(worldXZ * 38.0 - drift * (time * 6.0));
+    return saturate(n1 * 0.75 + n2 * 0.55 + (bubbles - 0.5) * 0.22);
 }
 
 // Beer-Lambert RGB extinction coefficients derived from clarity and shallow/deep palette.

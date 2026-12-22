@@ -52,6 +52,7 @@ public sealed class GraphicsPresetGpuTests(ITestOutputHelper output)
         Assert.True(low.Trees.FarCascadeCasters > 0);
         Assert.Equal(0u, potato.Trees.FarCascadeCasters);
         Assert.True(potato.Grass < low.Grass * 0.6);
+        Assert.Equal(0u, StatsAt("Ultra").Trees.OverflowFlags);
 
         editor.Renderer.UseJitter = true;
         var builds = typeof(GpuTrees).GetField("_statsWriteSlot", BindingFlags.NonPublic | BindingFlags.Instance)!;

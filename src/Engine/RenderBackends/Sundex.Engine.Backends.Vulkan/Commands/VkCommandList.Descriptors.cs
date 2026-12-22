@@ -24,7 +24,7 @@ internal unsafe partial class VkCommandList
         foreach (var b in bindings)
             if (b.Set == 0)
                 count++;
-        if (count == 0) return;
+        if (count == 0 && !shaderRes.UsesBindless) return;
 
         var writes = stackalloc VkWriteDescriptorSet[count];
         var bufInfos = stackalloc VkDescriptorBufferInfo[count];

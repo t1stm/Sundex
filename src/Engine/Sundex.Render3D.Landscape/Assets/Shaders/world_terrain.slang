@@ -461,7 +461,7 @@ public float4 evalLevelVistaSurface(
     bool isVoid = levelIsVoidOutside(levelData);
     uint chunks = levelChunkCount(levelData);
     bool excluded = levelIsVegetationExcluded(levelData, p);
-    if (gen == LevelGenForest && !isVoid && chunks == 0u && !excluded)
+    if (gen == LevelGenForest && !isVoid && chunks == 0u && levelData[15] == 0u && !excluded)
         return evalVistaSurface(p, seed, features);
 
     float h = evalLevelHeight(p, seed, levelData);
@@ -524,12 +524,20 @@ public float4 evalLevelVistaSurface(
         }
     }
 
-    float waterY;
-    bool underwater = levelSampleWaterSurface(levelData, p, waterY) && (waterY - h) > 0.05;
-    if (excluded || underwater)
+    if (excluded || worldWaterKeepsBare(levelData, p, h, seed))
         coverage = 0.0;
 
     return float4(soil, rock, moisture, coverage);
+}
+
+// Whether water keeps plants away here. They stop short of it on some of the shore and stand in the shallows elsewhere.
+public bool worldWaterKeepsBare(StructuredBuffer<uint> levelData, float2 p, float h, int seed)
+{
+    float waterY;
+    if (!levelSampleWaterSurface(levelData, p, waterY) || waterY - h <= -0.5)
+        return false;
+    float reach = 0.65 * worldNoise(p.x / 11.0, p.y / 11.0, 701, seed) + 0.35 * worldNoise(p.x / 2.5, p.y / 2.5, 702, seed);
+    return waterY - h > 0.65 * reach - 0.5;
 }
 
 public uint evalLevelWorldSurface(

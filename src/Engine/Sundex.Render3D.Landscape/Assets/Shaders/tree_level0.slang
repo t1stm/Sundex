@@ -62,6 +62,9 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     float windPhase = float(HashU32(tree.Seed ^ 0x51C39B21u) & 0xFFFFu) * (TwoPi / 65536.0);
     float barkSeed = float(HashU32(tree.Seed ^ 0x1B873593u) & 0xFFFFu) * (1.0 / 65536.0);
 
+    // A turn is about a metre, by the trunk's girth a third of the way up.
+    uint barkTurns = PackBarkTurns(max(uint(round(TwoPi * 0.75 * trunkRadius)), 1u));
+
     StemLevelGpu stem = sp.Levels[0];
     uint segCount = clamp(stem.Segments, 2u, MaxTrunkSegs);
 
@@ -101,7 +104,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
             seg.PackedRight1 = PackOct(rights[s + 1u]);
             seg.V0 = t0 * trunkLen;
             seg.V1 = t1 * trunkLen;
-            seg.Meta = PackMeta(species, visMask, 0u, PackSegmentExtra(stem.Sides, tree.StandCoverage), coverage) | snagFlag;
+            seg.Meta = PackMeta(species, visMask, 0u, PackSegmentExtra(stem.Sides, tree.StandCoverage), coverage) | snagFlag | barkTurns;
             seg.SeedHash = barkSeed;
             Segments[slot] = seg;
         }

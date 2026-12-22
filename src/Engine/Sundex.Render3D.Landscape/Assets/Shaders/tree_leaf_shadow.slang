@@ -19,8 +19,11 @@ struct LeafShadowVertex
 groupshared float3 sLeafSway[LeavesPerMeshGroup];
 groupshared float sLeafScale[LeavesPerMeshGroup];
 
+// The cards overlap so much that half of them block the sun as well, for much less overdraw.
+static const float ShadowLeafKeep = 0.5;
+
 // Area-preserving leaf thinning for far shadow cascades (C2: 5.37 cm/texel, C3: 12.7 cm/texel).
-// Matches the camera-pass ContinuousLeafScale curve (startDist=18m, exp=1.15, minKeep=0.08) so
+// Matches the camera-pass ContinuousLeafScale curve (startDist=18m, exp=1.15, minKeep=0.05) so
 // near trees inside C0/C1 do not flood C2/C3 with excessive overlapping cards, while trees at
 // >= 42m (C2) or >= 85m (C3) keep 100% of their leaves untouched.
 float CascadeLeafKeepRatio(float3 worldPos, uint cascade)
@@ -40,8 +43,7 @@ bool DrawsLeaf(uint place, uint perGroup, out uint idx)
     if (place >= min(Counters[CntLeaves], TreeDraw.MaxLeaves)) return false;
     LeafRecord leaf = Leaves[idx];
     if ((UnpackVisMask(leaf.Meta) & (1u << (Push.Cascade + 1u))) == 0u) return false;
-    float ratio = CascadeLeafKeepRatio(leaf.Pos, Push.Cascade);
-    if (ratio >= 0.999) return true;
+    float ratio = ShadowLeafKeep * CascadeLeafKeepRatio(leaf.Pos, Push.Cascade);
     uint h = HashU32(asuint(leaf.Pos.x) ^ (asuint(leaf.Pos.z) * 0x85EBCA6Bu)
         ^ leaf.PackedDir ^ (leaf.PackedSide * 0x9E3779B1u));
     return float(h & 0xFFFFu) * (1.0 / 65536.0) < ratio;

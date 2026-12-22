@@ -166,7 +166,8 @@ public static class WaterMeshBuilder
         List<WaterVertex> vertices,
         List<uint> indices,
         out int firstIndex,
-        out int indexCount)
+        out int indexCount,
+        IReadOnlyList<LevelWaterBody>? bodies = null)
     {
         firstIndex = indices.Count;
         if (spline.Points.Count < 2)
@@ -208,8 +209,13 @@ public static class WaterMeshBuilder
                     Position = new Vector3(xz.X, surfaceY, xz.Y),
                     FlowDir = tanXZ,
                     RiverUV = new Vector2(s.Distance, vNorm),
-                    Meta = new Vector2(bodyIndex, 1f)
+                    Meta = new Vector2(bodyIndex, IsWithinLake(xz) ? 0f : 1f)
                 });
+
+                // Tests both ways along the river too, so that it fades out over the lake and not before it.
+                bool IsWithinLake(Vector2 at) =>
+                    LakeCovers(bodies, at, surfaceY) && LakeCovers(bodies, at + tanXZ * alongSpacing, surfaceY)
+                                                     && LakeCovers(bodies, at - tanXZ * alongSpacing, surfaceY);
             }
         }
 
@@ -231,6 +237,20 @@ public static class WaterMeshBuilder
         }
 
         indexCount = indices.Count - firstIndex;
+    }
+
+    private static bool LakeCovers(IReadOnlyList<LevelWaterBody>? bodies, Vector2 at, float surfaceY)
+    {
+        if (bodies is null) return false;
+        for (var i = 0; i < bodies.Count; i++)
+        {
+            var lake = bodies[i];
+            if (lake.Kind != WaterBodyKind.Lake || !lake.Enabled || MathF.Abs(lake.Elevation - surfaceY) > 0.3f) continue;
+            var local = at - lake.Center;
+            if (lake.Polygon.Count < 3 ? MathF.Abs(local.X) < lake.HalfExtents.X && MathF.Abs(local.Y) < lake.HalfExtents.Y
+                    : PointInPolygon(local.X, local.Y, lake.Polygon)) return true;
+        }
+        return false;
     }
 
     /// <summary>Builds a reusable camera-centered radial ocean grid extending to ~2.4 km with horizon feathering.</summary>
@@ -281,10 +301,10 @@ public static class WaterMeshBuilder
         return ([.. vertices], [.. indices]);
     }
 
-    private static bool PointInPolygon(float px, float pz, Vector2[] poly)
+    private static bool PointInPolygon(float px, float pz, IReadOnlyList<Vector2> poly)
     {
         var inside = false;
-        for (int i = 0, j = poly.Length - 1; i < poly.Length; j = i++)
+        for (int i = 0, j = poly.Count - 1; i < poly.Count; j = i++)
         {
             var a = poly[i];
             var b = poly[j];

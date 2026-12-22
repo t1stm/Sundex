@@ -526,9 +526,11 @@ public sealed class World
         var lvl = Level;
         if (lvl is null || lvl.WaterBodies.Count == 0) return false;
         var index = lvl.GetWaterIndex();
-        return index.HasAny
-               && index.TrySampleSurface(x, z, out var surfaceY, out _, out _, out _)
-               && surfaceY - terrainHeight > 0.05f;
+        if (!index.HasAny || !index.TrySampleSurface(x, z, out var surfaceY, out _, out _, out _)
+                          || surfaceY - terrainHeight <= -0.5f) return false;
+        // The same as worldWaterKeepsBare in world_terrain.slang.
+        var reach = 0.65f * Noise(x / 11f, z / 11f, 701) + 0.35f * Noise(x / 2.5f, z / 2.5f, 702);
+        return surfaceY - terrainHeight > 0.65f * reach - 0.5f;
     }
 
     /// <summary>

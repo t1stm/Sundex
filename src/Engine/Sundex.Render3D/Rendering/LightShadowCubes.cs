@@ -32,6 +32,11 @@ public readonly record struct LightShadowCaster
     public bool Index16 { get; init; }
     public int FirstIndex { get; init; }
     public required int IndexCount { get; init; }
+
+    /// <summary>The bindless slot of a texture whose alpha cuts out the triangles, or -1. Vertices must then be RtVertex.</summary>
+    public int AlphaTexture { get; init; } = -1;
+
+    public LightShadowCaster() { }
 }
 
 /// <summary>Collects what casts shadows from one light, for <see cref="ICustomGeometry3D.CollectLightShadowCasters" />.</summary>
@@ -67,8 +72,8 @@ public sealed class LightShadowCasters
 ///     Shadow maps for the point and spot lights near the camera, each a cube of six faces. A map is drawn once and kept until
 ///     something around its light changes, a few lights per frame.
 /// </summary>
-/// ponytail: casters are solid, so alpha-tested meshes shadow as a whole, and skinned ones keep the pose their map was last
-/// drawn with. Test alpha in light_shadow_map.slang, or add the pose to the signature, once a level needs it.
+/// ponytail: meshes are solid, so alpha-tested ones shadow as a whole, and skinned ones keep the pose their map was last
+/// drawn with. Give meshes an AlphaTexture, or add the pose to the signature, once a level needs it.
 internal sealed class LightShadowCubes(Shader shader) : IDisposable
 {
     /// <summary>The side of a face, in texels. 64 lights take 50 MB at 256.</summary>
@@ -92,6 +97,7 @@ internal sealed class LightShadowCubes(Shader shader) : IDisposable
         public Vector4 Light; // position, near plane
         public ulong Positions;
         public uint Stride, Face;
+        public int AlphaTexture, Pad;
     }
 
     [InlineArray(RenderRates.LightShadowMapDraws)]
@@ -303,7 +309,8 @@ internal sealed class LightShadowCubes(Shader shader) : IDisposable
                         Light = new Vector4(light.Xyz, NearPlane),
                         Positions = caster.Positions,
                         Stride = (uint)(caster.VertexStride / sizeof(float)),
-                        Face = (uint)face
+                        Face = (uint)face,
+                        AlphaTexture = caster.AlphaTexture
                     });
                     cmd.DrawIndexed(caster.IndexCount, firstIndex: caster.FirstIndex);
                 }

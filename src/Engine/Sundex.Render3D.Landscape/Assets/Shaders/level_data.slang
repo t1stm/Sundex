@@ -97,39 +97,58 @@ public bool levelIsVegetationExcluded(StructuredBuffer<uint> levelData, float2 p
     return false;
 }
 
-public bool levelSampleWaterSurface(StructuredBuffer<uint> levelData, float2 p, out float waterY)
+// Finds the height of the highest water at a point. With a margin it blends the heights of all water within that many
+// metres instead, and gives the distance to the nearest.
+public bool levelSampleWaterNear(StructuredBuffer<uint> levelData, float2 p, float margin, out float waterY, out float distance)
 {
     waterY = -1e9;
+    distance = margin;
     uint count = levelData[15];
     if (count == 0u) return false;
     uint baseWord = levelData[14];
-    bool found = false;
+    float sum = 0.0;
+    float total = 0.0;
     for (uint i = 0u; i < count; i++)
     {
         uint w = baseWord + i * 8u;
         uint flags = levelData[w + 7u];
         float elev = asfloat(levelData[w + 6u]);
-        if ((flags & 1u) != 0u)
+        float d = 0.0;
+        if ((flags & 1u) == 0u)
         {
-            if (!found || elev > waterY) { waterY = elev; found = true; }
-            continue;
+            float cx = asfloat(levelData[w + 0u]);
+            float cz = asfloat(levelData[w + 1u]);
+            float hx = asfloat(levelData[w + 2u]);
+            float hz = asfloat(levelData[w + 3u]);
+            float c  = asfloat(levelData[w + 4u]);
+            float s  = asfloat(levelData[w + 5u]);
+            float dx = p.x - cx;
+            float dz = p.y - cz;
+            float lx = dx * c + dz * s;
+            float lz = -dx * s + dz * c;
+            d = max(max(abs(lx) - hx, abs(lz) - hz), 0.0);
+            if ((flags & 2u) != 0u)
+            {
+                // Bounds of the boxes that follow it.
+                if (d > margin) i += flags >> 8u;
+                continue;
+            }
+            if (d > margin) continue;
         }
-        float cx = asfloat(levelData[w + 0u]);
-        float cz = asfloat(levelData[w + 1u]);
-        float hx = asfloat(levelData[w + 2u]);
-        float hz = asfloat(levelData[w + 3u]);
-        float c  = asfloat(levelData[w + 4u]);
-        float s  = asfloat(levelData[w + 5u]);
-        float dx = p.x - cx;
-        float dz = p.y - cz;
-        float lx = dx * c + dz * s;
-        float lz = -dx * s + dz * c;
-        if (abs(lx) <= hx && abs(lz) <= hz)
-        {
-            if (!found || elev > waterY) { waterY = elev; found = true; }
-        }
+        waterY = max(waterY, elev);
+        distance = min(distance, d);
+        float near = 1.02 - d / max(margin, 1e-4);
+        sum += near * near * elev;
+        total += near * near;
     }
-    return found;
+    if (margin > 0.0 && total > 0.0) waterY = sum / total;
+    return waterY > -1e8;
+}
+
+public bool levelSampleWaterSurface(StructuredBuffer<uint> levelData, float2 p, out float waterY)
+{
+    float distance;
+    return levelSampleWaterNear(levelData, p, 0.0, waterY, distance);
 }
 
 public float2 levelClampWorldForVoid(StructuredBuffer<uint> levelData, float2 p)

@@ -2,8 +2,8 @@ module tree_twigs;
 
 import tree_common;
 
-public static const uint TwigAtlasSize = 512u;
-public static const uint2 TwigTileSize = uint2(128u, 256u);
+public static const uint TwigAtlasSize = 1024u;
+public static const uint2 TwigTileSize = uint2(256u, 512u);
 public static const float TwigAlphaFloor = 0.04;
 static const float TwigMinifiedCoverageBoost = 0.20;
 static const float TwigMaxAnisotropy = 16.0;
@@ -66,9 +66,9 @@ public TwigSampleGrad TwigAtlasGrad(float2 uv, uint meta)
     float pMin = sqrt(max(0.5 * (a + b - disc), 0.0));
     float anisoFootprint = max(pMin, pMax * (1.0 / TwigMaxAnisotropy));
 
-    // At mip 7 each 128x256 tile is 1x2 texels; cap before mip 8 where tiles merge.
-    float lod = clamp(log2(max(anisoFootprint, 1.0)), 0.0, 7.0);
-    float lodScale = anisoFootprint > 128.0 ? (128.0 / anisoFootprint) : 1.0;
+    // At mip 8 each 256x512 tile is 1x2 texels; cap before mip 9 where tiles merge.
+    float lod = clamp(log2(max(anisoFootprint, 1.0)), 0.0, 8.0);
+    float lodScale = anisoFootprint > 256.0 ? (256.0 / anisoFootprint) : 1.0;
     dx *= lodScale;
     dy *= lodScale;
 
@@ -98,7 +98,7 @@ public float3 TwigAtlasShadowLocation(float2 uv, uint meta)
     uint2 tile = uint2(variant & 3u, variant >> 2u);
     float2 tileSize = float2(TwigTileSize);
     float2 footprint = fwidth(uv) * tileSize;
-    float lod = clamp(log2(max(max(footprint.x, footprint.y), 1.0)), 0.0, 7.0);
+    float lod = clamp(log2(max(max(footprint.x, footprint.y), 1.0)), 0.0, 8.0);
     float inset = 0.5 * exp2(lod);
     float2 texel = clamp(uv * tileSize, float2(inset), tileSize - inset);
     return float3((float2(tile * TwigTileSize) + texel) / float(TwigAtlasSize), lod);
@@ -115,7 +115,7 @@ public float TwigEdgeFade(float3 worldPos, float3 faceNormal, float3 cameraPos)
 public uint TwigSampleMask(float alpha, float lod, float edgeFade, float2 position, uint samples, uint meta)
 {
     if (alpha < TwigAlphaFloor || edgeFade <= 0.0) return 0u;
-    alpha = saturate(alpha * (1.0 + TwigMinifiedCoverageBoost * smoothstep(1.0, 5.0, lod))) * edgeFade;
+    alpha = saturate(alpha * (1.0 + TwigMinifiedCoverageBoost * smoothstep(2.0, 6.0, lod))) * edgeFade;
     // Ordered rounding keeps the filtered coverage in aggregate, even when it is below one sample.
     return OrderedTreeSamples(alpha, position, samples, LeafVariation(meta));
 }
