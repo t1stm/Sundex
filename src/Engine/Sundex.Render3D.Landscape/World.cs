@@ -231,6 +231,7 @@ public sealed class World
         Seed = seed;
         ActivePlacement = new PlacementRequest(initialFeatures & VistaFeatures.Placement, 0);
         FrameFeatures = initialFeatures;
+        Roads = new RoadNetwork(HeightWithoutSplines);
         SpawnPosition = FindScenicSpawn();
     }
 
@@ -238,6 +239,7 @@ public sealed class World
     {
         ArgumentNullException.ThrowIfNull(level);
         _level = level;
+        Roads = new RoadNetwork(HeightWithoutSplines);
         Roads.Sync(level);
         level.SyncSplines();
         Seed = level.Seed;
@@ -446,12 +448,16 @@ public sealed class World
     }
 
     /// <summary>The level's paved roads.</summary>
-    public RoadNetwork Roads { get; } = new();
+    public RoadNetwork Roads { get; }
 
     /// <summary>
     ///     Exact height of the ground, on the 1 m grid triangles matching GPU Level 0 terrain, or of the paved road over it.
     /// </summary>
+    /// <remarks>Bridges don't count, since what lies under them is there too.</remarks>
     public float HeightAt(float x, float z) => Roads.Raise(x, z, TerrainHeightAt(x, z));
+
+    /// <summary>As <see cref="HeightAt(float, float)" />, or the surface of a bridge there that's no higher than <paramref name="below" />.</summary>
+    public float HeightAt(float x, float z, float below) => Roads.Raise(x, z, TerrainHeightAt(x, z), below);
 
     private float TerrainHeightAt(float x, float z)
     {

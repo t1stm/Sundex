@@ -63,7 +63,7 @@ public static class SplineTool
             var along = sample.Tangent.Xz;
             along = along.LengthSquared < 1e-6f ? Vector2.UnitY : Vector2.Normalize(along);
             var at = sample.Position.Xz + new Vector2(-along.Y, along.X) * link.Offset.X + along * link.Offset.Z;
-            places.Add((new Vector3(at.X, world.HeightAt(at.X, at.Y) + link.Offset.Y, at.Y),
+            places.Add((new Vector3(at.X, world.HeightAt(at.X, at.Y, sample.Position.Y + 0.5f) + link.Offset.Y, at.Y),
                 MathHelper.RadiansToDegrees(MathF.Atan2(along.X, along.Y))));
         }
         return places;

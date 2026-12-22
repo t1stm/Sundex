@@ -24,7 +24,7 @@ internal static class RoadMaker
         var lines = new List<(Style Style, List<Vector2> Points)>();
         foreach (var way in ways)
         {
-            // ponytail: bridges follow the ground, and tunnels are left out, until roads can leave the ground.
+            // ponytail: tunnels are left out until roads can go under the ground, and only paved roads get bridges.
             if (way.Points.Count < 2 || (way["highway"] ?? way["railway"]) is not { } kind || way["area"] == "yes" || way["tunnel"] is not (null or "no" or "building_passage")) continue;
             if ((kind == "tram" ? TramStyle(way) : StyleOf(way, kind, ground.IsBuiltUp(way.Points[way.Points.Count / 2]))) is not { } style) continue;
             if (way["oneway"] == "-1") way.Points.Reverse();
@@ -38,11 +38,15 @@ internal static class RoadMaker
             : Lines.Untangle(line.Points, line.Style.Width * 2f + 2f, line.Style.Road.HasRails ? 2000f : float.MaxValue), (line, piece) => (line.Style, piece)).ToList();
         lines.Sort((a, b) => a.Style.Rank.CompareTo(b.Style.Rank));
 
-        var heights = Level(lines, world);
+        var bridges = new BridgeFinder(ways);
+        var runs = lines.ConvertAll(line => line.Style.Road is null ? [] : bridges.RunsOf(line.Points)).ToArray();
+        var crossed = bridges.CrossingsOf(lines.ConvertAll(line => (line.Points, line.Style.Road is null ? 0f : line.Style.Width)), runs);
+        var heights = Level(lines, runs, crossed, world);
         var sides = new RoadSides(ways);
-        var splines = new List<(LevelSpline Spline, bool IsPaved)>(lines.Count);
-        foreach (var (style, points) in lines)
+        var splines = new List<(LevelSpline Spline, List<Vector2> Points, List<BridgeFinder.Run> Runs)>(lines.Count);
+        for (var i = 0; i < lines.Count; i++)
         {
+            var (style, points) = lines[i];
             var closed = points.Count > 3 && points[0] == points[^1];
             var spline = new LevelSpline
             {
@@ -51,26 +55,29 @@ internal static class RoadMaker
                 BlendWidth = style.Road is null ? 1.5f : 4f,
                 Points = [.. points.Take(points.Count - (closed ? 1 : 0)).Select(at => new LevelSplinePoint(new Vector3(at.X, heights[at], at.Y)))]
             };
-            splines.Add((spline, spline.Road is not null));
-            if (spline.Road is not null) sides.Add(spline, style.Left, style.Right);
+            splines.Add((spline, points, runs[i]));
         }
+        var withBridges = BridgeFinder.Apply(splines);
+        for (var i = 0; i < lines.Count; i++)
+            if (withBridges[i].Road is not null) sides.Add(withBridges[i], lines[i].Style.Left, lines[i].Style.Right);
         var order = SplineGround.TopOrder(level.Splines) + 1;
         var (paved, next) = (sides.Finish(crossings), 0);
-        foreach (var (plain, isPaved) in splines)
+        foreach (var plain in withBridges)
         {
-            var spline = isPaved ? paved[next++] : plain;
+            var spline = plain.Road is not null ? paved[next++] : plain;
             level.Splines.Add(spline with { Stamp = SplineGround.OrderFor(spline, order++) });
         }
     }
 
     /// <summary>
     ///     How high the roads are at each of their points: as the ground, without its short bumps. Roads that share a point
-    ///     share its height.
+    ///     share its height. Bridges go straight from one end to the other, high enough above what they cross.
     /// </summary>
-    private static Dictionary<Vector2, float> Level(List<(Style Style, List<Vector2> Points)> lines, World world)
+    private static Dictionary<Vector2, float> Level(List<(Style Style, List<Vector2> Points)> lines, List<BridgeFinder.Run>[] runs,
+        List<BridgeFinder.Crossing> crossings, World world)
     {
         var places = new Dictionary<Vector2, int>();
-        var links = new List<(int A, int B, float Pull)>();
+        var links = new List<(int A, int B, float Length, float Pull)>();
         var ground = new List<float>();
         var hold = new List<float>();
         foreach (var (style, points) in lines)
@@ -88,31 +95,125 @@ internal static class RoadMaker
                 if (i == 0) continue;
                 var before = places[points[i - 1]];
                 var length = (points[i] - points[i - 1]).Length;
-                links.Add((before, at, evenOver * evenOver / length));
+                links.Add((before, at, length, evenOver * evenOver / length));
                 hold[before] += length * 0.5f;
                 hold[at] += length * 0.5f;
             }
         }
 
         var heights = ground.ToArray();
-        var (sum, weight) = (new float[heights.Length], new float[heights.Length]);
-        for (var pass = 0; pass < 150; pass++)
+        var floor = new float[heights.Length];
+        Array.Fill(floor, float.MinValue);
+        for (var line = 0; line < lines.Count; line++) LayBridges(lines[line].Points, runs[line]);
+        var spans = crossings.ConvertAll(c => (A: places[lines[c.Line].Points[c.Segment]], B: places[lines[c.Line].Points[c.Segment + 1]], c.T,
+            Under: c.Under is { } u ? (A: places[lines[u.Line].Points[u.Segment]], B: places[lines[u.Line].Points[u.Segment + 1]], u.T) : (A: -1, B: -1, T: 0f),
+            Ground: world.HeightWithoutSplines(c.At.X, c.At.Y), c.Clearance, c.Down));
+        // The links of each point, one point's after another's.
+        var starts = new int[heights.Length + 1];
+        foreach (var link in links) (starts[link.A + 1], starts[link.B + 1]) = (starts[link.A + 1] + 1, starts[link.B + 1] + 1);
+        for (var i = 0; i < heights.Length; i++) starts[i + 1] += starts[i];
+        var neighbours = new (int To, float Length, float Pull)[links.Count * 2];
+        var filled = starts.AsSpan(0, heights.Length).ToArray();
+        foreach (var (a, b, length, pull) in links)
         {
-            for (var i = 0; i < heights.Length; i++) (sum[i], weight[i]) = (ground[i] * hold[i], hold[i]);
-            foreach (var (a, b, pull) in links)
-            {
-                sum[a] += heights[b] * pull;
-                sum[b] += heights[a] * pull;
-                weight[a] += pull;
-                weight[b] += pull;
-            }
-            // Part of the way each time, since points that only swap heights would never settle.
-            for (var i = 0; i < heights.Length; i++) heights[i] = float.Lerp(heights[i], sum[i] / weight[i], 0.8f);
+            neighbours[filled[a]++] = (b, length, pull);
+            neighbours[filled[b]++] = (a, length, pull);
         }
+        EaseRamps();
+        for (var pass = 0; pass < 600; pass++)
+        {
+            KeepClear();
+            for (var i = 0; i < heights.Length; i++)
+            {
+                var (sum, weight) = (ground[i] * hold[i], hold[i]);
+                foreach (var (to, _, pull) in neighbours.AsSpan(starts[i]..starts[i + 1]))
+                {
+                    sum += heights[to] * pull;
+                    weight += pull;
+                }
+                if (weight > 0f) heights[i] = sum / weight;
+            }
+        }
+        KeepClear();
 
         var level = new Dictionary<Vector2, float>(places.Count);
         foreach (var (point, at) in places) level[point] = heights[at];
         return level;
+
+        void LayBridges(List<Vector2> points, List<BridgeFinder.Run> own)
+        {
+            var next = 1;
+            var along = 0f;
+            foreach (var run in own)
+            {
+                // The last point before the bridge and the first one after it.
+                for (; next < points.Count; next++)
+                {
+                    var length = (points[next] - points[next - 1]).Length;
+                    if (along + length > run.From + 0.5f) break;
+                    along += length;
+                }
+                if (next == points.Count) break;
+                var (first, start, last, end) = (next - 1, along, next, along);
+                for (; last < points.Count; last++)
+                {
+                    end += (points[last] - points[last - 1]).Length;
+                    if (end >= run.To - 0.5f) break;
+                }
+                last = Math.Min(last, points.Count - 1);
+                var (from, to, at) = (ground[places[points[first]]], ground[places[points[last]]], start);
+                for (var i = first + 1; i < last; i++)
+                {
+                    at += (points[i] - points[i - 1]).Length;
+                    var place = places[points[i]];
+                    hold[place] = 0f;
+                    heights[place] = float.Lerp(from, to, (at - start) / (end - start));
+                    // Above the ground on the way, if there's room to rise.
+                    floor[place] = ground[place] + MathF.Min(2.5f, MathF.Min(at - run.From, run.To - at) * 0.06f);
+                }
+            }
+        }
+
+        // Points closer to a crossing along the roads are held less by the ground.
+        void EaseRamps()
+        {
+            const float ramp = 150f;
+            var away = new Dictionary<int, float>();
+            var next = new PriorityQueue<int, float>();
+            foreach (var span in spans)
+            {
+                next.Enqueue(span.A, 0f);
+                next.Enqueue(span.B, 0f);
+            }
+            while (next.TryDequeue(out var at, out var distance))
+            {
+                if (!away.TryAdd(at, distance)) continue;
+                hold[at] *= float.Lerp(0.15f, 1f, distance / ramp);
+                for (var k = starts[at]; k < starts[at + 1]; k++)
+                    if (distance + neighbours[k].Length < ramp) next.Enqueue(neighbours[k].To, distance + neighbours[k].Length);
+            }
+        }
+
+        void KeepClear()
+        {
+            for (var i = 0; i < heights.Length; i++) heights[i] = MathF.Max(heights[i], floor[i]);
+            foreach (var (a, b, t, under, below, clearance, share) in spans)
+            {
+                var low = under.A < 0 ? below : float.Lerp(heights[under.A], heights[under.B], under.T);
+                var missing = low + clearance - float.Lerp(heights[a], heights[b], t);
+                if (missing <= 0f) continue;
+                var down = missing * share;
+                Move(a, b, t, missing - down);
+                if (down > 0f) Move(under.A, under.B, under.T, -down);
+            }
+
+            void Move(int a, int b, float t, float by)
+            {
+                by /= (1f - t) * (1f - t) + t * t;
+                heights[a] += (1f - t) * by;
+                heights[b] += t * by;
+            }
+        }
     }
 
     private static Style TramStyle(MapWay way) => new("Tram track", TramRank, 2.4f, false, RoadProfile.Tram with

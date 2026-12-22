@@ -74,8 +74,8 @@ public sealed partial class EditorScene
             : EditorCamera.RayMarchTerrain(world, _camera.Position, front, 600f, out var hit) ? hit
             : _camera.Position + front * fallbackDistance;
         var surface = world.TryGetWaterHeight(p.X, p.Z, out var water)
-            ? MathF.Max(water, world.HeightAt(p.X, p.Z))
-            : world.HeightAt(p.X, p.Z);
+            ? MathF.Max(water, world.HeightAt(p.X, p.Z, p.Y + 0.1f))
+            : world.HeightAt(p.X, p.Z, p.Y + 0.1f);
         return new Vector3(p.X, surface + lift, p.Z);
     }
 
@@ -796,7 +796,7 @@ public sealed partial class EditorScene
         if (_walk is not null || _runtime.Physics is not { } physics) return;
         if (_editorCamera.TopDown) _editorCamera.ToggleTopDown(_runtime.World);
         var position = _editorCamera.Position;
-        var ground = _runtime.World.HeightAt(position.X, position.Z);
+        var ground = _runtime.World.HeightAt(position.X, position.Z, position.Y);
         _runtime.MoveObjects = true;
         _walk = new WalkPreview(physics, new Vector3(position.X, ground, position.Z), _editorCamera.Yaw, _editorCamera.Pitch);
         _skipFirstDelta = true;

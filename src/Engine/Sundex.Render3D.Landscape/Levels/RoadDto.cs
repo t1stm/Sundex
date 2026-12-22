@@ -23,6 +23,9 @@ internal sealed class RoadDto
     public List<DetailDto>? Details { get; set; }
     public List<StretchDto>? Stretches { get; set; }
 
+    /// <summary>Where each bridge starts and ends, one after another.</summary>
+    public float[]? Bridges { get; set; }
+
     internal sealed class DetailDto
     {
         public Guid? Id { get; set; }
@@ -71,13 +74,14 @@ internal sealed class RoadDto
             foreach (var s in road.Stretches)
                 dto.Stretches.Add(new StretchDto { From = s.From, To = s.To, LeftSidewalk = s.LeftSidewalk, RightSidewalk = s.RightSidewalk });
         }
+        if (road.Bridges.Count > 0) dto.Bridges = [.. road.Bridges.SelectMany(b => (float[])[b.From, b.To])];
         return dto;
     }
 
     public RoadProfile ToProfile(string owner, SurfaceMaterialTable materials)
     {
         var defaults = RoadProfile.Country;
-        if (Details is { Count: > MaxDetails } || Stretches is { Count: > MaxDetails })
+        if (Details is { Count: > MaxDetails } || Stretches is { Count: > MaxDetails } || Bridges is { Length: > MaxDetails })
             throw new InvalidDataException($"{owner} has too many road details.");
         var details = new List<RoadDetail>(Details?.Count ?? 0);
         foreach (var d in Details ?? [])
@@ -98,6 +102,10 @@ internal sealed class RoadDto
             stretches.Add(new RoadStretch(s.From, s.To, s.LeftSidewalk is { } l ? Clamp(l, 0f, 0f, 30f) : null,
                 s.RightSidewalk is { } r ? Clamp(r, 0f, 0f, 30f) : null));
         }
+        if (Bridges is { } ends && (ends.Length % 2 != 0 || Array.Exists(ends, end => !float.IsFinite(end))))
+            throw new InvalidDataException($"{owner} has a bridge that is nowhere.");
+        var bridges = new RoadBridge[(Bridges?.Length ?? 0) / 2];
+        for (var i = 0; i < bridges.Length; i++) bridges[i] = new RoadBridge(Bridges![i * 2], Bridges[i * 2 + 1]);
         return new RoadProfile
         {
             Surface = Read(Surface, defaults.Surface, owner, materials),
@@ -114,7 +122,8 @@ internal sealed class RoadDto
             Wear = Clamp(Wear, defaults.Wear, 0f, 1f),
             RailGauge = Clamp(RailGauge, 0f, 0f, 3f),
             Details = details,
-            Stretches = stretches
+            Stretches = stretches,
+            Bridges = bridges
         };
     }
 

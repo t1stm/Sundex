@@ -87,6 +87,7 @@ internal sealed partial class RoadMesh
             else Fill(near, from);
             Fill(far, to);
             lastFilled = to;
+            _onBridge = _path.IsBridge(Math.Clamp((from + to) * 0.5f, 0f, _path.Length));
             for (var i = 0; i < columns.Length - 1; i++)
             {
                 if (row >= 0 && IsFine(row, i - (columns.Length - _columns.Length) / 2)) AddFine(from, to, columns[i], columns[i + 1]);
@@ -250,6 +251,7 @@ internal sealed partial class RoadMesh
 
     private void AddSurface(List<SharedCorner> polygon, RoadPart part, bool isShoulder = false)
     {
+        if (_onBridge) AddSoffit(polygon);
         Span<int> vertices = stackalloc int[polygon.Count];
         for (var i = 0; i < vertices.Length; i++)
         {
@@ -304,6 +306,11 @@ internal sealed partial class RoadMesh
             var step = Vector2.Normalize(b.At - a.At);
             var outward = new Vector2(step.Y, -step.X);
             if (Vector2.Dot(outward, middle - a.At) > 0f) outward = -outward;
+            if (_onBridge && cut == Cuts.Outer)
+            {
+                AddMeetingEdge(a, b, outward);
+                continue;
+            }
             var rows = cut == Cuts.Inner ? 3 : 2;
             var start = _vertices.Count;
             foreach (ref readonly var p in (ReadOnlySpan<SharedCorner>)[a, b])

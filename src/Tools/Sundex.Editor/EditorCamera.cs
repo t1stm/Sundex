@@ -268,7 +268,9 @@ public sealed class EditorCamera
         while (t < maxDistance)
         {
             var p = origin + direction * t;
-            var h = SurfaceHeight(world, p.X, p.Z);
+            // Only a bridge that the ray comes down on, not one it passes under.
+            var from = origin.Y + direction.Y * prevT;
+            var h = SurfaceHeight(world, p.X, p.Z, from);
             var diff = p.Y - h;
             if (diff <= 0f)
             {
@@ -279,14 +281,14 @@ public sealed class EditorCamera
                 {
                     var mid = (lo + hi) * 0.5f;
                     var mp = origin + direction * mid;
-                    if (mp.Y - SurfaceHeight(world, mp.X, mp.Z) > 0f) lo = mid;
+                    if (mp.Y - SurfaceHeight(world, mp.X, mp.Z, from) > 0f) lo = mid;
                     else hi = mid;
                 }
                 var finalT = (lo + hi) * 0.5f;
                 var fp = origin + direction * finalT;
                 if (world.IsOutsideVoid(fp.X, fp.Z))
                     return false;
-                hitPoint = new Vector3(fp.X, SurfaceHeight(world, fp.X, fp.Z), fp.Z);
+                hitPoint = new Vector3(fp.X, SurfaceHeight(world, fp.X, fp.Z, from), fp.Z);
                 return true;
             }
 
@@ -307,5 +309,5 @@ public sealed class EditorCamera
         Position = new Vector3(at.X, _beforeTopDown.Position.Y, at.Z);
     }
 
-    private static float SurfaceHeight(World world, float x, float z) => world.Roads.Raise(x, z, world.EvalHeight(x, z));
+    private static float SurfaceHeight(World world, float x, float z, float below) => world.Roads.Raise(x, z, world.EvalHeight(x, z), below);
 }

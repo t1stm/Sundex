@@ -36,7 +36,7 @@ internal sealed class AreaSource : IDisposable
                                      attributes=highway,crossing,crossing:markings,place,name,name:en
                                      [lines]
                                      osm_id=no
-                                     attributes=name,highway,waterway,lanes,oneway,surface,sidewalk,sidewalk:both,sidewalk:left,sidewalk:right,width,tunnel,tracktype,area,footway,railway,gauge
+                                     attributes=name,highway,waterway,lanes,oneway,surface,sidewalk,sidewalk:both,sidewalk:left,sidewalk:right,width,tunnel,bridge,layer,tracktype,area,footway,railway,gauge
                                      [multipolygons]
                                      osm_id=no
                                      attributes=name,name:en,natural,water,landuse,waterway,building,place
@@ -138,7 +138,7 @@ internal sealed class AreaSource : IDisposable
         return (ways, water, houses, crossings, [.. places, .. placeOutlines]);
 
         void ReadWays() =>
-            ReadLayer("lines", "highway IS NOT NULL OR waterway IS NOT NULL OR railway = 'tram'", (type, shape, tags) =>
+            ReadLayer("lines", "highway IS NOT NULL OR waterway IS NOT NULL OR railway IN ('tram', 'rail', 'light_rail', 'subway')", (type, shape, tags) =>
             {
                 if (type == "LineString") ways.Add(new MapWay(tags, Points(shape)));
                 else if (type == "MultiLineString")

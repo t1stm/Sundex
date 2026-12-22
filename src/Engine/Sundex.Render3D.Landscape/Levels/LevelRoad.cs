@@ -77,6 +77,13 @@ public readonly record struct RoadDetail(
 /// </summary>
 public readonly record struct RoadStretch(float From, float To, float? LeftSidewalk, float? RightSidewalk);
 
+/// <summary>
+///     Where a road leaves the ground, from <see cref="From" /> to <see cref="To" /> metres along it: a deck on piers with
+///     railings. It runs at the height of the road's points, and the ground under it stays as it is. One that goes on as another
+///     road's reaches past the end of this one.
+/// </summary>
+public readonly record struct RoadBridge(float From, float To);
+
 /// <summary>What a <see cref="LevelSpline" /> is built as when it's a paved road rather than paint on the ground.</summary>
 public sealed record RoadProfile
 {
@@ -90,6 +97,7 @@ public sealed record RoadProfile
             var sidewalk = MathF.Max(LeftSidewalk, RightSidewalk);
             foreach (var stretch in Stretches)
                 sidewalk = MathF.Max(sidewalk, MathF.Max(stretch.LeftSidewalk ?? 0f, stretch.RightSidewalk ?? 0f));
+            if (Bridges.Count > 0) sidewalk = MathF.Max(sidewalk, BridgeSidewalk);
             return MathF.Max(Shoulder, sidewalk > 0f ? sidewalk + CurbWidth : 0f);
         }
     }
@@ -99,6 +107,12 @@ public sealed record RoadProfile
 
     /// <summary>How far below the road the ground is dug out, so that potholes and distant terrain stay below it.</summary>
     public const float BedDepth = 0.35f;
+
+    /// <summary>How thick the deck of a bridge is, from the edge of the roadway down.</summary>
+    public const float DeckDepth = 1f;
+
+    /// <summary>A bridge has a sidewalk at least this wide on both sides, for its railings to stand on.</summary>
+    public const float BridgeSidewalk = 0.75f;
 
     public RoadSurface Surface { get; init; } = new(RoadTexture.Asphalt);
     public RoadSurface SidewalkSurface { get; init; } = new(RoadTexture.Slabs);
@@ -128,6 +142,7 @@ public sealed record RoadProfile
 
     public IReadOnlyList<RoadDetail> Details { get; init; } = [];
     public IReadOnlyList<RoadStretch> Stretches { get; init; } = [];
+    public IReadOnlyList<RoadBridge> Bridges { get; init; } = [];
 
     /// <summary>A two-lane road between fields.</summary>
     public static RoadProfile Country { get; } = new();
@@ -153,7 +168,8 @@ public sealed record RoadProfile
     {
         if (ReferenceEquals(a, b)) return true;
         if (a is null || b is null || a.LeftSidewalk != b.LeftSidewalk || a.RightSidewalk != b.RightSidewalk ||
-            a.CurbHeight != b.CurbHeight || a.Shoulder != b.Shoulder || a.HasRails != b.HasRails || !a.Stretches.SequenceEqual(b.Stretches)) return false;
+            a.CurbHeight != b.CurbHeight || a.Shoulder != b.Shoulder || a.HasRails != b.HasRails || !a.Stretches.SequenceEqual(b.Stretches) ||
+            !a.Bridges.SequenceEqual(b.Bridges)) return false;
         // Curbs are lower at crosswalks.
         var (i, j) = (0, 0);
         while (true)
@@ -188,7 +204,18 @@ public sealed record RoadProfile
             var inside = MathF.Min(along - stretch.From, stretch.To - along) / taper + 0.5f;
             width = float.Lerp(width, MathF.Max(0f, other), Smooth(inside));
         }
+        // It's there in full where the bridge begins.
+        if (Bridges.Count > 0 && width < BridgeSidewalk)
+            width = float.Lerp(width, BridgeSidewalk, Smooth(1f + InsideBridge(along) / (taper * 2f)));
         return width;
+    }
+
+    /// <summary>How far inside a bridge a place along the road is, or below 0 how far the nearest one is.</summary>
+    public float InsideBridge(float along)
+    {
+        var inside = float.MinValue;
+        for (var i = 0; i < Bridges.Count; i++) inside = MathF.Max(inside, MathF.Min(along - Bridges[i].From, Bridges[i].To - along));
+        return inside;
     }
 
     /// <summary>

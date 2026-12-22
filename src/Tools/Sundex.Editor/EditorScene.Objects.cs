@@ -448,7 +448,7 @@ public sealed partial class EditorScene
         {
             if (_runtime.FindObject(id) is not { } live) continue;
             var obj = byId[id];
-            var ground = _runtime.World.HeightAt(obj.Position.X, obj.Position.Z);
+            var ground = _runtime.World.HeightAt(obj.Position.X, obj.Position.Z, obj.Position.Y + 0.5f);
             if (_state.AlignToNormal.Peek)
                 obj = obj with { Rotation = TransformMath.AlignUp(obj.Rotation, _runtime.QuerySurface(obj.Position.X, obj.Position.Z).Normal) };
             var lift = live.Asset is { } asset

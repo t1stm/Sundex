@@ -8,8 +8,9 @@ namespace Sundex.Render3D.Landscape.Roads;
 /// <summary>A paved road as it's built now. Its shape and its mesh are made when something first asks for them.</summary>
 public sealed class Road
 {
-    internal Road(LevelSpline spline, SplineGround ground)
+    internal Road(LevelSpline spline, SplineGround ground, Func<float, float, float>? groundAt)
     {
+        _groundAt = groundAt;
         Spline = spline;
         _builtFrom = spline;
         _layout = new Lazy<RoadLayout>(() => ground.LayoutOf(Spline));
@@ -17,6 +18,7 @@ public sealed class Road
 
     private readonly LevelSpline _builtFrom;
     private readonly Lazy<RoadLayout> _layout;
+    private readonly Func<float, float, float>? _groundAt;
     private RoadPath? _path;
     private Task<RoadMesh>? _mesh;
 
@@ -39,7 +41,7 @@ public sealed class Road
 
     internal void ReleaseMesh() => _mesh = null;
 
-    private Task<RoadMesh> Building() => _mesh ??= Task.Run(() => new RoadMesh(Layout));
+    private Task<RoadMesh> Building() => _mesh ??= Task.Run(() => new RoadMesh(Layout, _groundAt));
 
     // Where it comes in the level, and the last time it was found there.
     internal int Order;
@@ -65,7 +67,9 @@ public sealed class Road
 ///     The paved roads of a level. <see cref="Sync" /> takes up those that changed; everything else may be called from any
 ///     thread and sees the roads as of the last one.
 /// </summary>
-public sealed class RoadNetwork
+/// <param name="groundAt">The height of the ground without its roads, which the piers of bridges go down to. Called from any thread.</param>
+// ponytail: sculpting under a bridge doesn't rebuild its piers, which end a few metres in the ground.
+public sealed class RoadNetwork(Func<float, float, float>? groundAt = null)
 {
     private const float CellSize = 128f;
 
@@ -103,7 +107,7 @@ public sealed class RoadNetwork
             else
             {
                 // One that just went too: a drag goes back to where it started for every step it takes.
-                road = _gone.Find(r => r.IsBuiltFrom(spline) && !r.IsOutdated(level!.Stamps)) ?? new Road(spline, level!.Stamps);
+                road = _gone.Find(r => r.IsBuiltFrom(spline) && !r.IsOutdated(level!.Stamps)) ?? new Road(spline, level!.Stamps, groundAt);
                 road.Spline = spline;
                 (added ??= []).Add(road);
             }
@@ -143,7 +147,7 @@ public sealed class RoadNetwork
             foreach (var road in near)
             {
                 if (!road.IsOutdated(level.Stamps)) continue;
-                var renewed = new Road(road.Spline, level.Stamps) { Order = road.Order, Seen = sync };
+                var renewed = new Road(road.Spline, level.Stamps, groundAt) { Order = road.Order, Seen = sync };
                 gone.Add(road);
                 now[road.Order] = _byId[road.Spline.Id] = renewed;
                 roads[roads.IndexOf(road)] = renewed;
@@ -209,6 +213,7 @@ public sealed class RoadNetwork
     }
 
     /// <summary>The road at a place, and where on it that is. The last one in the level where two cross.</summary>
+    // ponytail: doesn't know the height, so the ground under a bridge sounds like the bridge. Pass it in once that matters.
     public Road? Find(float x, float z, out float along, out float side)
     {
         Road? found = null;
@@ -220,15 +225,20 @@ public sealed class RoadNetwork
         return found;
     }
 
-    /// <summary><paramref name="ground" />, or the surface of the road above it.</summary>
-    public float Raise(float x, float z, float ground)
+    /// <summary><paramref name="ground" />, or the surface of the road that lies on it.</summary>
+    /// <param name="below">Also counts bridges whose surface is no higher than this.</param>
+    public float Raise(float x, float z, float ground, float below = float.MinValue)
     {
         if (_roads.Length == 0 || !_cells.TryGetValue(CellAt(x, z), out var roads)) return ground;
         Road? found = null;
-        var height = ground;
+        var (height, deck) = (ground, float.MinValue);
         foreach (var road in roads)
-            if ((found is null || road.Order > found.Order) && road.Layout.TrySurface(new Vector2(x, z), out var surface))
-                (found, height) = (road, MathF.Max(ground, surface));
-        return height;
+        {
+            if (found is not null && road.Order < found.Order && road.Path.Profile.Bridges.Count == 0) continue;
+            if (!road.Layout.TrySurface(new Vector2(x, z), out var surface, out var isBridge)) continue;
+            if (isBridge) deck = surface <= below ? MathF.Max(deck, surface) : deck;
+            else if (found is null || road.Order > found.Order) (found, height) = (road, MathF.Max(ground, surface));
+        }
+        return MathF.Max(height, deck);
     }
 }

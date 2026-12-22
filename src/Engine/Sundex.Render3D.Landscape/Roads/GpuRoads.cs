@@ -5,6 +5,7 @@ using Sundex.Engine.AssetManagement.Helpers;
 using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.Assets;
 using Sundex.Engine.Renderer.Buffers;
+using Sundex.Engine.Renderer.RayTracing;
 using Sundex.Engine.Renderer.Textures;
 using Sundex.Render3D.Landscape.Levels;
 using BufferUsage = Sundex.Engine.Renderer.Buffers.BufferUsage;
@@ -12,10 +13,10 @@ using BufferUsage = Sundex.Engine.Renderer.Buffers.BufferUsage;
 namespace Sundex.Render3D.Landscape.Roads;
 
 /// <summary>
-///     Draws the paved roads of <see cref="World.Roads" />. They cast no shadows and ray tracing sees the ground under them.
+///     Draws the paved roads of <see cref="World.Roads" />. Only bridges cast shadows and are in the traced scene, which has the ground in
+///     place of other roads.
 /// </summary>
-// ponytail: a curb is too low for either to show. Add them to the shadow cascades and the traced scene once bridges exist.
-public sealed class GpuRoads : ICustomGeometry3D, IDisposable
+public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposable
 {
     private const uint FlagEdgeLines = 1;
     private const uint FlagYellowCentre = 2;
@@ -64,11 +65,31 @@ public sealed class GpuRoads : ICustomGeometry3D, IDisposable
         public readonly GpuBuffer<uint> Indices = new(BufferUsage.Index) { Placement = MemoryPlacement.DeviceMapped };
         public readonly GpuBuffer<DetailGpu> Details = new(BufferUsage.Storage) { Placement = MemoryPlacement.DeviceMapped };
 
+        public BridgeShape? Bridges;
+
         public void Dispose()
         {
             Vertices.Dispose();
             Indices.Dispose();
             Details.Dispose();
+            Bridges?.Dispose();
+        }
+    }
+
+    // The chunks of a road with a bridge in them, as rays see them.
+    private sealed class BridgeShape : IDisposable
+    {
+        private const BufferUsage Usage = BufferUsage.Storage | BufferUsage.AccelerationStructureBuildInput;
+        public readonly GpuBuffer<RtVertex> Vertices = new(BufferUsage.Vertex | Usage) { Placement = MemoryPlacement.DeviceMapped };
+        public readonly GpuBuffer<uint> Indices = new(BufferUsage.Index | Usage) { Placement = MemoryPlacement.DeviceMapped };
+        public readonly List<RoadChunk> Chunks = [];
+        public GpuAccelerationStructure? Blas;
+
+        public void Dispose()
+        {
+            Vertices.Dispose();
+            Indices.Dispose();
+            Blas?.Dispose();
         }
     }
 
@@ -96,18 +117,22 @@ public sealed class GpuRoads : ICustomGeometry3D, IDisposable
     // From there on they're FarRoads.
     private const float Range = 1200f;
     private const int UploadsPerFrame = 8;
+    private const float RtRange = 250f;
 
     private readonly World _world;
     private readonly IGraphicsDevice _device;
     private readonly FarRoads _far;
     private readonly Pipeline _depthPipeline;
     private readonly Pipeline _depthOnlyPipeline;
+    private readonly Pipeline _shadowPipeline;
     private readonly LitPipeline _forwardPipeline;
     private readonly Dictionary<Guid, Shown> _shown = [];
     private readonly HashSet<Road> _near = [];
     private Vector2 _nearTo;
     private int _nearVersion = -1;
     private readonly List<(Road Road, RoadBuffers Buffers, RoadChunk Chunk)> _visible = [];
+    private readonly List<(RoadBuffers Buffers, RoadChunk Chunk)> _casters = [];
+    private long _bridgeGeneration;
     private readonly Dictionary<string, GPUTexture> _textures = [];
     private readonly Dictionary<SurfaceMaterial, (uint Albedo, uint Normal, uint Orm)> _materials = new(ReferenceEqualityComparer.Instance);
 
@@ -127,6 +152,12 @@ public sealed class GpuRoads : ICustomGeometry3D, IDisposable
         {
             Depth = new DepthState(Test: true, Write: false, Compare: CompareOp.Equal),
             Raster = new RasterState(CullMode.Back)
+        });
+
+        _shadowPipeline = new Pipeline(new PipelineDescription(shaders.GetOrLoad("Assets/Shaders/road_shadow"), [layout], BlendMode.Opaque)
+        {
+            Depth = new DepthState(Test: true, Write: true, Compare: CompareOp.GreaterOrEqual),
+            Raster = new RasterState(CullMode.None, DepthClamp: true, DepthBias: true)
         });
 
         Pipeline Depth(string shader) => new(new PipelineDescription(shaders.GetOrLoad($"Assets/Shaders/{shader}"), [layout], BlendMode.Opaque)
@@ -149,12 +180,14 @@ public sealed class GpuRoads : ICustomGeometry3D, IDisposable
         foreach (var shown in _shown.Values) shown.Release();
         _shown.Clear();
         _nearVersion = -1;
+        _bridgeGeneration++;
     }
 
     public void Prepare(ICommandList commands, in Render3DContext context)
     {
         _far.Prepare(context);
         _visible.Clear();
+        _casters.Clear();
         var roads = _world.Roads;
         var camera = context.Camera.Position.Xz;
         if (_nearVersion != roads.Version || (camera - _nearTo).LengthSquared > 16f * 16f)
@@ -165,6 +198,7 @@ public sealed class GpuRoads : ICustomGeometry3D, IDisposable
             foreach (var (id, shown) in _shown)
                 if (roads.Of(id) is not { } road || !_near.Contains(road))
                 {
+                    if (shown.Buffers?.Bridges is not null) _bridgeGeneration++;
                     shown.Release();
                     _shown.Remove(id);
                 }
@@ -197,7 +231,11 @@ public sealed class GpuRoads : ICustomGeometry3D, IDisposable
                 if (!first && (uploads >= UploadsPerFrame || !shown.Road.HasMesh)) continue;
                 shown.Buffers = Upload(shown.Road);
                 uploads++;
+                if (shown.Buffers.Bridges is not null) _bridgeGeneration++;
             }
+            if (shown.Buffers.Bridges is { } bridges)
+                foreach (var chunk in bridges.Chunks)
+                    _casters.Add((shown.Buffers, chunk));
             foreach (var chunk in shown.Road.Mesh.Chunks)
                 if (GpuDistantTrees.AabbInFrustum((chunk.Min + chunk.Max) * 0.5f, (chunk.Max - chunk.Min) * 0.5f, planes))
                     _visible.Add((shown.Road, shown.Buffers, chunk));
@@ -221,7 +259,136 @@ public sealed class GpuRoads : ICustomGeometry3D, IDisposable
             };
         }
         buffers.Details.SetData(details);
+        if (road.Path.Profile.Bridges.Count > 0) buffers.Bridges = ShapeOf(road);
         return buffers;
+    }
+
+    private static BridgeShape? ShapeOf(Road road)
+    {
+        var (vertices, indices) = (new List<RtVertex>(), new List<uint>());
+        BridgeShape? shape = null;
+        foreach (var chunk in road.Mesh.Chunks)
+        {
+            if (!chunk.IsBridge) continue;
+            shape ??= new BridgeShape();
+            shape.Chunks.Add(chunk);
+            var by = vertices.Count - chunk.FirstVertex;
+            foreach (ref readonly var vertex in road.Mesh.Vertices.Slice(chunk.FirstVertex, chunk.VertexCount))
+                // As the traced ground: the root of the color, and how rough it is.
+                vertices.Add(new RtVertex
+                {
+                    Position = vertex.Position, PackedOctNormal = RtVertex.PackOctNormal(vertex.Normal),
+                    PackedTintAo = (RoadPart)vertex.Part is RoadPart.Roadway or RoadPart.YieldingRoadway
+                        ? RtVertex.PackTintAo(70, 70, 70, 225) : RtVertex.PackTintAo(138, 136, 130, 225)
+                });
+            foreach (var index in road.Mesh.Indices.Slice(chunk.FirstIndex, chunk.IndexCount)) indices.Add((uint)(index + by));
+        }
+        shape?.Vertices.SetData(CollectionsMarshal.AsSpan(vertices));
+        shape?.Indices.SetData(CollectionsMarshal.AsSpan(indices));
+        return shape;
+    }
+
+    public void DrawShadow(ICommandList commands, in Render3DContext context, int cascade)
+    {
+        var project = context.CascadeViewProjections.Span[cascade];
+        RoadBuffers? bound = null;
+        foreach (var (buffers, chunk) in _casters)
+        {
+            if (!IsInCascade(chunk, project)) continue;
+            if (bound is null)
+            {
+                commands.SetPipeline(_shadowPipeline);
+                commands.PushConstants(cascade);
+            }
+            if (buffers != bound)
+            {
+                bound = buffers;
+                commands.SetVertexBuffer(0, buffers.Vertices);
+                commands.SetIndexBuffer(buffers.Indices);
+            }
+            commands.DrawIndexed(chunk.IndexCount, 1, chunk.FirstIndex, 0, 0);
+        }
+
+        // What's nearer to the sun than the cascade still shadows it.
+        static bool IsInCascade(in RoadChunk chunk, in Matrix4 project)
+        {
+            var (min, max) = (new Vector2(float.MaxValue), new Vector2(float.MinValue));
+            for (var i = 0; i < 8; i++)
+            {
+                var corner = new Vector4((i & 1) == 0 ? chunk.Min.X : chunk.Max.X, (i & 2) == 0 ? chunk.Min.Y : chunk.Max.Y, (i & 4) == 0 ? chunk.Min.Z : chunk.Max.Z, 1f);
+                var at = (corner * project).Xy;
+                (min, max) = (Vector2.ComponentMin(min, at), Vector2.ComponentMax(max, at));
+            }
+            return min.X <= 1f && max.X >= -1f && min.Y <= 1f && max.Y >= -1f;
+        }
+    }
+
+    // Also changes once the buffers of a bridge are on the GPU, which is when it can cast.
+    public long LightShadowVersion
+    {
+        get
+        {
+            var ready = 0;
+            foreach (var (buffers, _) in _casters)
+                if (buffers.Vertices.DeviceAddress > 0) ready++;
+            return _bridgeGeneration * 65536L + ready;
+        }
+    }
+
+    public void CollectLightShadowCasters(Vector4 light, LightShadowCasters casters)
+    {
+        foreach (var (buffers, chunk) in _casters)
+        {
+            if (buffers.Vertices.DeviceAddress == 0) continue;
+            casters.Add(new LightShadowCaster
+            {
+                Row0 = Vector4.UnitX, Row1 = Vector4.UnitY, Row2 = Vector4.UnitZ,
+                Bounds = new Vector4((chunk.Min + chunk.Max) * 0.5f, (chunk.Max - chunk.Min).Length * 0.5f),
+                Positions = buffers.Vertices.DeviceAddress, VertexStride = Marshal.SizeOf<RoadVertex>(),
+                Indices = buffers.Indices, FirstIndex = chunk.FirstIndex, IndexCount = chunk.IndexCount
+            });
+        }
+    }
+
+    public void PrepareRtGeometry(ICommandList commands, in Render3DContext context, ref RtBuildBudget budget)
+    {
+        foreach (var shown in _shown.Values)
+        {
+            if (shown.Buffers?.Bridges is not { Blas: null } bridges || !IsNear(bridges, context.Camera.Position)) continue;
+            var triangles = bridges.Indices.Capacity / 3;
+            var scratch = Math.Max(64UL * 1024UL, (ulong)triangles * 256UL);
+            if (!budget.CanBuild(scratch)) return;
+            budget.RecordBuild(scratch);
+            bridges.Blas = new GpuAccelerationStructure(topLevel: false);
+            commands.BuildBlas(bridges.Blas, [new BlasTriangleGeometry(bridges.Vertices, 0UL, Marshal.SizeOf<RtVertex>(), bridges.Vertices.Capacity - 1,
+                bridges.Indices, 0UL, triangles, Index16: false, Opaque: true)], AccelerationStructureFlags.PreferFastTrace);
+        }
+    }
+
+    public void CollectRtInstances(in Render3DContext context, RtInstanceCollector collector)
+    {
+        foreach (var shown in _shown.Values)
+        {
+            if (shown.Buffers?.Bridges is not { Blas.DeviceAddress: > 0 } bridges || !IsNear(bridges, context.Camera.Position)) continue;
+            collector.AddInstance(new TlasInstanceData
+            {
+                Row0 = Vector4.UnitX, Row1 = Vector4.UnitY, Row2 = Vector4.UnitZ,
+                CustomIndexAndMask = TlasInstanceData.PackCustomIndexAndMask(0u, RtRayMask.Terrain),
+                SbtOffsetAndFlags = TlasInstanceData.PackSbtOffsetAndFlags(0u, GeometryInstanceFlags.None),
+                BlasDeviceAddress = bridges.Blas.DeviceAddress
+            }, new RtGeometryRecord
+            {
+                PositionAddr = bridges.Vertices.DeviceAddress, IndexAddr = bridges.Indices.DeviceAddress,
+                KindAndFlags = RtGeometryRecord.PackKindAndFlags(RtGeometryKind.Terrain)
+            });
+        }
+    }
+
+    private static bool IsNear(BridgeShape bridges, Vector3 camera)
+    {
+        foreach (var chunk in bridges.Chunks)
+            if ((Vector3.Clamp(camera, chunk.Min, chunk.Max) - camera).LengthSquared < RtRange * RtRange) return true;
+        return false;
     }
 
     public void DrawDepth(ICommandList commands, in Render3DContext context)

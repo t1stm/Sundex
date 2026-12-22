@@ -79,19 +79,21 @@ public static class RoadTool
     }
 
     /// <summary>
-    ///     <paramref name="after" /> with its details and stretches where they were on the ground before the road was reshaped,
+    ///     <paramref name="after" /> with its details, stretches and bridges where they were on the ground before the road was reshaped,
     ///     or, where the road isn't there anymore, as far between the same two points.
     /// </summary>
     public static LevelSpline KeepInPlace(LevelSpline before, LevelSpline after)
     {
-        if (after.Road is not { } road || road.Details.Count + road.Stretches.Count == 0 ||
+        if (after.Road is not { } road || road.Details.Count + road.Stretches.Count + road.Bridges.Count == 0 ||
             RoadPath.Create(before) is not { } from || RoadPath.Create(after) is not { } to) return after;
         var details = new RoadDetail[road.Details.Count];
         for (var i = 0; i < details.Length; i++) details[i] = road.Details[i] with { Along = Moved(road.Details[i].Along) };
         var stretches = new RoadStretch[road.Stretches.Count];
         for (var i = 0; i < stretches.Length; i++)
             stretches[i] = road.Stretches[i] with { From = Moved(road.Stretches[i].From), To = Moved(road.Stretches[i].To) };
-        return after with { Road = road with { Details = details, Stretches = stretches } };
+        var bridges = new RoadBridge[road.Bridges.Count];
+        for (var i = 0; i < bridges.Length; i++) bridges[i] = new RoadBridge(Moved(road.Bridges[i].From), Moved(road.Bridges[i].To));
+        return after with { Road = road with { Details = details, Stretches = stretches, Bridges = bridges } };
 
         float Moved(float along)
         {

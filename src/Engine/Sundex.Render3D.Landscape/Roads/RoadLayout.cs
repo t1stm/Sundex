@@ -29,14 +29,18 @@ internal sealed class RoadLinks
 
     private readonly Link[] _links;
 
-    private RoadLinks(RoadPath path, Link[] links, End start, End finish) => (Path, _links, Start, Finish) = (path, links, start, finish);
+    private RoadLinks(RoadPath path, Link[] links, End start, End finish, (float From, float To)[] under) =>
+        (Path, _links, Start, Finish, Under) = (path, links, start, finish, under);
 
     public RoadPath Path { get; }
     public End Start { get; }
     public End Finish { get; }
     public ReadOnlySpan<Link> All => _links;
 
-    public static RoadLinks None(RoadPath path) => new(path, [], default, default);
+    /// <summary>Where other roads run under this one's bridges, with room for a pier beside them.</summary>
+    public (float From, float To)[] Under { get; }
+
+    public static RoadLinks None(RoadPath path) => new(path, [], default, default, []);
 
     /// <summary>The links of <paramref name="path" /> to others that may come near it.</summary>
     /// <param name="first">Those that keep their height where they meet it, the first one first.</param>
@@ -73,7 +77,50 @@ internal sealed class RoadLinks
                 links.Add(new Link(other, from, to, otherFrom, otherTo, firstRow, lastRow, radius, stops));
             }
         }
-        return new RoadLinks(path, [.. links], start, end);
+        var under = new List<(float From, float To)>();
+        foreach (var other in all)
+            if (other != path) FindUnder(path, other, under);
+        return new RoadLinks(path, [.. links], start, end, [.. under]);
+    }
+
+    // Roads that a bridge takes over one another don't meet.
+    internal const float ApartBy = 1.5f;
+
+    /// <summary>Whether two roads are above one another at a place where one lies over the other.</summary>
+    internal static bool AreApart(RoadPath a, float along, float height, RoadPath b, float otherAlong, float otherHeight) =>
+        MathF.Abs(height - otherHeight) > ApartBy && (a.IsNearBridge(along) || b.IsNearBridge(otherAlong));
+
+    private static bool AreApart(RoadPath a, int row, RoadPath b, int otherRow)
+    {
+        if (a.Profile.Bridges.Count + b.Profile.Bridges.Count == 0) return false;
+        ref readonly var here = ref a.Rows[row];
+        ref readonly var there = ref b.Rows[otherRow];
+        return AreApart(a, here.Distance, here.Height, b, there.Distance, there.Height);
+    }
+
+    // The row of a road that comes nearest to one of another's and isn't above or below it, or -1.
+    private static int NearestRow(RoadPath of, RoadPath from, int row, float limit, out float distance)
+    {
+        var nearest = of.NearestRow(from.Rows[row].Centre, limit, out distance);
+        return nearest < 0 || AreApart(from, row, of, nearest) ? -1 : nearest;
+    }
+
+    private static void FindUnder(RoadPath path, RoadPath other, List<(float From, float To)> under)
+    {
+        if (path.Profile.Bridges.Count == 0) return;
+        const float pier = 1.5f;
+        var reach = other.HalfWidth + other.Profile.WidestSide + path.HalfWidth * 0.8f + pier;
+        var from = -1f;
+        var rows = path.Rows;
+        for (var row = 0; row < rows.Length; row++)
+        {
+            var isUnder = path.IsBridge(rows[row].Distance) && other.NearestRow(rows[row].Centre, reach, out _) is >= 0 and var there &&
+                          rows[row].Height - other.Rows[there].Height > ApartBy;
+            if (isUnder && from < 0f) from = rows[row].Distance;
+            if (from < 0f || isUnder && row < rows.Length - 1) continue;
+            under.Add((from, rows[row].Distance));
+            from = -1f;
+        }
     }
 
     // Whether a road goes on past a meeting, if only as another one.
@@ -110,7 +157,8 @@ internal sealed class RoadLinks
         }
         for (var i = 0; i < all.Count; i++)
         {
-            if (i == index || all[i].Profile.HasRails != path.Profile.HasRails || all[i].NearestRow(at, all[i].HalfWidth + 0.75f, out _) is not (>= 0 and var row)) continue;
+            if (i == index || all[i].Profile.HasRails != path.Profile.HasRails || all[i].NearestRow(at, all[i].HalfWidth + 0.75f, out _) is not (>= 0 and var row) ||
+                AreApart(path, atStart ? 0 : path.Rows.Length - 1, all[i], row)) continue;
             var outside = MathF.Abs(all[i].Locate(at, row - 2, row + 2).Side) - all[i].HalfWidth;
             return new End(true, false, MathF.Max(0f, outside + 0.3f));
         }
@@ -157,7 +205,7 @@ internal sealed class RoadLinks
                 continue;
             }
             var along = rows[row].Distance;
-            if (b.NearestRow(rows[row].Centre, close, out var distance) < 0) distance = float.MaxValue;
+            if (NearestRow(b, a, row, close, out var distance) < 0) distance = float.MaxValue;
             if (distance < close)
             {
                 if (from < 0f) from = row == 0 ? 0f : Crossing(rows[row - 1].Distance, before, along, distance);
@@ -197,7 +245,7 @@ internal sealed class RoadLinks
             var (least, most, last) = (int.MaxValue, int.MinValue, int.MinValue);
             for (var along = run.From; along <= run.To + 0.5f; along += 1f)
             {
-                if (b.NearestRow(a.At(a.Wrap(along)).Position.Xz, close + 1f, out _) is not (>= 0 and var row)) continue;
+                if (NearestRow(b, a, a.RowAt(a.Wrap(along)), close + 1f, out _) is not (>= 0 and var row)) continue;
                 if (b.Closed && last != int.MinValue)
                     while (Math.Abs(row - last) > pieces / 2) row += row < last ? pieces : -pieces;
                 last = row;
@@ -212,7 +260,7 @@ internal sealed class RoadLinks
                 for (var n = 0; n <= LongestMerge; n++, row += step)
                 {
                     if (!b.Closed && (row < 0 || row > pieces)) return row < 0 ? 0f : b.Length;
-                    if (a.NearestRow(b.Rows[(row % pieces + pieces) % pieces + (row == pieces && !b.Closed ? pieces : 0)].Centre, close, out var distance) < 0)
+                    if (NearestRow(a, b, (row % pieces + pieces) % pieces + (row == pieces && !b.Closed ? pieces : 0), close, out var distance) < 0)
                         distance = float.MaxValue;
                     if (distance >= close)
                         return (n == 0 ? row : row - step * (1f - (distance > 1e6f ? 0f : (close - there) / (distance - there)))) * b.Length / pieces;
@@ -289,6 +337,9 @@ internal sealed class RoadLayout
     public RoadPath Path => Own.Path;
     public RoadLinks.End Start => Own.Start;
     public RoadLinks.End Finish => Own.Finish;
+
+    /// <inheritdoc cref="RoadLinks.Under" />
+    public (float From, float To)[] Under => Own.Under;
 
     /// <summary>How far from the roadway's edge this road may have to build.</summary>
     public float Reach { get; }
@@ -520,18 +571,21 @@ internal sealed class RoadLayout
     }
 
     /// <summary>The height of the surface at a point, if this road or a corner that it shares is there.</summary>
-    public bool TrySurface(Vector2 point, out float height)
+    /// <param name="isBridge">Whether it's off the ground there.</param>
+    public bool TrySurface(Vector2 point, out float height, out bool isBridge)
     {
-        height = 0f;
+        (height, isBridge) = (0f, false);
         if (Meets.Length > 0 && Path.NearestRow(point, Path.HalfWidth + Reach + 2f, out _) is >= 0 and var row &&
             Path.Locate(point, row - 2, row + 3) is var place && IsMeeting(place.Along, place.Along))
         {
             var spot = At(point, place);
             if (spot.Outside > spot.Cover) return false;
+            isBridge = Path.IsBridge(place.Along);
             height = spot.Surface - (spot.Own > 0f && place.Beyond == 0f ? Path.PotholeDepth(place.Along, place.Side) : 0f);
             return true;
         }
         if (!Path.TryLocate(point, out var along, out var side)) return false;
+        isBridge = Path.IsBridge(along);
         height = Path.Point(along, side).Y;
         return true;
     }
@@ -539,7 +593,7 @@ internal sealed class RoadLayout
     /// <summary>Whether the road meets the same others in the same way as in <paramref name="other" />.</summary>
     public bool IsSame(RoadLayout other)
     {
-        if (_roads.Length != other._roads.Length || _self != other._self) return false;
+        if (_roads.Length != other._roads.Length || _self != other._self || !Under.AsSpan().SequenceEqual(other.Under)) return false;
         for (var i = 0; i < _roads.Length; i++)
         {
             var (a, b) = (_roads[i], other._roads[i]);
@@ -580,7 +634,7 @@ internal sealed class RoadLayout
 
         static bool AreAlike(RoadPath a, float from, float to, RoadPath b, float otherFrom, float otherTo)
         {
-            if (!ReferenceEquals(a, b) && (a.HalfWidth != b.HalfWidth || !RoadProfile.ShareGround(a.Profile with { Stretches = [], Details = [] }, b.Profile with { Stretches = [], Details = [] }) ||
+            if (!ReferenceEquals(a, b) && (a.HalfWidth != b.HalfWidth || !RoadProfile.ShareGround(a.Profile with { Stretches = [], Details = [], Bridges = [] }, b.Profile with { Stretches = [], Details = [], Bridges = [] }) ||
                                            a.Profile.Lanes != b.Profile.Lanes)) return false;
             const int steps = 8;
             const float around = Fade + 10f;

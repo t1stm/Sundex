@@ -57,6 +57,34 @@ public sealed class RoadPath
     public IReadOnlyList<float> PointDistances { get; }
 
     public float Length => _rows[^1].Distance;
+
+    /// <summary>How far along the road a place on its spline is: the segment plus how far along it, from 0 to 1.</summary>
+    // ponytail: takes a segment's curve for evenly spread, which is off by a little between points.
+    private float AlongAt(float at)
+    {
+        var segment = Math.Clamp((int)at, 0, PointDistances.Count - 2);
+        return float.Lerp(PointDistances[segment], PointDistances[segment + 1], Math.Clamp(at - segment, 0f, 1f));
+    }
+
+    /// <summary>
+    ///     Whether one of two splines is a bridge over the other where they are at those heights. Both places are the segment
+    ///     plus how far along it, from 0 to 1.
+    /// </summary>
+    public static bool AreApart(LevelSpline a, float at, float height, LevelSpline b, float otherAt, float otherHeight) =>
+        (a.Road?.Bridges.Count ?? 0) + (b.Road?.Bridges.Count ?? 0) > 0 && MathF.Abs(height - otherHeight) > RoadLinks.ApartBy &&
+        (IsNearBridge(a, at) || IsNearBridge(b, otherAt));
+
+    private static bool IsNearBridge(LevelSpline spline, float at) =>
+        spline.Road is { Bridges.Count: > 0 } && Create(spline) is { } path && path.IsNearBridge(path.AlongAt(at));
+
+    internal static bool IsBridge(LevelSpline spline, float at) =>
+        spline.Road is { Bridges.Count: > 0 } && Create(spline) is { } path && path.IsBridge(path.AlongAt(at));
+
+    /// <summary>Whether the road is a bridge there or on the ramp to one, which may be beside a lower road.</summary>
+    internal bool IsNearBridge(float along) => Profile.InsideBridge(along) > -20f;
+
+    /// <summary>Whether the road is off the ground there.</summary>
+    public bool IsBridge(float along) => Profile.Bridges.Count > 0 && Profile.InsideBridge(along) >= 0f;
     internal ReadOnlySpan<Row> Rows => _rows;
     internal ReadOnlySpan<RoadDetail> Potholes => _potholes;
 

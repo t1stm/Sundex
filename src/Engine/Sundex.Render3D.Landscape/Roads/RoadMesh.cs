@@ -13,7 +13,11 @@ public enum RoadPart
 
     /// <summary>A roadway near one that goes first, where cars wait.</summary>
     YieldingRoadway = 3,
-    Rail = 4
+    Rail = 4,
+
+    /// <summary>The deck, piers and barriers of a bridge.</summary>
+    Concrete = 5,
+    Steel = 6
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -26,7 +30,7 @@ internal struct RoadVertex
     public Vector2 Direction;
     public float Part;
 
-    /// <summary>On the roadway, 1 beside a curb. On a curb, the distance over its profile. On a sidewalk, the distance from the curb. On a rail, 0 on top, 1 on its sides and 2 in the groove beside it.</summary>
+    /// <summary>On the roadway, 1 beside a curb. On a curb, the distance over its profile. On a sidewalk, the distance from the curb. On a rail, 0 on top, 1 on its sides and 2 in the groove beside it. On a bridge's concrete and steel, metres across, with <see cref="Along" /> the other way.</summary>
     public float Extra;
 
     /// <summary>How far the edge of the roadway is, below 0 beside it.</summary>
@@ -39,10 +43,10 @@ internal struct RoadVertex
 /// <summary>A piece of a road that's drawn, culled and collided with as one.</summary>
 internal readonly record struct RoadChunk(
     int FirstRow, int LastRow, int FirstVertex, int VertexCount, int FirstIndex, int IndexCount, Vector3 Min, Vector3 Max,
-    int FirstDetail, int DetailCount);
+    int FirstDetail, int DetailCount, bool IsBridge);
 
 /// <summary>
-///     The triangles of a <see cref="RoadLayout" />: roadway, shoulders, curbs and sidewalks. They're coarse except around the
+///     The triangles of a <see cref="RoadLayout" />: roadway, shoulders, curbs, sidewalks and bridges. They're coarse except around the
 ///     potholes, which are dents in the mesh.
 /// </summary>
 internal sealed partial class RoadMesh
@@ -60,9 +64,12 @@ internal sealed partial class RoadMesh
     private readonly List<RoadDetail> _details = [];
     private readonly float[] _columns;
     private readonly bool[] _fine;
+    private readonly Func<float, float, float>? _groundAt;
 
-    public RoadMesh(RoadLayout layout)
+    /// <param name="groundAt">The height of the ground at a place, which the piers of bridges go down to. Called from any thread.</param>
+    public RoadMesh(RoadLayout layout, Func<float, float, float>? groundAt = null)
     {
+        _groundAt = groundAt;
         var path = layout.Path;
         (_layout, _path) = (layout, path);
         var half = Math.Max(1, (int)MathF.Ceiling(path.HalfWidth / ColumnWidth));
@@ -107,7 +114,8 @@ internal sealed partial class RoadMesh
     }
 
     // One chunk of a road, built on its own.
-    private RoadMesh(RoadMesh road) => (_layout, _path, _columns, _fine) = (road._layout, road._path, road._columns, road._fine);
+    private RoadMesh(RoadMesh road) => 
+        (_layout, _path, _columns, _fine, _groundAt) = (road._layout, road._path, road._columns, road._fine, road._groundAt);
 
     public ReadOnlySpan<RoadVertex> Vertices => CollectionsMarshal.AsSpan(_vertices);
 
@@ -127,6 +135,7 @@ internal sealed partial class RoadMesh
         AddSide(first, last, right: true);
         AddMeetings(first, last);
         AddRails(first, last);
+        AddSupports(_path.Rows[first].Distance, _path.Rows[last].Distance);
         if (!_path.Closed && first == 0 && !_layout.Start.Joined) AddCap(0, forward: false);
         if (!_path.Closed && last == _path.Rows.Length - 1 && !_layout.Finish.Joined) AddCap(last, forward: true);
 
@@ -141,7 +150,14 @@ internal sealed partial class RoadMesh
             if (detail.Along + detail.Reach > from && detail.Along - detail.Reach < to)
                 _details.Add(detail);
         _chunks.Add(new RoadChunk(first, last, firstVertex, _vertices.Count - firstVertex, firstIndex, _indices.Count - firstIndex,
-            min, max, firstDetail, _details.Count - firstDetail));
+            min, max, firstDetail, _details.Count - firstDetail, HasBridge(first, last)));
+    }
+
+    private bool HasBridge(int first, int last)
+    {
+        for (var row = first; row < last; row++)
+            if (IsBridge(row)) return true;
+        return false;
     }
 
     private bool IsFine(int row, int column) =>
@@ -241,7 +257,8 @@ internal sealed partial class RoadMesh
             {
                 AddStrip(row, right, Curb);
                 AddStrip(row, right, Sidewalk);
-                AddStrip(row, right, Skirt);
+                if (IsBridge(row)) AddDeck(row, right);
+                else AddStrip(row, right, Skirt);
             }
             if ((!near || !far) && _path.Profile.Shoulder > 0.01f) AddStrip(row, right, Shoulder);
         }

@@ -1,6 +1,7 @@
 using OpenTK.Mathematics;
 using Sundex.Import;
 using Sundex.Render3D.Landscape.Levels;
+using Sundex.Render3D.Landscape.Roads;
 using Xunit;
 
 namespace Sundex.Render3D.Landscape.Tests;
@@ -243,4 +244,38 @@ public sealed class AreaImportTests
     [Fact]
     public void FallingHeightsStayClose() =>
         Assert.Equal([10f, 8f, 8f, 5f, 1f], Lines.Falling([10f, 7f, 9f, 5f, 1f], [1f, 1f, 1f, 1f, 1f]));
+
+    /// <summary>A bridge goes over the street and the railway below it, in one piece with the road that it belongs to.</summary>
+    [Fact]
+    public void BridgesGoOverWhatTheyCross()
+    {
+        MapWay Way(string name, string value, Vector2[] points, params (string Name, string Value)[] tags) => new(Tags([(name, value), .. tags]), [.. points]);
+        var bridge = (("bridge", "yes"), ("layer", "1"));
+        var ways = new List<MapWay>
+        {
+            Way("highway", "primary", [new Vector2(-300, 0), new Vector2(-40, 0)], ("name", "Over")),
+            Way("highway", "primary", [new Vector2(-40, 0), new Vector2(90, 0)], ("name", "Over"), bridge.Item1, bridge.Item2),
+            Way("highway", "primary", [new Vector2(90, 0), new Vector2(300, 0)], ("name", "Over")),
+            Way("highway", "residential", [new Vector2(0, -200), new Vector2(0, 200)], ("name", "Under")),
+            Way("highway", "residential", [new Vector2(102, -200), new Vector2(102, 200)], ("name", "Beyond")),
+            Way("railway", "rail", [new Vector2(50, -200), new Vector2(50, 200)])
+        };
+        var (level, world) = Build(Slope(), ways, []);
+
+        Assert.Equal(3, level.Splines.Count);
+        var over = RoadPath.Create(level.Splines.Single(s => s.Name == "Over"))!;
+        var under = RoadPath.Create(level.Splines.Single(s => s.Name == "Under"))!;
+        var deck = Assert.Single(over.Profile.Bridges);
+        // It reaches over the street that the map has beside it.
+        Assert.Equal(260f, deck.From, 2f);
+        Assert.InRange(deck.To, 408f, 420f);
+        Assert.Empty(under.Profile.Bridges);
+        Assert.True(HeightOf(over, Vector2.Zero) - HeightOf(under, Vector2.Zero) > 5.2f);
+        Assert.True(HeightOf(over, new Vector2(50, 0)) - world.HeightWithoutSplines(50f, 0f) > 6.5f);
+        // The ramps aren't steep.
+        for (var i = 1; i < over.Rows.Length; i++)
+            Assert.True(MathF.Abs(over.Rows[i].Height - over.Rows[i - 1].Height) <= 0.13f * (over.Rows[i].Distance - over.Rows[i - 1].Distance) + 0.01f, $"Steep at {over.Rows[i].Centre}.");
+
+        static float HeightOf(RoadPath path, Vector2 at) => path.TryLocate(at, out var along, out _) ? path.At(along).Position.Y : float.NaN;
+    }
 }

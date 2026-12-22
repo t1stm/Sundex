@@ -225,10 +225,13 @@ internal sealed class FarRoads : IDisposable
             var along = sample.Tangent.Xz;
             along = along.LengthSquared > 1e-8f ? Vector2.Normalize(along) : Vector2.UnitY;
             var side = new Vector2(-along.Y, along.X) * (spline.Width * 0.5f);
+            var height = LevelSplineMath.EvaluateGradedHeight(spline, sample.SegmentIndex, sample.SegmentT);
+            var isBridge = RoadPath.IsBridge(spline, sample.SegmentIndex + sample.SegmentT);
             for (var i = -1; i <= 1; i += 2)
             {
                 var at = sample.Position.Xz + side * i;
                 var y = ground?.HeightWithoutSplines(at.X, at.Y) ?? sample.Position.Y;
+                if (isBridge) y = MathF.Max(y, height);
                 vertices.Add(new Vertex
                 {
                     Position = new Vector3(at.X, y + 0.1f, at.Y), Texture = look.Texture, Tint = look.Tint, Roughness = look.Roughness

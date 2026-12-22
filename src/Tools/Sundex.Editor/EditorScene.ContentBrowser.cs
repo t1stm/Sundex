@@ -377,7 +377,7 @@ public sealed partial class EditorScene
         if (!IsControlDown(_modifiers)) return hit;
         var gx = MathF.Round(hit.X / SnapSteps.Move) * SnapSteps.Move;
         var gz = MathF.Round(hit.Z / SnapSteps.Move) * SnapSteps.Move;
-        return new Vector3(gx, _runtime.World.HeightAt(gx, gz), gz);
+        return new Vector3(gx, _runtime.World.HeightAt(gx, gz, hit.Y + 0.5f), gz);
     }
 
     private void DrawDragDropGhost()

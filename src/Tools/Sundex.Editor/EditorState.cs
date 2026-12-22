@@ -206,6 +206,18 @@ public sealed class EditorState
         return edit is not null && stretches[index] == road.Stretches[index] ? road : road with { Stretches = stretches };
     });
 
+    /// <summary>Changes where one of a road's bridges starts or ends, or takes it out when <paramref name="edit" /> is null.</summary>
+    public void EditBridge(int index, Func<RoadBridge, RoadBridge>? edit) => OnEditRoad?.Invoke(road =>
+    {
+        if (index >= road.Bridges.Count) return road;
+        var bridges = new List<RoadBridge>(road.Bridges);
+        if (edit is null) bridges.RemoveAt(index);
+        else bridges[index] = edit(bridges[index]);
+        return edit is not null && bridges[index] == road.Bridges[index] ? road : road with { Bridges = bridges };
+    });
+
+    public RoadBridge BridgeAt(int index) => ActiveRoad.Value is { } road && index < road.Bridges.Count ? road.Bridges[index] : default;
+
     // Prop scatter brush state
     public State<IReadOnlyList<ScatterEntryRow>> ScatterEntries { get; } = Rx.State<IReadOnlyList<ScatterEntryRow>>([]);
     public State<bool> ScatterEraseMode { get; } = Rx.State(false);
@@ -559,6 +571,7 @@ public sealed class EditorState
     public Action? OnDeleteRoadDetail { get; set; }
     public Action? OnScatterRoadWear { get; set; }
     public Action? OnAddRoadStretch { get; set; }
+    public Action? OnAddBridge { get; set; }
     public Action? OnUnstampSpline { get; set; }
     public Action? OnScatterSpline { get; set; }
     public Action? OnScatterAddActiveMesh { get; set; }

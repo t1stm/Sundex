@@ -359,7 +359,7 @@ public sealed class SplineGround
         a.BankMaterialId == b.BankMaterialId && a.ChannelDepth == b.ChannelDepth && a.ClearVegetation == b.ClearVegetation &&
         RoadProfile.ShareGround(WithoutPlaces(a.Road), WithoutPlaces(b.Road));
 
-    private static RoadProfile? WithoutPlaces(RoadProfile? road) => road is null ? null : road with { Stretches = [], Details = [] };
+    private static RoadProfile? WithoutPlaces(RoadProfile? road) => road is null ? null : road with { Stretches = [], Details = [], Bridges = [] };
 
     // The segments that aren't as they were, or null for all.
     private static (int First, int LastBefore, int LastNow)? ChangedSegments(LevelSpline before, LevelSpline now)
@@ -374,11 +374,12 @@ public sealed class SplineGround
         return (Math.Max(0, start - 1) / StepsPerSegment, (from.Length - 1 - end) / StepsPerSegment, (to.Length - 1 - end) / StepsPerSegment);
 
         static bool Same(in Shape a, in Shape b) =>
-            (a.At - b.At).LengthSquared < 1e-8f && MathF.Abs(a.Height - b.Height) < 1e-4f && (a.Sides - b.Sides).LengthSquared < 1e-4f;
+            (a.At - b.At).LengthSquared < 1e-8f && MathF.Abs(a.Height - b.Height) < 1e-4f && (a.Sides - b.Sides).LengthSquared < 1e-4f &&
+            MathF.Abs(a.Bridge - b.Bridge) < 0.01f;
     }
 
-    // Where the spline runs, and how wide and high the road's edges are there.
-    private readonly record struct Shape(Vector2 At, float Height, Vector4 Sides);
+    // Where the spline runs, how wide and high the road's edges are there, and how far it is inside a bridge.
+    private readonly record struct Shape(Vector2 At, float Height, Vector4 Sides, float Bridge);
 
     private static Shape[] ShapeOf(LevelSpline spline)
     {
@@ -388,14 +389,16 @@ public sealed class SplineGround
         for (var i = 0; i < shape.Length; i++)
         {
             var sides = Vector4.Zero;
+            var bridge = 0f;
             if (road is not null)
             {
                 var along = float.Lerp(road.PointDistances[i / StepsPerSegment],
                     road.PointDistances[Math.Min(i / StepsPerSegment + 1, road.PointDistances.Count - 1)], i % StepsPerSegment / (float)StepsPerSegment);
                 var (left, right) = (road.CoverAt(false, along), road.CoverAt(true, along));
                 sides = new Vector4(left, right, road.GroundRise(along, -left, false), road.GroundRise(along, right, false));
+                bridge = road.Profile.Bridges.Count > 0 ? MathF.Max(0f, road.Profile.InsideBridge(along)) : 0f;
             }
-            shape[i] = new Shape(line[i].Position.Xz, LevelSplineMath.EvaluateGradedHeight(spline, line[i].SegmentIndex, line[i].SegmentT), sides);
+            shape[i] = new Shape(line[i].Position.Xz, LevelSplineMath.EvaluateGradedHeight(spline, line[i].SegmentIndex, line[i].SegmentT), sides, bridge);
         }
         return shape;
     }
@@ -465,6 +468,14 @@ public sealed class SplineGround
 
     /// <summary>The <see cref="LevelChunk.Clearing" /> of a sample so far outside a clearing, or inside it when negative.</summary>
     internal static byte ClearingAt(float distance) => (byte)MathF.Round(128f + Math.Clamp(distance / ClearBand, -1f, 1f) * 127f);
+
+    // The ground under a bridge: it slopes down from where the bridge starts, and stays clear of the deck.
+    private static float UnderBridge(float ground, float road, float inside)
+    {
+        const float slope = 0.8f;
+        const float below = RoadProfile.DeckDepth + 0.4f;
+        return MathF.Max(MathF.Min(ground, road - below), road - 0.4f - inside * slope);
+    }
 
     /// <summary>
     ///     The ground of a chunk: <paramref name="under" /> as the splines in it grade it, with <paramref name="over" />, what
@@ -544,10 +555,13 @@ public sealed class SplineGround
                 var here = GroundAt(i) + heights[i];
                 var weight = 1f;
                 var underRoad = false;
+                var inside = float.MinValue; // how far inside a bridge
                 if (shared is { } surface)
                 {
                     underRoad = surface.Outside < surface.Cover - 1f;
                     target = surface.Height - RoadProfile.Lift + surface.Beside.Ground(surface.Outside);
+                    inside = InsideBridge(paved!.Value.Path.Locate(at, paved.Value.FirstRow, paved.Value.LastRow).Along);
+                    if (inside > 0f) target = UnderBridge(here, surface.Height, inside);
                 }
                 else if (paved is { } road)
                 {
@@ -557,7 +571,9 @@ public sealed class SplineGround
                     if (onRoad || side != 0f) target = road.Path.At(along).Position.Y;
                     var cover = road.Path.CoverAt(side > 0f, along);
                     underRoad = onRoad && MathF.Abs(side) < cover - 1f;
-                    target += road.Path.GroundRise(along, side, beyondEnd: !onRoad && MathF.Abs(side) <= cover);
+                    if (onRoad || side != 0f) inside = InsideBridge(along);
+                    target = inside > 0f ? UnderBridge(here, target, inside)
+                        : target + road.Path.GroundRise(along, side, beyondEnd: !onRoad && MathF.Abs(side) <= cover);
                 }
                 if (distance > halfWidth)
                 {
@@ -575,9 +591,10 @@ public sealed class SplineGround
                 if (paved is not null && shared is null)
                     foreach (var below in roads)
                         if ((below.TryLocate(at, out var along, out var side) || side != 0f) &&
-                            MathF.Abs(side) < below.Path.CoverAt(side > 0f, along) + 1.5f)
+                            MathF.Abs(side) < below.Path.CoverAt(side > 0f, along) + 1.5f && !below.Path.IsBridge(along))
                             target = MathF.Min(target, here);
                 heights[i] = Math.Clamp(float.Lerp(here, target, weight), range.Min, range.Max) - GroundAt(i);
+                if (inside > 0f) continue;
 
                 var (material, amount) =
                     // Grass grows up to the pavement unless its bank has a material.
@@ -588,6 +605,8 @@ public sealed class SplineGround
                 if (material is { } paint && amount > 0.002f) surfaces[i] = LevelChunk.BlendSurface(surfaces[i], paint, amount);
             }
             if (paved is { } done) roads.Add(done);
+
+            float InsideBridge(float along) => spline.Road!.Bridges.Count > 0 ? spline.Road.InsideBridge(along) : float.MinValue;
         }
     }
 

@@ -778,6 +778,25 @@
                     <label class="btn-small" value="+ Stretch in view"/>
                   </button>
                   <label class="hint" value="Gives a part of the road other sidewalks. 0 leaves one out."/>
+                  <label class="section-title" value="Bridges"/>
+                  <each items="{System.Linq.Enumerable.Range(0, Context.ActiveRoad.Value!.Bridges.Count)}" as="index" key="{index}">
+                    <flex class="prop-row">
+                      <label class="prop-label" value="From, to (m)"/>
+                      <flex class="vec3">
+                        <scrub-field class="axis-x" min="-100" max="100000" step="0.5" value="{System.Math.Round(Context.BridgeAt(index).From, 3)}"
+                                     on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) Context.EditBridge(index, b => b with { From = (float)v }); }}"/>
+                        <scrub-field class="axis-x" min="-100" max="100000" step="0.5" value="{System.Math.Round(Context.BridgeAt(index).To, 3)}"
+                                     on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) Context.EditBridge(index, b => b with { To = (float)v }); }}"/>
+                      </flex>
+                      <button class="tree-flag" on.click="{() => Context.EditBridge(index, null)}">
+                        <label class="btn-small" value="x"/>
+                      </button>
+                    </flex>
+                  </each>
+                  <button class="full-btn" on.click="{() => Context.OnAddBridge?.Invoke()}">
+                    <label class="btn-small" value="+ Bridge in view"/>
+                  </button>
+                  <label class="hint" value="The deck runs at the height of the road's points. Raise them to go over another road."/>
                 </if>
                 <label class="section-title" value="Shape"/>
                 <flex class="mode-row">

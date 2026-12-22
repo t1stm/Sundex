@@ -428,6 +428,21 @@ Layer shadeSidewalk(Place p, float footprint)
     return l;
 }
 
+// Cast concrete: seams of the formwork, and rain that runs down from the edges.
+Layer shadeConcrete(Place p, float3 world, float3 normal)
+{
+    Layer l = sampleLayer(Info.Curb, p, true);
+    float upright = 1.0 - abs(normal.y);
+    float broad = noise(p.At * 0.23 + 31.0);
+    float2 around = float2(dot(world.xz, float2(0.8, 0.6)), world.y);
+    float streaks = smoothstep(0.05, 0.75, noise(float2(around.x * 2.7, around.y * 0.16)) + 0.35 * noise(float2(around.x * 9.0, around.y * 0.4)));
+    l.Color *= 0.92 + 0.16 * broad;
+    l.Color *= 1.0 - 0.38 * upright * streaks;
+    float seam = min(abs(frac(p.At.x / 1.25 + 0.5) - 0.5) * 1.25, abs(frac(p.At.y / 2.5 + 0.5) - 0.5) * 2.5);
+    l.Color *= 1.0 - 0.25 * coverage(0.008 - seam, 0.016, max(abs(p.Dx.x) + abs(p.Dy.x), abs(p.Dx.y) + abs(p.Dy.y)));
+    return l;
+}
+
 Layer shadeCurb(Place p, float2 footprint)
 {
     Layer l = sampleLayer(Info.Curb, p, true);
@@ -487,6 +502,17 @@ ForwardOutput fragmentMain(RoadForwardVertex i)
         layer.Occlusion = 1.0;
         metallic = 0.9 * top;
     }
+    else if (i.Part == PartSteel)
+    {
+        // Galvanized, with rust where the zinc is gone.
+        layer = (Layer)0;
+        float rust = smoothstep(0.35, 0.7, noise(i.WorldPos.xz * 1.9 + i.WorldPos.y * 3.1) + 0.5 * Info.Wear - 0.1);
+        layer.Color = lerp(float3(0.36, 0.37, 0.38), float3(0.11, 0.052, 0.028), rust);
+        layer.Roughness = lerp(0.48, 0.92, rust);
+        layer.Occlusion = 1.0;
+        metallic = lerp(0.75, 0.0, rust);
+    }
+    else if (i.Part == PartConcrete) layer = shadeConcrete(p, i.WorldPos, geometryNormal);
     else if (i.Part == PartSidewalk) layer = shadeSidewalk(p, max(footprint.x, footprint.y));
     else layer = shadeCurb(p, footprint);
 

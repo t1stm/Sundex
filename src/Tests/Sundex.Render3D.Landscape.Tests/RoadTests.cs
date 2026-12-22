@@ -164,7 +164,8 @@ public class RoadTests
     [Fact]
     public void Roads_SurviveSavingAndLoading()
     {
-        var (_, level) = Stamped(Street(Hole with { Scattered = true, Rotation = 30f, Stretch = 1.5f }));
+        var street = Street(Hole with { Scattered = true, Rotation = 30f, Stretch = 1.5f });
+        var (_, level) = Stamped(street with { Road = street.Road! with { Bridges = [new RoadBridge(-50f, 12.5f), new RoadBridge(90f, 110f)] } });
         var folder = Directory.CreateTempSubdirectory("sundex-road").FullName;
         try
         {
@@ -172,7 +173,8 @@ public class RoadTests
             var (saved, loaded) = (level.Splines[0].Road!, LevelFile.Load(folder).Splines[0].Road!);
             Assert.Equal(saved.Details, loaded.Details);
             Assert.Equal(saved.Stretches, loaded.Stretches);
-            Assert.Equal(saved with { Details = [], Stretches = [] }, loaded with { Details = [], Stretches = [] });
+            Assert.Equal(saved.Bridges, loaded.Bridges);
+            Assert.Equal(saved with { Details = [], Stretches = [], Bridges = [] }, loaded with { Details = [], Stretches = [], Bridges = [] });
         }
         finally
         {

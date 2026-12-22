@@ -96,6 +96,7 @@ public static class NavGeometryCollector
             {
                 float wx = ox + gx;
                 float wz = oz + gz;
+                // ponytail: one height per place, so nobody walks over bridges. Add the meshes of their decks for that.
                 var wy = world.Roads.Raise(wx, wz, world.EvalHeight(wx, wz));
                 verts.Add(wx);
                 verts.Add(wy);

@@ -285,6 +285,7 @@ public static class SplineLayers
     private static SplineJoin[] JoinsOf(LevelSpline spline, List<LevelSpline> others)
     {
         var givers = new List<(LevelSpline Spline, List<SplineSample> Line, float Reach)>();
+        var alone = spline.Joins.Count > 0 ? spline with { Joins = [] } : spline;
         foreach (var other in others)
         {
             if (!MayMeet(other, spline)) continue;
@@ -323,12 +324,13 @@ public static class SplineLayers
             {
                 if (line[i].Distance < clear[giver]) continue;
                 var (other, otherLine, reach) = givers[giver];
-                if (!LevelSplineMath.ClosestPointXZ(otherLine, other, line[i].Position, out var distance, out var height, out _, out _, out _)) continue;
+                if (!LevelSplineMath.ClosestPointXZ(otherLine, other, line[i].Position, out var distance, out var height, out _, out var segment, out var part)) continue;
                 if (distance > reach)
                 {
                     clear[giver] = line[i].Distance + distance - reach;
                     continue;
                 }
+                if (RoadPath.AreApart(spline, line[i].At, HeightOf(line[i].At), other, segment + part, height)) continue;
                 if (spline.Road is not null && other.Road is not null) height -= RoadPath.Camber * spline.Width * 0.5f + 0.01f;
                 join = new SplineJoin(line[i].At, height);
                 break;
@@ -348,5 +350,11 @@ public static class SplineLayers
         }
         if (pending is { } final) joins.Add(final);
         return [.. joins];
+
+        float HeightOf(float at)
+        {
+            var segment = Math.Min((int)at, LevelSplineMath.SegmentCount(spline) - 1);
+            return LevelSplineMath.EvaluateGradedHeight(alone, segment, at - segment);
+        }
     }
 }

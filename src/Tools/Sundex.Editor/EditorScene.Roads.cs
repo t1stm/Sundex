@@ -34,6 +34,7 @@ public sealed partial class EditorScene
             CommitSplineEdit(sp, sp with { Road = RoadTool.Scatter(sp) });
         };
         _state.OnAddRoadStretch = AddRoadStretch;
+        _state.OnAddBridge = AddBridge;
     }
 
     private void PaveActiveSpline(string preset)
@@ -52,7 +53,7 @@ public sealed partial class EditorScene
             _ => (RoadProfile.Country, 6.5f)
         };
         // Another preset keeps what was placed on the road.
-        if (sp.Road is { } old) road = road with { Details = old.Details, Stretches = old.Stretches };
+        if (sp.Road is { } old) road = road with { Details = old.Details, Stretches = old.Stretches, Bridges = old.Bridges };
         CommitSplineEdit(sp, sp with
         {
             Road = road, Width = width, BlendWidth = MathF.Max(4f, sp.BlendWidth), Kind = preset == "track" ? SplineKind.Trail : SplineKind.Road
@@ -174,10 +175,21 @@ public sealed partial class EditorScene
         return details;
     }
 
-    // Around the part of the road that's closest to what the camera looks at.
     private void AddRoadStretch()
     {
-        if (ActiveSpline() is not { Road: not null } sp || RoadPath.Create(sp) is not { } path) return;
+        if (ActiveSpline() is { Road: not null } sp && RoadPath.Create(sp) is { } path && InView(path, 5f) is var (from, to))
+            EditRoad(road => road with { Stretches = [.. road.Stretches, new RoadStretch(from, to, 0f, null)] });
+    }
+
+    private void AddBridge()
+    {
+        if (ActiveSpline() is { Road: not null } sp && RoadPath.Create(sp) is { } path && InView(path, 15f) is var (from, to))
+            EditRoad(road => road with { Bridges = [.. road.Bridges, new RoadBridge(from, to)] });
+    }
+
+    // Around the part of the road that's closest to what the camera looks at.
+    private (float From, float To) InView(RoadPath path, float reach)
+    {
         var view = CurrentView();
         var (best, middle) = (float.MaxValue, path.Length * 0.5f);
         for (var along = 0f; along <= path.Length; along += 1f)
@@ -185,7 +197,6 @@ public sealed partial class EditorScene
             var away = (path.At(along).Position - view.Position - view.Front * 12f).LengthSquared;
             if (away < best) (best, middle) = (away, along);
         }
-        var (from, to) = (MathF.Round(MathF.Max(0f, middle - 5f)), MathF.Round(MathF.Min(path.Length, middle + 5f)));
-        EditRoad(road => road with { Stretches = [.. road.Stretches, new RoadStretch(from, to, 0f, null)] });
+        return (MathF.Round(MathF.Max(0f, middle - reach)), MathF.Round(MathF.Min(path.Length, middle + reach)));
     }
 }

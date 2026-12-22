@@ -1,6 +1,6 @@
 # Sundex.Import
 
-A command line tool that turns a real place into a level: its terrain, forests, roads with their sidewalks and crosswalks, tram tracks, trails, rivers, lakes and cleared house plots, with generated terrain around it. Its cities, towns, villages and districts become bookmarks.
+A command line tool that turns a real place into a level: its terrain, forests, roads with their bridges, sidewalks and crosswalks, tram tracks, trails, rivers, lakes and cleared house plots, with generated terrain around it. Its cities, towns, villages and districts become bookmarks.
 
 ## Run
 
@@ -27,6 +27,7 @@ Heights come from Copernicus DEM GLO-30, forests and towns from ESA WorldCover 2
 - `GroundGrid.cs` holds the measured heights and land cover.
 - `WaterMaker.cs` makes lakes and rivers.
 - `RoadMaker.cs` makes roads, tram tracks, tracks and paths.
+- `BridgeFinder.cs` finds the roads' bridges and what they cross.
 - `RoadSides.cs` gives roads their sidewalks and crosswalks.
 - `PlaceMaker.cs` makes bookmarks of cities, towns, villages and districts.
 - `Lines.cs` holds the geometry they share.

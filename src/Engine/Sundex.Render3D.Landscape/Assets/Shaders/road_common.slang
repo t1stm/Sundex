@@ -9,6 +9,8 @@ public static const uint PartCurb = 1u;
 public static const uint PartSidewalk = 2u;
 public static const uint PartYieldingRoadway = 3u;
 public static const uint PartRail = 4u;
+public static const uint PartConcrete = 5u;
+public static const uint PartSteel = 6u;
 
 public struct RoadVertexIn
 {

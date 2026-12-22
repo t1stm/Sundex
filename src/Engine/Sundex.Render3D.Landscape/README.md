@@ -37,7 +37,7 @@ Debug builds reload edited shaders automatically.
 - `TreeBark.cs` bakes the bark of oak and spruce.
 - `GroundMaps.cs` bakes bare soil and rock.
 - `Water/` holds the lakes, rivers and oceans: their rendering, buoyancy and `WaterGenerator.cs`, which lays out natural lakes and streams.
-- `Roads/` holds the paved roads: their shape, the junctions where they meet, mesh, height queries and rendering.
+- `Roads/` holds the paved roads: their shape, the junctions where they meet, bridges, mesh, height queries and rendering.
 - `GpuDistantTrees.cs` draws the far trees.
 - `GpuGrass.cs` draws the nearby grass.
 - `ChunkProxySystem.cs` draws the far grass.
