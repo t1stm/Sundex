@@ -71,6 +71,7 @@ public sealed class LevelWatcher : IDisposable
         string.Equals(fileName, LevelFile.ManifestFileName, StringComparison.OrdinalIgnoreCase)
         || string.Equals(fileName, LevelFile.ChunksFileName, StringComparison.OrdinalIgnoreCase)
         || string.Equals(fileName, LevelFile.GroundFileName, StringComparison.OrdinalIgnoreCase)
+        || string.Equals(fileName, LevelFile.PlotsFileName, StringComparison.OrdinalIgnoreCase)
         || string.Equals(fileName, LevelFile.ChunksOnTopFileName, StringComparison.OrdinalIgnoreCase)
         || string.Equals(fileName, LevelFile.LegacyManifestFileName, StringComparison.OrdinalIgnoreCase)
         || string.Equals(fileName, LevelFile.LegacyChunksFileName, StringComparison.OrdinalIgnoreCase);

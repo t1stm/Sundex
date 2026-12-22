@@ -11,9 +11,7 @@ namespace Sundex.Render3D.Landscape.Roads;
 public sealed class RoadPath
 {
     private const float RowSpacing = 1f;
-    private const float SidewalkSlope = 0.01f;
     public const float Camber = 0.02f;
-    private const float RampWidth = 1.2f;
 
     /// <summary>The road's middle at one place along it. The offsets stop where the inside of a bend would fold over.</summary>
     internal readonly record struct Row(Vector2 Centre, float Height, Vector2 Along, float Distance, float MaxLeft, float MaxRight)
@@ -21,7 +19,7 @@ public sealed class RoadPath
         public Vector2 Right => new(-Along.Y, Along.X);
     }
 
-    private const int RowsPerBlock = 32;
+    internal const int RowsPerBlock = 32;
 
     private readonly Row[] _rows;
     private readonly (Vector2 Min, Vector2 Max)[] _blocks; // around the middle of every 32 pieces
@@ -31,6 +29,7 @@ public sealed class RoadPath
     {
         PointDistances = pointDistances;
         Profile = profile;
+        SplineId = spline.Id;
         Closed = spline.Closed;
         HalfWidth = MathF.Max(0.5f, spline.Width * 0.5f);
         _rows = rows;
@@ -50,6 +49,7 @@ public sealed class RoadPath
     }
 
     public RoadProfile Profile { get; }
+    internal Guid SplineId { get; }
     public bool Closed { get; }
     public float HalfWidth { get; }
 
@@ -123,13 +123,7 @@ public sealed class RoadPath
     }
 
     /// <summary>How far to the right (or left) the road reaches, with its sidewalk or its shoulder.</summary>
-    public float CoverAt(bool right, float along)
-    {
-        var sidewalk = Profile.SidewalkAt(right, along);
-        return HalfWidth + (sidewalk > 0.01f
-            ? MathF.Max(RoadProfile.CurbWidth + sidewalk, Profile.Shoulder * Math.Clamp(1f - sidewalk, 0f, 1f))
-            : MathF.Max(0f, Profile.Shoulder));
-    }
+    public float CoverAt(bool right, float along) => HalfWidth + RoadSide.Of(Profile, right, along).Cover;
 
     /// <summary>The road's middle <paramref name="along" /> metres from its start, and which way it runs there.</summary>
     public (Vector3 Position, Vector2 Along) At(float along)
@@ -156,43 +150,18 @@ public sealed class RoadPath
     /// <summary>How far the surface lies above the graded ground there, potholes and sidewalks included.</summary>
     public float Rise(float along, float side)
     {
-        var right = side > 0f;
         var across = MathF.Abs(side);
         if (across <= HalfWidth) return RoadProfile.Lift + Camber * (HalfWidth - across) - PotholeDepth(along, side);
-
-        var sidewalk = Profile.SidewalkAt(right, along);
-        if (sidewalk <= 0.01f)
-            return RoadProfile.Lift - (RoadProfile.Lift + 0.07f) * Math.Clamp((across - HalfWidth) / MathF.Max(0.05f, Profile.Shoulder), 0f, 1f);
-        var curb = Profile.CurbAt(right, along);
-        var beyond = across - HalfWidth - RoadProfile.CurbWidth;
-        if (beyond <= 0f) return RoadProfile.Lift + curb;
-        var full = MathF.Max(0f, Profile.CurbHeight) * Math.Clamp(sidewalk / 0.5f, 0f, 1f);
-        return RoadProfile.Lift + float.Lerp(curb, full, Math.Clamp(beyond / Ramp(sidewalk), 0f, 1f)) + SidewalkSlope * beyond;
+        return RoadProfile.Lift + RoadSide.Of(Profile, side > 0f, along).Rise(across - HalfWidth);
     }
 
-    /// <summary>How far from the curb a sidewalk that's lowered at a crosswalk is level with the rest again.</summary>
-    internal static float Ramp(float sidewalk) => MathF.Max(0.01f, MathF.Min(RampWidth, sidewalk * 0.6f));
-
-    /// <summary>
-    ///     How high the ground lies against the road's grade there: dug out under the road, and level with its edge from the
-    ///     last bit under it on.
-    /// </summary>
+    /// <summary>How high the ground lies against the road's grade there: dug out under the road, and level with its edge.</summary>
     public float GroundRise(float along, float side, bool beyondEnd)
     {
-        var right = side > 0f;
-        var cover = CoverAt(right, along);
-        var sidewalk = Profile.SidewalkAt(right, along);
-        // Samples lie up to 1.42 m apart, so the ground has to be up that far inside to be up at the edge. A curb leaves less
-        // room, as the ground has to be down again before the roadway.
-        const float apart = 1.42f;
-        var edge = sidewalk > 0.01f ? Math.Clamp(cover - HalfWidth - 0.42f, 0.3f, apart) : apart;
-        var across = MathF.Abs(side);
-        var end = Closed ? float.MaxValue : MathF.Min(along, Length - along);
         if (beyondEnd) return 0f;
-        if (across < cover - edge) return end > apart ? -RoadProfile.BedDepth : 0f;
-        if (sidewalk <= 0.01f) return 0f;
-        var under = MathF.Min(across, cover);
-        return MathF.Max(0f, MathF.Min(Rise(along, right ? cover : -cover), Rise(along, right ? under : -under)) - 0.03f);
+        var rise = RoadSide.Of(Profile, side > 0f, along).Ground(MathF.Abs(side) - HalfWidth);
+        // It comes up to an open end as well.
+        return rise < 0f && !Closed && MathF.Min(along, Length - along) <= RoadSide.SampleReach ? 0f : rise;
     }
 
     /// <summary>Finds the place along and across the road that's above or below a point. False when the road isn't there.</summary>
@@ -252,6 +221,115 @@ public sealed class RoadPath
         return MathF.Abs(side) <= CoverAt(side > 0f, along);
     }
 
+    /// <summary>A place on a road, or beside it, or <paramref name="Beyond" /> metres past one of its ends.</summary>
+    /// <param name="Height">Of the road's middle there.</param>
+    /// <param name="Direction">Which way the road runs there.</param>
+    internal readonly record struct Place(float Along, float Side, float Beyond, float Height, Vector2 Direction, float Grade);
+
+    /// <summary>The place at given distances, where those from the ends of an open road may go past them.</summary>
+    internal Place PlaceAt(float along, float side)
+    {
+        var (row, t) = Find(along);
+        var (a, b) = (_rows[row], _rows[row + 1]);
+        return new Place(Math.Clamp(along, 0f, Length), side, Closed ? 0f : MathF.Max(0f, MathF.Max(-along, along - Length)), float.Lerp(a.Height, b.Height, t),
+            Vector2.Normalize(Vector2.Lerp(a.Along, b.Along, t)), (b.Height - a.Height) / (b.Distance - a.Distance));
+    }
+
+    /// <summary>Where a <see cref="Place" /> is.</summary>
+    internal Vector2 PointAt(float along, float side)
+    {
+        var (row, t) = Find(along);
+        var at = Vector2.Lerp(Offset(_rows[row], side), Offset(_rows[row + 1], side), t);
+        return along < 0f ? at + _rows[0].Along * along : along > Length ? at + _rows[^1].Along * (along - Length) : at;
+    }
+
+    /// <summary>One of the road's ends, and the way out of it.</summary>
+    internal (Vector2 At, Vector2 Outward) EndAt(bool start) => start ? (_rows[0].Centre, -_rows[0].Along) : (_rows[^1].Centre, _rows[^1].Along);
+
+    /// <summary>A distance along a closed road, brought back between its ends.</summary>
+    internal float Wrap(float along) => !Closed ? along : along < 0f ? along + Length : along > Length ? along - Length : along;
+
+    internal (Vector2 Min, Vector2 Max) BlockAt(int row) => _blocks[Math.Min(row / RowsPerBlock, _blocks.Length - 1)];
+
+    /// <summary>Whether the road's middle may come within <paramref name="distance" /> of a box.</summary>
+    internal bool MayBeNear((Vector2 Min, Vector2 Max) box, float distance)
+    {
+        foreach (var (min, max) in _blocks)
+            if (min.X - distance <= box.Max.X && box.Min.X - distance <= max.X && min.Y - distance <= box.Max.Y && box.Min.Y - distance <= max.Y)
+                return true;
+        return false;
+    }
+
+    /// <summary>The row whose piece comes nearest to a point, or -1 when none is within <paramref name="limit" />.</summary>
+    internal int NearestRow(Vector2 point, float limit, out float distance)
+    {
+        var best = limit * limit;
+        var found = -1;
+        for (var block = 0; block < _blocks.Length; block++)
+        {
+            var (min, max) = _blocks[block];
+            if ((Vector2.Clamp(point, min, max) - point).LengthSquared >= best) continue;
+            for (var i = block * RowsPerBlock; i < Math.Min(_rows.Length - 1, (block + 1) * RowsPerBlock); i++)
+            {
+                var squared = SquaredDistance(i, point);
+                if (squared < best) (best, found) = (squared, i);
+            }
+        }
+        distance = MathF.Sqrt(best);
+        return found;
+    }
+
+    private float SquaredDistance(int row, Vector2 point)
+    {
+        var a = _rows[row].Centre;
+        var step = _rows[row + 1].Centre - a;
+        var t = Math.Clamp(Vector2.Dot(point - a, step) / MathF.Max(step.LengthSquared, 1e-10f), 0f, 1f);
+        return (point - a - step * t).LengthSquared;
+    }
+
+    /// <summary>The place nearest to a point between two rows, which may go past the start of a closed road.</summary>
+    internal Place Locate(Vector2 point, int firstRow, int lastRow)
+    {
+        var pieces = _rows.Length - 1;
+        if (!Closed) (firstRow, lastRow) = (Math.Clamp(firstRow, 0, pieces - 1), Math.Clamp(lastRow, 1, pieces));
+        lastRow = Math.Clamp(lastRow, firstRow + 1, firstRow + pieces);
+        var (best, found) = (float.MaxValue, firstRow);
+        for (var i = firstRow; i < lastRow; i++)
+        {
+            var squared = SquaredDistance(Row(i), point);
+            if (squared < best) (best, found) = (squared, i);
+        }
+
+        // The rows fan out in a bend, so solve for the one that goes through the point.
+        var place = 0.5f;
+        var side = 0f;
+        for (var i = 0; i < 6; i++)
+        {
+            var (from, to) = (_rows[Row(found)], _rows[Row(found) + 1]);
+            var centre = Vector2.Lerp(from.Centre, to.Centre, place);
+            var direction = Vector2.Normalize(Vector2.Lerp(from.Along, to.Along, place));
+            side = Vector2.Dot(point - centre, new Vector2(-direction.Y, direction.X));
+            var by = Vector2.Dot(point - centre, direction) / MathF.Max(Vector2.Dot(Offset(to, side) - Offset(from, side), direction), 0.05f);
+            place += by;
+            if (MathF.Abs(by) < 1e-4f) break;
+            if (place < 0f && (Closed || found > 0)) (found, place) = (found - 1, 1f);
+            else if (place > 1f && (Closed || found < pieces - 1)) (found, place) = (found + 1, 0f);
+            else place = Math.Clamp(place, 0f, 1f);
+        }
+        if (!Closed)
+            foreach (var start in (ReadOnlySpan<bool>)[true, false])
+                if (found == (start ? 0 : pieces - 1) && EndAt(start) is var (end, outward) && Vector2.Dot(point - end, outward) is > 0f and var past)
+                {
+                    var right = start ? -outward : outward;
+                    side = Vector2.Dot(point - end, new Vector2(-right.Y, right.X));
+                    return PlaceAt(start ? -past : Length + past, side);
+                }
+        var row = Row(found);
+        return PlaceAt(float.Lerp(_rows[row].Distance, _rows[row + 1].Distance, Math.Clamp(place, 0f, 1f)), side);
+
+        int Row(int i) => Closed ? (i % pieces + pieces) % pieces : i;
+    }
+
     private (int Row, float T) Find(float along)
     {
         var place = Math.Clamp(along / Length, 0f, 1f) * (_rows.Length - 1);
@@ -262,7 +340,7 @@ public sealed class RoadPath
     /// <summary>The last row that isn't past a distance along the road.</summary>
     internal int RowAt(float along) => Find(along).Row;
 
-    private float PotholeDepth(float along, float side)
+    internal float PotholeDepth(float along, float side)
     {
         var depth = 0f;
         foreach (ref readonly var hole in _potholes.AsSpan())

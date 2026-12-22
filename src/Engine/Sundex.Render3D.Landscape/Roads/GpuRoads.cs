@@ -52,6 +52,7 @@ public sealed class GpuRoads : ICustomGeometry3D, IDisposable
         public int Seed;
         public uint Features;
         public float MaxTerrainHeight;
+        public float RailGauge, Pad0, Pad1, Pad2;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -118,7 +119,8 @@ public sealed class GpuRoads : ICustomGeometry3D, IDisposable
         var layout = new VertexBufferLayout()
             .Push(VertexFormat.Float, 4)
             .Push(VertexFormat.Float, 4)
-            .Push(VertexFormat.Float, 4);
+            .Push(VertexFormat.Float, 4)
+            .Push(VertexFormat.Float, 2);
         _depthPipeline = Depth("road_depth");
         _depthOnlyPipeline = Depth("road_depth_only");
         _forwardPipeline = new LitPipeline(new PipelineDescription(shaders.GetOrLoad("Assets/Shaders/road_forward"), [layout], BlendMode.Opaque)
@@ -311,7 +313,8 @@ public sealed class GpuRoads : ICustomGeometry3D, IDisposable
             LevelFlags = _world.LevelFlags,
             Seed = _world.Seed,
             Features = (uint)_world.FrameFeatures,
-            MaxTerrainHeight = MathF.Max(332f, _world.TerrainHeightRange.Max + 22f)
+            MaxTerrainHeight = MathF.Max(332f, _world.TerrainHeightRange.Max + 22f),
+            RailGauge = profile.RailGauge
         };
     }
 

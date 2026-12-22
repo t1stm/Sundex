@@ -8,13 +8,15 @@ namespace Sundex.Render3D.Landscape.Roads;
 /// <summary>A paved road as it's built now. Its shape and its mesh are made when something first asks for them.</summary>
 public sealed class Road
 {
-    internal Road(LevelSpline spline)
+    internal Road(LevelSpline spline, SplineGround ground)
     {
         Spline = spline;
         _builtFrom = spline;
+        _layout = new Lazy<RoadLayout>(() => ground.LayoutOf(Spline));
     }
 
     private readonly LevelSpline _builtFrom;
+    private readonly Lazy<RoadLayout> _layout;
     private RoadPath? _path;
     private Task<RoadMesh>? _mesh;
 
@@ -22,6 +24,12 @@ public sealed class Road
     public LevelSpline Spline { get; internal set; }
 
     public RoadPath Path => _path ??= RoadPath.Create(_builtFrom)!;
+
+    /// <summary>The road among those it meets.</summary>
+    internal RoadLayout Layout => _layout.Value;
+
+    /// <summary>Whether it meets other roads now than when it was built.</summary>
+    internal bool IsOutdated(SplineGround ground) => _layout.IsValueCreated && !ReferenceEquals(_layout.Value, ground.LayoutOf(Spline));
 
     /// <summary>Its triangles. Waits for them while they're still being built. For the main thread, as the next two.</summary>
     internal RoadMesh Mesh => Building().GetAwaiter().GetResult();
@@ -31,7 +39,7 @@ public sealed class Road
 
     internal void ReleaseMesh() => _mesh = null;
 
-    private Task<RoadMesh> Building() => _mesh ??= Task.Run(() => new RoadMesh(Path));
+    private Task<RoadMesh> Building() => _mesh ??= Task.Run(() => new RoadMesh(Layout));
 
     // Where it comes in the level, and the last time it was found there.
     internal int Order;
@@ -79,6 +87,7 @@ public sealed class RoadNetwork
     {
         var splines = level is null ? default : CollectionsMarshal.AsSpan(level.Splines);
         if (IsAsBefore(splines)) return;
+        level?.SyncSplines();
 
         var sync = _syncs + 1;
         var now = new Road?[splines.Length];
@@ -94,7 +103,7 @@ public sealed class RoadNetwork
             else
             {
                 // One that just went too: a drag goes back to where it started for every step it takes.
-                road = _gone.Find(r => r.IsBuiltFrom(spline)) ?? new Road(spline);
+                road = _gone.Find(r => r.IsBuiltFrom(spline) && !r.IsOutdated(level!.Stamps)) ?? new Road(spline, level!.Stamps);
                 road.Spline = spline;
                 (added ??= []).Add(road);
             }
@@ -118,10 +127,30 @@ public sealed class RoadNetwork
             foreach (var cell in CellsOf(road.Spline))
                 _cells[cell] = _cells.TryGetValue(cell, out var there) ? [.. there, road] : [road];
         }
+        if (level is not null) RenewNeighbours();
         if (gone.Count > 0) _gone = gone;
         (_splines, _splineRoads) = (splines.ToArray(), now);
         _roads = [.. roads];
         Volatile.Write(ref _syncs, sync);
+
+        // The roads that meet one that came, went or changed are built anew.
+        void RenewNeighbours()
+        {
+            var near = new HashSet<Road>();
+            foreach (var changed in gone.Concat(added ?? []))
+            foreach (var cell in CellsOf(changed.Spline))
+                if (_cells.TryGetValue(cell, out var there)) near.UnionWith(there);
+            foreach (var road in near)
+            {
+                if (!road.IsOutdated(level.Stamps)) continue;
+                var renewed = new Road(road.Spline, level.Stamps) { Order = road.Order, Seen = sync };
+                gone.Add(road);
+                now[road.Order] = _byId[road.Spline.Id] = renewed;
+                roads[roads.IndexOf(road)] = renewed;
+                foreach (var cell in CellsOf(road.Spline))
+                    if (_cells.TryGetValue(cell, out var there)) _cells[cell] = Array.ConvertAll(there, r => r == road ? renewed : r);
+            }
+        }
     }
 
     private bool IsAsBefore(ReadOnlySpan<LevelSpline> splines)
@@ -194,7 +223,12 @@ public sealed class RoadNetwork
     /// <summary><paramref name="ground" />, or the surface of the road above it.</summary>
     public float Raise(float x, float z, float ground)
     {
-        if (Find(x, z, out var along, out var side) is not { } road) return ground;
-        return MathF.Max(ground, road.Path.Point(along, side).Y);
+        if (_roads.Length == 0 || !_cells.TryGetValue(CellAt(x, z), out var roads)) return ground;
+        Road? found = null;
+        var height = ground;
+        foreach (var road in roads)
+            if ((found is null || road.Order > found.Order) && road.Layout.TrySurface(new Vector2(x, z), out var surface))
+                (found, height) = (road, MathF.Max(ground, surface));
+        return height;
     }
 }

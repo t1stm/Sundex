@@ -362,6 +362,7 @@ public sealed class LevelRuntime : IDisposable
         Level.Generator = updated.Generator;
         Level.Seed = updated.Seed;
         Level.Ground = updated.Ground;
+        if (!LevelPlots.Same(Level.Plots, updated.Plots)) Level.Plots = updated.Plots;
         Level.TreeLine = updated.TreeLine;
         Level.SnowLine = updated.SnowLine;
 

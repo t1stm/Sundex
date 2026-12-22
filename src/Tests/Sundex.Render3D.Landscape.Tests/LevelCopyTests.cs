@@ -11,6 +11,7 @@ public sealed class LevelCopyTests
     private static readonly string[] NotCopied =
     [
         nameof(Level.Bounds), nameof(Level.Outside), nameof(Level.Generator), nameof(Level.Seed), nameof(Level.Ground),
+        nameof(Level.Plots),
         nameof(Level.FolderPath), nameof(Level.ArchivePath), nameof(Level.Spawn)
     ];
 

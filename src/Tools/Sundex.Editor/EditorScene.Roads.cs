@@ -48,6 +48,7 @@ public sealed partial class EditorScene
         {
             "street" => (RoadProfile.Street, 7f),
             "track" => (RoadProfile.Track, 3.5f),
+            "tram" => (RoadProfile.Tram, 2.4f),
             _ => (RoadProfile.Country, 6.5f)
         };
         // Another preset keeps what was placed on the road.

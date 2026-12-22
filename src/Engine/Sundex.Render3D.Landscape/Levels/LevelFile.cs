@@ -21,6 +21,7 @@ public static class LevelFile
     public const string ManifestFileName = "level.snx.json";
     public const string ChunksFileName = "chunks.snx.bin";
     public const string GroundFileName = "ground.snx.bin";
+    public const string PlotsFileName = "plots.snx.bin";
     public const string ChunksOnTopFileName = "chunks-on-top.snx.bin";
     public const string LegacyManifestFileName = "level.json";
     public const string LegacyChunksFileName = "chunks.bin";
@@ -55,7 +56,7 @@ public static class LevelFile
         var chunks = new List<LevelChunk>(level.ChunkCount);
         chunks.AddRange(level.Chunks);
         chunks.Sort((a, b) => a.Coord.Y != b.Coord.Y ? a.Coord.Y.CompareTo(b.Coord.Y) : a.Coord.X.CompareTo(b.Coord.X));
-        return new LevelSnapshot(ToDto(level), chunks, [.. level.ChunksOnTop], level.Ground);
+        return new LevelSnapshot(ToDto(level), chunks, [.. level.ChunksOnTop], level.Ground, level.Plots);
     }
 
     /// <summary>A level's saved state, taken by <see cref="Capture" />.</summary>
@@ -66,11 +67,13 @@ public static class LevelFile
         private readonly List<LevelChunk> _onTop;
 
         private readonly RealGround? _ground;
+        private readonly LevelPlots? _plots;
 
-        internal LevelSnapshot(LevelDto dto, List<LevelChunk> chunks, List<LevelChunk> onTop, RealGround? ground)
+        internal LevelSnapshot(LevelDto dto, List<LevelChunk> chunks, List<LevelChunk> onTop, RealGround? ground, LevelPlots? plots)
         {
             _dto = dto;
             _ground = ground;
+            _plots = plots;
             _chunks = chunks;
             _onTop = onTop;
         }
@@ -107,11 +110,14 @@ public static class LevelFile
             var fullFolder = Path.GetFullPath(folderPath);
             Directory.CreateDirectory(fullFolder);
 
-            // Before the manifest, which says there is one.
+            // Before the manifest, which says which there are.
             var groundPath = Path.Combine(fullFolder, GroundFileName);
+            var plotsPath = Path.Combine(fullFolder, PlotsFileName);
             if (_ground is not null) WriteAtomic(groundPath, _ground.Encode());
+            if (_plots is not null) WriteAtomic(plotsPath, _plots.Encode());
             WriteAtomic(Path.Combine(fullFolder, ManifestFileName), SerializeManifestBytes());
             if (_ground is null) TryDelete(groundPath);
+            if (_plots is null) TryDelete(plotsPath);
 
             var onTopPath = Path.Combine(fullFolder, ChunksOnTopFileName);
             if (SerializeChunksOnTopBytes() is { } onTop) WriteAtomic(onTopPath, onTop);
@@ -229,6 +235,12 @@ public static class LevelFile
             if (!File.Exists(groundPath)) throw new InvalidDataException($"{GroundFileName} is missing in {fullFolder}.");
             level.Ground = RealGround.Decode(File.ReadAllBytes(groundPath));
         }
+        if (dto.Base?.Plots == true)
+        {
+            var plotsPath = Path.Combine(fullFolder, PlotsFileName);
+            if (!File.Exists(plotsPath)) throw new InvalidDataException($"{PlotsFileName} is missing in {fullFolder}.");
+            level.Plots = LevelPlots.Decode(File.ReadAllBytes(plotsPath));
+        }
 
         var onTopPath = Path.Combine(fullFolder, ChunksOnTopFileName);
         var onTop = File.Exists(onTopPath) ? File.ReadAllBytes(onTopPath) : null;
@@ -311,6 +323,11 @@ public static class LevelFile
         {
             if (!archive.Contains(GroundFileName)) throw new InvalidDataException($"Level archive '{archivePath}' is missing {GroundFileName}.");
             level.Ground = RealGround.Decode(archive.ReadBytes(GroundFileName));
+        }
+        if (dto.Base?.Plots == true)
+        {
+            if (!archive.Contains(PlotsFileName)) throw new InvalidDataException($"Level archive '{archivePath}' is missing {PlotsFileName}.");
+            level.Plots = LevelPlots.Decode(archive.ReadBytes(PlotsFileName));
         }
 
         List<LevelChunk> chunks = [];
@@ -842,6 +859,7 @@ public static class LevelFile
                 Generator = level.Generator == LevelGenerator.Flat ? "flat" : "forest",
                 Seed = level.Seed,
                 Ground = level.Ground is not null ? true : null,
+                Plots = level.Plots is not null ? true : null,
                 TreeLine = level.TreeLine != Level.DefaultTreeLine ? level.TreeLine : null,
                 SnowLine = level.SnowLine != Level.DefaultSnowLine ? level.SnowLine : null
             },
@@ -1987,6 +2005,7 @@ public static class LevelFile
         public string? Generator { get; set; }
         public int Seed { get; set; }
         public bool? Ground { get; set; }
+        public bool? Plots { get; set; }
         public float? TreeLine { get; set; }
         public float? SnowLine { get; set; }
     }

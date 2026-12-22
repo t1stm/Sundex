@@ -19,7 +19,7 @@ public sealed class SplineGround
     private const float Verge = 1f;
 
     // Metres to either side of the edge of a clearing that its distance is kept for.
-    private const float ClearBand = 2f;
+    internal const float ClearBand = 2f;
 
     /// <summary>One segment of a stamped spline that reaches a chunk.</summary>
     internal readonly record struct Piece(Cut Cut, int Segment);
@@ -28,25 +28,38 @@ public sealed class SplineGround
     internal sealed class Cut(LevelSpline spline)
     {
         public LevelSpline Spline = spline;
+        public RoadLinks? Links; // null until something asks for them
+        public RoadLayout? Layout;
     }
 
     private readonly ConcurrentDictionary<Vector2i, Piece[]> _pieces = new();
-    private readonly Dictionary<Guid, Cut> _cuts = [];
+    private readonly ConcurrentDictionary<Guid, Cut> _cuts = new();
     private LevelSpline[] _splines = [];
     private volatile int _count;
+    private volatile int _version; // goes up before and after the splines change
 
-    /// <summary>How many chunks have a stamped spline in them.</summary>
-    internal int Count => _count;
+    private static readonly Piece[] NoPieces = [];
+
+    /// <summary>The level's houses, whose floors lie under the splines, or null.</summary>
+    internal LevelPlots? Plots { get; set; }
+
+    /// <summary>About how many chunks have a stamped spline or a house in them; those with both may count twice.</summary>
+    internal int Count => _count + (Plots?.ChunkCount ?? 0);
 
     internal IEnumerable<Vector2i> Coords
     {
         get
         {
             foreach (var (coord, _) in _pieces) yield return coord;
+            if (Plots is not { } plots) yield break;
+            foreach (var coord in plots.Coords)
+                if (!_pieces.ContainsKey(coord)) yield return coord;
         }
     }
 
-    internal Piece[]? At(Vector2i coord) => _count > 0 && _pieces.TryGetValue(coord, out var pieces) ? pieces : null;
+    /// <summary>The splines in a chunk, none when there are only houses, or null when there's neither.</summary>
+    internal Piece[]? At(Vector2i coord) =>
+        _count > 0 && _pieces.TryGetValue(coord, out var pieces) ? pieces : Plots?.Contains(coord) == true ? NoPieces : null;
 
     /// <summary>Half of what the spline covers. With a sidewalk on one side only, the other side is graded as wide.</summary>
     public static float HalfWidth(LevelSpline spline)
@@ -98,6 +111,8 @@ public sealed class SplineGround
         var last = 0;
         while (last < shorter - first && ReferenceEquals(splines[^(last + 1)], _splines[^(last + 1)])) last++;
 
+        _version++;
+        var roads = new List<(LevelSpline Spline, RoadLayout? Layout)>(); // as they were, or new
         var gone = new Dictionary<Guid, LevelSpline>();
         foreach (var spline in _splines.AsSpan(first, _splines.Length - first - last))
             if (IsStamped(spline)) gone[spline.Id] = spline;
@@ -105,19 +120,133 @@ public sealed class SplineGround
         foreach (var spline in now)
         {
             if (!IsStamped(spline)) continue;
+            if (spline.Road is not null) roads.Add((spline, null));
             if (!gone.Remove(spline.Id, out var before)) Add(spline, touched, null);
             else if (ReferenceEquals(before, spline)) continue;
-            else if (SameStamp(before, spline)) _cuts[spline.Id].Spline = spline;
+            else if (SameStamp(before, spline))
+            {
+                // Its potholes and lines may be others.
+                if (spline.Road is not null) roads.Add((before, _cuts[spline.Id].Layout));
+                _cuts[spline.Id].Spline = spline;
+            }
             else
             {
+                if (before.Road is not null) roads.Add((before, _cuts[spline.Id].Layout));
                 var changed = ChangedSegments(before, spline);
                 Remove(before, touched, changed is { } c ? (c.First, c.LastBefore) : null);
                 Add(spline, touched, changed is { } d ? (d.First, d.LastNow) : null);
             }
         }
-        foreach (var spline in gone.Values) Remove(spline, touched, null);
+        foreach (var spline in gone.Values)
+        {
+            if (spline.Road is not null) roads.Add((spline, _cuts[spline.Id].Layout));
+            Remove(spline, touched, null);
+        }
+        _version++;
+        if (roads.Count > 0) RenewLayouts(roads, touched);
         _splines = splines.ToArray();
         return true;
+    }
+
+    // Finds out which roads meet others now, and touches the ground where that changed.
+    private void RenewLayouts(List<(LevelSpline Spline, RoadLayout? Layout)> changed, HashSet<Vector2i> touched)
+    {
+        var before = new Dictionary<Cut, RoadLayout>();
+        var near = new HashSet<Cut>();
+        foreach (var (spline, _) in changed)
+        foreach (var (coord, _) in Coverage(spline))
+            // A road can have a say a little further than it reaches.
+            for (var z = -1; z <= 1; z++)
+            for (var x = -1; x <= 1; x++)
+                if (_pieces.TryGetValue(coord + new Vector2i(x, z), out var pieces))
+                    foreach (var piece in pieces) near.Add(piece.Cut);
+        foreach (var cut in near)
+            lock (cut)
+            {
+                if (cut is { Spline.Road: not null, Layout: { } layout }) before[cut] = layout;
+                (cut.Links, cut.Layout) = (null, null);
+            }
+        foreach (var (spline, layout) in changed)
+            if (layout is not null && _cuts.TryGetValue(spline.Id, out var cut)) before[cut] = layout;
+
+        var areas = new List<(Vector2 Min, Vector2 Max)>();
+        foreach (var (cut, old) in before)
+        {
+            if (LayoutOf(cut) is not { } now) continue;
+            if (now.IsSame(old))
+            {
+                // The same one again tells a road that it needn't be built anew.
+                if (ReferenceEquals(old.Path, now.Path))
+                    lock (cut) cut.Layout = old;
+                continue;
+            }
+            areas.Clear();
+            now.AddAreas(areas);
+            old.AddAreas(areas);
+            var reach = new Vector2(Reach(cut.Spline));
+            foreach (var (min, max) in areas)
+            {
+                var (from, to) = (ChunkAt(min - reach), ChunkAt(max + reach));
+                for (var z = from.Y; z <= to.Y; z++)
+                for (var x = from.X; x <= to.X; x++)
+                    // Another array tells whoever is composing the chunk that it's out of date.
+                    if (_pieces.TryGetValue(new Vector2i(x, z), out var pieces) && touched.Add(new Vector2i(x, z)))
+                        _pieces[new Vector2i(x, z)] = pieces.AsSpan().ToArray();
+            }
+        }
+    }
+
+    /// <summary>A paved road among those that it meets.</summary>
+    internal RoadLayout LayoutOf(LevelSpline spline) =>
+        _cuts.TryGetValue(spline.Id, out var cut) && ReferenceEquals(cut.Spline, spline) && LayoutOf(cut) is { } layout
+            ? layout
+            : RoadLayout.Alone(RoadPath.Create(spline)!);
+
+    private RoadLayout? LayoutOf(Cut cut)
+    {
+        if (Volatile.Read(ref cut.Layout) is { } known) return known;
+        var version = _version;
+        var spline = cut.Spline;
+        if (LinksOf(cut) is not { } links) return null;
+        var layout = RoadLayout.Create(links, other => _cuts.TryGetValue(other.SplineId, out var there) ? LinksOf(there) : null, (a, b) => InOrder(SplineOf(a), SplineOf(b)));
+        lock (cut)
+        {
+            if (cut.Layout is { } done) return done;
+            // The splines may have changed in the meantime.
+            if (_version == version && ReferenceEquals(cut.Spline, spline)) cut.Layout = layout;
+        }
+        return layout;
+
+        LevelSpline SplineOf(RoadPath path) => _cuts.TryGetValue(path.SplineId, out var there) ? there.Spline : spline;
+    }
+
+    private RoadLinks? LinksOf(Cut cut)
+    {
+        if (Volatile.Read(ref cut.Links) is { } known) return known;
+        var version = _version;
+        var spline = cut.Spline;
+        if (RoadPath.Create(spline) is not { } path) return null;
+        var near = new HashSet<LevelSpline>();
+        Near(spline, near);
+        near.RemoveWhere(other => other.Road is null || other.Id == spline.Id);
+        var others = near.ToList();
+        others.Sort(InOrder);
+        var (first, later) = (new List<RoadPath>(), new List<RoadPath>());
+        foreach (var other in others)
+            if (RoadPath.Create(other) is { } road) (InOrder(other, spline) < 0 ? first : later).Add(road);
+        var links = RoadLinks.Create(path, first, later);
+        lock (cut)
+        {
+            if (cut.Links is { } done) return done;
+            if (_version == version && ReferenceEquals(cut.Spline, spline)) cut.Links = links;
+        }
+        return links;
+    }
+
+    private static int InOrder(LevelSpline a, LevelSpline b)
+    {
+        var order = a.Stamp!.Value.CompareTo(b.Stamp!.Value);
+        return order != 0 ? order : a.Id.CompareTo(b.Id);
     }
 
     private void Add(LevelSpline spline, HashSet<Vector2i> touched, (int First, int Last)? changed)
@@ -145,14 +274,13 @@ public sealed class SplineGround
         static int Compare(in Piece a, in Piece b)
         {
             if (ReferenceEquals(a.Cut, b.Cut)) return a.Segment.CompareTo(b.Segment);
-            var order = a.Cut.Spline.Stamp!.Value.CompareTo(b.Cut.Spline.Stamp!.Value);
-            return order != 0 ? order : a.Cut.Spline.Id.CompareTo(b.Cut.Spline.Id);
+            return InOrder(a.Cut.Spline, b.Cut.Spline);
         }
     }
 
     private void Remove(LevelSpline spline, HashSet<Vector2i> touched, (int First, int Last)? changed)
     {
-        if (!_cuts.Remove(spline.Id, out var cut)) return;
+        if (!_cuts.TryRemove(spline.Id, out var cut)) return;
         foreach (var (coord, segment) in Coverage(spline))
         {
             if (changed is not { } part || segment >= part.First && segment <= part.Last) touched.Add(coord);
@@ -186,7 +314,7 @@ public sealed class SplineGround
         foreach (var piece in pieces) found.Add(piece.Cut.Spline);
     }
 
-    private static Vector2i ChunkAt(Vector2 at) =>
+    internal static Vector2i ChunkAt(Vector2 at) =>
         new(LevelChunk.FloorDiv32((int)MathF.Floor(at.X)), LevelChunk.FloorDiv32((int)MathF.Floor(at.Y)));
 
     // The chunks with samples that each segment could reach.
@@ -319,25 +447,31 @@ public sealed class SplineGround
     }
 
     // A paved road and the part of it that can be in the chunk.
-    private readonly record struct Paved(RoadPath Path, int FirstRow, int LastRow)
+    private readonly record struct Paved(RoadLayout Layout, RoadPath Path, int FirstRow, int LastRow)
     {
-        public static Paved? Of(LevelSpline spline, ReadOnlySpan<Piece> pieces)
+        public static Paved? Of(LevelSpline spline, RoadLayout? layout, ReadOnlySpan<Piece> pieces)
         {
             if (RoadPath.Create(spline) is not { } path) return null;
+            layout ??= RoadLayout.Alone(path);
             const float margin = 8f;
-            return new Paved(path, path.RowAt(path.PointDistances[pieces[0].Segment] - margin),
+            return new Paved(layout, path, path.RowAt(path.PointDistances[pieces[0].Segment] - margin),
                 path.RowAt(path.PointDistances[pieces[^1].Segment + 1] + margin) + 1);
         }
 
+        public bool Meets { get; } = Layout.IsMeeting(Path.Rows[FirstRow].Distance, Path.Rows[LastRow].Distance);
+
         public bool TryLocate(Vector2 at, out float along, out float side) => Path.TryLocate(at, FirstRow, LastRow, out along, out side);
     }
+
+    /// <summary>The <see cref="LevelChunk.Clearing" /> of a sample so far outside a clearing, or inside it when negative.</summary>
+    internal static byte ClearingAt(float distance) => (byte)MathF.Round(128f + Math.Clamp(distance / ClearBand, -1f, 1f) * 127f);
 
     /// <summary>
     ///     The ground of a chunk: <paramref name="under" /> as the splines in it grade it, with <paramref name="over" />, what
     ///     was edited on top of them, over that.
     /// </summary>
     /// <param name="bare">The level's ground without its chunks.</param>
-    internal static LevelChunk Compose(Level level, World bare, Vector2i coord, ReadOnlySpan<Piece> pieces, LevelChunk? under, LevelChunk? over, long revision)
+    internal LevelChunk Compose(Level level, World bare, Vector2i coord, ReadOnlySpan<Piece> pieces, LevelChunk? under, LevelChunk? over, long revision)
     {
         var (heights, surfaces) = under is not null ? under.CloneBuffers() : LevelChunk.CreateEmptyBuffers();
         byte[]? clearing = null;
@@ -346,11 +480,12 @@ public sealed class SplineGround
         var ground = scratch.Base;
         Array.Fill(ground, float.NaN);
         var roads = new List<Paved>();
+        level.Plots?.Paint(coord, level.Materials, surfaces, ref clearing);
         for (var first = 0; first < pieces.Length;)
         {
             var end = first + 1;
             while (end < pieces.Length && ReferenceEquals(pieces[end].Cut, pieces[first].Cut)) end++;
-            Grade(pieces[first].Cut.Spline, pieces[first..end]);
+            Grade(pieces[first].Cut, pieces[first..end]);
             first = end;
         }
 
@@ -369,8 +504,9 @@ public sealed class SplineGround
             return ground[i];
         }
 
-        void Grade(LevelSpline spline, ReadOnlySpan<Piece> part)
+        void Grade(Cut cut, ReadOnlySpan<Piece> part)
         {
+            var spline = cut.Spline;
             var reach = Reach(spline);
             Locate(part, spline, coord, reach, scratch);
             var halfWidth = HalfWidth(spline);
@@ -379,26 +515,41 @@ public sealed class SplineGround
             var halfClearing = HalfClearing(spline);
             var paints = level.Materials[spline.MaterialId] is { Paintable: true };
             var bank = spline.BankMaterialId is { } id && level.Materials[id] is { Paintable: true } ? id : (byte?)null;
-            var paved = Paved.Of(spline, part);
+            var paved = Paved.Of(spline, spline.Road is null ? null : LayoutOf(cut), part);
             for (var i = 0; i < LevelChunk.SampleCount; i++)
             {
                 if (scratch.DistanceSquared[i] >= reach * reach) continue;
                 var distance = MathF.Sqrt(scratch.DistanceSquared[i]);
+                var at = new Vector2(coord.X * LevelChunk.Side + (i & 31), coord.Y * LevelChunk.Side + (i >> 5));
+                // Where it meets other roads, the ground is graded for the surface that they share.
+                RoadLayout.Spot? shared = null;
+                if (paved is { Meets: true } meeting &&
+                    meeting.Path.Locate(at, meeting.FirstRow, meeting.LastRow) is var place && meeting.Layout.IsMeeting(place.Along, place.Along))
+                {
+                    var spot = meeting.Layout.At(at, place);
+                    // The nearest of them does so.
+                    if (spot.Own < 0f) continue;
+                    shared = spot;
+                    distance = MathF.Min(distance, MathF.Max(0f, spot.Outside + meeting.Path.HalfWidth));
+                }
                 if (spline.ClearVegetation && distance < halfClearing + ClearBand)
                 {
                     if (clearing is null) Array.Fill(clearing = new byte[LevelChunk.SampleCount], byte.MaxValue);
-                    var edge = Math.Clamp((distance - halfClearing) / ClearBand, -1f, 1f);
-                    clearing[i] = Math.Min(clearing[i], (byte)MathF.Round(128f + edge * 127f));
+                    clearing[i] = Math.Min(clearing[i], ClearingAt(distance - halfClearing));
                 }
                 if (distance >= outer) continue;
 
-                var at = new Vector2(coord.X * LevelChunk.Side + (i & 31), coord.Y * LevelChunk.Side + (i >> 5));
                 var segment = Math.Min((int)scratch.Place[i], LevelSplineMath.SegmentCount(spline) - 1);
                 var target = LevelSplineMath.EvaluateGradedHeight(spline, segment, scratch.Place[i] - segment);
                 var here = GroundAt(i) + heights[i];
                 var weight = 1f;
                 var underRoad = false;
-                if (paved is { } road)
+                if (shared is { } surface)
+                {
+                    underRoad = surface.Outside < surface.Cover - 1f;
+                    target = surface.Height - RoadProfile.Lift + surface.Beside.Ground(surface.Outside);
+                }
+                else if (paved is { } road)
                 {
                     // The ground is dug out under the road and meets the edge of its sidewalk or shoulder.
                     var onRoad = road.TryLocate(at, out var along, out var side);
@@ -421,7 +572,7 @@ public sealed class SplineGround
                     target -= MathF.Max(0f, spline.ChannelDepth) * (1f - across * across);
                 }
                 // Another paved road keeps its bed, and the ground beside it that slopes up to its edge.
-                if (paved is not null)
+                if (paved is not null && shared is null)
                     foreach (var below in roads)
                         if ((below.TryLocate(at, out var along, out var side) || side != 0f) &&
                             MathF.Abs(side) < below.Path.CoverAt(side > 0f, along) + 1.5f)

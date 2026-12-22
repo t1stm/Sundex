@@ -121,6 +121,11 @@ public sealed record RoadProfile
     /// <summary>How old the road looks: 0 is new, 1 is badly cracked with most of its paint gone.</summary>
     public float Wear { get; init; } = 0.35f;
 
+    /// <summary>How far apart the rails of a tram track are, in metres; 0 for a road without rails.</summary>
+    public float RailGauge { get; init; }
+
+    public bool HasRails => RailGauge > 0f;
+
     public IReadOnlyList<RoadDetail> Details { get; init; } = [];
     public IReadOnlyList<RoadStretch> Stretches { get; init; } = [];
 
@@ -136,12 +141,19 @@ public sealed record RoadProfile
         Surface = new RoadSurface(RoadTexture.Gravel), Lanes = 1, CentreLine = RoadCentreLine.None, EdgeLines = false, Wear = 0.6f
     };
 
+    /// <summary>A tram track on ballast. Where it runs along a street, its rails lie in the street.</summary>
+    public static RoadProfile Tram { get; } = new()
+    {
+        Surface = new RoadSurface(RoadTexture.Gravel), Lanes = 1, CentreLine = RoadCentreLine.None, EdgeLines = false, Shoulder = 0.3f, Wear = 0.4f,
+        RailGauge = 1.435f
+    };
+
     /// <summary>Whether two roads of the same width need the ground under them shaped the same.</summary>
     public static bool ShareGround(RoadProfile? a, RoadProfile? b)
     {
         if (ReferenceEquals(a, b)) return true;
         if (a is null || b is null || a.LeftSidewalk != b.LeftSidewalk || a.RightSidewalk != b.RightSidewalk ||
-            a.CurbHeight != b.CurbHeight || a.Shoulder != b.Shoulder || !a.Stretches.SequenceEqual(b.Stretches)) return false;
+            a.CurbHeight != b.CurbHeight || a.Shoulder != b.Shoulder || a.HasRails != b.HasRails || !a.Stretches.SequenceEqual(b.Stretches)) return false;
         // Curbs are lower at crosswalks.
         var (i, j) = (0, 0);
         while (true)

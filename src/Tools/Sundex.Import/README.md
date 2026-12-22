@@ -1,0 +1,31 @@
+# Sundex.Import
+
+A command line tool that turns a real place into a level: its terrain, forests, roads with their sidewalks and crosswalks, tram tracks, trails, rivers, lakes and cleared house plots, with generated terrain around it.
+
+## Run
+
+You need a network connection, [GDAL](https://gdal.org)'s command line tools on `PATH`, and what [BUILDING.md](../../../BUILDING.md) lists.
+
+```bash
+dotnet run -c Release --project src/Tools/Sundex.Import -- <latitude> <longitude> <kilometres across> <new level folder>
+```
+
+- `--name <name>` names the level. Without it, the level is named after its folder.
+- `--osm <file.osm.pbf>` reads the map from an [OpenStreetMap extract](https://download.geofabrik.de) of your own. Without it, the tool downloads the one of Bulgaria to `$LOCAL/Sundex/Import/` and keeps it there.
+
+The place is at the level's origin, with east along +X and north along −Z, in metres. Open the level in [Sundex.Editor](../Sundex.Editor/README.md).
+
+## Data
+
+Heights come from Copernicus DEM GLO-30, forests and towns from ESA WorldCover 2021, and roads, water and house outlines from OpenStreetMap. The level's description holds the attribution they require. Keep it with anything you publish.
+
+## Files
+
+- `Program.cs` reads the command line.
+- `AreaImporter.cs` runs the import.
+- `AreaSource.cs` downloads and reads the data.
+- `GroundGrid.cs` holds the measured heights and land cover.
+- `WaterMaker.cs` makes lakes and rivers.
+- `RoadMaker.cs` makes roads, tram tracks, tracks and paths.
+- `RoadSides.cs` gives roads their sidewalks and crosswalks.
+- `Lines.cs` holds the geometry they share.

@@ -7,12 +7,15 @@ import r3d_common;
 public static const uint PartRoadway = 0u;
 public static const uint PartCurb = 1u;
 public static const uint PartSidewalk = 2u;
+public static const uint PartYieldingRoadway = 3u;
+public static const uint PartRail = 4u;
 
 public struct RoadVertexIn
 {
     [[vk::location(0)]] public float4 PositionAlong : POSITION;
     [[vk::location(1)]] public float4 NormalSide : NORMAL;
     [[vk::location(2)]] public float4 DirectionPartExtra : TEXCOORD0;
+    [[vk::location(3)]] public float2 EdgeLines : TEXCOORD1;
 };
 
 public float4 roadClipPosition(float3 position)

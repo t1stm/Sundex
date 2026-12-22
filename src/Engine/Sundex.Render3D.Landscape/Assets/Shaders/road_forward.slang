@@ -36,6 +36,8 @@ public struct RoadUniforms
     public int Seed;
     public uint Features;
     public float MaxTerrainHeight;
+    public float RailGauge; // 0 without rails
+    public float Pad0, Pad1, Pad2;
 };
 
 static const uint FlagEdgeLines = 1u;
@@ -67,6 +69,7 @@ struct RoadForwardVertex
     nointerpolation uint Part : TEXCOORD5;
     float4 CurrClip : TEXCOORD6;
     float4 PrevClip : TEXCOORD7;
+    float2 EdgeLines : TEXCOORD8; // how far the roadway's edge is, and the road that interrupts the lines
 };
 
 [shader("vertex")]
@@ -81,6 +84,7 @@ RoadForwardVertex vertexMain(RoadVertexIn v)
     o.Direction = v.DirectionPartExtra.xy;
     o.Extra = v.DirectionPartExtra.w;
     o.Part = uint(v.DirectionPartExtra.z + 0.5);
+    o.EdgeLines = v.EdgeLines;
     o.CurrClip = ViewClipNoJitter(world);
     o.PrevClip = PrevViewClip(world);
     return o;
@@ -169,7 +173,8 @@ float dashes(float along, float footprint)
     return lerp(coverage(1.5 - d, 3.0, footprint), 1.0 / 3.0, saturate(footprint / period - 0.5));
 }
 
-float2 paintedLines(Place p, float2 footprint) // all paint, and the part of it that's the centre line
+// All paint, and the part of it that's the centre line. No lines run over a road that this one meets.
+float2 paintedLines(Place p, float2 footprint, float2 edgeLines, bool yields)
 {
     float side = p.At.x;
     float along = p.At.y;
@@ -189,8 +194,19 @@ float2 paintedLines(Place p, float2 footprint) // all paint, and the part of it 
         else if (Info.CentreLine == 2u) centre = coverage(0.06 - d, 0.12, footprint.x);
         else if (Info.CentreLine == 3u) centre = coverage(0.06 - abs(d - 0.11), 0.12, footprint.x);
     }
+    float width = max(footprint.x, footprint.y);
+    float goOn = coverage(edgeLines.y - (yields ? 1.4 : 0.6), 3.0, width);
+    paint *= goOn;
+    centre *= goOn;
+    // Edge lines stop where the edge leaves them.
     if ((Info.Flags & FlagEdgeLines) != 0u)
-        paint = max(paint, coverage(0.06 - abs(abs(side) - Info.HalfWidth + 0.22), 0.12, footprint.x));
+        paint = max(paint, coverage(0.06 - abs(abs(side) - Info.HalfWidth + 0.22), 0.12, footprint.x) * (1.0 - smoothstep(0.35, 0.6, edgeLines.x)));
+    // Cars wait before the road that goes first.
+    if (yields && Info.CentreLine != 0u)
+    {
+        float teeth = lerp(coverage(0.25 - abs(frac(side) - 0.5), 0.5, footprint.x), 0.5, saturate(footprint.x - 0.5));
+        paint = max(paint, coverage(0.15 - abs(edgeLines.y - 0.75), 0.30, width) * teeth * step(0.2, edgeLines.x));
+    }
     return float2(max(paint, centre), centre);
 }
 
@@ -220,7 +236,7 @@ struct Roadway
     float WheelTrack;
 };
 
-Roadway shadeRoadway(Place p, float besideCurb, float2 footprint, float distance)
+Roadway shadeRoadway(Place p, float besideCurb, float2 edgeLines, bool yields, float2 footprint, float distance)
 {
     Roadway r;
     r.Slope = float2(0.0);
@@ -296,6 +312,18 @@ Roadway shadeRoadway(Place p, float besideCurb, float2 footprint, float distance
     Layer top = sampleLayer(Info.Road, p, (Info.Flags & FlagTurnRoad) != 0u);
     float grain = dot(top.Color, float3(0.333)) / max(dot(Info.Road.Tint, float3(0.333)), 1e-3);
 
+    // The sleepers of a track, with some of the ballast on them.
+    if (Info.RailGauge > 0.0 && (Info.Flags & FlagCracks) == 0u)
+    {
+        float2 from = float2(Info.RailGauge * 0.5 + 0.42 - abs(p.At.x), 0.12 - abs(frac(p.At.y / 0.65) - 0.5) * 0.65);
+        float sleeper = coverage(from.x, 2.0, footprint.x) * lerp(coverage(from.y, 0.24, footprint.y), 0.37, saturate(footprint.y / 0.65 - 0.5));
+        sleeper *= smoothstep(-0.55, -0.35, medium + 0.4 * fine);
+        Layer concrete = sampleLayer(Info.Curb, p, true);
+        concrete.Color *= 0.75 + 0.15 * broad;
+        top = mixLayers(top, concrete, sleeper);
+        top.Occlusion *= 1.0 - 0.35 * (1.0 - sleeper) * step(0.0, from.x);
+    }
+
     // Tyres polish two tracks in every lane, and oil drips between them.
     float laneWidth = 2.0 * Info.HalfWidth / Info.Lanes;
     float lane = abs(frac((p.At.x + Info.HalfWidth) / laneWidth) - 0.5) * laneWidth;
@@ -328,7 +356,7 @@ Roadway shadeRoadway(Place p, float besideCurb, float2 footprint, float distance
     }
 
     // Paint chips off where tyres roll and where the asphalt under it cracks.
-    float2 lines = paintedLines(p, footprint);
+    float2 lines = paintedLines(p, footprint, edgeLines, yields);
     float paint = max(lines.x, crossing) * (1.0 - patchCover);
     if (paint > 0.001)
     {
@@ -346,7 +374,7 @@ Roadway shadeRoadway(Place p, float besideCurb, float2 footprint, float distance
     top.Roughness = lerp(top.Roughness, 0.42, stain * 0.7);
 
     // Dirt gathers along a curb. Without one the edge crumbles into the gravel beside it.
-    float toEdge = Info.HalfWidth - abs(p.At.x);
+    float toEdge = edgeLines.x;
     float gutter = besideCurb * (1.0 - smoothstep(0.02, 0.42, toEdge + 0.12 * medium + 0.05 * fine));
     top.Color = lerp(top.Color, float3(0.105, 0.088, 0.066) * (0.6 + 1.6 * grain), gutter * 0.55);
     top.Roughness = lerp(top.Roughness, 0.95, gutter * 0.6);
@@ -420,7 +448,8 @@ ForwardOutput fragmentMain(RoadForwardVertex i)
     float3 dpdxW = ddx(i.WorldPos);
     float3 dpdyW = ddy(i.WorldPos);
     Place p;
-    p.At = i.Part == PartRoadway ? i.At : float2(i.Extra, i.At.y);
+    bool isRoadway = i.Part == PartRoadway || i.Part == PartYieldingRoadway;
+    p.At = isRoadway ? i.At : float2(i.Extra, i.At.y);
     p.Dx = ddx(p.At);
     p.Dy = ddy(p.At);
     float2 footprint = abs(p.Dx) + abs(p.Dy);
@@ -436,14 +465,27 @@ ForwardOutput fragmentMain(RoadForwardVertex i)
     float3 normal = geometryNormal;
     Layer layer;
     float water = 0.0, metallic = 0.0, track = 0.0, holeSlope = 0.0;
-    if (i.Part == PartRoadway)
+    if (isRoadway)
     {
-        Roadway road = shadeRoadway(p, saturate(i.Extra), footprint, distance);
+        Roadway road = shadeRoadway(p, saturate(i.Extra), i.EdgeLines, i.Part == PartYieldingRoadway, footprint, distance);
         layer = road.Top;
         water = road.Water;
         metallic = road.Metallic;
         track = road.WheelTrack;
         normal = normalize(normal - side * road.Slope.x - along * road.Slope.y);
+    }
+    else if (i.Part == PartRail)
+    {
+        // Wheels keep the top bright, while the sides rust and dirt fills the groove.
+        layer = (Layer)0;
+        float top = 1.0 - saturate(i.Extra);
+        float groove = saturate(i.Extra - 1.0);
+        float stain = 0.5 + 0.5 * noise(i.At * float2(9.0, 1.7));
+        layer.Color = lerp(lerp(float3(0.085, 0.046, 0.028), float3(0.045, 0.030, 0.022), stain), float3(0.48, 0.47, 0.45), top);
+        layer.Color = lerp(layer.Color, float3(0.014, 0.013, 0.012), groove);
+        layer.Roughness = lerp(0.9, 0.28 + 0.12 * stain, top);
+        layer.Occlusion = 1.0;
+        metallic = 0.9 * top;
     }
     else if (i.Part == PartSidewalk) layer = shadeSidewalk(p, max(footprint.x, footprint.y));
     else layer = shadeCurb(p, footprint);
@@ -472,8 +514,8 @@ ForwardOutput fragmentMain(RoadForwardVertex i)
     if (snow > 0.001)
     {
         // Traffic keeps its tracks clear.
-        snow *= i.Part == PartRoadway ? lerp(0.9, 0.12, track) : 0.92;
-        s.BaseColor = lerp(s.BaseColor, SnowAlbedo * (i.Part == PartRoadway ? 0.80 : 0.95), snow);
+        snow *= isRoadway ? lerp(0.9, 0.12, track) : 0.92;
+        s.BaseColor = lerp(s.BaseColor, SnowAlbedo * (isRoadway ? 0.80 : 0.95), snow);
         s.Roughness = lerp(s.Roughness, 0.65, snow);
         s.Normal = normalize(lerp(s.Normal, normal, snow * 0.8));
     }

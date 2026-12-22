@@ -9,7 +9,11 @@ public enum RoadPart
 {
     Roadway = 0,
     Curb = 1,
-    Sidewalk = 2
+    Sidewalk = 2,
+
+    /// <summary>A roadway near one that goes first, where cars wait.</summary>
+    YieldingRoadway = 3,
+    Rail = 4
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -22,8 +26,14 @@ internal struct RoadVertex
     public Vector2 Direction;
     public float Part;
 
-    /// <summary>On the roadway, 1 beside a curb. On a curb, the distance over its profile. On a sidewalk, the distance from the curb.</summary>
+    /// <summary>On the roadway, 1 beside a curb. On a curb, the distance over its profile. On a sidewalk, the distance from the curb. On a rail, 0 on top, 1 on its sides and 2 in the groove beside it.</summary>
     public float Extra;
+
+    /// <summary>How far the edge of the roadway is, below 0 beside it.</summary>
+    public float Edge;
+
+    /// <summary>As <see cref="RoadLayout.Spot.Lines" />.</summary>
+    public float Lines;
 }
 
 /// <summary>A piece of a road that's drawn, culled and collided with as one.</summary>
@@ -32,16 +42,17 @@ internal readonly record struct RoadChunk(
     int FirstDetail, int DetailCount);
 
 /// <summary>
-///     The triangles of a <see cref="RoadPath" />: roadway, shoulders, curbs and sidewalks. They're coarse except around the
+///     The triangles of a <see cref="RoadLayout" />: roadway, shoulders, curbs and sidewalks. They're coarse except around the
 ///     potholes, which are dents in the mesh.
 /// </summary>
-internal sealed class RoadMesh
+internal sealed partial class RoadMesh
 {
     private const int RowsPerChunk = 16;
     private const float ColumnWidth = 0.9f;
     private const int Fine = 10; // pieces per side of a cell with a pothole in it
     private const float SkirtDepth = 0.5f;
 
+    private readonly RoadLayout _layout;
     private readonly RoadPath _path;
     private readonly List<RoadVertex> _vertices = [];
     private readonly List<int> _indices = [];
@@ -50,9 +61,10 @@ internal sealed class RoadMesh
     private readonly float[] _columns;
     private readonly bool[] _fine;
 
-    public RoadMesh(RoadPath path)
+    public RoadMesh(RoadLayout layout)
     {
-        _path = path;
+        var path = layout.Path;
+        (_layout, _path) = (layout, path);
         var half = Math.Max(1, (int)MathF.Ceiling(path.HalfWidth / ColumnWidth));
         _columns = new float[half * 2 + 1]; // the middle one is on the crown
         for (var i = 0; i < _columns.Length; i++) _columns[i] = path.HalfWidth * (i - half) / half;
@@ -95,7 +107,7 @@ internal sealed class RoadMesh
     }
 
     // One chunk of a road, built on its own.
-    private RoadMesh(RoadMesh road) => (_path, _columns, _fine) = (road._path, road._columns, road._fine);
+    private RoadMesh(RoadMesh road) => (_layout, _path, _columns, _fine) = (road._layout, road._path, road._columns, road._fine);
 
     public ReadOnlySpan<RoadVertex> Vertices => CollectionsMarshal.AsSpan(_vertices);
 
@@ -113,8 +125,10 @@ internal sealed class RoadMesh
         AddRoadway(first, last);
         AddSide(first, last, right: false);
         AddSide(first, last, right: true);
-        if (!_path.Closed && first == 0) AddCap(0, forward: false);
-        if (!_path.Closed && last == _path.Rows.Length - 1) AddCap(last, forward: true);
+        AddMeetings(first, last);
+        AddRails(first, last);
+        if (!_path.Closed && first == 0 && !_layout.Start.Joined) AddCap(0, forward: false);
+        if (!_path.Closed && last == _path.Rows.Length - 1 && !_layout.Finish.Joined) AddCap(last, forward: true);
 
         var (min, max) = (new Vector3(float.MaxValue), new Vector3(float.MinValue));
         for (var i = firstVertex; i < _vertices.Count; i++)
@@ -142,7 +156,7 @@ internal sealed class RoadMesh
                 AddRoadwayVertex(row, 0f, side);
 
         for (var row = first; row < last; row++)
-        for (var column = 0; column < _columns.Length - 1; column++)
+        for (var column = 0; column < _columns.Length - 1 && !IsMeeting(row); column++)
         {
             if (IsFine(row, column))
             {
@@ -209,7 +223,9 @@ internal sealed class RoadMesh
             Side = side,
             Direction = direction,
             Part = (float)RoadPart.Roadway,
-            Extra = _path.Profile.SidewalkAt(side > 0f, along) > 0.01f ? 1f : 0f
+            Extra = _path.Profile.SidewalkAt(side > 0f, along) > 0.01f ? 1f : 0f,
+            Edge = _path.HalfWidth - MathF.Abs(side),
+            Lines = RoadLayout.LinesGoOn
         });
     }
 
@@ -218,6 +234,7 @@ internal sealed class RoadMesh
     {
         for (var row = first; row < last; row++)
         {
+            if (IsMeeting(row)) continue;
             var near = _path.Profile.SidewalkAt(right, _path.Rows[row].Distance) > 0.01f;
             var far = _path.Profile.SidewalkAt(right, _path.Rows[row + 1].Distance) > 0.01f;
             if (near || far)
@@ -263,7 +280,7 @@ internal sealed class RoadMesh
     private Corner[] Sidewalk(float along, bool right)
     {
         var width = _path.Profile.SidewalkAt(right, along);
-        var ramp = MathF.Min(RoadPath.Ramp(width), width);
+        var ramp = MathF.Min(RoadSide.Of(_path.Profile, right, along).Ramp, width);
         return [At(0f), At(ramp), At(width)];
 
         Corner At(float beyond) => new(RoadProfile.CurbWidth + beyond, SidewalkRise(along, right, beyond), Up, RoadPart.Sidewalk, beyond);
@@ -319,8 +336,65 @@ internal sealed class RoadMesh
             Side = side,
             Direction = row.Along,
             Part = (float)corner.Part,
-            Extra = corner.Extra
+            Extra = corner.Extra,
+            Edge = -corner.Out,
+            Lines = RoadLayout.LinesGoOn
         });
+    }
+
+    // Both rails, on whatever surface is there: high on ballast, and level with a street beside a groove for the wheels.
+    private void AddRails(int first, int last)
+    {
+        if (!_path.Profile.HasRails) return;
+        const float head = 0.07f, groove = 0.04f, foot = -0.03f;
+        const int corners = 6;
+        var rows = _path.Rows;
+        foreach (var right in (ReadOnlySpan<bool>)[false, true])
+        {
+            var start = _vertices.Count;
+            for (var row = first; row <= last; row++)
+            {
+                var place = rows[row];
+                var middle = (_path.Profile.RailGauge + head) * (right ? 0.5f : -0.5f);
+                var (height, inStreet) = SurfaceUnder(row, middle);
+                var top = inStreet ? 0.012f : 0.09f;
+                Add(inStreet ? -groove : 0f, inStreet ? 0.006f : foot, inStreet ? Up : new Vector2(-1f, 0f), inStreet ? 2f : 1f);
+                Add(0f, inStreet ? 0.006f : top, inStreet ? Up : new Vector2(-1f, 0f), inStreet ? 2f : 1f);
+                Add(0f, top, Up, 0f);
+                Add(head, top, Up, 0f);
+                Add(head, top, new Vector2(1f, 0f), 1f);
+                Add(head, foot, new Vector2(1f, 0f), 1f);
+
+                void Add(float outwards, float rise, Vector2 facing, float extra)
+                {
+                    var side = (_path.Profile.RailGauge * 0.5f + outwards) * (right ? 1f : -1f);
+                    var at = RoadPath.Offset(place, side);
+                    var outward = place.Right * (right ? 1f : -1f);
+                    _vertices.Add(new RoadVertex
+                    {
+                        Position = new Vector3(at.X, height + rise, at.Y), Along = place.Distance,
+                        Normal = Vector3.Normalize(Lean(place.Along, Grade(row), 0f) * facing.Y + new Vector3(outward.X, 0f, outward.Y) * facing.X),
+                        Side = side, Direction = place.Along, Part = (float)RoadPart.Rail, Extra = extra, Lines = RoadLayout.LinesGoOn
+                    });
+                }
+            }
+            for (var row = 0; row < last - first; row++)
+            for (var i = 0; i < corners; i += 2)
+            {
+                var a = start + row * corners + i;
+                if (right) AddQuad(a, a + 1, a + corners, a + corners + 1);
+                else AddQuad(a + 1, a, a + corners + 1, a + corners);
+            }
+        }
+
+        (float Height, bool InStreet) SurfaceUnder(int row, float side)
+        {
+            var along = _path.Rows[row].Distance;
+            var paved = _path.Profile.Surface is not { MaterialId: null, Texture: RoadTexture.Gravel };
+            if (!_layout.IsMeeting(along, along)) return (_path.Point(along, side).Y, paved);
+            var spot = _layout.At(RoadPath.Offset(_path.Rows[row], side), _path.PlaceAt(along, side));
+            return (spot.Surface, paved || spot.Own < 0f);
+        }
     }
 
     // A wall down from the road's end, so that it isn't hollow.

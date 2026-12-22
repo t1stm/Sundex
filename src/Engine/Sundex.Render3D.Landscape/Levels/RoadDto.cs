@@ -19,6 +19,7 @@ internal sealed class RoadDto
     public float? CurbHeight { get; set; }
     public float? Shoulder { get; set; }
     public float? Wear { get; set; }
+    public float? RailGauge { get; set; }
     public List<DetailDto>? Details { get; set; }
     public List<StretchDto>? Stretches { get; set; }
 
@@ -50,7 +51,8 @@ internal sealed class RoadDto
             Surface = Write(road.Surface), SidewalkSurface = Write(road.SidewalkSurface), CurbSurface = Write(road.CurbSurface),
             Lanes = road.Lanes, CentreLine = Name(road.CentreLine), EdgeLines = road.EdgeLines,
             YellowCentreLine = road.YellowCentreLine ? true : null, LeftSidewalk = road.LeftSidewalk, RightSidewalk = road.RightSidewalk,
-            CurbHeight = road.CurbHeight, Shoulder = road.Shoulder, Wear = road.Wear
+            CurbHeight = road.CurbHeight, Shoulder = road.Shoulder, Wear = road.Wear,
+            RailGauge = road.HasRails ? road.RailGauge : null
         };
         if (road.Details.Count > 0)
         {
@@ -110,6 +112,7 @@ internal sealed class RoadDto
             CurbHeight = Clamp(CurbHeight, defaults.CurbHeight, 0f, 1f),
             Shoulder = Clamp(Shoulder, defaults.Shoulder, 0f, 10f),
             Wear = Clamp(Wear, defaults.Wear, 0f, 1f),
+            RailGauge = Clamp(RailGauge, 0f, 0f, 3f),
             Details = details,
             Stretches = stretches
         };

@@ -28,7 +28,7 @@ Click with the **Spline** tool to draw a path. Pick an end and click the ground 
 
 The tool also scatters a model or a prefab along a path, such as lamp posts beside a road, with a spacing and an offset to the side, up and along. They follow the path and the ground as either changes.
 
-A road or trail spline can be paved under **Paving**, starting from a country road, a street or a gravel track. Set its surfaces, lanes, lines, sidewalks, curbs and wear, and give stretches of it other sidewalks. Any textured material of the level can pave it. Place potholes, patches, cracks, stains, manholes, drains and crosswalks by clicking the road, or let **Scatter wear** add them and change them one by one. Potholes and curbs are part of the collision.
+A road or trail spline can be paved under **Paving**, starting from a country road, a street, a gravel track or a tram track. Set its surfaces, lanes, lines, sidewalks, curbs, rails and wear, and give stretches of it other sidewalks. Any textured material of the level can pave it. Place potholes, patches, cracks, stains, manholes, drains and crosswalks by clicking the road, or let **Scatter wear** add them and change them one by one. Potholes and curbs are part of the collision.
 
 The **Water** tool adds lakes, rivers and oceans. **Generate lakes and streams** fills the hollows around the camera with natural lakes and carves the streams that connect them.
 

@@ -17,6 +17,7 @@
     <ProjectReference Include="..\..\Engine\RenderBackends\Sundex.Engine.Backends.Vulkan\Sundex.Engine.Backends.Vulkan.csproj"/>
     <ProjectReference Include="..\..\Tools\Sundex.Cook\Sundex.Cook.csproj"/>
     <ProjectReference Include="..\..\Tools\Sundex.Editor\Sundex.Editor.csproj"/>
+    <ProjectReference Include="..\..\Tools\Sundex.Import\Sundex.Import.csproj"/>
     <ProjectReference Include="..\Sundex.Testing\Sundex.Testing.csproj"/>
     <SundexShaderInclude Include="..\..\Engine\Sundex.Render3D.Landscape\Assets\Shaders"/>
     <SundexShaderInclude Include="..\..\Engine\Sundex.Render3D\Assets\Shaders"/>

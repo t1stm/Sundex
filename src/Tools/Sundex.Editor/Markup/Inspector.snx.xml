@@ -634,6 +634,7 @@
                     <button class="mode-btn" on.click="{() => Context.OnPaveSpline?.Invoke(&quot;country&quot;)}"><label class="btn-small" value="Country"/></button>
                     <button class="mode-btn" on.click="{() => Context.OnPaveSpline?.Invoke(&quot;street&quot;)}"><label class="btn-small" value="Street"/></button>
                     <button class="mode-btn" on.click="{() => Context.OnPaveSpline?.Invoke(&quot;track&quot;)}"><label class="btn-small" value="Track"/></button>
+                    <button class="mode-btn" on.click="{() => Context.OnPaveSpline?.Invoke(&quot;tram&quot;)}"><label class="btn-small" value="Tram"/></button>
                   </flex>
                 </if>
                 <if condition="{Context.ActiveRoad.Value is not null}">
@@ -693,6 +694,11 @@
                     <label class="prop-label" value="Shoulder (m)"/>
                     <scrub-field class="prop-num" min="0" max="4" step="0.1" value="{System.Math.Round(Context.ActiveRoad.Value!.Shoulder, 3)}"
                                  on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) Context.OnEditRoad?.Invoke(r => r with { Shoulder = (float)v }); }}"/>
+                  </flex>
+                  <flex class="prop-row">
+                    <label class="prop-label" value="Rails (m)"/>
+                    <scrub-field class="prop-num" min="0" max="3" step="0.005" value="{System.Math.Round(Context.ActiveRoad.Value!.RailGauge, 3)}"
+                                 on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) Context.OnEditRoad?.Invoke(r => r with { RailGauge = (float)v }); }}"/>
                   </flex>
                   <flex class="prop-row">
                     <label class="prop-label" value="Wear"/>

@@ -263,6 +263,18 @@ public sealed class Level
     /// <summary>Measured ground over the generator's, or null. Call <see cref="NotifyStructureChanged" /> after changing it.</summary>
     public RealGround? Ground { get; set; }
 
+    /// <summary>The level's houses, or null.</summary>
+    public LevelPlots? Plots
+    {
+        get => Stamps.Plots;
+        set
+        {
+            if (ReferenceEquals(Stamps.Plots, value)) return;
+            Stamps.Plots = value;
+            LoadChunks([.. Chunks], [.. ChunksOnTop]);
+        }
+    }
+
     /// <summary>
     ///     The height forests thin out at, in metres. How high each species and bare rock start follows from it.
     ///     Call <see cref="NotifyStructureChanged" /> after changing it.
@@ -691,7 +703,7 @@ public sealed class Level
             if (Stamps.At(coord) is not { } pieces || !CanEditChunk(coord)) return false;
             var (under, over) = (_under.GetValueOrDefault(coord), _over.GetValueOrDefault(coord));
             var range = HeightRange;
-            var composed = SplineGround.Compose(this, Bare(), coord, pieces, under, over, Revision);
+            var composed = Stamps.Compose(this, Bare(), coord, pieces, under, over, Revision);
             lock (_dirtyLock)
             {
                 if (_chunks.TryGetValue(coord, out chunk)) return true;
@@ -709,7 +721,7 @@ public sealed class Level
     private LevelChunk? ChunkOf(Vector2i coord, LevelChunk? under, LevelChunk? over, long revision)
     {
         var pieces = Stamps.At(coord);
-        return pieces is not null || over is not null ? SplineGround.Compose(this, Bare(), coord, pieces, under, over, revision)
+        return pieces is not null || over is not null ? Stamps.Compose(this, Bare(), coord, pieces, under, over, revision)
             : under is null || under.Revision == revision ? under
             : new LevelChunk(coord, under.HeightDelta.ToArray(), under.Surface.ToArray(), revision);
     }
@@ -898,7 +910,7 @@ public sealed class Level
         if (!CanEditChunk(coord)) return false;
 
         var under = _under.GetValueOrDefault(coord);
-        var graded = SplineGround.Compose(this, Bare(), coord, pieces, under, null, 0);
+        var graded = Stamps.Compose(this, Bare(), coord, pieces, under, null, 0);
         var (heights, surfaces) = LevelChunk.CreateEmptyBuffers();
         for (var i = 0; i < LevelChunk.SampleCount; i++)
         {
@@ -1271,7 +1283,7 @@ public sealed class Level
     /// <summary>
     ///     Copies everything but the ground into <paramref name="target" />, a new level: metadata, environment,
     ///     materials and all that's placed. The ground is <see cref="Generator" />, <see cref="Seed" />,
-    ///     <see cref="Bounds" />, <see cref="Outside" />, <see cref="Ground" /> and the chunks.
+    ///     <see cref="Bounds" />, <see cref="Outside" />, <see cref="Ground" />, <see cref="Plots" /> and the chunks.
     /// </summary>
     public void CopyContentTo(Level target)
     {
@@ -1315,9 +1327,10 @@ public sealed class Level
         LevelOutside outside = LevelOutside.Void)
     {
         var onTop = Array.Empty<LevelChunk>();
-        if (sourceWorld.Level is { } source && source.Splines.Exists(s => s.Stamp is not null))
+        var plots = sourceWorld.Level?.Plots;
+        if (sourceWorld.Level is { } source && (plots is not null || source.Splines.Exists(s => s.Stamp is not null)))
         {
-            // The ground without the stamped splines, which go on grading it.
+            // The ground without the stamped splines and the houses, which go on changing it.
             var bare = new Level { Bounds = source.Bounds, Outside = source.Outside, Generator = source.Generator, Seed = source.Seed, Ground = source.Ground };
             source.CopyContentTo(bare);
             for (var i = 0; i < bare.Splines.Count; i++) bare.Splines[i] = bare.Splines[i] with { Stamp = null };
@@ -1338,6 +1351,7 @@ public sealed class Level
             SnowLine = sourceWorld.SnowLine,
             Generator = LevelGenerator.Flat,
             Seed = sourceWorld.Seed,
+            Plots = plots,
             Spawn = new LevelSpawn(sourceWorld.SpawnPosition),
             Environment = new LevelEnvironment(sourceWorld.Season, 16.83f, 2027, sourceWorld.Weather)
         };

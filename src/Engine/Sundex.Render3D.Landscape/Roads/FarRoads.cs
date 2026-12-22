@@ -179,7 +179,8 @@ internal sealed class FarRoads : IDisposable
         var splines = new List<(LevelSpline Spline, Look Look)>();
         foreach (var spline in found)
             // Where the ground is cut everywhere it's painted everywhere too.
-            if (spline.Kind != SplineKind.River && (spline.Road is not null || !_isCutEverywhere && spline.MaterialId != 0))
+            // Most rails lie in a street.
+            if (spline.Kind != SplineKind.River && spline.Road is not { HasRails: true } && (spline.Road is not null || !_isCutEverywhere && spline.MaterialId != 0))
                 splines.Add((spline, _lookOf(spline)));
         splines.Sort((a, b) => b.Spline.Width.CompareTo(a.Spline.Width));
         return splines;

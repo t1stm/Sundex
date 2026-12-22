@@ -40,7 +40,7 @@ public class RoadTests
     public void Mesh_HasNoGapsInTheRoadway_AndFacesOutwards()
     {
         var path = RoadPath.Create(Street(Hole, RoadDetail.Create(RoadDetailKind.Crosswalk, 50f, 0f)))!;
-        var mesh = new RoadMesh(path);
+        var mesh = new RoadMesh(RoadLayout.Alone(path));
 
         // Every edge inside the roadway belongs to two triangles, whatever vertices they use for it.
         var edges = new Dictionary<(Vector3i, Vector3i), int>();
@@ -129,10 +129,8 @@ public class RoadTests
             for (var side = -road.Path.CoverAt(false, along) + 0.02f; side < road.Path.CoverAt(true, along); side += 0.35f)
             {
                 var surface = road.Path.Point(along, side);
-                // The later road runs under the earlier one.
-                if (road == world.Roads.Roads[1] && world.Roads.Roads[0].Path.TryLocate(surface.Xz, out _, out _)) continue;
                 var ground = Terrain(world, surface.X, surface.Z);
-                Assert.True(ground < surface.Y + 0.03f, $"Ground {ground - surface.Y:F3} m above {road.Spline.Name} at {along:F1} m, {side:F1} m across.");
+                Assert.True(ground < world.Roads.Raise(surface.X, surface.Z, float.MinValue) + 0.03f, $"Ground {ground - surface.Y:F3} m above {road.Spline.Name} at {along:F1} m, {side:F1} m across.");
             }
     }
 

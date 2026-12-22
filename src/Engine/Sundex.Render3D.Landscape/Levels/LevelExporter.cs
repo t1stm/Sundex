@@ -294,6 +294,8 @@ public static class LevelExporter
 
         if (exportLevel.Ground is { } ground)
             bundleFiles[LevelFile.GroundFileName] = ground.Encode();
+        if (exportLevel.Plots is { } plots)
+            bundleFiles[LevelFile.PlotsFileName] = plots.Encode();
 
         // Capture manifest JSON + chunks.snx.bin v2 bytes.
         var snapshot = LevelFile.Capture(exportLevel);
@@ -314,7 +316,7 @@ public static class LevelExporter
                                && !rel.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase)
                                && !rel.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase)
                                && !rel.EndsWith(".flac", StringComparison.OrdinalIgnoreCase)
-                               && rel is not (LevelFile.GroundFileName or LevelFile.ChunksOnTopFileName);
+                               && rel is not (LevelFile.GroundFileName or LevelFile.PlotsFileName or LevelFile.ChunksOnTopFileName);
                 entries.Add((rel, data, compress));
             }
             SnxArchive.Create(outputPath, SnxArchiveKind.Level, entries);
@@ -347,7 +349,8 @@ public static class LevelExporter
             Outside = src.Outside,
             Generator = src.Generator,
             Seed = src.Seed,
-            Ground = src.Ground
+            Ground = src.Ground,
+            Plots = src.Plots
         };
         src.CopyContentTo(copy);
         copy.LoadChunks(src.Chunks, src.ChunksOnTop);
