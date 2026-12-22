@@ -16,6 +16,7 @@ public enum TextureFormat
     R11G11B10Float,
     Rgb10A2Unorm,
     R32Float,
+    R8Uint,
     R32Uint,
     Rg32Uint,
     Depth32Float,
@@ -31,7 +32,7 @@ public enum TextureFormat
 public enum TextureDimension { Texture2D, Texture2DArray, Cube, CubeArray, Texture3D }
 
 [Flags]
-public enum TextureUsage { Sampled = 1, RenderTarget = 2, DepthTarget = 4, Storage = 8 }
+public enum TextureUsage { Sampled = 1, RenderTarget = 2, DepthTarget = 4, Storage = 8, ShadingRate = 16 }
 
 public class GPUTexture : IDisposable
 {

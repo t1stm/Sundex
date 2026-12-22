@@ -140,9 +140,12 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private bool _hasPrevVP;
     private int _frameIndex;
     private float _time;
-    private bool _renderLastCascade = true;
-    // The cascades to cull and render this frame: none while the sun light is off, once the map exists.
-    private int _shadowCascadeCount = ShadowCascades.CascadeCount;
+    private const uint AllCascades = (1u << ShadowCascades.CascadeCount) - 1;
+    // A bit per cascade to cull and render this frame: none while the sun light is off, once the map exists.
+    private uint _drawnCascades = AllCascades;
+    private bool _middleCascadeReused;
+    private int _middleCascadeSkippedFrames;
+    private Vector3 _middleCascadeCenter;
     private bool _shadowMapRendered;
     private bool _hasCachedLastCascade;
     private int _lastCascadeSkippedFrames;
@@ -217,7 +220,9 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             {
                 Depth = new DepthState(Test: true, Write: false, Compare: CompareOp.GreaterOrEqual),
                 Raster = new RasterState(cull),
-                Constants = constants
+                Constants = constants,
+                // The alpha test would cut whole groups of pixels.
+                CoarseShading = bucket == 0
             });
         }
 
@@ -546,7 +551,12 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         var maxDrift = Math.Max(0f, LastCascadeMaxDriftMeters);
         var interval = Math.Max(1, LastCascadeUpdateInterval);
 
-        var forceLastCascade = interval <= 1
+        var middleCascadeCenter = camera.Position + camera.Front * (_cascades.SplitDistances[2] * 0.5f);
+        var middleMaxDrift = maxDrift * _cascades.SplitDistances[2] / Math.Max(_cascades.SplitDistances[3], 1f);
+        var middleInterval = Math.Min(RenderRates.MiddleCascadeFrames, interval);
+        _middleCascadeReused = middleInterval > 1;
+
+        var refreshCascades = interval <= 1
                                || !_hasCachedLastCascade
                                || !ReferenceEquals(scene, _lastCascadeScene)
                                || scene.OpaqueScene.ChangeVersion != _lastCascadeOpaqueVersion
@@ -556,12 +566,25 @@ public sealed partial class ReferenceRenderer3D : IDisposable
                                || height != _lastCascadeHeight
                                || stabilizeLast != _lastCascadeStabilized
                                // 0.06°: a running day-night clock moves the sun a little every frame.
-                               || (sunDir - _lastCascadeSunDir).LengthSquared > 1e-6f
-                               || (lastCascadeCenter - _lastCascadeCenter).LengthSquared > maxDrift * maxDrift
-                               || _lastCascadeSkippedFrames + 1 >= interval;
+                               || (sunDir - _lastCascadeSunDir).LengthSquared > 1e-6f;
+        var drawLastCascade = refreshCascades
+                              || (lastCascadeCenter - _lastCascadeCenter).LengthSquared > maxDrift * maxDrift
+                              || _lastCascadeSkippedFrames + 1 >= interval;
+        var drawMiddleCascade = refreshCascades
+                                || (middleCascadeCenter - _middleCascadeCenter).LengthSquared > middleMaxDrift * middleMaxDrift
+                                || _middleCascadeSkippedFrames + 1 >= middleInterval;
+        if (drawMiddleCascade)
+        {
+            // After a frame that drew both, the middle one goes first, so that they take turns.
+            _middleCascadeSkippedFrames = refreshCascades ? middleInterval - 1 : 0;
+            _middleCascadeCenter = middleCascadeCenter;
+        }
+        else
+        {
+            _middleCascadeSkippedFrames++;
+        }
 
-        _renderLastCascade = forceLastCascade;
-        if (forceLastCascade)
+        if (drawLastCascade)
         {
             _hasCachedLastCascade = true;
             _lastCascadeSkippedFrames = 0;
@@ -583,13 +606,14 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         var sunOff = scene.Lights.SunIntensity <= 0f && _shadowMapRendered;
         var noCascades = sunOff || (SunShadowDistance <= 0f && _shadowMapRendered);
         if (noCascades) _hasCachedLastCascade = false;
-        _shadowCascadeCount = noCascades ? 0 : _renderLastCascade ? ShadowCascades.CascadeCount : ShadowCascades.CascadeCount - 1;
+        _drawnCascades = noCascades ? 0u : 0b0011u | (drawMiddleCascade ? 0b0100u : 0u) | (drawLastCascade ? 0b1000u : 0u);
         PrepareShadowTiles();
         PrepareContactShadows(width, height, scene.Lights.SunDirection, sunOff);
         PrepareAmbientOcclusion(width, height);
         PrepareLightShadows(commands, width, height);
+        PrepareShadingRate(width, height);
         _shadowMapRendered = true;
-        _cascades.Update(camera.Position, camera.Front, sunDir, stabilizeLast, _renderLastCascade);
+        _cascades.Update(camera.Position, camera.Front, sunDir, stabilizeLast, drawMiddleCascade, drawLastCascade);
         BuildFrameData(scene, camera, width, height);
         _customContext = new Render3DContext
         {
@@ -665,7 +689,9 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             PrevViewProj = _prevUnjitteredVP,
             ViewProjNoJitter = _unjitteredVP,
             Receivers = ShadowReceivers3D.For(_unjitteredVP, camera.Position, camera.Front, near, cascades,
-                lights.SunDirection, ShadowReceiverCulling ? 3 : 0, ShadowReceiverMarginMeters),
+                lights.SunDirection,
+                // A cascade kept for the next frame has to hold the casters that frame's view needs.
+                !ShadowReceiverCulling ? 0 : _middleCascadeReused ? 2 : 3, ShadowReceiverMarginMeters),
             ViewMatrix = _view,
             CascadeVP0 = cascades[0],
             CascadeVP1 = cascades[1],
@@ -681,6 +707,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             Cluster = new Vector4(far, 1f / MathF.Log(far / near), 0f, 0f),
             LightCount = (uint)lights.Count,
             ShadingView = (uint)ShadingView,
+            LightShadowPixels = RenderRates.LightShadowPixels,
             AtmosphereFog = atmoEnabled
                 ? new Vector4(Atmosphere.HazeDensity, Atmosphere.HazeHeightFalloff, Atmosphere.HazeBaseHeight, 0.75f)
                 : Vector4.Zero,
@@ -703,7 +730,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             RtNormalRoughnessTex = fgValid ? (uint)_rtFinalGather!.NormalRoughnessBindlessIndex : 0u,
             RtFgFadeStart = fgFadeStart,
             RtFgFadeEnd = fgFadeEnd,
-            ShadowTilesTexture = _shadowTilesReady && _shadowCascadeCount > 0 ? (uint)_shadowTilesIndex + 1u : 0u,
+            ShadowTilesTexture = _shadowTilesReady && _drawnCascades != 0 ? (uint)_shadowTilesIndex + 1u : 0u,
             ContactShadowTexture = _contactShadowsActive ? (uint)_contactShadows!.BindlessIndex + 1u : 0u,
             AmbientOcclusionTexture = _gtaoActive ? (uint)_gtaoFinal!.BindlessIndex + 1u : 0u,
             // XeGTAO looks for occluders this far out, so its occlusion holds about as far.
@@ -782,6 +809,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         _atmosphere.Dispose();
         _nightSky?.Dispose();
         DisposeExposure();
+        DisposeShadingRate();
         LastVelocityTexture?.Dispose();
         _tonyMcMapfaceLut?.Dispose();
         _quadPositions.Dispose();

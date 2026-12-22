@@ -90,7 +90,9 @@ internal sealed unsafe partial class VkTextureResource(VkGraphicsDevice vk) : ID
                 ? VkImageLayout.ImageLayoutDepthAttachmentOptimal
                 : texture.Usage.HasFlag(TextureUsage.RenderTarget)
                     ? VkImageLayout.ImageLayoutColorAttachmentOptimal
-                    : VkImageLayout.ImageLayoutShaderReadOnlyOptimal;
+                    : texture.Usage.HasFlag(TextureUsage.Sampled)
+                        ? VkImageLayout.ImageLayoutShaderReadOnlyOptimal
+                        : VkImageLayout.ImageLayoutGeneral;
             var dstStage = texture.Usage.HasFlag(TextureUsage.DepthTarget)
                 ? VkPipelineStageFlagBits2.PipelineStage2EarlyFragmentTestsBit | VkPipelineStageFlagBits2.PipelineStage2LateFragmentTestsBit
                 : texture.Usage.HasFlag(TextureUsage.RenderTarget)
@@ -118,6 +120,7 @@ internal sealed unsafe partial class VkTextureResource(VkGraphicsDevice vk) : ID
         TextureFormat.R11G11B10Float => VkFormat.FormatB10g11r11UfloatPack32,
         TextureFormat.Rgb10A2Unorm => VkFormat.FormatA2b10g10r10UnormPack32,
         TextureFormat.R32Float => VkFormat.FormatR32Sfloat,
+        TextureFormat.R8Uint => VkFormat.FormatR8Uint,
         TextureFormat.R32Uint => VkFormat.FormatR32Uint,
         TextureFormat.Rg32Uint => VkFormat.FormatR32g32Uint,
         TextureFormat.Depth32Float => VkFormat.FormatD32Sfloat,

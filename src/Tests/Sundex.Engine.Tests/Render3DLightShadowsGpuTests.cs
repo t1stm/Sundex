@@ -228,4 +228,95 @@ public class Render3DLightShadowsGpuTests(ITestOutputHelper output)
             return sum / 400.0;
         }
     }
+
+    /// <summary>
+    ///     The far shadow cascades take turns being redrawn. The sun's shadows have to stay where they are, also in the
+    ///     frames right after the camera turns.
+    /// </summary>
+    [Fact]
+    public void FarSunShadows_AreTheSameWhenCascadesTakeTurns()
+    {
+        Assert.SkipUnless(!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) ||
+                          !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")),
+            "No display server available for Vulkan GPU test.");
+        GLFWProvider.CheckForMainThread = false;
+        var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
+        Assert.SkipUnless(backend.Probe(out var reason), reason ?? "Vulkan device unavailable.");
+
+        var settings = new NativeWindowSettings { ClientSize = new Vector2i(Size, Size), Title = "FarShadowsTest", StartVisible = false };
+        backend.ConfigureWindow(settings);
+        using var window = new NativeWindow(settings);
+        using var logger = new LoggerConfiguration().CreateLogger();
+        using var device = backend.CreateDevice(window, logger);
+        var everyFrame = Render(interval: 1, shadows: true);
+        var turns = Render(interval: 2, shadows: true);
+        var unshadowed = Render(interval: 1, shadows: false);
+        for (var f = 0; f < everyFrame.Length; f++)
+        {
+            var shadowPixels = Different(everyFrame[f], unshadowed[f]);
+            var wrongPixels = Different(everyFrame[f], turns[f]);
+            output.WriteLine($"frame {f}: {shadowPixels} pixels in shadow, {wrongPixels} differ");
+            Assert.True(shadowPixels > 500, "The boxes cast no shadows.");
+            // The cascades' texels may land a little differently along the shadows' edges.
+            Assert.True(wrongPixels < shadowPixels * 0.1, "The shadows moved.");
+        }
+        return;
+
+        static int Different(byte[] a, byte[] b)
+        {
+            var count = 0;
+            for (var i = 1; i < a.Length; i += 4)
+                if (Math.Abs(a[i] - b[i]) > 40) count++;
+            return count;
+        }
+
+        byte[][] Render(int interval, bool shadows)
+        {
+            using var renderer = new ReferenceRenderer3D(device)
+            {
+                Samples = 1, AutoExposure = false, BloomIntensity = 0f, RtGiQuality = RtGiQuality.Off,
+                LastCascadeUpdateInterval = interval, SunShadowDistance = shadows ? ShadowCascades.MaxDistance : 0f
+            };
+            renderer.Atmosphere.Enabled = false;
+            var pool = new MeshPool();
+            var floor = pool.Add(ProceduralSceneBuilder.CreateBoxMesh(300f, 0.4f, 300f));
+            var box = pool.Add(ProceduralSceneBuilder.CreateBoxMesh(3f, 6f, 3f));
+            var opaque = new GpuScene(64);
+            var materials = new MaterialTable();
+            var gray = materials.Add(new MaterialRecord
+            {
+                BaseColorFactor = new Vector4(0.4f, 0.4f, 0.4f, 1f), EmissiveAndRoughness = new Vector4(0f, 0f, 0f, 1f)
+            });
+            var floorTransform = Matrix4.CreateTranslation(0f, -0.2f, 0f);
+            opaque.AddInstance(in floorTransform, in floor, gray);
+            for (var x = -40; x <= 40; x += 10)
+            for (var z = -60; z <= -30; z += 10)
+            {
+                var transform = Matrix4.CreateTranslation(x, 3f, z);
+                opaque.AddInstance(in transform, in box, gray);
+            }
+            using var scene = new Scene3DData
+            {
+                MeshPool = pool, OpaqueScene = opaque, TransparentScene = new GpuScene(1), Materials = materials,
+                Lights = new LightTable { SunDirection = Vector3.Normalize(new Vector3(0.5f, -1f, 0.3f)), SunIntensity = 3f, AmbientIntensity = 0.1f },
+                Textures = []
+            };
+            var camera = new PerspectiveCamera(new Vector3(0f, 14f, 0f), new Vector2i(Size, Size))
+            {
+                FieldOfViewY = MathHelper.DegreesToRadians(50f), NearPlane = 0.1f
+            };
+            const int still = 6, turning = 6;
+            var frames = new byte[turning][];
+            for (var f = 0; f < still + turning; f++)
+            {
+                var angle = MathHelper.DegreesToRadians(Math.Max(0, f - still + 1) * 2f);
+                camera.LookAt(new Vector3(MathF.Sin(angle) * 40f, 0f, -MathF.Cos(angle) * 40f));
+                var commands = device.BeginFrame();
+                renderer.RenderFrame(commands, scene, camera, Size, Size);
+                if (f >= still) device.ReadPixels(new Box2i(0, 0, Size, Size), frames[f - still] = new byte[Size * Size * 4]);
+                device.EndFrame();
+            }
+            return frames;
+        }
+    }
 }

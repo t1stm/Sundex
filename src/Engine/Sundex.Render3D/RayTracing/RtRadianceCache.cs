@@ -5,6 +5,7 @@ using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.Buffers;
 using Sundex.Engine.Renderer.RayTracing;
 using Sundex.Engine.Renderer.Textures;
+using BitOperations = System.Numerics.BitOperations;
 
 namespace Sundex.Render3D;
 
@@ -65,7 +66,14 @@ public sealed class RtRadianceCache : IDisposable
     public GpuOnlyBuffer DispatchArgs { get; }
 
     public int MaxUpdatesPerFrame { get; set; } = DefaultMaxUpdatesPerFrame;
-    public uint RaysPerCell { get; set; } = 2u;
+
+    /// <summary>Rays traced for a cell each time it is updated: 1, 2, 4 or 8.</summary>
+    public uint RaysPerCell
+    {
+        get;
+        set => field = BitOperations.RoundUpToPowerOf2(Math.Clamp(value, 1u, 8u));
+    } = 2u;
+
     public bool IsInitialized => _initialized;
 
     /// <summary>Schedules a full table clear on the next cache eviction pass.</summary>
@@ -162,7 +170,8 @@ public sealed class RtRadianceCache : IDisposable
             FrameIndex = frameIndex,
             MaxUpdates = maxUpdates,
             EvictAge = DefaultEvictAge,
-            Flags = forceClear
+            Flags = forceClear,
+            RaysPerCell = RaysPerCell
         };
 
         // Pass 1: Evict stale/distant cells (to TOMBSTONE, or EMPTY on ForceClear) and compact active cells.
@@ -222,7 +231,7 @@ public sealed class RtRadianceCache : IDisposable
             FrameIndex = frameIndex,
             RecordCount = recordCount,
             AtmosphereEnabled = atmosphereEnabled ? 1u : 0u,
-            RaysPerCell = Math.Clamp(RaysPerCell, 1u, 8u),
+            RaysPerCell = RaysPerCell,
             MaxUpdates = maxUpdates,
             AlphaFloor = alphaFloor
         });
@@ -304,6 +313,7 @@ public sealed class RtRadianceCache : IDisposable
         public uint MaxUpdates;
         public uint EvictAge;
         public uint Flags;
+        public uint RaysPerCell;
     }
 
     [StructLayout(LayoutKind.Sequential)]

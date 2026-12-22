@@ -140,7 +140,12 @@ internal static unsafe class VkPhysicalDeviceSelector
         {
             sType = VkStructureType.StructureTypePhysicalDeviceAccelerationStructureFeaturesKhr
         };
-        void* extFeatTail = null;
+        var hasRateExt = extensions.Contains("VK_KHR_fragment_shading_rate");
+        var rateFeatures = new VkPhysicalDeviceFragmentShadingRateFeaturesKHR
+        {
+            sType = VkStructureType.StructureTypePhysicalDeviceFragmentShadingRateFeaturesKhr
+        };
+        void* extFeatTail = hasRateExt ? &rateFeatures : null;
         if (hasOmmExt)
         {
             ommFeatures.pNext = extFeatTail;
@@ -246,6 +251,14 @@ internal static unsafe class VkPhysicalDeviceSelector
             hasOmmExt &&
             ommFeatures.micromap != 0;
 
+        // The renderer writes the rates from a compute shader, as r8ui.
+        var supportsShadingRate =
+            !disabled.Contains("shading-rate") &&
+            hasRateExt &&
+            rateFeatures.pipelineFragmentShadingRate != 0 &&
+            rateFeatures.attachmentFragmentShadingRate != 0 &&
+            features2.features.shaderStorageImageExtendedFormats != 0;
+
         if (reqs.HasFlag(DeviceRequirements.RayQuery) && !supportsRayQuery)
         {
             reason = $"{name} lacks required ray query support (VK_KHR_acceleration_structure, VK_KHR_deferred_host_operations, VK_KHR_ray_query)";
@@ -278,7 +291,8 @@ internal static unsafe class VkPhysicalDeviceSelector
             supportsMeshShaders,
             supportsAccelerationStructure,
             supportsRayQuery,
-            supportsOpacityMicromap);
+            supportsOpacityMicromap,
+            supportsShadingRate);
         reason = string.Empty;
         return true;
     }

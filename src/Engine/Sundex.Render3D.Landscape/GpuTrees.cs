@@ -468,7 +468,8 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         _stemForward = new Pipeline(new PipelineDescription(stemForwardShader, [], BlendMode.Opaque)
         {
             Depth = new DepthState(Test: true, Write: false, Compare: CompareOp.Equal),
-            Raster = new RasterState(CullMode.Back)
+            Raster = new RasterState(CullMode.Back),
+            CoarseShading = true
         });
         _leafDepth = new Pipeline(new PipelineDescription(leafDepthShader, [], BlendMode.Opaque)
         {
@@ -489,7 +490,8 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         _leafForward = new Pipeline(new PipelineDescription(leafForwardShader, [], BlendMode.Opaque)
         {
             Depth = new DepthState(Test: true, Write: false, Compare: CompareOp.Equal),
-            Raster = new RasterState(CullMode.None)
+            Raster = new RasterState(CullMode.None),
+            CoarseShading = true
         });
         _shrubDepth = new Pipeline(new PipelineDescription(_shaders.GetOrLoad("Assets/Shaders/perimeter_shrubs_depth"), [], BlendMode.Opaque)
         {
@@ -504,7 +506,8 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         _shrubForward = new Pipeline(new PipelineDescription(_shaders.GetOrLoad("Assets/Shaders/perimeter_shrubs_forward"), [], BlendMode.Opaque)
         {
             Depth = new DepthState(Test: true, Write: false, Compare: CompareOp.Equal),
-            Raster = new RasterState(CullMode.None)
+            Raster = new RasterState(CullMode.None),
+            CoarseShading = true
         });
 
         UploadSpecies();

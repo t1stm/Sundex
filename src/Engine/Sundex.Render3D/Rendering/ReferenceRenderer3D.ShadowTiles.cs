@@ -17,7 +17,7 @@ public sealed partial class ReferenceRenderer3D
     // Decides whether this frame builds tiles, and whether the lit shaders may read them.
     private void PrepareShadowTiles()
     {
-        _buildShadowTiles = ShadowTiles && _shadowCascadeCount > 0;
+        _buildShadowTiles = ShadowTiles && _drawnCascades != 0;
         if (!ShadowTiles)
         {
             // A cascade drawn meanwhile would leave its tiles behind.
@@ -36,8 +36,8 @@ public sealed partial class ReferenceRenderer3D
             _shadowTilesIndex = _device.RegisterBindless(_shadowTiles);
         }
         if (_shadowTilesIndex < 0) _buildShadowTiles = false;
-        // Until a frame draws every cascade, the last one's tiles may be missing.
-        if (_buildShadowTiles && _shadowCascadeCount == ShadowCascades.CascadeCount) _shadowTilesReady = true;
+        // Until a frame draws every cascade, some tiles may be missing.
+        if (_buildShadowTiles && _drawnCascades == AllCascades) _shadowTilesReady = true;
     }
 
     private static GPUTexture CreateShadowTiles() => new()
@@ -55,8 +55,9 @@ public sealed partial class ReferenceRenderer3D
         cmd.SetComputePipeline(_shadowTilesPipeline ??= new ComputePipeline(_shaders.ShadowTiles));
         cmd.SetTexture(2, shadowMap, Sampler.NearestClamp);
         cmd.SetStorageTexture(3, _shadowTilesRaw!);
-        for (var c = 0; c < _shadowCascadeCount; c++)
+        for (var c = 0; c < ShadowCascades.CascadeCount; c++)
         {
+            if ((_drawnCascades & (1u << c)) == 0) continue;
             cmd.PushConstants(new ShadowTilePush { Cascade = (uint)c, TilesPerSide = ShadowTilesPerSide });
             cmd.Dispatch(ShadowTilesPerSide, ShadowTilesPerSide);
         }
@@ -65,6 +66,6 @@ public sealed partial class ReferenceRenderer3D
         cmd.SetStorageTexture(3, _shadowTilesRaw!);
         cmd.SetStorageTexture(4, _shadowTiles!);
         cmd.PushConstants(new ShadowTilePush { TilesPerSide = ShadowTilesPerSide });
-        cmd.Dispatch(ShadowTilesPerSide / 8, ShadowTilesPerSide / 8, _shadowCascadeCount);
+        cmd.Dispatch(ShadowTilesPerSide / 8, ShadowTilesPerSide / 8, ShadowCascades.CascadeCount);
     }
 }

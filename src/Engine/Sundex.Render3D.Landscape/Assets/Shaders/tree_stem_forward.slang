@@ -241,12 +241,8 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex,
 }
 
 [shader("fragment")]
-TreeCoverageOutput fragmentMain(StemForwardVertex i)
+TreeForwardOutput fragmentMain(StemForwardVertex i)
 {
-    float weight = float(TreeCameraCoverage(i.Meta)) * (1.0 / 63.0);
-    uint coverage = OrderedTreeSamples(weight, i.Pos.xy, TreeDraw.Samples);
-    if (coverage == 0u) discard;
-
     uint species = UnpackSpecies(i.Meta);
     bool trunk = UnpackLevel(i.Meta) == 0u;
     TreeSpeciesGpu sp = Species[species];
@@ -334,7 +330,7 @@ TreeCoverageOutput fragmentMain(StemForwardVertex i)
 
     float2 curr = i.CurrClip.xy / max(i.CurrClip.w, 1e-4);
     float2 prev = i.PrevClip.xy / max(i.PrevClip.w, 1e-4);
-    TreeCoverageOutput o;
+    TreeForwardOutput o;
     float distantSun = distantTerrainSun(HeightAtlas, i.WorldPos, TreeDraw.TerrainSeed);
     // Subtle seasonal indirect bounce inside sunlit stands (fallback only; RTGI computes real bounce).
     if (rtGiWeight < 0.999)
@@ -354,6 +350,5 @@ TreeCoverageOutput fragmentMain(StemForwardVertex i)
     // Decouple world-space cache indirect lookup from wind sway while keeping i.WorldPos for direct sun shadows.
     o.Color = float4(Shade(s, i.WorldPos, i.Pos, ao, sunVisibility, distantSun, i.RestPos - i.WorldPos), 1.0);
     o.Velocity = (curr - prev) * float2(0.5, -0.5);
-    o.Coverage = coverage;
     return o;
 }

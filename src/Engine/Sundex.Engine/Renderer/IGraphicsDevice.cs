@@ -85,6 +85,12 @@ public sealed record DeviceCapabilities
     /// </summary>
     public int ComputeSubgroupSize { get; init; }
 
+    /// <summary>The pixels along each side of a <see cref="PassDescription.ShadingRate" /> texel, 0 without support.</summary>
+    public int ShadingRateTexelSize { get; init; }
+
+    /// <summary>The most samples per pixel a pass with a <see cref="PassDescription.ShadingRate" /> can have.</summary>
+    public int ShadingRateMaxSamples { get; init; }
+
     /// <summary>Whether the window shows HDR: <c>SUNDEX_HDR</c> asks for it and the desktop offers HDR10.</summary>
     public bool HdrOutput { get; init; }
 

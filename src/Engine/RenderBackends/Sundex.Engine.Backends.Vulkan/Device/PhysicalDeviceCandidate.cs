@@ -18,4 +18,5 @@ internal readonly record struct PhysicalDeviceCandidate(
     bool SupportsMeshShaders,
     bool SupportsAccelerationStructure,
     bool SupportsRayQuery,
-    bool SupportsOpacityMicromap);
+    bool SupportsOpacityMicromap,
+    bool SupportsShadingRate);

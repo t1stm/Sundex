@@ -279,11 +279,28 @@ public static class SplineTool
         return spline with { Points = pts };
     }
 
+    // The splines are drawn again every frame, mostly over ground that hasn't changed. Render thread only.
+    private static readonly Dictionary<Vector2, float> GroundHeights = [];
+    private static (World? World, long Generation, long Revision) _groundHeightsFor;
+
+    private static float GroundHeight(World world, float x, float z)
+    {
+        var heightsFor = (world, world.LevelGeneration, world.Level?.Revision ?? 0L);
+        if (_groundHeightsFor != heightsFor || GroundHeights.Count >= 16384)
+        {
+            GroundHeights.Clear();
+            _groundHeightsFor = heightsFor;
+        }
+        if (!GroundHeights.TryGetValue(new Vector2(x, z), out var height))
+            GroundHeights[new Vector2(x, z)] = height = world.HeightAt(x, z);
+        return height;
+    }
+
     private static Vector3 LiftAboveGround(World world, Vector3 p, float lift) =>
-        new(p.X, MathF.Max(p.Y, world.HeightAt(p.X, p.Z)) + lift, p.Z);
+        new(p.X, MathF.Max(p.Y, GroundHeight(world, p.X, p.Z)) + lift, p.Z);
 
     private static Vector3 OnGround(World world, Vector3 p, float lift) =>
-        new(p.X, world.HeightAt(p.X, p.Z) + lift, p.Z);
+        new(p.X, GroundHeight(world, p.X, p.Z) + lift, p.Z);
 
     private static Vector3 HorizontalRight(Vector3 tangent)
     {

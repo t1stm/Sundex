@@ -185,6 +185,22 @@ public class VertexArrangementTests
             new Pipeline(new PipelineDescription(Shader.Dummy, [layout])));
     }
 
+    [Fact]
+    public void SetData_AgainBeforeTheUpload_UploadsOnlyTheNewerData()
+    {
+        using var buffer = new GpuBuffer<int>(BufferUsage.Storage);
+        buffer.SetData(new int[1000]);
+        buffer.SetData([1, 2, 3]);
+        var sink = new RecordingSink();
+        buffer.CollectUploads(ref sink);
+        Assert.Equal(3 * sizeof(int), sink.ReplacedCapacity);
+
+        buffer.Uploaded();
+        sink = new RecordingSink();
+        buffer.CollectUploads(ref sink);
+        Assert.Null(sink.ReplacedCapacity);
+    }
+
     private struct RecordingSink : IUploadSink
     {
         public RecordingSink() { }

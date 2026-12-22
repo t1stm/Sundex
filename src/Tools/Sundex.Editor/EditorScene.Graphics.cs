@@ -108,6 +108,11 @@ public sealed partial class EditorScene
             GraphicsOption.Create("parallelShadows", "Parallel shadows", () => _renderer.UseParallelShadows,
                 on => _renderer.UseParallelShadows = on, ("Off", false), ("On", true))
         };
+        if (_renderer.SupportsVariableRateShading)
+        {
+            options.Add(GraphicsOption.Create("variableRateShading", "Variable rate shading", () => _renderer.VariableRateShading,
+                on => _renderer.VariableRateShading = on, ("Off", false), ("On", true)));
+        }
         if (_renderer.SupportsRayTracing)
         {
             options.Insert(5, GraphicsOption.Create("rayTracedLighting", "Ray-traced lighting", () => _renderer.RtGiQuality,

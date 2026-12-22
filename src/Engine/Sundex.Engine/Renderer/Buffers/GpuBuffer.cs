@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.InteropServices;
 using Sundex.Engine.Renderer.Abstract;
 
@@ -83,7 +84,12 @@ public class GpuBuffer<T>(BufferUsage usage) : GpuBuffer(usage) where T : unmana
         {
             Backing.ThrowIfDisposed();
             Backing.CheckWrite(this);
-            if (_pending?.Length != data.Length) _pending = new T[data.Length];
+            // Pooled, as buffers filled every frame would otherwise leave a large array behind each time.
+            if (_pending is null || _pending.Length < data.Length)
+            {
+                ReturnPending();
+                _pending = ArrayPool<T>.Shared.Rent(data.Length);
+            }
             data.CopyTo(_pending);
             Capacity = data.Length;
         }
@@ -92,12 +98,19 @@ public class GpuBuffer<T>(BufferUsage usage) : GpuBuffer(usage) where T : unmana
     internal override void CollectUploads<TSink>(ref TSink sink)
     {
         if (_pending is null) return;
-        var bytes = MemoryMarshal.AsBytes(_pending.AsSpan());
+        var bytes = MemoryMarshal.AsBytes(_pending.AsSpan(0, Capacity));
         sink.Replace(bytes, bytes.Length);
     }
 
-    internal override void Uploaded() => _pending = null;
-    private protected override void ReleaseData() => _pending = null;
+    internal override void Uploaded() => ReturnPending();
+    private protected override void ReleaseData() => ReturnPending();
+
+    private void ReturnPending()
+    {
+        if (_pending is null) return;
+        ArrayPool<T>.Shared.Return(_pending);
+        _pending = null;
+    }
 
     public class WithCPUCache(BufferUsage usage) : GpuBuffer<T>(usage), IIndexableCollection<int, T>
     {

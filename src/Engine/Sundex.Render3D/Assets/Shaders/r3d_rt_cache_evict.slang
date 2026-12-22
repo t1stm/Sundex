@@ -9,7 +9,7 @@ import r3d_rt_cache_common;
 [[vk::binding(3, 0)]] StructuredBuffer<RtCacheMeta> CellMeta;
 [[vk::binding(4, 0)]] RWStructuredBuffer<uint> CellLastUsed;
 [[vk::binding(5, 0)]] RWStructuredBuffer<uint> ActiveCellList;
-[[vk::binding(6, 0)]] RWStructuredBuffer<uint> DispatchArgs; // [0]=groupsX, [1]=groupsY(1), [2]=groupsZ(1), [3]=activeCount
+[[vk::binding(6, 0)]] RWStructuredBuffer<uint> DispatchArgs; // [0]=groupsX (a thread per ray), [1]=groupsY(1), [2]=groupsZ(1), [3]=activeCount
 
 struct RtCacheEvictPush
 {
@@ -18,6 +18,7 @@ struct RtCacheEvictPush
     uint   MaxUpdates;
     uint   EvictAge;
     uint   Flags;            // bit 0 = ForceClear, bit 1 = CleanupTombstonesPass
+    uint   RaysPerCell;
 };
 [[vk::push_constant]] ConstantBuffer<RtCacheEvictPush> Push;
 
@@ -214,7 +215,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
 
         if (maxEndIdx > 0u)
         {
-            uint neededGroups = (maxEndIdx + 63u) >> 6u;
+            uint neededGroups = (maxEndIdx * Push.RaysPerCell + 63u) >> 6u;
             InterlockedMax(DispatchArgs[0], neededGroups);
         }
     }

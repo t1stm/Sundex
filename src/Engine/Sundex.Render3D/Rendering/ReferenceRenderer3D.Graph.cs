@@ -56,6 +56,7 @@ public sealed partial class ReferenceRenderer3D
         if (_buildShadowTiles || _frameData.ShadowTilesTexture != 0) _hShadowTiles = _graph.Import(_shadowTiles!);
         if (_contactShadowsActive) _hContactShadows = _graph.Import(_contactShadows!);
         if (_lightShadowsActive) _hLightShadows = _graph.Import(_lightShadows!);
+        ImportShadingRate();
         if (_gtaoActive)
         {
             const TextureUsage gtaoUsage = TextureUsage.Storage | TextureUsage.Sampled;
@@ -153,7 +154,8 @@ public sealed partial class ReferenceRenderer3D
                     b.Write(r._hPhase1);
                     b.Write(r._hPhase2);
                     b.Write(r._hTransparentVisible);
-                    for (var c = 0; c < r._shadowCascadeCount; c++) b.Write(r._hCascades[c]);
+                    for (var c = 0; c < ShadowCascades.CascadeCount; c++)
+                        if ((r._drawnCascades & (1u << c)) != 0) b.Write(r._hCascades[c]);
                 },
                 static (cmd, in _, in s) => s.Renderer.CullPhase1(cmd));
         }
@@ -386,8 +388,9 @@ public sealed partial class ReferenceRenderer3D
 
         // The shadow map is allocated on the first frame, so parallel recording starts on the second.
         var parallel = UseParallelShadows && _frameIndex > 1;
-        for (var c = 0; c < _shadowCascadeCount; c++)
+        for (var c = 0; c < ShadowCascades.CascadeCount; c++)
         {
+            if ((_drawnCascades & (1u << c)) == 0) continue;
             _graph.AddPass(CascadePassNames[c], new PassState(this, parallel ? c | 0x100 : c),
                 static (ref b, in s) =>
                 {
@@ -536,6 +539,7 @@ public sealed partial class ReferenceRenderer3D
             }
         }
 
+        AddShadingRatePass(state);
         _graph.AddPass("OpaqueForward", state,
             static (ref b, in s) =>
             {
@@ -549,6 +553,7 @@ public sealed partial class ReferenceRenderer3D
                 if (r._contactShadowsActive) b.Read(r._hContactShadows);
                 if (r._lightShadowsActive) b.Read(r._hLightShadows);
                 if (r._gtaoActive) b.Read(r._hGtao);
+                if (r._shadingRateActive) b.Read(r._hShadingRates);
                 if (r._frameData.MacroShadowTexture != 0) b.Read(r._hMacroShadow);
                 b.Read(r._hClusterCounts);
                 b.Read(r._hClusterIndices);
@@ -727,6 +732,7 @@ public sealed partial class ReferenceRenderer3D
         }
 
         AddExposurePass(state);
+        AddShadingErrorPass(state);
         AddUpscalePasses(state);
 
         _graph.AddPass("Bloom", state,

@@ -183,11 +183,36 @@ internal unsafe partial class VkCommandList
             colorCount,
             colorFormats[0], colorFormats[1], colorFormats[2], colorFormats[3],
             colorFormats[4], colorFormats[5], colorFormats[6], colorFormats[7],
-            depthFmt, sampleCount);
+            depthFmt, sampleCount, _activePass.ShadingRate is not null);
+
+        var rateInfo = new VkRenderingFragmentShadingRateAttachmentInfoKHR
+        {
+            sType = VkStructureType.StructureTypeRenderingFragmentShadingRateAttachmentInfoKhr
+        };
+        if (_activePass.ShadingRate is { } rate)
+        {
+            if (!rate.Usage.HasFlag(TextureUsage.ShadingRate))
+                throw new ArgumentException("The shading rate texture needs TextureUsage.ShadingRate.");
+            lock (rate.Backing)
+            {
+                var rateRes = rate.Backing.Get<VkTextureResource>(device)
+                              ?? rate.Backing.Set(device, new VkTextureResource(device));
+                rateRes.Prepare(rate, this);
+                rateRes.Transition(MainCommandBuffer,
+                    VkImageLayout.ImageLayoutFragmentShadingRateAttachmentOptimalKhr,
+                    VkPipelineStageFlagBits2.PipelineStage2FragmentShadingRateAttachmentBitKhr,
+                    VkAccessFlagBits2.Access2FragmentShadingRateAttachmentReadBitKhr);
+                rateInfo.imageView = rateRes.View;
+            }
+            var texel = (uint)device.Capabilities.ShadingRateTexelSize;
+            rateInfo.imageLayout = VkImageLayout.ImageLayoutFragmentShadingRateAttachmentOptimalKhr;
+            rateInfo.shadingRateAttachmentTexelSize = new VkExtent2D { width = texel, height = texel };
+        }
 
         var renderInfo = new VkRenderingInfo
         {
             sType = VkStructureType.StructureTypeRenderingInfo,
+            pNext = _activePass.ShadingRate is null ? null : &rateInfo,
             renderArea = new VkRect2D
             {
                 offset = default,

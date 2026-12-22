@@ -24,9 +24,6 @@ public enum DebugDepth
 /// </summary>
 public sealed class DebugDraw3D : ICustomGeometry3D, IDisposable
 {
-    // Uploads grow in steps this size, so a shape count that changes every frame doesn't reallocate.
-    private const int UploadStep = 4096;
-
     [StructLayout(LayoutKind.Sequential)]
     private struct Vertex
     {
@@ -50,7 +47,6 @@ public sealed class DebugDraw3D : ICustomGeometry3D, IDisposable
     private readonly Shader _shader = Render3DShaders.LoadOwned("debug_draw");
     private readonly Pipeline _pipeline;
     private readonly GpuBuffer<Vertex> _buffer = new(BufferUsage.Vertex) { Placement = MemoryPlacement.DeviceMapped };
-    private Vertex[] _upload = [];
     private int _uploadedTested, _uploadedOnTop;
 
     public DebugDraw3D()
@@ -86,16 +82,13 @@ public sealed class DebugDraw3D : ICustomGeometry3D, IDisposable
         var packed = Pack(color);
         var list = Queue(depth);
         // Corners a+ and b+ lie on one side: each end measures its side from itself to the other end.
-        Vertex aPlus = new() { Position = a, Other = b, Color = packed, HalfWidth = half };
-        Vertex aMinus = new() { Position = a, Other = b, Color = packed, HalfWidth = -half };
-        Vertex bPlus = new() { Position = b, Other = a, Color = packed, HalfWidth = -half };
-        Vertex bMinus = new() { Position = b, Other = a, Color = packed, HalfWidth = half };
-        list.Add(aPlus);
-        list.Add(aMinus);
-        list.Add(bPlus);
-        list.Add(aMinus);
-        list.Add(bMinus);
-        list.Add(bPlus);
+        var first = list.Count;
+        CollectionsMarshal.SetCount(list, first + 6);
+        var v = CollectionsMarshal.AsSpan(list).Slice(first, 6);
+        v[0] = new Vertex { Position = a, Other = b, Color = packed, HalfWidth = half };
+        v[1] = v[3] = new Vertex { Position = a, Other = b, Color = packed, HalfWidth = -half };
+        v[2] = v[5] = new Vertex { Position = b, Other = a, Color = packed, HalfWidth = -half };
+        v[4] = new Vertex { Position = b, Other = a, Color = packed, HalfWidth = half };
     }
 
     /// <summary>Lines through <paramref name="points" />, back to the first when <paramref name="closed" />.</summary>
@@ -208,9 +201,15 @@ public sealed class DebugDraw3D : ICustomGeometry3D, IDisposable
 
     public void WireSphere(Vector3 center, float radius, Vector4 color, DebugDepth depth = DebugDepth.Tested, float width = 0f)
     {
-        Circle(center, Vector3.UnitX, radius, color, depth, width);
-        Circle(center, Vector3.UnitY, radius, color, depth, width);
-        Circle(center, Vector3.UnitZ, radius, color, depth, width);
+        var previous = UnitCircle[^1] * radius;
+        foreach (var unit in UnitCircle)
+        {
+            var point = unit * radius;
+            Line(center + new Vector3(0f, previous.X, previous.Y), center + new Vector3(0f, point.X, point.Y), color, depth, width);
+            Line(center + new Vector3(previous.X, 0f, previous.Y), center + new Vector3(point.X, 0f, point.Y), color, depth, width);
+            Line(center + new Vector3(previous.X, previous.Y, 0f), center + new Vector3(point.X, point.Y, 0f), color, depth, width);
+            previous = point;
+        }
     }
 
     /// <summary>A capsule whose sphere centres are <paramref name="a" /> and <paramref name="b" />.</summary>
@@ -298,13 +297,11 @@ public sealed class DebugDraw3D : ICustomGeometry3D, IDisposable
     {
         _uploadedTested = _tested.Count;
         _uploadedOnTop = _onTop.Count;
-        var total = _uploadedTested + _uploadedOnTop;
-        if (total == 0) return;
-        var length = (total + UploadStep - 1) / UploadStep * UploadStep;
-        if (_upload.Length != length) _upload = new Vertex[length];
-        CollectionsMarshal.AsSpan(_tested).CopyTo(_upload);
-        CollectionsMarshal.AsSpan(_onTop).CopyTo(_upload.AsSpan(_uploadedTested));
-        _buffer.SetData(_upload);
+        if (VertexCount == 0) return;
+        // Joined for the upload only: the tested shapes, then the ones on top.
+        _tested.AddRange(_onTop);
+        _buffer.SetData(CollectionsMarshal.AsSpan(_tested));
+        CollectionsMarshal.SetCount(_tested, _uploadedTested);
     }
 
     public void DrawOverlay(ICommandList commands, in Render3DContext context)
@@ -337,6 +334,19 @@ public sealed class DebugDraw3D : ICustomGeometry3D, IDisposable
     {
         _buffer.Dispose();
         _shader.Dispose();
+    }
+
+    private static readonly Vector2[] UnitCircle = CreateUnitCircle(48);
+
+    private static Vector2[] CreateUnitCircle(int segments)
+    {
+        var points = new Vector2[segments];
+        for (var i = 0; i < segments; i++)
+        {
+            var (sin, cos) = MathF.SinCos(MathHelper.TwoPi * i / segments);
+            points[i] = new Vector2(cos, sin);
+        }
+        return points;
     }
 
     private List<Vertex> Queue(DebugDepth depth) => depth == DebugDepth.OnTop ? _onTop : _tested;

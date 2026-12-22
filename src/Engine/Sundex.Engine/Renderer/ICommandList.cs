@@ -119,6 +119,14 @@ public readonly record struct PassDescription(GPUTexture? Target = null, Vector4
     public ColorAttachments Colors { get; init; }
     public int ColorCount { get; init; }
     public DepthAttachment? Depth { get; init; }
+
+    /// <summary>
+    ///     How coarsely the pass shades its <see cref="PipelineDescription.CoarseShading" /> pipelines: an R8Uint texture
+    ///     with a texel per <see cref="DeviceCapabilities.ShadingRateTexelSize" /> pixels, each
+    ///     <c>log2(width) &lt;&lt; 2 | log2(height)</c> of the pixels that share a shaded color. Needs <see cref="Colors" />
+    ///     or <see cref="Depth" />.
+    /// </summary>
+    public GPUTexture? ShadingRate { get; init; }
 }
 
 public readonly record struct RenderContext(ICommandList Commands, Camera Camera);

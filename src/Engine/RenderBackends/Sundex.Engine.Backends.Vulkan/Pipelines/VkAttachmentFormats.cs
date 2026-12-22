@@ -13,7 +13,8 @@ internal readonly record struct VkAttachmentFormats(
     VkFormat Color6,
     VkFormat Color7,
     VkFormat DepthFormat,
-    uint SampleCount)
+    uint SampleCount,
+    bool ShadingRate = false)
 {
     public static VkAttachmentFormats Single(VkFormat color, VkFormat depth, uint samples) =>
         new(1, color, 0, 0, 0, 0, 0, 0, 0, depth, samples);

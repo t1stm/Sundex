@@ -69,8 +69,11 @@ public sealed partial class ReferenceRenderer3D
     {
         _culling.ResetLists(cmd);
         _culling.Cull(cmd, CullingPipeline3D.CullPhase1, _scene.OpaqueScene, _culling.Opaque, _culling.Phase1, _cullCamera);
-        for (var c = 0; c < _shadowCascadeCount; c++)
+        for (var c = 0; c < ShadowCascades.CascadeCount; c++)
+        {
+            if ((_drawnCascades & (1u << c)) == 0) continue;
             _culling.Cull(cmd, CullingPipeline3D.CullFrustum, _scene.OpaqueScene, _culling.Opaque, _culling.Cascades[c], _cullCascades[c]);
+        }
     }
 
     private void CullPhase2(ICommandList cmd)
@@ -401,7 +404,8 @@ public sealed partial class ReferenceRenderer3D
         {
             Colors = colors,
             ColorCount = 2,
-            Depth = new DepthAttachment(res.GetTexture(_hDepth), Store: true)
+            Depth = new DepthAttachment(res.GetTexture(_hDepth), Store: true),
+            ShadingRate = _shadingRateActive ? res.GetTexture(_hShadingRates) : null
         });
         cmd.SetView(_viewProj);
         BindLighting(cmd, res);

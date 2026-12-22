@@ -79,6 +79,9 @@ public readonly record struct PipelineDescription(
     public DepthState Depth { get; init; }
     public RasterState Raster { get; init; }
     public ShaderConstants Constants { get; init; }
+
+    /// <summary>Whether it follows <see cref="PassDescription.ShadingRate" />. Others shade every pixel.</summary>
+    public bool CoarseShading { get; init; }
 }
 
 public sealed class Pipeline
@@ -92,6 +95,7 @@ public sealed class Pipeline
         Depth = description.Depth;
         Raster = description.Raster;
         Constants = description.Constants;
+        CoarseShading = description.CoarseShading;
 
         var resolvedStreams = new VertexBufferLayout[description.VertexBuffers.Length];
         var usedByStream = new Dictionary<int, int>();
@@ -134,6 +138,7 @@ public sealed class Pipeline
     public DepthState Depth { get; }
     public RasterState Raster { get; }
     public ShaderConstants Constants { get; }
+    public bool CoarseShading { get; }
     internal VertexBufferLayout[] VertexBuffers { get; }
     internal bool HasInstanceAttributes { get; }
 

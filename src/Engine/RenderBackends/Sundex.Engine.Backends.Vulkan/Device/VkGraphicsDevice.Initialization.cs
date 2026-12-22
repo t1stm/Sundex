@@ -210,6 +210,20 @@ public unsafe partial class VkGraphicsDevice
             MaxInstanceCount = asProps.maxInstanceCount;
         }
 
+        var rateProps = new VkPhysicalDeviceFragmentShadingRatePropertiesKHR
+        {
+            sType = VkStructureType.StructureTypePhysicalDeviceFragmentShadingRatePropertiesKhr
+        };
+        if (ShadingRateEnabled)
+        {
+            var props2 = new VkPhysicalDeviceProperties2
+            {
+                sType = VkStructureType.StructureTypePhysicalDeviceProperties2,
+                pNext = &rateProps
+            };
+            Vk.GetPhysicalDeviceProperties2(PhysicalDevice, &props2);
+        }
+
         var hdr = SundexEnvironment.Hdr == true && VkSwapchain.FindHdrFormat(VkSwapchain.SurfaceFormats(PhysicalDevice, _surface)) is not null;
         if (SundexEnvironment.Hdr == true && !hdr)
             _logger.Warning("SUNDEX_HDR is ignored: the desktop offers this window no HDR10 format.");
@@ -231,11 +245,14 @@ public unsafe partial class VkGraphicsDevice
             SupportsAccelerationStructure = SupportsAccelerationStructure,
             SupportsOpacityMicromap = OpacityMicromapEnabled,
             ComputeSubgroupSize = PickComputeSubgroupSize(),
+            // ponytail: square texels, which every known GPU has; pass both sides if one turns up without.
+            ShadingRateTexelSize = (int)rateProps.minFragmentShadingRateAttachmentTexelSize.width,
+            ShadingRateMaxSamples = (int)rateProps.maxFragmentShadingRateRasterizationSamples,
             HdrOutput = hdr
         };
 
-        _logger.Information("Vulkan device: {Renderer} ({Version}), 1.4={Is14}, divisor={Divisor}, budget={Budget}, taskShaders={TaskShaders}, rayQuery={RayQuery}, omm={Omm}, wave={Wave}",
-            Capabilities.Renderer, Capabilities.Version, candidate.Is14, SupportsDivisor, SupportsMemoryBudget, Capabilities.SupportsTaskShaders, RayQueryEnabled, OpacityMicromapEnabled, Capabilities.ComputeSubgroupSize);
+        _logger.Information("Vulkan device: {Renderer} ({Version}), 1.4={Is14}, divisor={Divisor}, budget={Budget}, taskShaders={TaskShaders}, rayQuery={RayQuery}, omm={Omm}, wave={Wave}, shadingRate={ShadingRate}",
+            Capabilities.Renderer, Capabilities.Version, candidate.Is14, SupportsDivisor, SupportsMemoryBudget, Capabilities.SupportsTaskShaders, RayQueryEnabled, OpacityMicromapEnabled, Capabilities.ComputeSubgroupSize, ShadingRateEnabled);
     }
 
     private int PickComputeSubgroupSize()

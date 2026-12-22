@@ -81,6 +81,7 @@ public sealed partial class ReferenceRenderer3D
             RecordCount = (uint)_rtScene!.RecordCount,
             MaxDistance = RtLightShadowDistance
         });
-        cmd.Dispatch((depth.Width + 7) / 8, (depth.Height + 7) / 8);
+        const int rate = RenderRates.LightShadowPixels;
+        cmd.Dispatch(((depth.Width + rate - 1) / rate + 7) / 8, (depth.Height + 7) / 8);
     }
 }

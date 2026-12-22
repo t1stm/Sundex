@@ -236,6 +236,13 @@ public uint OrderedTreeSamples(float alpha, float2 position, uint samples, uint 
     return ((mask << rotation) | (mask >> ((samples - rotation) & 31u))) & allSamples;
 }
 
+// For what the prepass has cut out already, so that depth decides the coverage and shading can be coarse.
+public struct TreeForwardOutput
+{
+    public float4 Color : SV_Target0;
+    public float2 Velocity : SV_Target1;
+};
+
 public struct TreeCoverageOutput
 {
     public float4 Color : SV_Target0;

@@ -1,6 +1,7 @@
 // Ray-traced shadows for the point and spot lights. Each pixel traces a ray to every light in its cluster that reaches
 // it and keeps a bit per light, in the order of the cluster's list: 1 when nothing blocks the light. The lit shaders
-// read the bits with GatherLightShadows (r3d_lighting).
+// read the bits with GatherLightShadows (r3d_lighting). At a Frame.Counts.z of 2 only every other pixel is traced, in a
+// checkerboard, and the others stay unwritten.
 import sundex_bindless;
 import r3d_rt_common;
 import r3d_rt_hit;
@@ -103,14 +104,15 @@ bool LightVisible(float3 origin, float3 dir, float tMin, float tMax)
 [numthreads(8, 8, 1)]
 void computeMain(uint3 tid : SV_DispatchThreadID)
 {
-    if (tid.x >= Push.Width || tid.y >= Push.Height) return;
-    uint pixel = tid.y * Push.Width + tid.x;
+    uint2 px = Frame.Counts.z > 1u ? uint2(tid.x * 2u + (tid.y & 1u), tid.y) : tid.xy;
+    if (px.x >= Push.Width || px.y >= Push.Height) return;
+    uint pixel = px.y * Push.Width + px.x;
 
-    float depth = DepthTex.Load(int3(int2(tid.xy), 0)).r;
+    float depth = DepthTex.Load(int3(int2(px), 0)).r;
     uint lit = ~0u;
     if (depth > 1e-6 && Push.RecordCount > 0u)
     {
-        float2 fragCoord = float2(tid.xy) + 0.5;
+        float2 fragCoord = float2(px) + 0.5;
         float2 uv = fragCoord / float2(float(Push.Width), float(Push.Height));
         float4 wp = mul(float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0), Push.InvViewProj);
         float3 worldPos = wp.xyz / max(wp.w, 1e-7);
@@ -124,7 +126,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
         float3 normal = float3(0.0);
         if ((Frame.RtGiFlags & 2u) != 0u)
         {
-            float4 nr = sxTextures[Frame.RtNormalRoughnessTex].Load(int3(int2(tid.xy), 0));
+            float4 nr = sxTextures[Frame.RtNormalRoughnessTex].Load(int3(int2(px), 0));
             if (nr.a <= 1.1 && dot(nr.rgb, nr.rgb) > 0.95) normal = nr.rgb;
         }
         for (uint i = 0u; i < count; i++)

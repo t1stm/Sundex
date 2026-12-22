@@ -18,6 +18,7 @@ import tree_occlusion;
 [[vk::binding(17, 0)]] Sampler2D TwigColor;
 [[vk::binding(18, 0)]] Sampler2D TwigMaterial;
 
+static const uint BackLightCells = 1u; // radiance cache cells read for the light on the back of a leaf: 1, or 4 to blend them
 static const float CrownNormalBlend = 0.58;
 static const float CrownAoFloor = 0.10;
 static const float CrownSunOcclusion = 0.42;
@@ -55,7 +56,6 @@ struct LeafForwardVertex
     nointerpolation uint Meta : TEXCOORD5;
     nointerpolation float3 FaceNormal : TEXCOORD6;
     nointerpolation uint PackedSide : TEXCOORD7;
-    nointerpolation float CameraWeight : TEXCOORD8;
     float3 RestPos : TEXCOORD9;
 };
 
@@ -241,7 +241,6 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex,
         o.Meta = leaf.Meta;
         o.FaceNormal = faceN;
         o.PackedSide = leaf.PackedSide;
-        o.CameraWeight = LeafCameraWeight(leaf.PackedCrownNormal);
         o.RestPos = restPos;
         verts[lane] = o;
     }
@@ -256,13 +255,10 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex,
 }
 
 [shader("fragment")]
-TreeCoverageOutput fragmentMain(LeafForwardVertex i, bool isFrontFace : SV_IsFrontFace)
+TreeForwardOutput fragmentMain(LeafForwardVertex i, bool isFrontFace : SV_IsFrontFace)
 {
     TwigSampleGrad grad = TwigAtlasGrad(i.Uv, i.Meta);
     float4 color = TwigColor.SampleGrad(grad.AtlasUv, grad.Ddx, grad.Ddy);
-    float edgeFade = TwigEdgeFade(i.WorldPos, i.FaceNormal, Frame.CameraPosNear.xyz);
-    uint coverage = TwigCoverage(color.a, grad.Lod, edgeFade, i.CameraWeight, i.Pos.xy, TreeDraw.Samples, i.Meta);
-    if (coverage == 0u) discard;
 
     float inverseAlpha = rcp(max(color.a, TwigAlphaFloor));
     float4 material = saturate(TwigMaterial.SampleGrad(grad.AtlasUv, grad.Ddx, grad.Ddy) * inverseAlpha);
@@ -401,7 +397,7 @@ TreeCoverageOutput fragmentMain(LeafForwardVertex i, bool isFrontFace : SV_IsFro
         // using rest-pose world coordinates (matching the static RT TLAS) and energy-conserving transmission.
         if (rtGiWeight > 0.001)
         {
-            float3 backIndirect = SampleGlobalIndirectDiffuse(i.RestPos, -bladeN, i.Pos.xy, float3(0.0));
+            float3 backIndirect = SampleGlobalIndirectDiffuse(i.RestPos, -bladeN, i.Pos.xy, float3(0.0), BackLightCells > 1u);
             float3 rtTransTint = seasonalTransTint * float3(0.805, 0.905, 0.96);
             float3 transAlbedo = leafCol * rtTransTint * (1.0 - thickness * 0.5) * blade * (spruce ? 0.55 * (1.0 - upFrost * 0.6) : 1.0);
             float3 energyScale = min(float3(1.0), float3(0.92) / max(leafCol + transAlbedo, float3(1e-5)));
@@ -421,9 +417,8 @@ TreeCoverageOutput fragmentMain(LeafForwardVertex i, bool isFrontFace : SV_IsFro
 
     float2 curr = i.CurrClip.xy / max(i.CurrClip.w, 1e-4);
     float2 prev = i.PrevClip.xy / max(i.PrevClip.w, 1e-4);
-    TreeCoverageOutput o;
+    TreeForwardOutput o;
     o.Color = float4(lit, 1.0);
     o.Velocity = (curr - prev) * float2(0.5, -0.5);
-    o.Coverage = coverage;
     return o;
 }

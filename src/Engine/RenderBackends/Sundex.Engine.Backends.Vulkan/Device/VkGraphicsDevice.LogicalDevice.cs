@@ -42,6 +42,8 @@ public unsafe partial class VkGraphicsDevice
         if (enableMesh)
             devExts.Add("VK_EXT_mesh_shader");
 
+        ShadingRateEnabled = candidate.SupportsShadingRate && EnableFor3D("VK_KHR_fragment_shading_rate");
+
         // FSR 4's shaders need these. Its library looks at what the GPU supports, so whatever the GPU has must be on.
         var enableCoopMatrix = EnableFor3D("VK_KHR_cooperative_matrix");
         var enableFloat8 = EnableFor3D("VK_EXT_shader_float8");
@@ -175,7 +177,18 @@ public unsafe partial class VkGraphicsDevice
                 sType = VkStructureType.StructureTypePhysicalDeviceAccelerationStructureFeaturesKhr,
                 accelerationStructure = 1
             };
+            var rateFeatures = new VkPhysicalDeviceFragmentShadingRateFeaturesKHR
+            {
+                sType = VkStructureType.StructureTypePhysicalDeviceFragmentShadingRateFeaturesKhr,
+                pipelineFragmentShadingRate = 1,
+                attachmentFragmentShadingRate = 1
+            };
             var extFeatTail = fsr4Feats;
+            if (ShadingRateEnabled)
+            {
+                rateFeatures.pNext = extFeatTail;
+                extFeatTail = &rateFeatures;
+            }
             if (enableMesh)
             {
                 meshFeatures.pNext = extFeatTail;

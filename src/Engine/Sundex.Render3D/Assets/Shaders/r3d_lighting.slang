@@ -310,6 +310,7 @@ static const uint ShadowedLights = 32u; // bits per pixel in r3d_rt_light_shadow
 static const uint LightShadowTaps = 5u;
 static const float LightShadowReach = 0.5; // meters of view depth
 static const int2 LightShadowOffsets[LightShadowTaps] = { int2(0, 0), int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1) };
+static const int2 LightShadowDiagonals[LightShadowTaps] = { int2(0, 0), int2(-1, -1), int2(1, -1), int2(-1, 1), int2(1, 1) };
 
 // The point and spot lights' ray-traced shadow bits around a fragment.
 struct LightShadows
@@ -320,9 +321,10 @@ struct LightShadows
 };
 
 // Takes the pixel and its neighbours where they hold the fragment's surface: that smooths the shadows' edges, and gives
-// an MSAA edge fragment its own surface's shadows when the pixel's are another's. A fragment that isn't in the depth
-// prepass, like a fallen leaf, takes the nearest surface's within LightShadowReach. The bits follow one cluster's light
-// list, which cluster is set to.
+// an MSAA edge fragment its own surface's shadows when the pixel's are another's. When only a checkerboard is traced, a
+// traced pixel's traced neighbours are the diagonal ones, and any other pixel has the four next to it. A fragment that
+// isn't in the depth prepass, like a fallen leaf, takes the nearest surface's within LightShadowReach. The bits follow
+// one cluster's light list, which cluster is set to.
 LightShadows GatherLightShadows(float3 worldPos, float4 fragCoord, float depthWidth, inout uint cluster)
 {
     LightShadows s;
@@ -334,9 +336,12 @@ LightShadows GatherLightShadows(float3 worldPos, float4 fragCoord, float depthWi
     float viewDepth = Frame.CameraPosNear.w / max(fragCoord.z, 1e-7);
     float nearest = LightShadowReach;
     uint nearestBits = 0u, nearestCluster = 0u;
-    for (uint t = 0u; t < LightShadowTaps; t++)
+    int2 center = int2(fragCoord.xy);
+    bool checkerboard = Frame.Counts.z > 1u;
+    bool traced = !checkerboard || ((center.x + center.y) & 1) == 0;
+    for (uint t = traced ? 0u : 1u; t < LightShadowTaps; t++)
     {
-        int2 px = int2(fragCoord.xy) + LightShadowOffsets[t];
+        int2 px = center + (checkerboard && traced ? LightShadowDiagonals[t] : LightShadowOffsets[t]);
         if (any(px < 0) || any(px >= size)) continue;
         uint2 shadow = shadows[px.y * size.x + px.x];
         float depth = asfloat(shadow.y);
@@ -613,7 +618,9 @@ void SampleClusteredProbes(
 // Uses smooth 2D tangent-plane bilinear filtering (with automatic empty-corner renormalization) to eliminate
 // voxel grid seams and stipple noise without crossing thin surfaces, falling back cleanly across LOD rings
 // and past 95-125 m to the existing hemisphere ambient.
-public float3 SampleGlobalIndirectDiffuse(float3 worldPos, float3 normal, float2 fragPos, float3 fallbackAmbient)
+// Without filtered it reads one cell instead of four, for small or noisy surfaces where the cells' edges don't show.
+public float3 SampleGlobalIndirectDiffuse(float3 worldPos, float3 normal, float2 fragPos, float3 fallbackAmbient,
+    bool filtered = true)
 {
     if ((Frame.RtGiFlags & 1u) == 0u ||
         Frame.RtCacheKeyLoAddr == 0ull ||
@@ -629,15 +636,24 @@ public float3 SampleGlobalIndirectDiffuse(float3 worldPos, float3 normal, float2
         return fallbackAmbient;
 
     uint lod = RtCacheComputeLod(dist);
-    float ign0 = frac(52.9829189 * frac(dot(fragPos, float2(0.06711056, 0.00583715))));
-    float ign1 = frac(52.9829189 * frac(dot(fragPos + float2(5.588238, 17.1319), float2(0.06711056, 0.00583715))));
-
     float3 cacheRad;
-    bool found = RtCacheSampleTangentBilinearBda(
-        Frame.RtCacheKeyLoAddr, Frame.RtCacheKeyHiAddr, Frame.RtCacheCellAddr,
-        worldPos, normal, lod, float2(ign0, ign1), cacheRad);
-
     float sampleCount;
+    bool found;
+    if (filtered)
+    {
+        float ign0 = frac(52.9829189 * frac(dot(fragPos, float2(0.06711056, 0.00583715))));
+        float ign1 = frac(52.9829189 * frac(dot(fragPos + float2(5.588238, 17.1319), float2(0.06711056, 0.00583715))));
+        found = RtCacheSampleTangentBilinearBda(
+            Frame.RtCacheKeyLoAddr, Frame.RtCacheKeyHiAddr, Frame.RtCacheCellAddr,
+            worldPos, normal, lod, float2(ign0, ign1), cacheRad);
+    }
+    else
+    {
+        found = RtCacheProbeBda(
+            Frame.RtCacheKeyLoAddr, Frame.RtCacheKeyHiAddr, Frame.RtCacheCellAddr,
+            worldPos, normal, lod, cacheRad, sampleCount);
+    }
+
     if (!found && lod < RT_CACHE_MAX_LOD)
     {
         found = RtCacheProbeBda(

@@ -35,7 +35,7 @@ public struct RtFrameData
     public float4   AmbientGround;      // rgb
     public float4   ScreenProj;         // width, height, P00, P11
     public float4   Cluster;            // far, 1 / log(far / near)
-    public uint4    Counts;             // x = light count
+    public uint4    Counts;             // x = light count, z = one in this many pixels has light shadows
     public float4   AtmosphereFog;      // x = hazeDensity, y = heightFalloff, z = baseHeight, w = mieStrength
     public float4   CloudShadowInfo;    // xy = windOffsetXZ, z = cloudCoverage, w = cloudShadowStrength
     public float4   HorizonColor;       // rgb = physical horizon in-scatter color, w = cloudAltitude

@@ -1,0 +1,29 @@
+namespace Sundex.Render3D;
+
+/// <summary>
+///     How much of their work the passes that run at a reduced rate do at a time. 1 is the full rate. The light on the
+///     back of leaves has its own constant, BackLightCells in tree_leaf_forward.slang.
+/// </summary>
+internal static class RenderRates
+{
+    /// <summary>
+    ///     One in this many pixels traces its light shadows, 1 or 2. At 2 they form a checkerboard, and the lit shaders
+    ///     blend them for the pixels between.
+    /// </summary>
+    public const int LightShadowPixels = 2;
+
+    /// <summary>
+    ///     Shadow cascade 2 is redrawn once in this many frames, in the frames that leave out the last one. It never waits
+    ///     longer than <see cref="ReferenceRenderer3D.LastCascadeUpdateInterval" />.
+    /// </summary>
+    public const int MiddleCascadeFrames = 2;
+
+    /// <summary>
+    ///     The difference, of a displayed range of 0 to 1, up to which <see cref="ReferenceRenderer3D.VariableRateShading" />
+    ///     lets pixels share a color. Higher is faster and blurs more.
+    /// </summary>
+    public const float CoarseShadingMaxError = 2f / 255f;
+
+    /// <summary>Every tile of the picture is shaded in full once in this many frames, so that new detail shows up.</summary>
+    public const int CoarseShadingRefreshFrames = 16;
+}

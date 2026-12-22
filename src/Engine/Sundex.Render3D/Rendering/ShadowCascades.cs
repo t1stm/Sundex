@@ -46,16 +46,19 @@ public sealed class ShadowCascades : IDisposable
         Vector3 cameraForward,
         Vector3 sunDirection,
         bool stabilizeLastCascade = false,
+        bool updateMiddleCascade = true,
         bool updateLastCascade = true)
     {
         Span<float> bias = stackalloc float[CascadeCount];
+        bias[CascadeCount - 2] = DepthBias.Z;
         bias[CascadeCount - 1] = DepthBias.W;
         var lightDir = Vector3.Normalize(sunDirection);
         var up = MathF.Abs(lightDir.Y) > 0.99f ? Vector3.UnitZ : Vector3.UnitY;
 
-        var count = updateLastCascade ? CascadeCount : CascadeCount - 1;
-        for (var i = 0; i < count; i++)
+        for (var i = 0; i < CascadeCount; i++)
         {
+            // One that isn't redrawn keeps the matrix its shadow map was drawn with.
+            if ((i == CascadeCount - 2 && !updateMiddleCascade) || (i == CascadeCount - 1 && !updateLastCascade)) continue;
             var radius = SplitDistances[i];
             // Most of a camera-centred cascade would lie behind the camera.
             var center = cameraPosition + cameraForward * (radius * 0.5f);

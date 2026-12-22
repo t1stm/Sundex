@@ -19,7 +19,7 @@ public sealed partial class ReferenceRenderer3D
         public Vector4 AmbientGround;
         public Vector4 ScreenProj;
         public Vector4 Cluster;
-        public uint LightCount, ShadingView, Pad1, Pad2;
+        public uint LightCount, ShadingView, LightShadowPixels, Pad;
         public Vector4 AtmosphereFog;
         public Vector4 CloudShadowInfo;
         public Vector4 HorizonColor;

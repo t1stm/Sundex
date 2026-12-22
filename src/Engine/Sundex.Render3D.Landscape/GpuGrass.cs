@@ -122,6 +122,10 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
 
     private static readonly int MaxPendingBuilds = Math.Max(4, Environment.ProcessorCount / 2);
 
+    // Height bounds of the chunks past the blades, for the level and revision they were worked out for.
+    private readonly Dictionary<Vector2i, (float Min, float Max)> _heightBounds = new(MaxCachedHeightBounds);
+    private const int MaxCachedHeightBounds = 4096;
+    private (long Generation, long Revision) _heightBoundsFor;
     private readonly Dictionary<(Vector2i Coord, VistaFeatures Features), ChunkGrassData> _chunkCache = new(MaxCachedGrassChunks);
     private readonly HashSet<(Vector2i Coord, long Generation, long LevelGeneration)> _buildQueued = [];
     private readonly ConcurrentQueue<(Vector2i Coord, PlacementRequest Request, long LevelGeneration, ChunkGrassData? Data)> _completedBuilds = new();
@@ -275,6 +279,13 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
         var stagedReady = pending is not null;
         var feather = (_world.FrameFeatures & VistaFeatures.L2Feathering) != 0;
 
+        var boundsFor = (levelGen, _world.Level?.Revision ?? 0L);
+        if (_heightBoundsFor != boundsFor || _heightBounds.Count >= MaxCachedHeightBounds)
+        {
+            _heightBounds.Clear();
+            _heightBoundsFor = boundsFor;
+        }
+
         // 2. Iterate the camera-centered streaming window.
         for (var dz = -ProxyChunkRadius; dz <= ProxyChunkRadius; dz++)
         for (var dx = -ProxyChunkRadius; dx <= ProxyChunkRadius; dx++)
@@ -304,7 +315,9 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
             else
             {
                 // Mid-field chunks only need coarse bounds for the proxy handoff.
-                var (minH, maxH) = _world.EstimateChunkHeightBounds(coord);
+                if (!_heightBounds.TryGetValue(coord, out var bounds))
+                    _heightBounds[coord] = bounds = _world.EstimateChunkHeightBounds(coord);
+                var (minH, maxH) = bounds;
                 var minY = minH - 0.5f;
                 var maxY = maxH + 1.2f;
                 var center = new Vector3(originX + World.ChunkSize * 0.5f, (minY + maxY) * 0.5f, originZ + World.ChunkSize * 0.5f);

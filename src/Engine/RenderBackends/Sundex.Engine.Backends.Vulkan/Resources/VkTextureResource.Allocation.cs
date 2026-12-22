@@ -48,6 +48,8 @@ internal unsafe partial class VkTextureResource
             usage |= VkImageUsageFlagBits.ImageUsageDepthStencilAttachmentBit;
         if (texture.Usage.HasFlag(TextureUsage.Storage))
             usage |= VkImageUsageFlagBits.ImageUsageStorageBit;
+        if (texture.Usage.HasFlag(TextureUsage.ShadingRate))
+            usage |= VkImageUsageFlagBits.ImageUsageFragmentShadingRateAttachmentBitKhr;
 
         var flags = texture.Dimension is TextureDimension.Cube or TextureDimension.CubeArray
             ? VkImageCreateFlagBits.ImageCreateCubeCompatibleBit

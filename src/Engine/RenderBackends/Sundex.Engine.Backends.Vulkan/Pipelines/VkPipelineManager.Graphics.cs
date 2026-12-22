@@ -197,10 +197,23 @@ internal unsafe partial class VkPipelineManager
                         depthAttachmentFormat = attachments.DepthFormat
                     };
 
+                    var shadingRate = new VkPipelineFragmentShadingRateStateCreateInfoKHR
+                    {
+                        sType = VkStructureType.StructureTypePipelineFragmentShadingRateStateCreateInfoKhr,
+                        fragmentSize = new VkExtent2D { width = 1, height = 1 }
+                    };
+                    // The second operation combines with the pass's texture. Without this state it has no effect.
+                    shadingRate.combinerOps[0] = VkFragmentShadingRateCombinerOpKHR.FragmentShadingRateCombinerOpKeepKhr;
+                    shadingRate.combinerOps[1] = VkFragmentShadingRateCombinerOpKHR.FragmentShadingRateCombinerOpReplaceKhr;
+                    if (attachments.ShadingRate && pipeline.CoarseShading) rendering.pNext = &shadingRate;
+
                     var pipeInfo = new VkGraphicsPipelineCreateInfo
                     {
                         sType = VkStructureType.StructureTypeGraphicsPipelineCreateInfo,
                         pNext = &rendering,
+                        flags = attachments.ShadingRate
+                            ? VkPipelineCreateFlagBits.PipelineCreateRenderingFragmentShadingRateAttachmentBitKhr
+                            : 0,
                         stageCount = stageCount,
                         pStages = stages,
                         pVertexInputState = isMesh ? null : &vertexInput,
