@@ -39,14 +39,31 @@ internal sealed class FarRoads : IDisposable
         public float Roughness;
     }
 
+    /// <summary>What shades plain things far away, buildings too.</summary>
     [StructLayout(LayoutKind.Sequential)]
-    private struct UniformsGpu
+    internal struct UniformsGpu
     {
         public Vector4 LevelBounds;
         public uint LevelFlags;
         public int Seed;
         public uint Features;
         public float MaxTerrainHeight, Season, Wet, SnowLine, Pad;
+
+        public static UniformsGpu Of(World world)
+        {
+            var (rain, intensity) = world.ResolveWeather();
+            return new UniformsGpu
+            {
+                LevelBounds = world.LevelWorldBounds,
+                LevelFlags = world.LevelFlags,
+                Seed = world.Seed,
+                Features = (uint)world.FrameFeatures,
+                MaxTerrainHeight = MathF.Max(332f, world.TerrainHeightRange.Max + 22f),
+                Season = world.Season,
+                Wet = rain ? Math.Clamp(intensity * world.PrecipitationAmount * 1.4f, 0f, 1f) : 0f,
+                SnowLine = world.SnowLine
+            };
+        }
     }
 
     // The wide ones' indices come first.
@@ -254,18 +271,7 @@ internal sealed class FarRoads : IDisposable
         {
             commands.SetTexture(16, shadeWith.HeightAtlas, Sampler.LinearMipmapRepeat);
             commands.SetTexture(19, shadeWith.VistaAtlas, Sampler.LinearMipmapRepeat);
-            var (rain, intensity) = _world.ResolveWeather();
-            var uniforms = new UniformsGpu
-            {
-                LevelBounds = _world.LevelWorldBounds,
-                LevelFlags = _world.LevelFlags,
-                Seed = _world.Seed,
-                Features = (uint)_world.FrameFeatures,
-                MaxTerrainHeight = MathF.Max(332f, _world.TerrainHeightRange.Max + 22f),
-                Season = _world.Season,
-                Wet = rain ? Math.Clamp(intensity * _world.PrecipitationAmount * 1.4f, 0f, 1f) : 0f,
-                SnowLine = _world.SnowLine
-            };
+            var uniforms = UniformsGpu.Of(_world);
             commands.PushUniforms(11, in uniforms);
         }
         foreach (var (tile, count) in _visible)

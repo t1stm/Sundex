@@ -1,6 +1,7 @@
 using OpenTK.Mathematics;
 using Sundex.Engine.Renderer.Assets;
 using Sundex.Physics;
+using Sundex.Render3D.Landscape.Buildings;
 using Sundex.Render3D.Landscape.Roads;
 using Sundex.Render3D.Landscape.Water;
 
@@ -65,6 +66,9 @@ public sealed class LevelPhysics : IDisposable
     private readonly Dictionary<Guid, ShapeId> _attached = [];
     private readonly Dictionary<Road, RoadBody> _roads = [];
     private readonly HashSet<Road> _nearRoads = [];
+    private readonly Dictionary<Vector2i, RoadBody> _buildings = [];
+    private readonly HashSet<Vector2i> _nearBuildings = [];
+    private LevelPlots? _plots;
     private Vector3[] _points = [];
     private float _accumulator;
 
@@ -115,6 +119,7 @@ public sealed class LevelPhysics : IDisposable
         _triggerEvents.Clear();
         points = WithMovingObjects(points);
         SyncRoads(points);
+        SyncBuildings(points);
         Landscape.Update(points);
         _accumulator = MathF.Min(_accumulator + dt, TimeStep * MaxStepsPerUpdate);
         while (_accumulator >= TimeStep)
@@ -172,6 +177,54 @@ public sealed class LevelPhysics : IDisposable
             }
             _roads[road] = new RoadBody(body, meshes);
         }
+    }
+
+    private const float BuildingRange = 64f;
+
+    // The blocks on the level's plots, a square of them at a time.
+    private void SyncBuildings(ReadOnlySpan<Vector3> points)
+    {
+        var plots = Landscape.World.Level?.Plots;
+        if (!ReferenceEquals(plots, _plots)) ClearBuildings();
+        _plots = plots;
+        if (plots is not { HasBuildings: true }) return;
+        Find(plots, points, BuildingRange * 2f);
+        foreach (var (at, body) in _buildings)
+            if (!_nearBuildings.Contains(at))
+            {
+                _buildings.Remove(at);
+                DestroyRoad(body);
+            }
+
+        Find(plots, points, BuildingRange);
+        foreach (var at in _nearBuildings)
+        {
+            if (_buildings.ContainsKey(at) || !plots.TryGetCell(at, out var cell)) continue;
+            var vertices = new List<RtVertex>();
+            var indices = new List<uint>();
+            foreach (var i in cell.Buildings) BuildingMesh.Add(Landscape.World, plots.All[i], vertices, indices);
+            var userData = LandscapeColliders.UserData(ColliderKind.Terrain);
+            var body = Physics.CreateBody(BodyType.Static, Vector3d.Zero, Quaternion.Identity, userData);
+            var meshes = new List<PhysicsMesh>(1);
+            if (PhysicsMesh.Create([.. vertices.ConvertAll(v => v.Position)], [.. indices.ConvertAll(i => (int)i)]) is { } mesh)
+            {
+                meshes.Add(mesh);
+                Physics.AddMesh(body, mesh, Vector3.One, new ShapeOptions { Category = CollisionLayers.Terrain, UserData = userData });
+            }
+            _buildings[at] = new RoadBody(body, meshes);
+        }
+
+        void Find(LevelPlots within, ReadOnlySpan<Vector3> around, float range)
+        {
+            _nearBuildings.Clear();
+            foreach (var point in around) within.FindCells(point.Xz - new Vector2(range), point.Xz + new Vector2(range), _nearBuildings);
+        }
+    }
+
+    private void ClearBuildings()
+    {
+        foreach (var body in _buildings.Values) DestroyRoad(body);
+        _buildings.Clear();
     }
 
     private void DestroyRoad(in RoadBody road)
@@ -495,6 +548,7 @@ public sealed class LevelPhysics : IDisposable
         _volumes.Clear();
         foreach (var road in _roads.Values) DestroyRoad(road);
         _roads.Clear();
+        ClearBuildings();
         _triggerEvents.Clear();
         foreach (var asset in _assets.Values) asset.Dispose();
         _assets.Clear();

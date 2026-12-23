@@ -24,7 +24,7 @@ level.PrepareFrame(camera.Position);
 renderer.RenderFrame(commands, level.Scene, camera, width, height, dt, target);
 ```
 
-`level.World`, `QuerySurface` and `QueryTreesInRadius` answer gameplay queries. Placed objects without a mesh act as groups, and `SetHidden` toggles whether an object is drawn. With `LevelRuntimeOptions.EnablePhysics`, `level.Physics` holds the level's collision in a [Sundex.Physics](../Sundex.Physics/README.md) world: the ground and tree trunks near the points its `Update` is given, and the colliders of placed objects whose `Collider` is set. A level folder holds `level.snx.json`, `chunks.snx.bin`, `chunks-on-top.snx.bin` if ground was edited on top of stamped splines, `ground.snx.bin` if the level has measured ground, `plots.snx.bin` if it has house plots, and its cooked models in `Assets/`; version 1 folders (`level.json`, `chunks.bin`, `.sxms`) still load. A level can import shared asset folders and refer to their files as `$alias/path`; `LevelRuntimeOptions.AssetSearchPaths` lists where imports are looked up besides the level folder.
+`level.World`, `QuerySurface` and `QueryTreesInRadius` answer gameplay queries. Placed objects without a mesh act as groups, and `SetHidden` toggles whether an object is drawn. With `LevelRuntimeOptions.EnablePhysics`, `level.Physics` holds the level's collision in a [Sundex.Physics](../Sundex.Physics/README.md) world: the ground, buildings and tree trunks near the points its `Update` is given, and the colliders of placed objects whose `Collider` is set. A level folder holds `level.snx.json`, `chunks.snx.bin`, `chunks-on-top.snx.bin` if ground was edited on top of stamped splines, `ground.snx.bin` if the level has measured ground, `plots.snx.bin` if it has house plots, and its cooked models in `Assets/`; version 1 folders (`level.json`, `chunks.bin`, `.sxms`) still load. A level can import shared asset folders and refer to their files as `$alias/path`; `LevelRuntimeOptions.AssetSearchPaths` lists where imports are looked up besides the level folder.
 
 Debug builds reload edited shaders automatically.
 
@@ -38,6 +38,7 @@ Debug builds reload edited shaders automatically.
 - `GroundMaps.cs` bakes bare soil and rock.
 - `Water/` holds the lakes, rivers and oceans: their rendering, buoyancy and `WaterGenerator.cs`, which lays out natural lakes and streams.
 - `Roads/` holds the paved roads: their shape, the junctions where they meet, bridges, mesh, height queries and rendering.
+- `Buildings/` holds the plain blocks on house plots: their shape and rendering.
 - `GpuDistantTrees.cs` draws the far trees.
 - `GpuGrass.cs` draws the nearby grass.
 - `ChunkProxySystem.cs` draws the far grass.
@@ -58,7 +59,7 @@ Debug builds reload edited shaders automatically.
 - `LandscapeColliders.cs` streams the ground and tree trunks into a physics world.
 - `Levels/RealGround.cs` holds a level's measured heights and forests, with generated terrain beyond them.
 - `Levels/SplineGround.cs` shapes the ground along stamped roads, trails and rivers.
-- `Levels/LevelPlots.cs` holds the outlines of houses, with a bare floor around each.
+- `Levels/LevelPlots.cs` holds the outlines and heights of buildings, with a bare floor around each.
 - `Levels/SampledStamp.cs` converts levels that were saved with that ground in their chunks.
 - `Levels/WaterSpatialIndex.cs` finds the water at a place.
 - `Levels/` also holds the level format (`Level.cs`, `LevelLight.cs`, `LevelVolume.cs`, `LevelSpline.cs`, `LevelRoad.cs`, `LevelBookmark.cs`, `LevelPrefab.cs`), immutable edited chunks, 256-entry material table, file I/O and GPU sync.

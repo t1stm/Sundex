@@ -130,7 +130,7 @@ public sealed class LevelPlotsTests
         var cover = new byte[side * side * GroundGrid.CoverCells * GroundGrid.CoverCells];
         Array.Fill(cover, (byte)10);
         var ground = new GroundGrid(new float[side * side], cover, side, new Vector2(-(side - 1) * GroundGrid.Spacing * 0.5f));
-        var plots = AreaImporter.ClearPlots([new MapOutline(new Dictionary<string, string> { ["building"] = "house" }, [.. House], [])], ground);
+        var plots = BuildingMaker.Make([new MapOutline(new Dictionary<string, string> { ["building"] = "house" }, [.. House], [])], [], [], ground);
         var real = ground.Build();
 
         Assert.Equal(1, plots.All.Length);

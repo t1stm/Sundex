@@ -7,6 +7,7 @@
     <IsPackable>true</IsPackable>
     <!-- Slang modules that other shaders import, not standalone shaders. -->
     <LandscapeShaderModules>
+      Assets/Shaders/building_common.slang;
       Assets/Shaders/distant_lighting.slang;
       Assets/Shaders/distant_tree_scatter.slang;
       Assets/Shaders/foliage_features.slang;

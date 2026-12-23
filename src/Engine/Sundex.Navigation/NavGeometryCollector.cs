@@ -1,7 +1,9 @@
 using DotRecast.Core.Numerics;
 using OpenTK.Mathematics;
 using Sundex.Engine.Renderer.Assets;
+using Sundex.Render3D;
 using Sundex.Render3D.Landscape;
+using Sundex.Render3D.Landscape.Buildings;
 using Sundex.Render3D.Landscape.Levels;
 
 namespace Sundex.Navigation;
@@ -27,7 +29,7 @@ public readonly record struct NavBlockerVolume(float[] VertsXyz, float MinY, flo
 
 /// <summary>
 ///     Collects walkable and blocking geometry inside a 32×32 m tile + border from terrain heightfields,
-///     tree trunks, static <see cref="LevelObject" /> colliders, blocker volumes, water hydrology, roads,
+///     tree trunks, buildings, static <see cref="LevelObject" /> colliders, blocker volumes, water hydrology, roads,
 ///     and dynamic obstacles.
 /// </summary>
 public static class NavGeometryCollector
@@ -158,6 +160,23 @@ public static class NavGeometryCollector
                 if (!OverlapsTileAabb(mesh.BoundsMin, mesh.BoundsMax, in worldMat, minX, minZ, maxX, maxZ)) continue;
                 AddCookedMeshCollider(verts, indices, triAreas, mesh, in worldMat, ExpandY);
             }
+        }
+
+        // The level's buildings, whose roofs nobody gets on.
+        if (level.Plots is { HasBuildings: true } plots)
+        {
+            var found = new List<int>();
+            plots.FindBuildings(new Vector2(minX, minZ), new Vector2(maxX, maxZ), found);
+            var (corners, triangles) = (new List<RtVertex>(), new List<uint>());
+            foreach (var i in found) BuildingMesh.Add(world, plots.All[i], corners, triangles);
+            var first = verts.Count / 3;
+            foreach (var corner in corners)
+            {
+                verts.Add(corner.Position.X); verts.Add(corner.Position.Y); verts.Add(corner.Position.Z);
+                ExpandY(corner.Position.Y);
+            }
+            foreach (var index in triangles) indices.Add(first + (int)index);
+            for (var i = 0; i < triangles.Count; i += 3) triAreas.Add((byte)NavArea.Unwalkable);
         }
 
         // 4. Blocker volumes -> unwalkable convex volumes.

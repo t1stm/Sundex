@@ -294,7 +294,7 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         RoadBuffers? bound = null;
         foreach (var (buffers, chunk) in _casters)
         {
-            if (!IsInCascade(chunk, project)) continue;
+            if (!IsInCascade(chunk.Min, chunk.Max, project)) continue;
             if (bound is null)
             {
                 commands.SetPipeline(_shadowPipeline);
@@ -308,19 +308,19 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             }
             commands.DrawIndexed(chunk.IndexCount, 1, chunk.FirstIndex, 0, 0);
         }
+    }
 
-        // What's nearer to the sun than the cascade still shadows it.
-        static bool IsInCascade(in RoadChunk chunk, in Matrix4 project)
+    // What's nearer to the sun than the cascade still shadows it.
+    internal static bool IsInCascade(Vector3 from, Vector3 to, in Matrix4 project)
+    {
+        var (min, max) = (new Vector2(float.MaxValue), new Vector2(float.MinValue));
+        for (var i = 0; i < 8; i++)
         {
-            var (min, max) = (new Vector2(float.MaxValue), new Vector2(float.MinValue));
-            for (var i = 0; i < 8; i++)
-            {
-                var corner = new Vector4((i & 1) == 0 ? chunk.Min.X : chunk.Max.X, (i & 2) == 0 ? chunk.Min.Y : chunk.Max.Y, (i & 4) == 0 ? chunk.Min.Z : chunk.Max.Z, 1f);
-                var at = (corner * project).Xy;
-                (min, max) = (Vector2.ComponentMin(min, at), Vector2.ComponentMax(max, at));
-            }
-            return min.X <= 1f && max.X >= -1f && min.Y <= 1f && max.Y >= -1f;
+            var corner = new Vector4((i & 1) == 0 ? from.X : to.X, (i & 2) == 0 ? from.Y : to.Y, (i & 4) == 0 ? from.Z : to.Z, 1f);
+            var at = (corner * project).Xy;
+            (min, max) = (Vector2.ComponentMin(min, at), Vector2.ComponentMax(max, at));
         }
+        return min.X <= 1f && max.X >= -1f && min.Y <= 1f && max.Y >= -1f;
     }
 
     // Also changes once the buffers of a bridge are on the GPU, which is when it can cast.

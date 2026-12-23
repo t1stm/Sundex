@@ -170,6 +170,24 @@ public class NavigationTests
     }
 
     [Fact]
+    public void PathsGoAroundBuildings()
+    {
+        var level = new Level
+        {
+            Generator = LevelGenerator.Flat,
+            Plots = LevelPlots.Create([new LevelPlots.Plot(new Vector2[] { new(40f, 20f), new(56f, 20f), new(56f, 76f), new(40f, 76f) }, SurfaceMaterialTable.BuiltInDirt, 6f)])
+        };
+        using var nav = new LevelNavigation(new World(level), level, new NavBakeSettings());
+        nav.BakeRegion(new Vector2i(0, 0), new Vector2i(3, 3), ct: TestContext.Current.CancellationToken);
+        var path = new List<Vector3>();
+        Assert.True(nav.FindPath(new Vector3(10f, 0f, 48f), new Vector3(85f, 0f, 48f), path));
+        // Straight through would be 75 m.
+        var length = 0f;
+        for (var i = 1; i < path.Count; i++) length += (path[i] - path[i - 1]).Length;
+        Assert.True(length > 85f, $"{length} m");
+    }
+
+    [Fact]
     public void IncrementalSculptRebake_MatchesFullBake()
     {
         var level = CreateFlat3x3Level(withHills: false);

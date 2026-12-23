@@ -6,6 +6,7 @@ using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.Assets;
 using Sundex.Engine.Renderer.Scene;
 using Sundex.Engine.Renderer.Textures;
+using Sundex.Render3D.Landscape.Buildings;
 using Sundex.Render3D.Landscape.Levels;
 using Sundex.Render3D.Landscape.Roads;
 using Sundex.Render3D.Landscape.Water;
@@ -348,6 +349,7 @@ public sealed class World
         GpuFallingLeaves?.ResetForLevelSwitch();
         GpuWater?.ResetForLevelSwitch();
         GpuRoads?.ResetForLevelSwitch();
+        GpuBuildings?.ResetForLevelSwitch();
     }
 
     /// <summary>Number of 32×32 m chunks currently resident in the CPU LRU cache.</summary>
@@ -385,6 +387,9 @@ public sealed class World
 
     /// <summary>The level's paved roads and sidewalks.</summary>
     public GpuRoads? GpuRoads { get; private set; }
+
+    /// <summary>The blocks on the level's plots.</summary>
+    public GpuBuildings? GpuBuildings { get; private set; }
 
     /// <summary>Returns the cached logical chunk at <paramref name="coord" />, generating its trees &amp; bounds on demand.</summary>
     internal Chunk GetChunk(Vector2i coord, VistaFeatures features = VistaFeatures.None)
@@ -779,6 +784,7 @@ public sealed class World
         var gpuWater = new GpuWater(this, windField, gpuPrecipitation, shaders);
         GpuWater = gpuWater;
         GpuRoads = new GpuRoads(this, device, shaders);
+        GpuBuildings = new GpuBuildings(this, shaders);
 
         var scene = new Scene3DData
         {
@@ -804,6 +810,7 @@ public sealed class World
         scene.CustomGeometry.Add(windField);
         if (turbulenceField is not null) scene.CustomGeometry.Add(turbulenceField);
         scene.CustomGeometry.Add(GpuRoads);
+        scene.CustomGeometry.Add(GpuBuildings);
         if (gpuTrees is not null) scene.CustomGeometry.Add(gpuTrees);
         if (gpuDistantTrees is not null) scene.CustomGeometry.Add(gpuDistantTrees);
         if (gpuGrass is not null) scene.CustomGeometry.Add(gpuGrass);

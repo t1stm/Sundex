@@ -28,6 +28,9 @@ internal sealed class AreaSource : IDisposable
     // once areas elsewhere are wanted without --osm.
     private const string DefaultExtract = "https://download.geofabrik.de/europe/bulgaria-latest.osm.pbf";
 
+    // Buildings of the EU with their heights, a file for each region, and the outlines of the regions.
+    private const string Eubucco = "https://s3.eubucco.com/eubucco/v0.2/";
+
     private const string OsmFields = """
                                      closed_ways_are_polygons=building,landuse,natural,water,place
                                      attribute_name_laundering=no
@@ -39,7 +42,7 @@ internal sealed class AreaSource : IDisposable
                                      attributes=name,highway,waterway,lanes,oneway,surface,sidewalk,sidewalk:both,sidewalk:left,sidewalk:right,width,tunnel,bridge,layer,tracktype,area,footway,railway,gauge
                                      [multipolygons]
                                      osm_id=no
-                                     attributes=name,name:en,natural,water,landuse,waterway,building,place
+                                     attributes=name,name:en,natural,water,landuse,waterway,building,building:levels,height,layer,location,place
                                      """;
 
     private readonly ImportArea _area;
@@ -181,24 +184,73 @@ internal sealed class AreaSource : IDisposable
             if (rings.Count > 0 && rings[0].Count >= 3) (tags.ContainsKey("building") ? houses : water).Add(new MapOutline(tags, rings[0], rings[1..]));
         }
 
-        void ReadLayer(string layer, string where, Action<string, JsonElement, IReadOnlyDictionary<string, string>> add)
+        void ReadLayer(string layer, string where, Action<string, JsonElement, IReadOnlyDictionary<string, string>> add) =>
+            ReadFeatures(layer, _osmFile, [layer, "-where", where], add, ("OSM_CONFIG_FILE", fields), ("CPL_TMPDIR", _folder));
+    }
+
+    /// <summary>The buildings of EUBUCCO in the area, or none when they can't be read.</summary>
+    public List<KnownBuilding> ReadKnownBuildings()
+    {
+        var known = new List<KnownBuilding>();
+        try
         {
-            var output = Path.Combine(_folder, layer + ".json");
-            var half = _area.Size * 0.5;
-            Run("ogr2ogr", ["-q", "-f", "GeoJSON", "-lco", "RFC7946=NO", "-lco", "COORDINATE_PRECISION=2", "-t_srs", _projection,
-                "-spat", Text(_west), Text(_south), Text(_east), Text(_north), "-clipdst", Text(-half), Text(-half), Text(half), Text(half),
-                output, _osmFile, layer, "-where", where], ("OSM_CONFIG_FILE", fields), ("CPL_TMPDIR", _folder));
-            // It writes a feature to a line, so the file needn't be in memory at once.
-            foreach (var line in File.ReadLines(output))
-            {
-                if (!line.StartsWith("{\"type\":\"Feature\",", StringComparison.Ordinal) && !line.StartsWith("{ \"type\": \"Feature\",", StringComparison.Ordinal)) continue;
-                using var feature = JsonDocument.Parse(line.AsMemory().TrimEnd(','));
-                if (feature.RootElement.GetProperty("geometry") is not { ValueKind: JsonValueKind.Object } geometry) continue;
-                var tags = new Dictionary<string, string>();
-                foreach (var tag in feature.RootElement.GetProperty("properties").EnumerateObject())
-                    if (tag.Value.ValueKind == JsonValueKind.String && tag.Name != "other_tags") tags[tag.Name] = tag.Value.GetString()!;
-                if (geometry.TryGetProperty("coordinates", out var shape)) add(geometry.GetProperty("type").GetString()!, shape, tags);
-            }
+            foreach (var region in RegionsHere())
+                ReadFeatures(region, Download($"{Eubucco}buildings/parquet/nuts_id={region}/{region}.parquet"), ["-select", "height,geometry_source_id"], (type, shape, tags) =>
+                {
+                    if (!tags.TryGetValue("height", out var height)) return;
+                    // Those of OpenStreetMap are numbered within an extract of it.
+                    var isFromOsm = tags.GetValueOrDefault("geometry_source_id")?.Contains("-latest_", StringComparison.Ordinal) == true;
+                    if (type == "Polygon") Add(shape);
+                    else if (type == "MultiPolygon")
+                        foreach (var polygon in shape.EnumerateArray()) Add(polygon);
+
+                    void Add(JsonElement polygon)
+                    {
+                        var points = Points(polygon[0]);
+                        if (points.Count > 1 && points[0] == points[^1]) points.RemoveAt(points.Count - 1);
+                        if (points.Count >= 3) known.Add(new KnownBuilding(points, BuildingMaker.Number(height), isFromOsm));
+                    }
+                });
+        }
+        catch (ImportException e)
+        {
+            _log($"{e.Message}\nGoing on without EUBUCCO, so buildings are only those of OpenStreetMap, and more of their heights are guesses. GDAL needs its Parquet driver for it.");
+            known.Clear();
+        }
+        return known;
+    }
+
+    // The regions of the EU that the area is in, as files are named after them.
+    private List<string> RegionsHere()
+    {
+        var output = Path.Combine(_folder, "regions.csv");
+        Run("ogr2ogr", ["-q", "-f", "CSV", "-select", "nuts_level,region_id", "-spat", Text(_west), Text(_south), Text(_east), Text(_north),
+            "-spat_srs", "EPSG:4326", output, Download($"{Eubucco}additional/NUTS-regions-2016.parquet")]);
+        var regions = new List<string>();
+        foreach (var line in File.ReadLines(output))
+            if (line.StartsWith("2,", StringComparison.Ordinal) && line[2..].Trim('"') is { Length: > 0 } region && region.All(char.IsAsciiLetterOrDigit)) regions.Add(region);
+        return regions;
+    }
+
+    // Goes through the shapes of a file that are in the area, cut off at its edge.
+    private void ReadFeatures(string name, string file, IEnumerable<string> what, Action<string, JsonElement, IReadOnlyDictionary<string, string>> add,
+        params ReadOnlySpan<(string Name, string Value)> environment)
+    {
+        var output = Path.Combine(_folder, name + ".json");
+        var half = _area.Size * 0.5;
+        Run("ogr2ogr", ["-q", "-f", "GeoJSON", "-lco", "RFC7946=NO", "-lco", "COORDINATE_PRECISION=2", "-t_srs", _projection,
+            "-spat", Text(_west), Text(_south), Text(_east), Text(_north), "-spat_srs", "EPSG:4326",
+            "-clipdst", Text(-half), Text(-half), Text(half), Text(half), output, file, .. what], environment);
+        // It writes a feature to a line, so the file needn't be in memory at once.
+        foreach (var line in File.ReadLines(output))
+        {
+            if (!line.StartsWith("{\"type\":\"Feature\",", StringComparison.Ordinal) && !line.StartsWith("{ \"type\": \"Feature\",", StringComparison.Ordinal)) continue;
+            using var feature = JsonDocument.Parse(line.AsMemory().TrimEnd(','));
+            if (feature.RootElement.GetProperty("geometry") is not { ValueKind: JsonValueKind.Object } geometry) continue;
+            var tags = new Dictionary<string, string>();
+            foreach (var tag in feature.RootElement.GetProperty("properties").EnumerateObject())
+                if (tag.Value.ValueKind is JsonValueKind.String or JsonValueKind.Number && tag.Name != "other_tags") tags[tag.Name] = tag.Value.ToString();
+            if (geometry.TryGetProperty("coordinates", out var shape)) add(geometry.GetProperty("type").GetString()!, shape, tags);
         }
     }
 

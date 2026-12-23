@@ -177,6 +177,28 @@ internal static class Lines
         return sum * 0.5f;
     }
 
+    /// <summary>The outline with a cut to each of the holes in it, so that it goes around them too.</summary>
+    public static List<Vector2> CutOut(List<Vector2> outline, List<List<Vector2>> holes)
+    {
+        if (holes.Count == 0) return outline;
+        var cut = new List<Vector2>(outline);
+        foreach (var hole in holes)
+        {
+            if (hole.Count < 3) continue;
+            // ponytail: goes to the closest corner, which could be past another hole.
+            var (from, to, nearest) = (0, 0, float.MaxValue);
+            for (var i = 0; i < cut.Count; i++)
+            for (var k = 0; k < hole.Count; k++)
+                if ((cut[i] - hole[k]).LengthSquared < nearest) (from, to, nearest) = (i, k, (cut[i] - hole[k]).LengthSquared);
+            var around = new List<Vector2>(hole.Count + 2);
+            var step = Area(hole) > 0f == Area(outline) > 0f ? hole.Count - 1 : 1;
+            for (var k = 0; k <= hole.Count; k++) around.Add(hole[(to + k * step) % hole.Count]);
+            around.Add(cut[from]);
+            cut.InsertRange(from + 1, around);
+        }
+        return cut;
+    }
+
     public static float Around(List<Vector2> outline)
     {
         var sum = (outline[0] - outline[^1]).Length;
