@@ -256,14 +256,19 @@ public sealed class EditorCamera
         return new Vector2((ndcX + 1f) * 0.5f * clientSize.X, (1f - ndcY) * 0.5f * clientSize.Y);
     }
 
-    /// <summary>Raymarches against <see cref="World.EvalHeight" /> with binary refinement to find the terrain hit.</summary>
-    public static bool RayMarchTerrain(World world, Vector3 origin, Vector3 direction, float maxDistance, out Vector3 hitPoint)
+    /// <summary>
+    ///     Raymarches against <see cref="World.EvalHeight" /> with binary refinement to find the terrain hit. It reaches
+    ///     further the higher up it starts, so that the ground below is always found.
+    /// </summary>
+    public static bool RayMarchTerrain(World world, Vector3 origin, Vector3 direction, out Vector3 hitPoint)
     {
         hitPoint = default;
         var t = 1.0f;
         var prevT = 0f;
-        if (origin.Y <= world.EvalHeight(origin.X, origin.Z))
+        var above = origin.Y - world.EvalHeight(origin.X, origin.Z);
+        if (above <= 0f)
             return false;
+        var maxDistance = 600f + 2f * above;
 
         while (t < maxDistance)
         {
@@ -293,7 +298,7 @@ public sealed class EditorCamera
             }
 
             prevT = t;
-            var step = Math.Clamp(MathF.Max(diff * 0.45f, t * 0.015f), 0.35f, 8f);
+            var step = MathF.Max(diff * 0.45f, Math.Clamp(t * 0.015f, 0.35f, 8f));
             t += step;
         }
 

@@ -38,6 +38,23 @@ public sealed class EditorViewportTests
         }
     }
 
+    // Panning and the brushes go by the ground under the pointer, however high the top-down view is.
+    [Theory]
+    [InlineData(150f)]
+    [InlineData(700f)]
+    [InlineData(9000f)]
+    public void PickRay_FindsTheGround_FromAnyHeight(float above)
+    {
+        var world = new World(new Level());
+        var eye = new Vector3(120f, world.EvalHeight(120f, -80f) + above, -80f);
+        var direction = Vector3.Normalize(new Vector3(0.5f, -1f, 0.3f));
+
+        Assert.True(EditorCamera.RayMarchTerrain(world, eye, direction, out var hit));
+        Assert.InRange(hit.Y - world.EvalHeight(hit.X, hit.Z), -0.5f, 0.5f);
+        Assert.InRange(Vector3.Cross(hit - eye, direction).Length, 0f, 1f);
+        Assert.False(EditorCamera.RayMarchTerrain(world, eye, Vector3.UnitY, out _));
+    }
+
     [Fact]
     public void BvhPicking_SeesThroughTheArchwayItsBoundsCover_AndMatchesBruteForce()
     {

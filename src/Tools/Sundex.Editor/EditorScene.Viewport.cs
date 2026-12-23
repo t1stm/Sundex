@@ -71,7 +71,7 @@ public sealed partial class EditorScene
         var world = _runtime.World;
         var front = Vector3.Normalize(_camera.Front);
         var p = _hasCursorHit ? _cursorHit
-            : EditorCamera.RayMarchTerrain(world, _camera.Position, front, 600f, out var hit) ? hit
+            : EditorCamera.RayMarchTerrain(world, _camera.Position, front, out var hit) ? hit
             : _camera.Position + front * fallbackDistance;
         var surface = world.TryGetWaterHeight(p.X, p.Z, out var water)
             ? MathF.Max(water, world.HeightAt(p.X, p.Z, p.Y + 0.1f))
@@ -407,7 +407,7 @@ public sealed partial class EditorScene
         var (rayOrigin, rayDir) = EditorCamera.BuildPickRay(pointer, Runtime.ClientSize, _camera);
         if (!overUi && !modal)
         {
-            _hasCursorHit = EditorCamera.RayMarchTerrain(_runtime.World, rayOrigin, rayDir, 600f, out _cursorHit);
+            _hasCursorHit = EditorCamera.RayMarchTerrain(_runtime.World, rayOrigin, rayDir, out _cursorHit);
             if (_hasCursorHit)
             {
                 var surf = _runtime.QuerySurface(_cursorHit.X, _cursorHit.Z);

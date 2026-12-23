@@ -1128,7 +1128,7 @@ public sealed partial class EditorScene
             var height = Math.Clamp(cur.Position.Y + by, ActiveLevel.HeightRange.Min, ActiveLevel.HeightRange.Max);
             pts[_selectedSplinePoint] = cur with { Position = cur.Position with { Y = height } };
         }
-        else if (EditorCamera.RayMarchTerrain(_runtime.World, rayOrigin, rayDir, 600f, out var hit))
+        else if (EditorCamera.RayMarchTerrain(_runtime.World, rayOrigin, rayDir, out var hit))
         {
             var (tangentIn, tangentOut) = LevelSplineMath.Tangents(sp, _selectedSplinePoint);
             var tangent = (hit - cur.Position) with { Y = 0f };
