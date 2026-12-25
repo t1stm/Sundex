@@ -92,7 +92,7 @@ public static class RoadTool
         for (var i = 0; i < stretches.Length; i++)
             stretches[i] = road.Stretches[i] with { From = Moved(road.Stretches[i].From), To = Moved(road.Stretches[i].To) };
         var bridges = new RoadBridge[road.Bridges.Count];
-        for (var i = 0; i < bridges.Length; i++) bridges[i] = new RoadBridge(Moved(road.Bridges[i].From), Moved(road.Bridges[i].To));
+        for (var i = 0; i < bridges.Length; i++) bridges[i] = road.Bridges[i] with { From = Moved(road.Bridges[i].From), To = Moved(road.Bridges[i].To) };
         return after with { Road = road with { Details = details, Stretches = stretches, Bridges = bridges } };
 
         float Moved(float along)

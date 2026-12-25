@@ -9,6 +9,7 @@ internal unsafe partial class VkTextureResource
     public void UploadRaw(int mip, int layer, ReadOnlySpan<byte> data)
     {
         if (data.IsEmpty) return;
+        data = ImageData(mip, data);
         var cmd = _activeUploadCmd;
         var slice = vk.CurrentFrame.HostRing!.Allocate(data.Length);
         fixed (byte* pSrc = data)

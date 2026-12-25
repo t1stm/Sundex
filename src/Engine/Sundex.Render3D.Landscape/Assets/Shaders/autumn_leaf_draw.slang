@@ -97,22 +97,21 @@ LeafSampleGrad LeafAtlasGrad(float2 uv, uint tileIdx)
     return g;
 }
 
-[shader("mesh")]
-[outputtopology("triangle")]
-[numthreads(64, 1, 1)]
-void meshMain(
-    uint3 groupId : SV_GroupID,
-    uint gtid : SV_GroupIndex,
-    OutputVertices<LeafVertex, 256> verts,
-    OutputIndices<uint3, 128> tris)
+struct LeafQuad
 {
-    if (gtid == 0u) sAlive = 0u;
-    GroupMemoryBarrierWithGroupSync();
+    bool Alive;
+    float3 Center;
+    float3 HalfRight;
+    float3 HalfForward;
+    float3 LeafNormal;
+    float4 ColorFade;
+    uint TileFlags;
+    float Stand;
+};
 
-    uint idx = groupId.x * 64u + gtid;
-
+LeafQuad particleQuad(uint idx)
+{
     bool alive = false;
-    uint slot = 0u;
     float3 center = float3(0.0);
     float3 halfRight = float3(0.0);
     float3 halfForward = float3(0.0);
@@ -250,26 +249,68 @@ void meshMain(
         }
     }
 
+    LeafQuad quad;
+    quad.Alive = alive;
+    quad.Center = center;
+    quad.HalfRight = halfRight;
+    quad.HalfForward = halfForward;
+    quad.LeafNormal = leafNormal;
+    quad.ColorFade = colorFade;
+    quad.TileFlags = tileFlags;
+    quad.Stand = stand;
+    return quad;
+}
+
+LeafVertex quadVertex(LeafQuad quad, uint corner)
+{
+    LeafVertex v;
+    v.Uv        = float2(float(corner & 1u), float(corner >> 1u));
+    v.WorldPos  = quad.Center + quad.HalfRight * (v.Uv.x * 2.0 - 1.0) + quad.HalfForward * (v.Uv.y * 2.0 - 1.0);
+    v.Pos       = ViewClip(v.WorldPos);
+    v.Normal    = quad.LeafNormal;
+    v.ColorFade = quad.ColorFade;
+    v.TileFlags = quad.TileFlags;
+    v.Stand     = quad.Stand;
+    return v;
+}
+
+[shader("mesh")]
+[outputtopology("triangle")]
+[numthreads(64, 1, 1)]
+void meshMain(
+    uint3 groupId : SV_GroupID,
+    uint gtid : SV_GroupIndex,
+    OutputVertices<LeafVertex, 256> verts,
+    OutputIndices<uint3, 128> tris)
+{
+    if (gtid == 0u) sAlive = 0u;
+    GroupMemoryBarrierWithGroupSync();
+
+    uint idx = groupId.x * 64u + gtid;
+
+    LeafQuad quad = particleQuad(idx);
+    bool alive = quad.Alive;
+    uint slot = 0u;
     if (alive) InterlockedAdd(sAlive, 1u, slot);
     GroupMemoryBarrierWithGroupSync();
     SetMeshOutputCounts(sAlive * 4u, sAlive * 2u);
     if (!alive) return;
 
     uint vBase = slot * 4u;
-    for (uint corner = 0u; corner < 4u; ++corner)
-    {
-        LeafVertex v;
-        v.Uv        = float2(float(corner & 1u), float(corner >> 1u));
-        v.WorldPos  = center + halfRight * (v.Uv.x * 2.0 - 1.0) + halfForward * (v.Uv.y * 2.0 - 1.0);
-        v.Pos       = ViewClip(v.WorldPos);
-        v.Normal    = leafNormal;
-        v.ColorFade = colorFade;
-        v.TileFlags = tileFlags;
-        v.Stand     = stand;
-        verts[vBase + corner] = v;
-    }
+    for (uint corner = 0u; corner < 4u; ++corner) verts[vBase + corner] = quadVertex(quad, corner);
     tris[slot * 2u]      = uint3(vBase, vBase + 1u, vBase + 3u);
     tris[slot * 2u + 1u] = uint3(vBase, vBase + 3u, vBase + 2u);
+}
+
+// The same group as one instance, for GPUs without mesh shaders.
+[shader("vertex")]
+LeafVertex vertexMain(uint vertex : SV_VertexID, uint group : SV_InstanceID)
+{
+    LeafQuad quad = particleQuad(group * 64u + (vertex >> 2u));
+    if (quad.Alive) return quadVertex(quad, vertex & 3u);
+    LeafVertex o = (LeafVertex)0;
+    o.Pos = OutsideClip;
+    return o;
 }
 
 [shader("fragment")]

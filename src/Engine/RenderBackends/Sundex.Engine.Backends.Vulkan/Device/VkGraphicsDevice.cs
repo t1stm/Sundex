@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using OpenTK.Graphics.Vulkan;
 using OpenTK.Windowing.Common;
-using OpenTK.Windowing.Desktop;
 using Serilog;
 using Sundex.Engine.Backends.Vulkan.RayTracing;
 using Sundex.Engine.Renderer.Debug;
@@ -14,7 +13,7 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
 {
     internal const int FramesInFlight = 2;
 
-    private readonly NativeWindow _window;
+    private readonly VulkanWindow _window;
     private readonly ILogger _logger;
     private readonly DeviceRequirements _requirements;
     private readonly FrameSlot[] _frames = new FrameSlot[FramesInFlight];
@@ -54,14 +53,14 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
     private VSyncMode _vsync;
     private volatile bool _disposed;
 
-    internal VkGraphicsDevice(NativeWindow window, ILogger logger, DeviceRequirements requirements)
+    internal VkGraphicsDevice(VulkanWindow window, ILogger logger, DeviceRequirements requirements)
     {
         _window = window;
         _logger = logger.ForContext("SourceContext", "Vulkan");
         _requirements = requirements;
         Width = Math.Max(0, window.FramebufferSize.X);
         Height = Math.Max(0, window.FramebufferSize.Y);
-        _vsync = window is IGameHost host ? host.VSync : VSyncMode.On;
+        _vsync = window.Host?.VSync ?? VSyncMode.On;
         _markerSink = InsertMarker;
         _selfHandle = GCHandle.Alloc(this);
     }
@@ -94,6 +93,8 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
     internal bool GraphicsSupportsTimestamps { get; private set; }
     internal bool ComputeSupportsTimestamps { get; private set; }
     internal VkRenderGraph RenderGraph { get; private set; } = null!;
+    internal VkPassMarks? PassMarks { get; private set; }
+    private bool _marksPasses;
 
     internal bool IsVulkan14 { get; private set; }
     internal ulong MinUniformBufferOffsetAlignment { get; private set; }
@@ -129,6 +130,12 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
 
     internal bool HasHdrMetadata { get; private set; }
 
+    /// <summary>Whether sets are allocated from a pool each frame, because the driver has no push descriptors.</summary>
+    internal bool PoolsDescriptors { get; private set; }
+
+    /// <summary>Whether shaders sample block-compressed textures. Without it, uploads unpack them.</summary>
+    internal bool SamplesBlocks { get; private set; }
+
     internal VkSampler GetSampler(Sampler sampler) => _samplers[(int)sampler];
     internal int Width { get; private set; }
 
@@ -136,6 +143,17 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
 
 
     internal bool HasRecordedUploadsThisFrame { get; set; }
+
+    private readonly ConcurrentDictionary<VkFormat, bool> _fetchable = new();
+
+    // Whether vertices can have attributes of a format. Asked at every change of pipeline, on every recording thread.
+    internal bool CanFetch(VkFormat format)
+    {
+        if (_fetchable.TryGetValue(format, out var known)) return known;
+        VkFormatProperties properties;
+        Vk.GetPhysicalDeviceFormatProperties(PhysicalDevice, format, &properties);
+        return _fetchable[format] = properties.bufferFeatures.HasFlag(VkFormatFeatureFlagBits.FormatFeatureVertexBufferBit);
+    }
 
     public void WarmPipeline(Pipeline pipeline, in AttachmentSignature signature)
     {
@@ -203,6 +221,33 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
         _swapchainDirty = true;
     }
 
+    /// <summary>
+    ///     Lets go of the surface, for when the system takes the window away. Call it between frames. Frames draw to
+    ///     nothing until <see cref="RestoreSurface" />.
+    /// </summary>
+    public void ReleaseSurface()
+    {
+        if (_surface == VkSurfaceKHR.Zero) return;
+        Vk.DeviceWaitIdle(_device);
+        Swapchain.Recreate(0, 0, _vsync);
+        Vk.DestroySurfaceKHR(_instance, _surface, null);
+        _surface = VkSurfaceKHR.Zero;
+        (Width, Height) = (0, 0);
+    }
+
+    /// <summary>Saves the compiled pipelines for the next start. Disposing the device does too, but a phone may end the app before that.</summary>
+    public void SavePipelines() => _pipelineCache.Save();
+
+    /// <summary>Draws to the window again after <see cref="ReleaseSurface" />.</summary>
+    public void RestoreSurface()
+    {
+        ReleaseSurface();
+        _surface = _window.CreateSurface(_instance);
+        Swapchain.Surface = _surface;
+        var size = _window.FramebufferSize;
+        Resize(size.X, size.Y);
+    }
+
     public GpuTimer CreateGpuTimer() => new VkGpuTimer(this, _commands);
 
     internal void TrackShaderResource(VkShaderResource res)
@@ -245,6 +290,12 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
     internal void WaitForTimeline(ulong value)
     {
         if (value == 0) return;
+        if (_usesSubmitFences)
+        {
+            WaitForSubmitFences(value);
+            return;
+        }
+
         var tl = _timeline;
         var waitInfo = new VkSemaphoreWaitInfo
         {
@@ -286,6 +337,7 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
             while (_crossThreadRetire.TryDequeue(out var action)) action();
             foreach (var frame in _frames) frame.Dispose();
             RenderGraph.Dispose();
+            PassMarks?.Dispose();
             Pipelines.Dispose();
             _pipelineCache.Dispose();
             for (var i = 0; i < _samplers.Length; i++)
@@ -309,6 +361,7 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
             Allocator?.Dispose();
             if (_transferTimeline != VkSemaphore.Zero) Vk.DestroySemaphore(_device, _transferTimeline, null);
             if (_computeTimeline != VkSemaphore.Zero) Vk.DestroySemaphore(_device, _computeTimeline, null);
+            DestroySubmitFences();
             if (_timeline != VkSemaphore.Zero) Vk.DestroySemaphore(_device, _timeline, null);
             Vk.DestroyDevice(_device, null);
             _device = VkDevice.Zero;
@@ -325,7 +378,7 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
     internal static void Check(VkResult result, string operation)
     {
         if (result != VkResult.Success)
-            throw new InvalidOperationException($"Vulkan call {operation} failed with {result}.");
+            throw new InvalidOperationException($"Vulkan call {operation} failed with {result}. {VkPassMarks.Current?.Describe()}".TrimEnd());
     }
 
     private void InsertMarker(ReadOnlySpan<char> message, MarkerType type)

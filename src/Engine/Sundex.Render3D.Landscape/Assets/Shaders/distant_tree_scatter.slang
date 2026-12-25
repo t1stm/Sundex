@@ -157,27 +157,75 @@ public struct ScatteredTree
     public float4 Meta;
 };
 
-public ScatteredTree scatterTree(uint treeIdx, float2 tileOrigin, float cellSize, uint ring, float3 camPos,
+int2 treeCell(uint treeIdx, float2 tileOrigin, float cellSize)
+{
+    return int2(round(tileOrigin / cellSize)) + int2(treeIdx & 7u, treeIdx >> 3u);
+}
+
+float2 treePosition(int2 cell, float cellSize, uint ring, int seed)
+{
+    float h0 = worldHash(cell.x, cell.y, 110 + int(ring) * 17, seed);
+    float h1 = worldHash(cell.x, cell.y, 111 + int(ring) * 17, seed);
+    return (float2(cell) + float2(0.14 + h0 * 0.72, 0.14 + h1 * 0.72)) * cellSize;
+}
+
+// Which tree grows in a cell, or 0: its species and how dense the forest is there. With ForestEdges it doesn't depend on
+// where the camera is.
+public uint placeTree(uint treeIdx, float2 tileOrigin, float cellSize, uint ring, float3 camPos,
     DistantTreeUniforms draw, Sampler2DArray heightAtlas, Sampler2DArray splatAtlas,
     StructuredBuffer<uint> levelData, StructuredBuffer<SurfaceMaterialGpu> materials)
 {
-    ScatteredTree result = (ScatteredTree)0;
-    uint cx = treeIdx & 7u;
-    uint cz = treeIdx >> 3u;
-
-    int gx = int(round(tileOrigin.x / cellSize)) + int(cx);
-    int gz = int(round(tileOrigin.y / cellSize)) + int(cz);
     int seed = draw.Seed;
+    int2 cell = treeCell(treeIdx, tileOrigin, cellSize);
+    float2 treeXZ = treePosition(cell, cellSize, ring, seed);
+    if (levelPointOutsideVoid(levelData, treeXZ)) return 0u;
 
-    float h0 = worldHash(gx, gz, 110 + int(ring) * 17, seed);
-    float h1 = worldHash(gx, gz, 111 + int(ring) * 17, seed);
+    uint clipLevel = pickClipLevel(treeXZ, camPos.xz);
+    float treePresence;
+    float speciesDraw = -1.0;
+    float speciesHeight = 0.0;
+    float groundY;
+    if ((draw.Features & ForestEdges) != 0u)
+    {
+        // Placement uses the analytic field at the stable cell, independent of the camera's clipmap level.
+        float spawn = worldHash(cell.x, cell.y, 42 + int(ring) * 17, seed);
+        if (spawn >= 0.85) return 0u;
+        treePresence = evalLevelVistaTreeCoverage(treeXZ, seed, spawn, levelData, materials, speciesHeight);
+        if (spawn >= 0.85 * treePresence) return 0u;
+        speciesDraw = worldHash(cell.x, cell.y, 46 + int(ring) * 17, seed);
+        groundY = sampleClipmapHeight(heightAtlas, treeXZ, clipLevel);
+    }
+    else
+    {
+        if (worldHash(cell.x, cell.y, 112 + int(ring) * 17, seed) >= 0.92) return 0u;
+        treePresence = impostorSplatCoverage(sampleClipmapSplat(splatAtlas, treeXZ, clipLevel));
+        if (treePresence <= 0.25) return 0u;
+        groundY = sampleClipmapHeight(heightAtlas, treeXZ, clipLevel);
+        if (groundY >= (draw.SeasonParams.z > 0.0 ? draw.SeasonParams.z : 320.0)) return 0u;
+        speciesHeight = groundY;
+    }
+    if (worldWaterKeepsBare(levelData, treeXZ, groundY, seed)) return 0u;
+    uint species = evalTreeSpecies(treeXZ, speciesHeight, seed, speciesDraw, levelTreeLine(levelData));
+    return (species << 16u) | (1u + uint(round(saturate(treePresence) * 65534.0)));
+}
+
+// The tree that placeTree found in a cell, as it looks from the camera.
+public ScatteredTree scatterTree(uint placed, uint treeIdx, float2 tileOrigin, float cellSize, uint ring, float3 camPos,
+    DistantTreeUniforms draw, Sampler2DArray heightAtlas)
+{
+    ScatteredTree result = (ScatteredTree)0;
+    if (placed == 0u) return result;
+    uint species = placed >> 16u;
+    float treePresence = float((placed & 0xFFFFu) - 1u) / 65534.0;
+
+    int seed = draw.Seed;
+    int2 cell = treeCell(treeIdx, tileOrigin, cellSize);
+    int gx = cell.x;
+    int gz = cell.y;
     float h2 = worldHash(gx, gz, 112 + int(ring) * 17, seed);
     float h3 = worldHash(gx, gz, 113 + int(ring) * 17, seed);
     float h4 = worldHash(gx, gz, 114 + int(ring) * 17, seed);
-
-    float2 treeXZ = tileOrigin + (float2(float(cx), float(cz)) + float2(0.14 + h0 * 0.72, 0.14 + h1 * 0.72)) * cellSize;
-    if (levelPointOutsideVoid(levelData, treeXZ))
-        return result;
+    float2 treeXZ = treePosition(cell, cellSize, ring, seed);
     float dist = length(treeXZ - camPos.xz);
 
     float nearWeight = 0.0;
@@ -187,8 +235,8 @@ public ScatteredTree scatterTree(uint treeIdx, float2 tileOrigin, float cellSize
         float spatial = NearTreeSpatialWeight(treeXZ, camPos.xz, draw.Handoff.ResidentCoverage);
         nearWeight = round(spatial * TreeArrivalWeight(treeXZ, draw.Handoff, TreeArrivals) * 63.0) * (1.0 / 63.0);
         if (nearWeight >= 1.0) return result;
-        float jOut = (h3 - 0.5) * 120.0;
-        fade = 1.0 - smoothstep(1420.0 + jOut, 1580.0 + jOut, dist);
+        float end = min(1580.0, draw.SeasonParams.y) + (h3 - 0.5) * 120.0;
+        fade = 1.0 - smoothstep(end - 160.0, end, dist);
     }
     else
     {
@@ -198,41 +246,8 @@ public ScatteredTree scatterTree(uint treeIdx, float2 tileOrigin, float cellSize
              * (1.0 - smoothstep(draw.SeasonParams.y - 670.0 + jOut, draw.SeasonParams.y + jOut, dist));
     }
 
-    bool alive = fade > 0.04 && h2 < 0.92;
-    uint clipLevel = pickClipLevel(treeXZ, camPos.xz);
-    float treePresence = 0.0;
-    float speciesDraw = -1.0;
-    float speciesHeight = 0.0;
-    if ((draw.Features & ForestEdges) != 0u)
-    {
-        // Placement uses the analytic field at the stable cell, independent of the camera's clipmap level.
-        float spawn = worldHash(gx, gz, 42 + int(ring) * 17, seed);
-        alive = fade > 0.04 && spawn < 0.85;
-        if (alive)
-        {
-            treePresence = evalLevelVistaTreeCoverage(treeXZ, seed, spawn, levelData, materials, speciesHeight);
-            alive = spawn < 0.85 * treePresence;
-            speciesDraw = worldHash(gx, gz, 46 + int(ring) * 17, seed);
-        }
-    }
-    else
-    {
-        float4 splat = alive ? sampleClipmapSplat(splatAtlas, treeXZ, clipLevel) : float4(0.0);
-        treePresence = impostorSplatCoverage(splat);
-        alive = alive && treePresence > 0.25;
-    }
-
-    float groundY = alive ? sampleClipmapHeight(heightAtlas, treeXZ, clipLevel) : 0.0;
-    if ((draw.Features & ForestEdges) == 0u)
-    {
-        float maxGroundY = draw.SeasonParams.z > 0.0 ? draw.SeasonParams.z : 320.0;
-        alive = alive && groundY < maxGroundY;
-        speciesHeight = groundY;
-    }
-    if (!alive) return result;
-    if (worldWaterKeepsBare(levelData, treeXZ, groundY, seed))
-        return result;
-    uint species = evalTreeSpecies(treeXZ, speciesHeight, seed, speciesDraw, levelTreeLine(levelData));
+    if (fade <= 0.04) return result;
+    float groundY = sampleClipmapHeight(heightAtlas, treeXZ, pickClipLevel(treeXZ, camPos.xz));
     float baseH = impostorBaseHeight(species);
     float baseHalfW = species == 2u ? 3.8 : (species == 1u ? 3.4 : 4.6);
     float ringScale = ring == 0u ? 1.18 : 1.72;

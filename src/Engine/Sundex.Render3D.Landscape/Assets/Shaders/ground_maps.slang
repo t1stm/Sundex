@@ -195,6 +195,19 @@ BareGround project(Sampler2D surface, Sampler2D color, float2 metres, float2 dx,
     return ground;
 }
 
+// Only the colour of bare soil or rock, with the texture repeating as it is.
+public float3 SimpleSoilTint(float2 metres, float2 dx, float2 dy)
+{
+    float3 c = SoilColor.SampleGrad(metres / GroundTile, dx / GroundTile, dy / GroundTile).rgb;
+    return c * c * 4.0;
+}
+
+public float3 SimpleRockTint(float2 metres, float2 dx, float2 dy)
+{
+    float3 c = RockColor.SampleGrad(metres / GroundTile, dx / GroundTile, dy / GroundTile).rgb;
+    return c * c * 4.0;
+}
+
 // `dx` and `dy` are the screen derivatives of the position, `toCamera` and `toSun` unit vectors.
 public BareGround SampleSoil(float3 position, float3 dx, float3 dy, float3 normal, float3 toCamera, float3 toSun, float distance)
 {

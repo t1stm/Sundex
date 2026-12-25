@@ -10,8 +10,8 @@ struct CullData
 {
     float4x4 View;
     float4 Planes[6];
-    float4 Proj;   // P00, P11, near plane
-    float4 HiZ;    // width, height, mip count
+    float4 Proj;   // P00, P11, near plane, smallest instance to draw (SmallEnoughToSkip)
+    float4 HiZ;    // width, height, mip count, how far off in metres a level of detail may be whatever its size on screen
     float4 LodCamera; // the main camera's position and P11, in every view
 };
 [[vk::binding(8, 0)]] ConstantBuffer<CullData> Cull;
@@ -21,7 +21,6 @@ struct CullData
 [[vk::binding(4, 0)]] StructuredBuffer<uint4> Batches;   // first ID slot, next level's batch + 1, first meshlet, meshlets
 [[vk::binding(5, 0)]] StructuredBuffer<uint> PrevVisible;
 [[vk::binding(6, 0)]] RWStructuredBuffer<uint> CurrVisible;
-[[vk::binding(7, 0)]] RWStructuredBuffer<uint> Commands;
 [[vk::binding(9, 0)]] RWStructuredBuffer<uint> InstanceIds;
 [[vk::binding(10, 0)]] RWStructuredBuffer<uint> Counters;
 [[vk::binding(11, 0)]] Sampler2D HiZ;
@@ -33,13 +32,20 @@ struct CullPush
 {
     uint Mode;
     uint InstanceCount;
-    uint MeshPath;
-    uint Pad;
 };
 [[vk::push_constant]] ConstantBuffer<CullPush> Push;
 
+// Whether an instance is too small to show: in metres for a shadow cascade, whose texels all have the same size, and in
+// halves of the screen's height for the camera.
+bool SmallEnoughToSkip(float4 sphere)
+{
+    float size = Push.Mode == 2u ? sphere.w : sphere.w * Cull.Proj.y / max(length(sphere.xyz - Cull.LodCamera.xyz), 1e-3);
+    return size < Cull.Proj.w;
+}
+
 bool InFrustum(float4 sphere)
 {
+    if (SmallEnoughToSkip(sphere)) return false;
     // The near plane is last; shadow cascades skip it so casters behind the light's near plane still cast.
     uint planes = Push.Mode == 2u ? 5u : 6u;
     for (uint p = 0u; p < planes; p++)
@@ -74,41 +80,43 @@ bool Occluded(float4 sphere)
 
 // Follows the instance's level-of-detail links while it looks smaller than its batch draws. Size is the bounding
 // sphere's diameter over the screen height, from the main camera even for a shadow cascade, so a shadow
-// matches what casts it.
-uint ChooseLod(uint batch, float4 sphere)
+// matches what casts it. Over MorphMetres a level takes the shape of the next one, which then draws in its place;
+// `morph` is how far along that is, 0 to 1.
+static const float MorphMetres = 5.0;
+
+uint ChooseLod(uint batch, float4 sphere, out float morph)
 {
     float distance = max(length(sphere.xyz - Cull.LodCamera.xyz), 1e-3);
-    float size = sphere.w * Cull.LodCamera.w / distance;
-    for (uint level = 0u; level < 8u && size < LodSizes[batch]; level++) batch = Batches[batch].y - 1u;
+    float reached = 0.0;
+    morph = 0.0;
+    for (uint level = 0u; level < 8u && LodSizes[batch] > 0.0; level++)
+    {
+        // MeshLods.ScreenSize is 0.0025 over a level's error, of which the cooker leaves 0.4 times the size.
+        if (sphere.w * 0.002 < LodSizes[batch] * Cull.HiZ.w)
+        {
+            batch = Batches[batch].y - 1u;
+            continue;
+        }
+        float start = max(sphere.w * Cull.LodCamera.w / LodSizes[batch], reached);
+        if (distance < start + MorphMetres)
+        {
+            morph = saturate((distance - start) / MorphMetres);
+            break;
+        }
+        batch = Batches[batch].y - 1u;
+        reached = start + MorphMetres;
+    }
     return batch;
 }
 
-void Append(uint instance, uint batch)
+void Append(uint instance, uint batch, float morph)
 {
-    // Lanes appending to the same batch share one atomic.
-    for (;;)
-    {
-        uint leader = WaveReadLaneFirst(batch);
-        if (batch != leader) continue;
-        uint count = WaveActiveCountBits(true);
-        uint4 b = Batches[batch];
-        uint first = 0u;
-        if (WaveIsFirstLane())
-        {
-            // The mesh path's dispatch sizes come from the counters, in cull_finalize.
-            if (Push.MeshPath != 0u)
-            {
-                InterlockedAdd(Counters[batch], count, first);
-            }
-            else
-            {
-                InterlockedAdd(Commands[batch * 5u + 1u], count, first);
-            }
-        }
-        first = WaveReadLaneFirst(first);
-        InstanceIds[b.x + first + WavePrefixCountBits(true)] = instance;
-        return;
-    }
+    // One atomic per lane. Lanes of the same batch could share one, but that takes a loop over the wave's batches, and
+    // how lanes regroup in it is up to the driver: on Adreno whole batches went missing.
+    uint slot;
+    // cull_finalize makes the draws from the counters.
+    InterlockedAdd(Counters[batch], 1u, slot);
+    InstanceIds[Batches[batch].x + slot] = instance | (uint(morph * 255.0 + 0.5) << 24u);
 }
 
 void AddStat(uint index, bool counted)
@@ -168,7 +176,9 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
         }
         else
         {
-            Append(i, ChooseLod(InstanceBatch[i], Bounds[i]));
+            float morph;
+            uint batch = ChooseLod(InstanceBatch[i], Bounds[i], morph);
+            Append(i, batch, morph);
         }
     }
 

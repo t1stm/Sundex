@@ -19,34 +19,27 @@ struct LeafShadowVertex
 groupshared float3 sLeafSway[LeavesPerMeshGroup];
 groupshared float sLeafScale[LeavesPerMeshGroup];
 
-// The cards overlap so much that half of them block the sun as well, for much less overdraw.
-static const float ShadowLeafKeep = 0.5;
-
-// Area-preserving leaf thinning for far shadow cascades (C2: 5.37 cm/texel, C3: 12.7 cm/texel).
-// Matches the camera-pass ContinuousLeafScale curve (startDist=18m, exp=1.15, minKeep=0.05) so
-// near trees inside C0/C1 do not flood C2/C3 with excessive overlapping cards, while trees at
-// >= 42m (C2) or >= 85m (C3) keep 100% of their leaves untouched.
-float CascadeLeafKeepRatio(float3 worldPos, uint cascade)
-{
-    if (cascade < 2u) return 1.0;
-    float targetDist = cascade == 2u ? 42.0 : 85.0;
-    float camDist = length(worldPos - Frame.CameraPosNear.xyz);
-    if (camDist >= targetDist) return 1.0;
-    float keepCam = camDist <= 18.0 ? 1.0 : clamp(pow(18.0 / camDist, 1.15), 0.08, 1.0);
-    float keepTarget = cascade == 2u ? 0.3776 : 0.1675; // pow(18/42, 1.15), pow(18/85, 1.15)
-    return saturate(keepTarget / max(keepCam, 0.08));
-}
-
 bool DrawsLeaf(uint place, uint perGroup, out uint idx)
 {
     idx = place;
     if (place >= min(Counters[CntLeaves], TreeDraw.MaxLeaves)) return false;
     LeafRecord leaf = Leaves[idx];
-    if ((UnpackVisMask(leaf.Meta) & (1u << (Push.Cascade + 1u))) == 0u) return false;
-    float ratio = ShadowLeafKeep * CascadeLeafKeepRatio(leaf.Pos, Push.Cascade);
-    uint h = HashU32(asuint(leaf.Pos.x) ^ (asuint(leaf.Pos.z) * 0x85EBCA6Bu)
-        ^ leaf.PackedDir ^ (leaf.PackedSide * 0x9E3779B1u));
-    return float(h & 0xFFFFu) * (1.0 / 65536.0) < ratio;
+    return ShadowDrawsLeaf(leaf, Push.Cascade, Frame.CameraPosNear.xyz);
+}
+
+LeafShadowVertex leafVertex(LeafRecord leaf, uint corner, float3 sway, float scale)
+{
+    float2 uv = TwigCorner(corner);
+    float3 worldPos = TwigPosition(leaf, UnpackOct(leaf.PackedDir), UnpackOct(leaf.PackedSide),
+        float3(0.0, 1.0, 0.0), uv, sway,
+        TreeDraw.WindAxisAmp, TreeDraw.WindPhaseTime, scale);
+
+    LeafShadowVertex o;
+    o.Pos = mul(float4(worldPos, 1.0), Frame.CascadeVP[Push.Cascade]);
+    o.Uv = uv;
+    o.Meta = leaf.Meta;
+    o.Weight = LeafShadowWeight(leaf.PackedCrownNormal);
+    return o;
 }
 
 [shader("mesh")]
@@ -73,7 +66,7 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, LEAF_PAYLOA
                     TreeDraw.WindAxisAmp, TreeDraw.WindPhaseTime, unusedDeriv);
             }
             if (needFarScale)
-                sLeafScale[lane] = rsqrt(max(CascadeLeafKeepRatio(leaf.Pos, Push.Cascade), 0.08));
+                sLeafScale[lane] = rsqrt(max(CascadeLeafKeepRatio(leaf.Pos, Push.Cascade, Frame.CameraPosNear.xyz), 0.08));
         }
         GroupMemoryBarrierWithGroupSync();
     }
@@ -81,21 +74,28 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, LEAF_PAYLOA
     if (lane < leafCount * 4u)
     {
         uint localLeaf = lane >> 2u;
-        LeafRecord leaf = Leaves[GROUP_LEAF(localLeaf)];
-        float2 uv = TwigCorner(lane & 3u);
-        float3 worldPos = TwigPosition(leaf, UnpackOct(leaf.PackedDir), UnpackOct(leaf.PackedSide),
-            float3(0.0, 1.0, 0.0), uv, hasWind ? sLeafSway[localLeaf] : float3(0.0),
-            TreeDraw.WindAxisAmp, TreeDraw.WindPhaseTime, needFarScale ? sLeafScale[localLeaf] : 1.0);
-
-        LeafShadowVertex o;
-        o.Pos = mul(float4(worldPos, 1.0), Frame.CascadeVP[Push.Cascade]);
-        o.Uv = uv;
-        o.Meta = leaf.Meta;
-        o.Weight = LeafShadowWeight(leaf.PackedCrownNormal);
-        verts[lane] = o;
+        verts[lane] = leafVertex(Leaves[GROUP_LEAF(localLeaf)], lane & 3u, hasWind ? sLeafSway[localLeaf] : float3(0.0), needFarScale ? sLeafScale[localLeaf] : 1.0);
     }
 
     if (lane < leafCount * 2u) tris[lane] = LeafTriangle(lane);
+}
+
+// The same group as one instance, for GPUs without mesh shaders.
+[shader("vertex")]
+LeafShadowVertex vertexMain(uint vertex : SV_VertexID, uint group : SV_InstanceID)
+{
+    uint idx;
+    if (!DrawnLeaf(group * LeavesPerMeshGroup + (vertex >> 2u), idx))
+    {
+        LeafShadowVertex o = (LeafShadowVertex)0;
+        o.Pos = OutsideClip;
+        return o;
+    }
+    LeafRecord leaf = Leaves[idx];
+    bool hasWind = TreeDraw.WindAxisAmp.z > 1e-5;
+    float3 unusedDeriv;
+    return leafVertex(leaf, vertex & 3u, hasWind ? TreeWindSway(leaf.Pos, UnpackLeafSwayV(leaf.PackedSize), TreeDraw.WindAxisAmp, TreeDraw.WindPhaseTime, unusedDeriv) : float3(0.0),
+        Push.Cascade >= 2u ? rsqrt(max(CascadeLeafKeepRatio(leaf.Pos, Push.Cascade, Frame.CameraPosNear.xyz), 0.08)) : 1.0);
 }
 
 [shader("fragment")]

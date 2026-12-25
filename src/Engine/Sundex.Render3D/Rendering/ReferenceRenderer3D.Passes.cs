@@ -90,8 +90,16 @@ public sealed partial class ReferenceRenderer3D
 
     private void PrepareCustomGeometry(ICommandList cmd)
     {
+        cmd.PushUniforms(8, _frameData);
         foreach (var custom in _scene.CustomGeometry)
             custom.Prepare(cmd, in _customContext);
+    }
+
+    private void PrepareCustomForward(ICommandList cmd)
+    {
+        cmd.PushUniforms(8, _frameData);
+        foreach (var custom in _scene.CustomGeometry)
+            custom.PrepareForward(cmd, in _customContext);
     }
 
     private void MaintainRtBlases(ICommandList cmd) =>
@@ -160,6 +168,7 @@ public sealed partial class ReferenceRenderer3D
             Atmosphere.Enabled,
             RtUseShadowMapForBounceSun,
             RtCacheDirectLight,
+            GatherDarkness,
             Math.Clamp(RtFinalGatherRayMaxDistance, 8f, 300f));
     }
 
@@ -172,7 +181,8 @@ public sealed partial class ReferenceRenderer3D
             in _prevUnjitteredVP,
             _frameData.CameraPosNear,
             (uint)_frameIndex,
-            _frameData.RtFgFadeEnd + 3f);
+            _frameData.RtFgFadeEnd + 3f,
+            GatherDarkness);
     }
 
     private void DispatchRtDenoiseAtrous(ICommandList cmd)
@@ -181,7 +191,8 @@ public sealed partial class ReferenceRenderer3D
             cmd,
             in _invViewProj,
             _frameData.CameraPosNear,
-            (uint)_frameIndex);
+            (uint)_frameIndex,
+            GatherDarkness);
     }
 
     private void DispatchRtBilateralUpsample(ICommandList cmd, in PassResources res)
@@ -307,7 +318,8 @@ public sealed partial class ReferenceRenderer3D
             cmd.PushUniforms(8, _frameData);
         var depthPipelines = normalRoughness is not null ? _depthNormal : _depth;
         for (var bucket = 0; bucket < 2; bucket++)
-            DrawGeometry(cmd, _scene.OpaqueScene, _culling.Opaque, list, bucket, depthPipelines[bucket], NoCascade);
+            DrawGeometry(cmd, _scene.OpaqueScene, _culling.Opaque, list, bucket, depthPipelines[bucket], NoCascade,
+                onlyDepth: normalRoughness is null);
         if (drawsCustom)
         {
             foreach (var custom in _scene.CustomGeometry)
@@ -327,7 +339,7 @@ public sealed partial class ReferenceRenderer3D
         if (_scene.CustomGeometry.Count > 0)
             cmd.PushUniforms(8, _frameData);
         for (var bucket = 0; bucket < 2; bucket++)
-            DrawGeometry(cmd, _scene.OpaqueScene, _culling.Opaque, _culling.Cascades[cascade], bucket, _shadow[bucket], (uint)cascade);
+            DrawGeometry(cmd, _scene.OpaqueScene, _culling.Opaque, _culling.Cascades[cascade], bucket, _shadow[bucket], (uint)cascade, onlyDepth: true);
         if (_scene.CustomGeometry.Count > 0)
         {
             foreach (var custom in _scene.CustomGeometry)
@@ -373,7 +385,7 @@ public sealed partial class ReferenceRenderer3D
             View = _view,
             Proj = new Vector4(_proj.X, _proj.Y, _proj.Z, _frameData.Cluster.X),
             LightCount = (uint)lights.Count,
-            UseDepthBounds = UseDepthBoundedClustering ? 1u : 0u,
+            UseDepthBounds = ClustersByDepth ? 1u : 0u,
             DecalCount = (uint)decals.Count,
             ProbeCount = (uint)probes.Count
         });
@@ -415,8 +427,8 @@ public sealed partial class ReferenceRenderer3D
             cmd.PushUniforms(8, _frameData);
         for (var bucket = 0; bucket < 2; bucket++)
         {
-            DrawGeometry(cmd, _scene.OpaqueScene, _culling.Opaque, _culling.Phase1, bucket, _forward[bucket], NoCascade);
-            DrawGeometry(cmd, _scene.OpaqueScene, _culling.Opaque, _culling.Phase2, bucket, _forward[bucket], NoCascade);
+            DrawGeometry(cmd, _scene.OpaqueScene, _culling.Opaque, _culling.Phase1, bucket, _forward[bucket].For(in _customContext), NoCascade);
+            DrawGeometry(cmd, _scene.OpaqueScene, _culling.Opaque, _culling.Phase2, bucket, _forward[bucket].For(in _customContext), NoCascade);
         }
         if (_scene.CustomGeometry.Count > 0)
         {
@@ -548,7 +560,15 @@ public sealed partial class ReferenceRenderer3D
         var hasCustom = _scene.CustomGeometry.Count > 0;
         if (batches.BatchCount > 0 || hasCustom)
         {
-            cmd.SetPipeline(_transparent);
+            if (RtReflectionsActive)
+            {
+                cmd.SetPipeline(_transparentRt ??= new Pipeline(new PipelineDescription(_shaders.TransparentRt, [], BlendMode.Alpha)
+                {
+                    Depth = new DepthState(Test: true, Write: false, Compare: CompareOp.GreaterOrEqual)
+                }));
+                BindReflections(cmd, res);
+            }
+            else cmd.SetPipeline(_transparent.For(_scene, SimpleShading, Upscaling));
             BindLighting(cmd, res);
             // Transparents sample the Phase 5 world-space cache rather than opaque screen-space final gather,
             // and aren't in the depth prepass that contact shadows and ambient occlusion were built from.
@@ -556,6 +576,7 @@ public sealed partial class ReferenceRenderer3D
             transparentFrame.RtGiFlags &= ~2u;
             transparentFrame.ContactShadowTexture = 0u;
             transparentFrame.AmbientOcclusionTexture = 0u;
+            transparentFrame.RtReflectionTex = 0u;
             cmd.PushUniforms(8, transparentFrame);
 
             if (batches.BatchCount > 0 && _scene.TransparentScene.InstanceCount > 0)
@@ -638,7 +659,8 @@ public sealed partial class ReferenceRenderer3D
         cmd.SetTexture(7, res.GetTexture(_hShadow), Sampler.ShadowCompare);
     }
 
-    private void DrawGeometry(ICommandList cmd, GpuScene scene, SceneBatches batches, DrawList list, int bucket, Pipeline pipeline, uint cascade)
+    private void DrawGeometry(ICommandList cmd, GpuScene scene, SceneBatches batches, DrawList list, int bucket, Pipeline pipeline, uint cascade,
+        bool onlyDepth = false)
     {
         var (first, count) = batches.Buckets[bucket];
         if (count == 0 || list.Commands is null) return;
@@ -647,17 +669,18 @@ public sealed partial class ReferenceRenderer3D
         cmd.PushUniforms(8, _frameData);
         cmd.PushUniforms(9, Geometry(scene, batches, list));
         cmd.SetStorageBuffer(2, _scene.Materials.Buffer, writable: false);
-        cmd.PushConstants(new DrawPush { FirstBatch = (uint)first, Cascade = cascade });
         if (_culling.MeshShaders)
         {
+            cmd.PushConstants(new DrawPush { FirstBatch = (uint)(batches.BatchCount + first), Cascade = cascade });
             cmd.DrawMeshTasksIndirectCount(list.Commands, first * SceneBatches.MeshCommandWords * sizeof(uint),
-                batches.BucketCounts, bucket * sizeof(uint), count);
+                list.Counters!, (batches.BatchCount * 2 + bucket) * sizeof(uint), count);
         }
         else
         {
-            cmd.SetIndexBuffer(_scene.MeshPool.IndexBuffer);
+            cmd.PushConstants(new DrawPush { FirstBatch = (uint)first, Cascade = cascade });
+            cmd.SetIndexBuffer(onlyDepth ? _scene.MeshPool.DepthIndexBuffer : _scene.MeshPool.IndexBuffer);
             cmd.DrawIndexedIndirectCount(list.Commands, first * SceneBatches.VertexCommandWords * sizeof(uint),
-                batches.BucketCounts, bucket * sizeof(uint), count);
+                list.Counters!, (batches.BatchCount * 2 + bucket) * sizeof(uint), count);
         }
     }
 
@@ -677,7 +700,8 @@ public sealed partial class ReferenceRenderer3D
             MeshletTriangles = pool.MeshletTriangleBuffer.DeviceAddress,
             Batches = batches.Batches.DeviceAddress,
             Counters = list.Counters!.DeviceAddress,
-            PrevPositions = pool.PrevPositionBuffer.DeviceAddress
+            PrevPositions = pool.PrevPositionBuffer.DeviceAddress,
+            MeshletMorphs = pool.MeshletMorphBuffer.DeviceAddress
         };
     }
 }

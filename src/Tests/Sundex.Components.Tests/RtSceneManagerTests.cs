@@ -514,6 +514,21 @@ public class RtSceneManagerTests(ITestOutputHelper output)
                 Assert.True(rtScene.TryGetMeshBlas(boxMesh.Id, out var boxBlas) && boxBlas!.IsCompacted);
                 Assert.True(rtScene.TryGetMeshBlas(sphereMesh.Id, out var sphereBlas) && sphereBlas!.IsCompacted);
                 Assert.True(customProvider.Blas.IsCompacted);
+                Assert.True(rtScene.IsSettled);
+
+                // A freed mesh takes only its own BLAS along, and a second manager has nothing to build again.
+                var spare = scene.MeshPool.Add(ProceduralSceneBuilder.CreateBoxMesh(1f, 1f, 1f));
+                scene.MeshPool.Free(spare);
+                using (var second = new RtSceneManager(rtScene))
+                {
+                    var cmd = dev.BeginFrame();
+                    second.MaintainBlases(cmd, in context);
+                    second.BuildTlas(cmd, in context);
+                    dev.EndFrame();
+                    Assert.True(second.IsSettled);
+                    Assert.Equal(3, second.InstanceCount);
+                }
+                Assert.True(rtScene.TryGetMeshBlas(boxMesh.Id, out var kept) && ReferenceEquals(kept, boxBlas));
 
                 var outBytes = Marshal.SizeOf<ProbeResult>() * 4;
                 using var outputBuffer = new GpuOnlyBuffer(BufferUsage.Storage, outBytes);

@@ -76,10 +76,15 @@ public sealed class TurbulenceField : ICustomGeometry3D, IDisposable
 
     internal void ResetForLevelSwitch() => _initialized = false;
 
+    private float _elapsed;
+
     public void Prepare(ICommandList cmd, in Render3DContext ctx)
     {
         var camPos = ctx.Camera.Position;
-        var dt = Math.Clamp(ctx.DeltaTime, 1e-4f, 0.05f);
+        _elapsed += ctx.DeltaTime;
+        if (ctx.SimpleShading && _initialized && (ctx.FrameIndex & 1) == 0) return; // the wind's turn
+        var dt = Math.Clamp(_elapsed, 1e-4f, 0.05f);
+        _elapsed = 0f;
 
         const float voxelXZ = SizeXZ / GridXZ;
         const float voxelY = SizeY / GridY;

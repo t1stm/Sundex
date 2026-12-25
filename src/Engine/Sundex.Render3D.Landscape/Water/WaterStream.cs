@@ -151,7 +151,7 @@ internal sealed class WaterStream(World world) : IDisposable
             var ready = true;
             foreach (var key in item.Wanted)
             {
-                if (!item.Pieces.TryGetValue(key, out var piece)) item.Pieces[key] = piece = new Piece { Building = Task.Run(() => Build(item, index, key)) };
+                if (!item.Pieces.TryGetValue(key, out var piece)) item.Pieces[key] = piece = Start(item, index, key);
                 if (piece.IsUploaded) continue;
                 if (!wait && (!piece.Building.IsCompleted || uploads >= UploadsPerFrame))
                 {
@@ -179,6 +179,9 @@ internal sealed class WaterStream(World world) : IDisposable
             if (item.Pieces[key] is { Mesh.Indices.Length: > 0 } piece)
                 Drawn.Add((item.Body, piece.Mesh, piece.Vertices, piece.Indices));
     }
+
+    // Apart from Update, which would otherwise allocate the closure for each item.
+    private Piece Start(Item item, WaterSpatialIndex index, Key key) => new() { Building = Streaming.Run(() => Build(item, index, key)) };
 
     private void TakeUp(WaterSpatialIndex index, bool isCutEverywhere)
     {
@@ -238,7 +241,7 @@ internal sealed class WaterStream(World world) : IDisposable
         }
 
         var spline = ((WaterSpatialIndex.River)item.Shape).Spline;
-        item.Rows ??= Task.Run(() => new RiverRows(spline));
+        item.Rows ??= Streaming.Run(() => new RiverRows(spline));
         if (!wait && !item.Rows.IsCompleted) return false;
         var bounds = item.Rows.GetAwaiter().GetResult().Bounds;
         for (var from = 0; from < bounds.Length; from += LongRows / StretchRows)

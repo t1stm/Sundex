@@ -67,7 +67,10 @@ internal sealed unsafe class VkPipelineCacheStore : IDisposable
             }
 
             Directory.CreateDirectory(Path.GetDirectoryName(_cachePath)!);
-            File.WriteAllBytes(_cachePath, bytes);
+            // The app may end while this writes, and half a cache is none.
+            var written = _cachePath + ".new";
+            File.WriteAllBytes(written, bytes);
+            File.Move(written, _cachePath, overwrite: true);
         }
         catch (Exception ex)
         {

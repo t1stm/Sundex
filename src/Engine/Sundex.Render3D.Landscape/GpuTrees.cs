@@ -189,6 +189,8 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     private const int MaxLevel2Stems = 1_048_576;
     private const int MaxStemSegments = 524_288;
     private const int MaxLeaves = 1_572_864;
+    private const int DrawnViews = 5; // the camera and the shadow cascades
+    private const int DrawnArgsBytes = DrawnViews * 2 * (5 + 1) * sizeof(uint); // indexed draw arguments, then record counts
     private const int MaxShrubsPerChunk = 2;
     private const int InteriorShrubThreshold = 34; // Out of 256 tree seeds.
     private const uint SnagBit = 1u << 23; // Matches tree_common.slang.
@@ -288,6 +290,14 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct DrawnListPush
+    {
+        public Vector4 Camera;
+        public uint MaxSegments;
+        public uint MaxLeaves;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct TwigBakePush
     {
         public float Season;
@@ -323,7 +333,8 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     private readonly IGraphicsDevice _device;
     private readonly bool _rtSupported;
     private readonly bool _ommSupported;
-    private readonly Dictionary<TreeSpecies, uint> _speciesIndex = [];
+    // By reference: they're the ones in TreeSpecies.All, and hashing a whole record for each tree is slow.
+    private readonly Dictionary<TreeSpecies, uint> _speciesIndex = new(ReferenceEqualityComparer.Instance);
 
     // Lazy-initialized RT archetype BLAS pool & twig cutout state (zero allocation when RT disabled/unsupported).
     private bool _rtInitialized;
@@ -350,6 +361,8 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     private readonly ComputePipeline _level0;
     private readonly ComputePipeline _levelN;
     private readonly ComputePipeline _finalize;
+    private readonly ComputePipeline? _listStems, _listLeaves;
+    private readonly GpuOnlyBuffer? _drawn, _drawnArgs; // see tree_draw_lists.slang
     private readonly ComputePipeline _twigBake;
     private readonly ComputePipeline _twigMips;
     private readonly TreeBark _bark;
@@ -369,7 +382,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     private readonly LitPipeline _leafForward;
     private readonly Pipeline _shrubDepth;
     private readonly Pipeline _shrubDepthOnly;
-    private readonly Pipeline _shrubForward;
+    private readonly LitPipeline _shrubForward;
 
     private readonly GpuBuffer<TreeSpeciesGpu> _speciesBuffer = new(BufferUsage.Storage) { Placement = MemoryPlacement.Device };
     private readonly GpuBuffer<TreeInstanceGpu> _treesBuffer = new(BufferUsage.Storage) { Placement = MemoryPlacement.DeviceMapped };
@@ -394,7 +407,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     private long _lastOcclusionReadFrame = long.MinValue;
     private bool _occlusionStatsDirty = true;
 
-    private readonly record struct TreeWindow(TreeInstanceGpu[] Trees, float CompleteRadius);
+    private sealed record TreeWindow(List<TreeInstanceGpu> Trees, List<ShrubInstanceGpu> Shrubs, float CompleteRadius);
     private sealed record TreeStream(PlacementRequest Request, Vector2i Center, long LevelRevision, long LevelGeneration, float Radius, Task<TreeWindow> Work);
     private readonly record struct TreeGenKey(
         Matrix4 CameraVP,
@@ -426,9 +439,12 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     private int _treeCount;
     private uint _streamGeneration;
     private bool _hasGenerated;
+    private bool _keptTrees;
+    private Vector3 _lastGenForward;
     private TreeGenKey _lastGenKey;
-    private TreeInstanceGpu[] _residentTrees;
-    private TreeInstanceGpu[]? _shrubSource;
+    private TreeWindow _resident;
+    private TreeWindow? _spareWindow; // whose lists the next one takes over
+    private ReadOnlySpan<TreeInstanceGpu> ResidentTrees => CollectionsMarshal.AsSpan(_resident.Trees);
     private int _shrubCount;
     private int _statsWriteSlot;
     private long _lastReadStatsFrame = long.MinValue;
@@ -451,12 +467,20 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         _levelN = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/tree_level_n"));
         _treeRtEmit = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/tree_rt_emit"));
         _finalize = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/tree_finalize"));
-        _twigBake = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/tree_twig_bake"));
+        _twigBake = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/tree_twig_bake")) { Sliced = true };
         _twigMips = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/tree_twig_mips"));
         _bark = new TreeBark(_shaders);
 
-        // Without a task stage the mesh groups cull the records themselves.
-        _taskShaders = device.Capabilities.SupportsTaskShaders;
+        // Without a task stage the mesh groups cull the records themselves. Without mesh shaders, compute shaders do.
+        _taskShaders = device.Capabilities.SupportsTaskShaders || !device.Capabilities.SupportsMeshShaders;
+        if (!device.Capabilities.SupportsMeshShaders)
+        {
+            OcclusionCulling = false;
+            _listStems = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/tree_draw_lists_stems"));
+            _listLeaves = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/tree_draw_lists"));
+            _drawn = new GpuOnlyBuffer(BufferUsage.Storage, DrawnViews * (MaxStemSegments + MaxLeaves) * sizeof(uint));
+            _drawnArgs = new GpuOnlyBuffer(BufferUsage.Storage | BufferUsage.Indirect, DrawnArgsBytes);
+        }
         var noTask = _taskShaders ? "" : "_notask";
         var stemDepthShader = _shaders.GetOrLoad("Assets/Shaders/tree_stem_depth" + noTask);
         var stemDepthOnlyShader = _shaders.GetOrLoad("Assets/Shaders/tree_stem_depth_only" + noTask);
@@ -520,7 +544,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             Depth = new DepthState(Test: true, Write: true, Compare: CompareOp.GreaterOrEqual),
             Raster = new RasterState(CullMode.None)
         });
-        _shrubForward = new Pipeline(new PipelineDescription(_shaders.GetOrLoad("Assets/Shaders/perimeter_shrubs_forward"), [], BlendMode.Opaque)
+        _shrubForward = new LitPipeline(new PipelineDescription(_shaders.GetOrLoad("Assets/Shaders/perimeter_shrubs_forward"), [], BlendMode.Opaque)
         {
             Depth = new DepthState(Test: true, Write: false, Compare: CompareOp.Equal),
             Raster = new RasterState(CullMode.None),
@@ -533,17 +557,17 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         var spawnChunk = new Vector2i(
             (int)MathF.Floor(world.SpawnPosition.X / World.ChunkSize),
             (int)MathF.Floor(world.SpawnPosition.Y / World.ChunkSize));
-        var (initialData, completeRadius) = GatherTreesAround(spawnChunk, world.ActivePlacement, world.NearTreeDistance);
+        _resident = GatherTreesAround(spawnChunk, world.ActivePlacement, world.NearTreeDistance);
         _residentRadius = world.NearTreeDistance;
-        _residentTrees = initialData;
-        _completeStreamRadius = completeRadius;
-        var initialCount = initialData.Length;
+        _completeStreamRadius = _resident.CompleteRadius;
+        var initialCount = _resident.Trees.Count;
+        UploadShrubs();
         _streamCenter = spawnChunk;
         Array.Fill(_arrivals, -1f);
         TreeArrivals.SetData(_arrivals);
         _treeCount = initialCount;
         if (initialCount > 0)
-            _treesBuffer.SetData(initialData.AsSpan(0, initialCount));
+            _treesBuffer.SetData(ResidentTrees);
         else
             _treesBuffer.SetData(new TreeInstanceGpu[1]);
 
@@ -654,7 +678,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             RtGeometryFlags.Index16 | RtGeometryFlags.ThinTransmissive;
 
         Span<RtGeometryRecord> liveRecords = stackalloc RtGeometryRecord[2];
-        var trees = _residentTrees;
+        var trees = ResidentTrees;
         var count = Math.Min(_treeCount, trees.Length);
         var season = _world.Season;
         var snowW = Seasons.SnowWeight(season);
@@ -908,7 +932,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     {
         if (!ShadowCastersReady) return;
         var reach = light.W + RtCrownReachMeters;
-        foreach (ref readonly var tree in _residentTrees.AsSpan(0, Math.Min(_treeCount, _residentTrees.Length)))
+        foreach (ref readonly var tree in ResidentTrees[..Math.Min(_treeCount, _resident.Trees.Count)])
         {
             if ((tree.Position.Xz - light.Xz).LengthSquared >= reach * reach) continue;
             var species = Math.Min(tree.SpeciesFlags & 3u, (uint)(RtSpeciesCount - 1));
@@ -1299,8 +1323,6 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             _uploadedBarkRevision = barkRev;
         }
         UpdateStreamingWindow(ctx.Camera.Position.Xz);
-        if (_shrubSource != _residentTrees)
-            UploadShrubs();
 
         if (_treeCount == 0)
         {
@@ -1341,12 +1363,31 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         if (_hasGenerated && handoff.ActiveSide == 0u && key == _lastGenKey)
             return;
 
+        // With simple shading a moving camera gets new trees every other frame, unless it jumps. They reach a little past
+        // the picture's sides, for the frame that keeps them.
+        var viewProjection = ctx.ViewProjectionNoJitter;
+        if (ctx.SimpleShading)
+        {
+            viewProjection *= Matrix4.CreateScale(0.9f, 0.9f, 1f);
+            var isSame = _hasGenerated && (key.TreeCount, key.StreamGeneration, key.Features, key.Detail, key.SeasonBits)
+                == (_lastGenKey.TreeCount, _lastGenKey.StreamGeneration, _lastGenKey.Features, _lastGenKey.Detail, _lastGenKey.SeasonBits);
+            var isNear = (_lastGenKey.CameraPosNear - cameraPosNear).LengthSquared < 0.5f * 0.5f
+                         && Vector3.Dot(_lastGenForward, ctx.Camera.Front) > 0.997f;
+            if (isSame && isNear && !_keptTrees)
+            {
+                _keptTrees = true;
+                return;
+            }
+            _keptTrees = false;
+        }
+        _lastGenForward = ctx.Camera.Front;
+
         _hasGenerated = true;
         _lastGenKey = key;
 
         var gen = new TreeGenUniforms
         {
-            CameraVP = ctx.ViewProjectionNoJitter,
+            CameraVP = viewProjection,
             CascadeVP0 = cascades[0],
             CascadeVP1 = cascades[1],
             CascadeVP2 = cascades[2],
@@ -1416,6 +1457,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         cmd.SetStorageBuffer(7, _counters, writable: true);
         cmd.PushConstants(new TreeFinalizePush { Mode = 3u, NoTask = _taskShaders ? 0u : 1u });
         cmd.Dispatch(1);
+        ListDrawn(cmd, ctx.Camera.Position);
 
         var readbackSlot = _statsWriteSlot % _statsReadback.Length;
         _statsWriteSlot++;
@@ -1471,7 +1513,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         var gen = _world.LevelGeneration;
         var radius = _world.NearTreeDistance;
         return new TreeStream(request, center, rev, gen, radius,
-            Task.Run(() => GatherTreesAround(center, request, radius), request.Token));
+            Streaming.Run(() => GatherTreesAround(center, request, radius), request.Token));
     }
 
     internal void ResetForLevelSwitch()
@@ -1482,10 +1524,9 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         _residentGeneration = -1;
         _uploadedBarkRevision = -1;
         _hasGenerated = false;
-        _shrubSource = null;
         _shrubCount = 0;
         _treeCount = 0;
-        _residentTrees = [];
+        _resident = new TreeWindow([], [], 0f);
         Array.Fill(_arrivals, -1f);
         TreeArrivals.SetData(_arrivals);
     }
@@ -1535,17 +1576,17 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
 
     private void UploadStream(TreeStream stream)
     {
-        var (data, completeRadius) = stream.Work.GetAwaiter().GetResult();
+        (_spareWindow, _resident) = (_resident, stream.Work.GetAwaiter().GetResult());
         UpdateTreeArrivals(stream.Center);
-        _residentTrees = data;
         _streamCenter = stream.Center;
         _residentRevision = stream.LevelRevision;
         _residentGeneration = stream.LevelGeneration;
         _residentRadius = stream.Radius;
-        _completeStreamRadius = completeRadius;
-        _treeCount = data.Length;
+        _completeStreamRadius = _resident.CompleteRadius;
+        _treeCount = _resident.Trees.Count;
         _streamGeneration++;
-        if (_treeCount > 0) _treesBuffer.SetData(data);
+        if (_treeCount > 0) _treesBuffer.SetData(ResidentTrees);
+        UploadShrubs();
         StaticBytes = TreeSpecies.All.Length * Marshal.SizeOf<TreeSpeciesGpu>()
                     + Math.Max(1, _treeCount) * Marshal.SizeOf<TreeInstanceGpu>();
     }
@@ -1590,10 +1631,12 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         }
 
         var chunks = new Chunk[coords.Count];
-        Parallel.For(0, coords.Count, new ParallelOptions { CancellationToken = request.Token },
+        Parallel.For(0, coords.Count, Streaming.ParallelUntil(request.Token),
             i => chunks[i] = _world.GetChunk(coords[i], request.Features));
 
-        var list = new List<TreeInstanceGpu>(4096);
+        var spare = Interlocked.Exchange(ref _spareWindow, null);
+        var list = spare?.Trees ?? new List<TreeInstanceGpu>(4096);
+        list.Clear();
         for (var c = 0; c < chunks.Length; c++)
         {
             var trees = chunks[c].Trees;
@@ -1630,14 +1673,22 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             }
         }
 
-        return new TreeWindow([.. list], MathF.Sqrt(maxDistSq));
+        var shrubs = spare?.Shrubs ?? [];
+        PlaceShrubs(list, shrubs);
+        return new TreeWindow(list, shrubs, MathF.Sqrt(maxDistSq));
     }
 
     private void UploadShrubs()
     {
+        _shrubCount = _resident.Shrubs.Count;
+        if (_shrubCount > 0) _shrubBuffer.SetData(CollectionsMarshal.AsSpan(_resident.Shrubs));
+    }
+
+    private void PlaceShrubs(List<TreeInstanceGpu> trees, List<ShrubInstanceGpu> shrubs)
+    {
         var counts = new Dictionary<Vector2i, int>();
-        var shrubs = new List<ShrubInstanceGpu>();
-        foreach (var tree in _residentTrees)
+        shrubs.Clear();
+        foreach (ref readonly var tree in CollectionsMarshal.AsSpan(trees))
         {
             if (tree.StandCoverage < 0.045f) continue;
             uint hash = unchecked((tree.Seed ^ (tree.Seed >> 16)) * 0x45d9f3bu);
@@ -1658,10 +1709,6 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             shrubs.Add(new ShrubInstanceGpu { Position = new Vector3(xz.X, _world.HeightAt(xz.X, xz.Y), xz.Y), Seed = hash });
             counts[chunk] = count + 1;
         }
-
-        _shrubSource = _residentTrees;
-        _shrubCount = shrubs.Count;
-        if (_shrubCount > 0) _shrubBuffer.SetData(CollectionsMarshal.AsSpan(shrubs));
     }
 
     public void DrawDepth(ICommandList cmd, in Render3DContext ctx)
@@ -1669,7 +1716,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         DrawAll(cmd, ctx, ctx.WritesNormalRoughness ? _stemDepth : _stemDepthOnly,
             ctx.WritesNormalRoughness ? _leafDepth : _leafDepthOnly, NoCascade,
             occlusion: OcclusionCulling && CullsDepth(ctx) ? OcclusionEarly : OcclusionOff);
-        DrawShrubs(cmd, forward: false, ctx.WritesNormalRoughness);
+        DrawShrubs(cmd, ctx.WritesNormalRoughness ? _shrubDepth : _shrubDepthOnly);
     }
 
     public void DrawDepthLate(ICommandList cmd, in Render3DContext ctx)
@@ -1684,9 +1731,9 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
 
     public void DrawForward(ICommandList cmd, in Render3DContext ctx)
     {
-        DrawAll(cmd, ctx, _stemForward.For(ctx.Scene), _leafForward.For(ctx.Scene), NoCascade, bindHeightAtlas: true,
+        DrawAll(cmd, ctx, _stemForward.For(ctx), _leafForward.For(ctx), NoCascade, bindHeightAtlas: true,
             occlusion: OcclusionCulling && ctx.OcclusionFinalDepth is not null ? OcclusionFinal : OcclusionOff);
-        DrawShrubs(cmd, forward: true, writesNormalRoughness: false);
+        DrawShrubs(cmd, _shrubForward.For(ctx), forward: true);
     }
 
     // Reads back last frame's occlusion counts and clears them for this frame's passes.
@@ -1722,7 +1769,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         cmd.FillBuffer(_lateList, LateLeafArgsOffset, 3 * sizeof(uint), 1);
     }
 
-    private void DrawShrubs(ICommandList cmd, bool forward, bool writesNormalRoughness)
+    private void DrawShrubs(ICommandList cmd, Pipeline pipeline, bool forward = false)
     {
         if (ShrubCount == 0) return;
         var shrubUniforms = new ShrubDrawUniforms
@@ -1731,7 +1778,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             Features = _world.FrameFeatures,
             Season = _world.Season
         };
-        cmd.SetPipeline(forward ? _shrubForward : (writesNormalRoughness ? _shrubDepth : _shrubDepthOnly));
+        cmd.SetPipeline(pipeline);
         cmd.SetStorageBuffer(10, _shrubBuffer, writable: false);
         cmd.PushUniforms(11, in shrubUniforms);
         if (forward)
@@ -1739,7 +1786,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             cmd.SetTexture(16, _terrain.HeightAtlas, Sampler.LinearMipmapRepeat);
             cmd.SetTexture(19, _terrain.VistaAtlas, Sampler.LinearMipmapRepeat);
         }
-        cmd.DrawMeshTasks(_shrubCount, 1, 1);
+        _terrain.Groups.Shrub.Draw(cmd, _shrubCount);
     }
 
     /// <summary>The wind that TreeWindSway in tree_common.slang takes.</summary>
@@ -1829,6 +1876,8 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         var push = new DrawPush { FirstBatch = 0u, Cascade = cascade };
         var cameraPass = cascade == NoCascade;
 
+        var groups = _terrain.Groups;
+
         cmd.SetPipeline(stemPipeline);
         cmd.SetStorageBuffer(10, _speciesBuffer, writable: false);
         cmd.SetStorageBuffer(11, _segments, writable: false);
@@ -1842,8 +1891,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         if (cameraPass) _bark.Bind(cmd, shaded: bindHeightAtlas);
         if (cameraPass) BindOcclusion(cmd, hiz, occlusion);
         cmd.PushConstants(in push);
-        if (occlusion == OcclusionLate) cmd.DrawMeshTasksIndirect(_lateList, LateStemArgsOffset);
-        else cmd.DrawMeshTasksIndirect(_counters, StemIndirectOffset);
+        DrawRecords(cameraPass ? groups.Stem : groups.StemShadow, isLeaves: false, LateStemArgsOffset, StemIndirectOffset);
 
         cmd.SetPipeline(leafPipeline);
         cmd.SetStorageBuffer(11, _leaves, writable: false);
@@ -1854,9 +1902,48 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         if (bindHeightAtlas) cmd.SetTexture(18, _twigMaterial, Sampler.AnisotropicRepeat);
         if (cameraPass) BindOcclusion(cmd, hiz, occlusion);
         cmd.PushConstants(in push);
-        if (occlusion == OcclusionLate) cmd.DrawMeshTasksIndirect(_lateList, LateLeafArgsOffset);
-        else cmd.DrawMeshTasksIndirect(_counters, LeafIndirectOffset);
+        DrawRecords(groups.Leaves, isLeaves: true, LateLeafArgsOffset, LeafIndirectOffset);
+
+        void DrawRecords(GroupShape shape, bool isLeaves, int lateOffset, int offset)
+        {
+            if (_drawnArgs is not null)
+            {
+                cmd.SetStorageBuffer(14, _drawn!, writable: false);
+                cmd.SetStorageBuffer(15, _drawnArgs, writable: false);
+                shape.DrawInstances(cmd, _drawnArgs, DrawnArgsOffset(cameraPass ? 0 : (int)cascade + 1, isLeaves));
+            }
+            else if (occlusion == OcclusionLate) cmd.DrawMeshTasksIndirect(_lateList, lateOffset);
+            else cmd.DrawMeshTasksIndirect(_counters, offset);
+        }
     }
+
+    // Lists what each view draws, for the instances that stand in for mesh groups.
+    private void ListDrawn(ICommandList cmd, Vector3 camera)
+    {
+        if (_drawnArgs is null) return;
+        var groups = _terrain.Groups;
+        cmd.FillBuffer(_drawnArgs, 0, DrawnArgsBytes, 0);
+        for (var view = 0; view < DrawnViews; view++)
+        {
+            cmd.FillBuffer(_drawnArgs, DrawnArgsOffset(view, isLeaves: false), sizeof(uint), (uint)(view == 0 ? groups.Stem : groups.StemShadow).IndexCount);
+            cmd.FillBuffer(_drawnArgs, DrawnArgsOffset(view, isLeaves: true), sizeof(uint), (uint)groups.Leaves.IndexCount);
+        }
+        List(_listStems!, _segments, StemIndirectOffset);
+        List(_listLeaves!, _leaves, LeafIndirectOffset);
+
+        void List(ComputePipeline pipeline, GpuBuffer records, int groupsOffset)
+        {
+            cmd.SetComputePipeline(pipeline);
+            cmd.SetStorageBuffer(11, records, writable: false);
+            cmd.SetStorageBuffer(12, _counters, writable: false);
+            cmd.SetStorageBuffer(14, _drawn!, writable: true);
+            cmd.SetStorageBuffer(15, _drawnArgs, writable: true);
+            cmd.PushConstants(new DrawnListPush { Camera = new Vector4(camera, 0f), MaxSegments = MaxStemSegments, MaxLeaves = MaxLeaves });
+            cmd.DispatchIndirect(_counters, groupsOffset);
+        }
+    }
+
+    private static int DrawnArgsOffset(int view, bool isLeaves) => (view * 2 + (isLeaves ? 1 : 0)) * 5 * sizeof(uint);
 
     // The camera passes' shaders read these bindings; a pass that tests nothing gets a stand-in texture.
     private void BindOcclusion(ICommandList cmd, GPUTexture? hiz, uint occlusion)
@@ -1968,6 +2055,8 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
 
     public void Dispose()
     {
+        _drawn?.Dispose();
+        _drawnArgs?.Dispose();
         _speciesBuffer.Dispose();
         _treesBuffer.Dispose();
         TreeArrivals.Dispose();

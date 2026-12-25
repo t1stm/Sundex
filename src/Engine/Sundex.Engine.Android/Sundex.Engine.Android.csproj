@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net11.0-android</TargetFramework>
+    <SupportedOSPlatformVersion>24.0</SupportedOSPlatformVersion>
+    <RootNamespace>Sundex.Engine.Android</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../RenderBackends/Sundex.Engine.Backends.Vulkan/Sundex.Engine.Backends.Vulkan.csproj"/>
+  </ItemGroup>
+  <!-- android.view.Surface and the like come with names that the engine also has. -->
+  <ItemGroup>
+    <Using Remove="Android.App"/>
+    <Using Remove="Android.Widget"/>
+    <Using Remove="Android.OS.Bundle"/>
+  </ItemGroup>
+</Project>

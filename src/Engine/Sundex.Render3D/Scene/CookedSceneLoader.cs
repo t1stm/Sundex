@@ -7,7 +7,8 @@ using Sundex.Engine.Renderer.Textures;
 namespace Sundex.Render3D;
 
 /// <summary>One submesh uploaded to <see cref="MeshPool" /> and its material/blend routing.</summary>
-public readonly record struct LoadedSubmesh(MeshHandle Handle, uint MaterialIndex, bool Transparent);
+/// <param name="MaterialCount">How many materials from <paramref name="MaterialIndex" /> on it has, when several submeshes were joined.</param>
+public readonly record struct LoadedSubmesh(MeshHandle Handle, uint MaterialIndex, bool Transparent, int MaterialCount = 1);
 
 /// <summary>A single cooked <c>.snx.mesh</c> asset registered into a <see cref="Scene3DData" /> with its local AABB.</summary>
 public sealed record LoadedMeshAsset(
@@ -62,19 +63,20 @@ public static class CookedSceneLoader
         return LoadMeshAsset(device, scene, mesh, uri =>
         {
             var path = Path.Combine(folder, Path.ChangeExtension(Uri.UnescapeDataString(uri), ".ktx2"));
-            return File.Exists(path) ? (path, File.OpenRead(path)) : (path, (Stream?)null);
+            return (path, File.Exists(path) ? () => File.OpenRead(path) : null);
         }, textureCache);
     }
 
     /// <summary>
     ///     Loads a pre-read <see cref="CookedMesh" /> and resolves its referenced KTX2 textures through
-    ///     <paramref name="openTexture" /> (supporting folders, <c>.snx.lib</c> and <c>.snx.lvl</c> archives).
+    ///     <paramref name="findTexture" /> (supporting folders, <c>.snx.lib</c> and <c>.snx.lvl</c> archives). It opens
+    ///     a texture only when <paramref name="textureCache" /> doesn't have it.
     /// </summary>
     public static LoadedMeshAsset LoadMeshAsset(
         IGraphicsDevice device,
         Scene3DData scene,
         CookedMesh mesh,
-        Func<string, (string CacheKey, Stream? Stream)> openTexture,
+        Func<string, (string CacheKey, Func<Stream>? Open)> findTexture,
         Dictionary<(string Path, bool Srgb), GPUTexture?> textureCache)
     {
         var records = new MaterialRecord[mesh.Materials.Length];
@@ -99,6 +101,8 @@ public static class CookedSceneLoader
         foreach (var record in records)
             scene.Materials.Add(record);
 
+        if (scene.MergeSubmeshes) mesh = mesh.MergeSubmeshes();
+        var merged = mesh.MaterialSlots.Length > 0;
         var submeshes = new List<LoadedSubmesh>();
         var (lod0, extraLods) = scene.MeshPool.AddSubmeshesWithLods(mesh);
         for (var s = 0; s < lod0.Length; s++)
@@ -106,7 +110,11 @@ public static class CookedSceneLoader
             var (handle, material) = lod0[s];
             var index = Math.Clamp(material, 0, Math.Max(0, records.Length - 1));
             var transparent = records.Length > 0 && records[index].AlphaMode == MaterialAlphaMode.Blend;
-            submeshes.Add(new LoadedSubmesh(handle, materialBase + (uint)index, transparent));
+            submeshes.Add(new LoadedSubmesh(handle, materialBase + (uint)index, transparent,
+                merged && !transparent ? records.Length - index : 1));
+
+            if (!merged && index < records.Length && mesh.Materials[index] is { AlphaMode: CookedAlphaMode.Opaque, HeightTexture: { } height } cooked)
+                scene.Reliefs.Add(handle, mesh, s, LoadTexture(height, srgb: false), cooked.HeightDepth);
 
             if (transparent || extraLods.Length == 0) continue;
             var prev = handle;
@@ -116,7 +124,7 @@ public static class CookedSceneLoader
                 var (lodHandles, screenError) = extraLods[l];
                 if (s >= lodHandles.Length) break;
                 var next = lodHandles[s];
-                var threshold = ComputeLodScreenSize(screenError, l, prevThreshold);
+                var threshold = MeshLods.ScreenSize(screenError, l, prevThreshold);
                 scene.Lods.Link(prev, next, threshold);
                 prev = next;
                 prevThreshold = threshold;
@@ -128,20 +136,13 @@ public static class CookedSceneLoader
         uint LoadTexture(string? uri, bool srgb)
         {
             if (string.IsNullOrEmpty(uri)) return 0;
-            var (key, stream) = openTexture(uri);
-            if (textureCache.TryGetValue((key, srgb), out var texture))
+            var (key, open) = findTexture(uri);
+            if (textureCache.TryGetValue((key, srgb), out var texture)) return MaterialRecord.Texture(texture);
+            if (open is not null)
             {
-                stream?.Dispose();
-                return MaterialRecord.Texture(texture);
-            }
-
-            if (stream is not null)
-            {
-                using (stream)
-                {
-                    var ktx = Ktx2Image.Read(stream);
-                    texture = ktx.CreateTexture(format: ktx.ResolveColorSpace(srgb));
-                }
+                using var stream = open();
+                var ktx = Ktx2Image.Read(stream);
+                texture = ktx.CreateTexture(format: ktx.ResolveColorSpace(srgb));
             }
 
             if (texture is not null)
@@ -170,18 +171,5 @@ public static class CookedSceneLoader
             handles.Add((sub.Transparent, idx));
         }
         return handles;
-    }
-
-    // Converts a cooked LOD's relative geometric ScreenError (fraction of bounding diameter) into the viewport-height
-    // sphere-diameter fraction below which GPU culling switches to that LOD (~2 px error at 1080p), strictly decreasing.
-    private static float ComputeLodScreenSize(float screenError, int extraLodIndex, float previousThreshold)
-    {
-        var raw = screenError > 1e-4f
-            ? 0.0025f / screenError
-            : 0.18f / (1 << Math.Min(extraLodIndex, 6));
-        var clamped = Math.Clamp(raw, 0.005f, 0.5f);
-        if (clamped >= previousThreshold)
-            clamped = MathF.Max(0.002f, previousThreshold * 0.5f);
-        return clamped;
     }
 }

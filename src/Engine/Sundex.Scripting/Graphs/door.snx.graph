@@ -1,0 +1,476 @@
+{
+  "version": 1,
+  "name": "Door",
+  "description": "E opens and closes the object, which turns around its origin. Put that at the bottom of the hinge, and place the door closed.",
+  "variables": [
+    {
+      "name": "openAngle",
+      "type": "Float",
+      "value": 95,
+      "exposed": true
+    },
+    {
+      "name": "seconds",
+      "type": "Float",
+      "value": 0.9,
+      "exposed": true
+    },
+    {
+      "name": "openSound",
+      "type": "String",
+      "value": "",
+      "exposed": true
+    },
+    {
+      "name": "closeSound",
+      "type": "String",
+      "value": "",
+      "exposed": true
+    },
+    {
+      "name": "open",
+      "type": "Bool",
+      "value": false,
+      "exposed": false
+    }
+  ],
+  "nodes": [
+    {
+      "id": "start",
+      "type": "event/onStart",
+      "flows": {
+        "out": {
+          "node": "openHint",
+          "socket": "in"
+        }
+      },
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": "openHint",
+      "type": "object/setHint",
+      "inputs": {
+        "hint": {
+          "value": "Open"
+        }
+      },
+      "position": [
+        260,
+        0
+      ]
+    },
+    {
+      "id": "interact",
+      "type": "event/onInteract",
+      "config": {
+        "hint": "Open"
+      },
+      "flows": {
+        "out": {
+          "node": "toggle",
+          "socket": "in"
+        }
+      },
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "id": "wasOpen",
+      "type": "variable/get",
+      "config": {
+        "variable": "open"
+      },
+      "position": [
+        0,
+        380
+      ]
+    },
+    {
+      "id": "not",
+      "type": "math/not",
+      "inputs": {
+        "a": {
+          "link": {
+            "node": "wasOpen",
+            "socket": "value"
+          }
+        }
+      },
+      "position": [
+        180,
+        380
+      ]
+    },
+    {
+      "id": "toggle",
+      "type": "variable/set",
+      "config": {
+        "variable": "open"
+      },
+      "inputs": {
+        "value": {
+          "link": {
+            "node": "not",
+            "socket": "value"
+          }
+        }
+      },
+      "flows": {
+        "out": {
+          "node": "opens",
+          "socket": "in"
+        }
+      },
+      "position": [
+        380,
+        200
+      ],
+      "comment": "Pressing E while the door moves turns it back."
+    },
+    {
+      "id": "opens",
+      "type": "flow/branch",
+      "inputs": {
+        "condition": {
+          "link": {
+            "node": "toggle",
+            "socket": "value"
+          }
+        }
+      },
+      "flows": {
+        "true": {
+          "node": "playOpen",
+          "socket": "in"
+        },
+        "false": {
+          "node": "playClose",
+          "socket": "in"
+        }
+      },
+      "position": [
+        620,
+        200
+      ]
+    },
+    {
+      "id": "openClip",
+      "type": "variable/get",
+      "config": {
+        "variable": "openSound"
+      },
+      "position": [
+        620,
+        40
+      ]
+    },
+    {
+      "id": "closeClip",
+      "type": "variable/get",
+      "config": {
+        "variable": "closeSound"
+      },
+      "position": [
+        620,
+        400
+      ]
+    },
+    {
+      "id": "playOpen",
+      "type": "audio/play",
+      "inputs": {
+        "clip": {
+          "link": {
+            "node": "openClip",
+            "socket": "value"
+          }
+        }
+      },
+      "flows": {
+        "out": {
+          "node": "closeHint",
+          "socket": "in"
+        }
+      },
+      "position": [
+        860,
+        100
+      ]
+    },
+    {
+      "id": "playClose",
+      "type": "audio/play",
+      "inputs": {
+        "clip": {
+          "link": {
+            "node": "closeClip",
+            "socket": "value"
+          }
+        }
+      },
+      "flows": {
+        "out": {
+          "node": "openAgainHint",
+          "socket": "in"
+        }
+      },
+      "position": [
+        860,
+        360
+      ]
+    },
+    {
+      "id": "closeHint",
+      "type": "object/setHint",
+      "inputs": {
+        "hint": {
+          "value": "Close"
+        }
+      },
+      "flows": {
+        "out": {
+          "node": "turnOpen",
+          "socket": "in"
+        }
+      },
+      "position": [
+        1140,
+        100
+      ]
+    },
+    {
+      "id": "openAgainHint",
+      "type": "object/setHint",
+      "inputs": {
+        "hint": {
+          "value": "Open"
+        }
+      },
+      "flows": {
+        "out": {
+          "node": "turnClosed",
+          "socket": "in"
+        }
+      },
+      "position": [
+        1140,
+        360
+      ]
+    },
+    {
+      "id": "angle",
+      "type": "variable/get",
+      "config": {
+        "variable": "openAngle"
+      },
+      "position": [
+        620,
+        640
+      ]
+    },
+    {
+      "id": "seconds",
+      "type": "variable/get",
+      "config": {
+        "variable": "seconds"
+      },
+      "position": [
+        620,
+        740
+      ]
+    },
+    {
+      "id": "now",
+      "type": "object/getRotation",
+      "config": {
+        "space": "placed"
+      },
+      "position": [
+        620,
+        860
+      ]
+    },
+    {
+      "id": "size",
+      "type": "math/abs",
+      "config": {
+        "type": "float"
+      },
+      "inputs": {
+        "a": {
+          "link": {
+            "node": "angle",
+            "socket": "value"
+          }
+        }
+      },
+      "position": [
+        860,
+        640
+      ]
+    },
+    {
+      "id": "shareOpen",
+      "type": "math/divide",
+      "config": {
+        "type": "float"
+      },
+      "inputs": {
+        "a": {
+          "link": {
+            "node": "now",
+            "socket": "angle"
+          }
+        },
+        "b": {
+          "link": {
+            "node": "size",
+            "socket": "value"
+          }
+        }
+      },
+      "position": [
+        1100,
+        640
+      ]
+    },
+    {
+      "id": "shareLeft",
+      "type": "math/subtract",
+      "config": {
+        "type": "float"
+      },
+      "inputs": {
+        "a": {
+          "value": 1
+        },
+        "b": {
+          "link": {
+            "node": "shareOpen",
+            "socket": "value"
+          }
+        }
+      },
+      "position": [
+        1320,
+        640
+      ]
+    },
+    {
+      "id": "openSeconds",
+      "type": "math/multiply",
+      "config": {
+        "type": "float"
+      },
+      "inputs": {
+        "a": {
+          "link": {
+            "node": "seconds",
+            "socket": "value"
+          }
+        },
+        "b": {
+          "link": {
+            "node": "shareLeft",
+            "socket": "value"
+          }
+        }
+      },
+      "position": [
+        1540,
+        640
+      ],
+      "comment": "A door that is part of the way there takes that much less time."
+    },
+    {
+      "id": "closeSeconds",
+      "type": "math/multiply",
+      "config": {
+        "type": "float"
+      },
+      "inputs": {
+        "a": {
+          "link": {
+            "node": "seconds",
+            "socket": "value"
+          }
+        },
+        "b": {
+          "link": {
+            "node": "shareOpen",
+            "socket": "value"
+          }
+        }
+      },
+      "position": [
+        1320,
+        800
+      ]
+    },
+    {
+      "id": "openRotation",
+      "type": "math/makeVector3",
+      "inputs": {
+        "y": {
+          "link": {
+            "node": "angle",
+            "socket": "value"
+          }
+        }
+      },
+      "position": [
+        1320,
+        200
+      ]
+    },
+    {
+      "id": "turnOpen",
+      "type": "object/rotateTo",
+      "config": {
+        "space": "placed"
+      },
+      "inputs": {
+        "rotation": {
+          "link": {
+            "node": "openRotation",
+            "socket": "value"
+          }
+        },
+        "seconds": {
+          "link": {
+            "node": "openSeconds",
+            "socket": "value"
+          }
+        }
+      },
+      "position": [
+        1560,
+        100
+      ]
+    },
+    {
+      "id": "turnClosed",
+      "type": "object/rotateTo",
+      "config": {
+        "space": "placed"
+      },
+      "inputs": {
+        "seconds": {
+          "link": {
+            "node": "closeSeconds",
+            "socket": "value"
+          }
+        }
+      },
+      "position": [
+        1560,
+        360
+      ]
+    }
+  ]
+}

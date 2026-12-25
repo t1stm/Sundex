@@ -29,11 +29,13 @@ public sealed class SplineGround
     {
         public LevelSpline Spline = spline;
         public RoadLinks? Links; // null until something asks for them
+        public List<RoadJunction>? Junctions; // as the links, which they come from
         public RoadLayout? Layout;
     }
 
     private readonly ConcurrentDictionary<Vector2i, Piece[]> _pieces = new();
     private readonly ConcurrentDictionary<Guid, Cut> _cuts = new();
+    private readonly JunctionIndex _settings = new();
     private LevelSpline[] _splines = [];
     private volatile int _count;
     private volatile int _version; // goes up before and after the splines change
@@ -98,10 +100,20 @@ public sealed class SplineGround
     private static bool IsStamped(LevelSpline spline) => spline.Stamp is not null && spline.Points.Count >= 2;
 
     /// <summary>
-    ///     Takes up the splines that changed and adds the chunks whose ground that may change to <paramref name="touched" />.
-    ///     Gives false when none changed.
+    ///     Takes up the splines that changed, and what was chosen for junctions, and adds the chunks whose ground that may
+    ///     change to <paramref name="touched" />. Gives false when none changed.
     /// </summary>
-    internal bool Sync(List<LevelSpline> level, HashSet<Vector2i> touched)
+    internal bool Sync(List<LevelSpline> level, List<LevelJunction> junctions, HashSet<Vector2i> touched)
+    {
+        if (_settings.Sync(CollectionsMarshal.AsSpan(junctions)) is not { } chosen) return SyncSplines(level, touched);
+        // Whoever began with what was chosen before doesn't keep what comes of it.
+        _version++;
+        RenewJunctions(chosen, touched);
+        SyncSplines(level, touched);
+        return true;
+    }
+
+    private bool SyncSplines(List<LevelSpline> level, HashSet<Vector2i> touched)
     {
         var splines = CollectionsMarshal.AsSpan(level);
         var first = 0;
@@ -120,9 +132,11 @@ public sealed class SplineGround
         foreach (var spline in now)
         {
             if (!IsStamped(spline)) continue;
+            var isKnown = gone.Remove(spline.Id, out var before);
+            // Those that only stand between two that changed.
+            if (isKnown && ReferenceEquals(before, spline)) continue;
             if (spline.Road is not null) roads.Add((spline, null));
-            if (!gone.Remove(spline.Id, out var before)) Add(spline, touched, null);
-            else if (ReferenceEquals(before, spline)) continue;
+            if (before is null) Add(spline, touched, null);
             else if (SameStamp(before, spline))
             {
                 // Its potholes and lines may be others.
@@ -164,11 +178,37 @@ public sealed class SplineGround
             lock (cut)
             {
                 if (cut is { Spline.Road: not null, Layout: { } layout }) before[cut] = layout;
-                (cut.Links, cut.Layout) = (null, null);
+                (cut.Links, cut.Junctions, cut.Layout) = (null, null, null);
             }
         foreach (var (spline, layout) in changed)
             if (layout is not null && _cuts.TryGetValue(spline.Id, out var cut)) before[cut] = layout;
+        TouchChanged(before, touched);
+    }
 
+    // The same after something else was chosen for junctions, which may lead ways over what wasn't paved.
+    private void RenewJunctions(HashSet<LevelJunction> chosen, HashSet<Vector2i> touched)
+    {
+        var before = new Dictionary<Cut, RoadLayout>();
+        foreach (var settings in chosen)
+        {
+            var (from, to) = (ChunkAt(settings.Position - new Vector2(60f)), ChunkAt(settings.Position + new Vector2(60f)));
+            for (var z = from.Y; z <= to.Y; z++)
+            for (var x = from.X; x <= to.X; x++)
+                foreach (var piece in _pieces.GetValueOrDefault(new Vector2i(x, z)) ?? [])
+                    lock (piece.Cut)
+                    {
+                        if (piece.Cut.Junctions is not { } known || !known.Exists(j => (j.Position - settings.Position).Length < JunctionIndex.Reach + 0.1f)) continue;
+                        if (piece.Cut.Layout is { } layout) before[piece.Cut] = layout;
+                        (piece.Cut.Junctions, piece.Cut.Layout) = (null, null);
+                    }
+        }
+        TouchChanged(before, touched);
+    }
+
+    // Works out layouts again, and touches the ground of those that aren't as they were.
+    private void TouchChanged(Dictionary<Cut, RoadLayout> before, HashSet<Vector2i> touched)
+    {
+        Parallel.ForEach(before.Keys, cut => LayoutOf(cut));
         var areas = new List<(Vector2 Min, Vector2 Max)>();
         foreach (var (cut, old) in before)
         {
@@ -202,13 +242,41 @@ public sealed class SplineGround
             ? layout
             : RoadLayout.Alone(RoadPath.Create(spline)!);
 
+    /// <summary>The junctions along a paved road.</summary>
+    /// <param name="asChosen">Whether what was chosen for them counts.</param>
+    internal (RoadLinks? Links, List<RoadJunction> Junctions) JunctionsOf(LevelSpline spline, bool asChosen)
+    {
+        if (!_cuts.TryGetValue(spline.Id, out var cut) || !ReferenceEquals(cut.Spline, spline) || LinksOf(cut) is not { } links) return (null, []);
+        return (links, asChosen ? JunctionsOf(cut, links) : Find(links, asChosen: false));
+    }
+
+    private List<RoadJunction> JunctionsOf(Cut cut, RoadLinks links)
+    {
+        if (Volatile.Read(ref cut.Junctions) is { } known) return known;
+        var version = _version;
+        var junctions = Find(links, asChosen: true);
+        lock (cut)
+        {
+            if (_version != version || !ReferenceEquals(cut.Links, links)) return junctions;
+            return cut.Junctions ??= junctions;
+        }
+    }
+
+    private List<RoadJunction> Find(RoadLinks links, bool asChosen)
+    {
+        return RoadJunction.Along(links, other => _cuts.TryGetValue(other.SplineId, out var there) ? LinksOf(there) : null, InOrderOf, asChosen ? _settings.At : null);
+
+        int InOrderOf(RoadPath a, RoadPath b) =>
+            _cuts.TryGetValue(a.SplineId, out var one) && _cuts.TryGetValue(b.SplineId, out var other) ? InOrder(one.Spline, other.Spline) : a.SplineId.CompareTo(b.SplineId);
+    }
+
     private RoadLayout? LayoutOf(Cut cut)
     {
         if (Volatile.Read(ref cut.Layout) is { } known) return known;
         var version = _version;
         var spline = cut.Spline;
         if (LinksOf(cut) is not { } links) return null;
-        var layout = RoadLayout.Create(links, other => _cuts.TryGetValue(other.SplineId, out var there) ? LinksOf(there) : null, (a, b) => InOrder(SplineOf(a), SplineOf(b)));
+        var layout = RoadLayout.Create(links, other => _cuts.TryGetValue(other.SplineId, out var there) ? LinksOf(there) : null, (a, b) => InOrder(SplineOf(a), SplineOf(b)), JunctionsOf(cut, links));
         lock (cut)
         {
             if (cut.Layout is { } done) return done;
@@ -321,7 +389,7 @@ public sealed class SplineGround
     private static List<(Vector2i Coord, int Segment)> Coverage(LevelSpline spline)
     {
         const float longest = 16f;
-        var reach = new Vector2(Reach(spline));
+        var reach = new Vector2(Reach(spline) + MathF.Abs(spline.Road?.Offset ?? 0f));
         var found = new List<(Vector2i Coord, int Segment)>();
         for (var segment = 0; segment < LevelSplineMath.SegmentCount(spline); segment++)
         {
@@ -420,13 +488,14 @@ public sealed class SplineGround
         var (nearest, place) = (scratch.DistanceSquared, scratch.Place);
         Array.Fill(nearest, reach * reach);
         var origin = new Vector2(coord.X * LevelChunk.Side, coord.Y * LevelChunk.Side);
+        var aside = spline.Road?.Offset ?? 0f;
         foreach (var piece in pieces)
         {
             LevelSplineMath.GetSegmentControls(spline, piece.Segment, out var p0, out var p1, out var p2, out var p3);
-            var a = p0.Xz - origin;
+            var a = At(0f);
             for (var step = 1; step <= StepsPerSegment; step++)
             {
-                var b = LevelSplineMath.Position(p0, p1, p2, p3, (float)step / StepsPerSegment).Xz - origin;
+                var b = At((float)step / StepsPerSegment);
                 var along = b - a;
                 var lengthSquared = along.LengthSquared;
                 var x0 = Math.Max((int)MathF.Ceiling(MathF.Min(a.X, b.X) - reach), 0);
@@ -445,6 +514,14 @@ public sealed class SplineGround
                     place[at] = piece.Segment + (step - 1 + t) / StepsPerSegment;
                 }
                 a = b;
+            }
+
+            // Along the middle of a roadway beside its spline.
+            Vector2 At(float t)
+            {
+                var at = LevelSplineMath.Position(p0, p1, p2, p3, t);
+                if (aside != 0f) at += LevelSplineMath.Aside(LevelSplineMath.Direction(p0, p1, p2, p3, t), aside);
+                return at.Xz - origin;
             }
         }
     }

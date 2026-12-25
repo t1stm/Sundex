@@ -38,6 +38,19 @@ dotnet pack Sundex.slnx -c Release -o artifacts -p:Version=0.0.1-local.1
 
 A local pack ships only the native libraries present under `src/Engine/Sundex.Audio/Native/runtimes` and `src/Engine/Sundex.Physics/Native/runtimes`. Usually that is just the host's.
 
+### Android
+
+You need the .NET 11 SDK with the `android` workload, JDK 21, CMake, Ninja, and the Android SDK with platform 36 and the NDK. Set `ANDROID_HOME` to the Android SDK. Build the native libraries once, then the app.
+
+```sh
+sh build/android-native.sh
+dotnet build -c Release path/to/MyGame.Android
+```
+
+Set `SundexAndroidRuntimes` to `android-arm64` or `android-x64` to build for one of them only.
+
+[Sundex.Engine.Android](src/Engine/Sundex.Engine.Android/README.md) hosts the app.
+
 ## Start a new app
 
 Sundex is published to nuget.org as prerelease packages. Create a console app and add `Sundex.Core`, which brings in Engine, Slug and Reactive, and a render backend.

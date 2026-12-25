@@ -15,11 +15,13 @@
       Assets/Shaders/forest_crown.slang;
       Assets/Shaders/grass_common.slang;
       Assets/Shaders/ground_maps.slang;
+      Assets/Shaders/terrain_paint.slang;
       Assets/Shaders/level_data.slang;
       Assets/Shaders/meadow_lighting.slang;
       Assets/Shaders/meadow_surface.slang;
       Assets/Shaders/perimeter_shrubs.slang;
       Assets/Shaders/road_common.slang;
+      Assets/Shaders/road_paint.slang;
       Assets/Shaders/road_far_common.slang;
       Assets/Shaders/seasons.slang;
       Assets/Shaders/surface_materials.slang;
@@ -35,6 +37,7 @@
       Assets/Shaders/tree_stems.slang;
       Assets/Shaders/tree_twigs.slang;
       Assets/Shaders/turbulence_field.slang;
+      Assets/Shaders/wall_relief.slang;
       Assets/Shaders/water_common.slang;
       Assets/Shaders/wind_field.slang;
       Assets/Shaders/world_terrain.slang

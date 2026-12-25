@@ -42,6 +42,15 @@ public readonly struct Render3DContext
     /// </summary>
     public bool LightShadowMaps { get; init; }
 
+    /// <summary>
+    ///     True when smooth surfaces trace their reflections. <see cref="ICustomGeometry3D.DrawTransparent" /> then finds what
+    ///     r3d_rt_reflection.slang reads at bindings 20 to 28.
+    /// </summary>
+    public bool RtReflections { get; init; }
+
+    /// <summary>As <see cref="ReferenceRenderer3D.SimpleShading" />, for <see cref="LitPipeline.For(in Render3DContext)" />.</summary>
+    public bool SimpleShading { get; init; }
+
     /// <summary>True when a temporal upscaler resolves this frame, so its motion vectors need to be exact.</summary>
     public bool Upscaling { get; init; }
 
@@ -133,6 +142,12 @@ public interface ICustomGeometry3D
 
     /// <summary>Runs compute preparation outside any render pass, before the depth prepass and shadow cascades.</summary>
     void Prepare(ICommandList commands, in Render3DContext context) { }
+
+    /// <summary>
+    ///     Runs compute outside any render pass after <see cref="Render3DContext.OcclusionFinalDepth" /> is built, for what
+    ///     only <see cref="DrawForward" /> draws.
+    /// </summary>
+    void PrepareForward(ICommandList commands, in Render3DContext context) { }
 
     /// <summary>Draws into the main camera depth prepass. View (binding 0) and Frame (binding 8) are bound.</summary>
     void DrawDepth(ICommandList commands, in Render3DContext context) { }

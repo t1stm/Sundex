@@ -177,10 +177,15 @@ public sealed class GpuBuildings : ICustomGeometry3D, IRtGeometryProvider, IDisp
                 _generation++;
             }
             if (tile.Mesh is null && tile.Building is null && building < MostAtOnce)
-                tile.Building = Task.Run(() => Shape(_world, plots, at));
+                tile.Building = StartTile(plots, at);
             if (tile.Building is not null) building++;
             if (tile is { Mesh: not null, Vertices: not null } && IsInView(tile.Mesh.Min, tile.Mesh.Max, planes)) _visible.Add(tile);
         }
+
+        // A tile keeps its mesh for a while past the range, and its boxes stay hidden for as long.
+        foreach (var (at, tile) in _tiles)
+            if (Distance(at, TileSize) > NearRange && tile is { Mesh: not null, Vertices: not null } && IsInView(tile.Mesh.Min, tile.Mesh.Max, planes))
+                _visible.Add(tile);
 
         middle = new Vector2i((int)MathF.Floor(camera.X / BlockSize), (int)MathF.Floor(camera.Y / BlockSize));
         foreach (var offset in NearestBlocks)
@@ -199,7 +204,7 @@ public sealed class GpuBuildings : ICustomGeometry3D, IRtGeometryProvider, IDisp
                 }
             }
             if (block.Shown is null && block.Building is null && building < MostAtOnce)
-                block.Building = Task.Run(() => ShapeBoxes(_world, plots, at));
+                block.Building = StartBlock(plots, at);
             if (block.Building is not null) building++;
             if (block is { Shown: not null, Boxes: not null } && IsInView(block.Shown.Min, block.Shown.Max, planes)) ShowBoxes(at, block, block.Shown.Tiles);
         }
@@ -230,11 +235,15 @@ public sealed class GpuBuildings : ICustomGeometry3D, IRtGeometryProvider, IDisp
         }
     }
 
+    // Apart from Prepare, which would otherwise allocate the closures for each tile in every frame.
+    private Task<NearMesh> StartTile(LevelPlots plots, Vector2i at) => Streaming.Run(() => Shape(_world, plots, at));
+    private Task<FarBoxes> StartBlock(LevelPlots plots, Vector2i at) => Streaming.Run(() => ShapeBoxes(_world, plots, at));
+
     private static bool IsInView(Vector3 min, Vector3 max, ReadOnlySpan<Vector4> planes) =>
         GpuDistantTrees.AabbInFrustum((min + max) * 0.5f, (max - min) * 0.5f, planes);
 
     // The squares up to so many away, nearest first.
-    private static Vector2i[] Around(int reach)
+    internal static Vector2i[] Around(int reach)
     {
         var offsets = new List<Vector2i>();
         for (var z = -reach; z <= reach; z++)
@@ -393,8 +402,8 @@ public sealed class GpuBuildings : ICustomGeometry3D, IRtGeometryProvider, IDisp
 
     public void DrawForward(ICommandList commands, in Render3DContext context)
     {
-        if (_visible.Count > 0) Draw(commands, _forwardPipeline.For(context.Scene), _world.GpuTerrain);
-        if (_visibleBoxes.Count > 0) DrawBoxes(commands, _farForwardPipeline.For(context.Scene), _world.GpuTerrain);
+        if (_visible.Count > 0) Draw(commands, _forwardPipeline.For(context), _world.GpuTerrain);
+        if (_visibleBoxes.Count > 0) DrawBoxes(commands, _farForwardPipeline.For(context), _world.GpuTerrain);
     }
 
     private void Draw(ICommandList commands, Pipeline pipeline, GpuTerrain? shadeWith)

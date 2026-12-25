@@ -35,6 +35,9 @@ public static class CollisionLayers
     public const ulong Character = 1 << 3;
     public const ulong Sensor = 1 << 4;
     public const ulong Water = 1UL << 5;
+
+    /// <summary>Things that go where the app moves them, such as doors. Characters step aside for them.</summary>
+    public const ulong Moving = 1UL << 6;
     public const ulong All = ulong.MaxValue;
 
     /// <summary>What a walking character runs into: everything but sensors and water volumes.</summary>

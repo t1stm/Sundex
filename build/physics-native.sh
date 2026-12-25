@@ -55,7 +55,8 @@ case $rid in
         ;;
     *)
         cflags="$flags -fPIC -fvisibility=hidden"
-        lflags="-lpthread -lm"
+        # Android has its threads in libc.
+        case $rid in android-*) lflags="-lm" ;; *) lflags="-lpthread -lm" ;; esac
         outlib="$out/libsundex_physics.so"
         ;;
 esac

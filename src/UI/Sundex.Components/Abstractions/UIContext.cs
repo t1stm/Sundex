@@ -19,7 +19,7 @@ using Sundex.Reactive;
 namespace Sundex.Components.Abstractions;
 
 [PreloadGraphicsContext]
-public class UIContext : IGamePreloadable
+public partial class UIContext : IGamePreloadable
 {
     private static IAssetProvider _assetProvider = null!;
     private static IFontProvider _fontProvider = null!;
@@ -631,6 +631,7 @@ public class UIContext : IGamePreloadable
                 }
 
             CapturedElement = pressHandler ?? winner;
+            _pressHandled = pressHandler != null;
 
             UIElement? focusable = null;
             for (var element = winner; element != null; element = element.Parent)
@@ -774,6 +775,7 @@ public class UIContext : IGamePreloadable
         if (IsInSubtree(HoverTarget, subtreeRoot)) HoverTarget = null;
         if (IsInSubtree(_lastPressTarget, subtreeRoot)) _lastPressTarget = null;
         if (IsInSubtree(FocusedElement, subtreeRoot)) Blur();
+        ForgetTouches(subtreeRoot);
 
         // Finding 2.3: a removed element leaves the hover and press chains quietly. Left in, the next
         // pointer update would call its OnHoverExit on a tree that may already be disposed.

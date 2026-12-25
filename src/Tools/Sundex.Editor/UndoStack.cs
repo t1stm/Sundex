@@ -10,6 +10,22 @@ public interface IUndoCommand
     string Description { get; }
     void Undo();
     void Redo();
+
+    /// <summary>
+    ///     What it changes: the IDs of things in the level and the coordinates of its chunks. An edit can be taken back out
+    ///     of order when no later one touches the same. Null when it can't tell, and so may touch anything.
+    /// </summary>
+    IEnumerable<object>? Touched => null;
+}
+
+/// <summary>Takes back an earlier edit that others came after.</summary>
+public sealed class TakeBackCommand(IUndoCommand edit) : IUndoCommand
+{
+    public IUndoCommand Edit => edit;
+    public string Description { get; } = $"Undo: {edit.Description}";
+    public IEnumerable<object>? Touched => edit.Touched;
+    public void Undo() => edit.Redo();
+    public void Redo() => edit.Undo();
 }
 
 /// <summary>A command a later edit of the same thing can fold into, so one slider drag is one undo step.</summary>
@@ -25,6 +41,7 @@ public sealed class ChunkEditCommand(
     string description,
     IReadOnlyList<(Vector2i Coord, LevelChunk? Before, LevelChunk? After)> changes) : IUndoCommand
 {
+    public IEnumerable<object>? Touched => changes.Select(c => (object)c.Coord);
     public string Description { get; } = description;
 
     public void Undo()
@@ -52,6 +69,7 @@ public sealed class ObjectsEditCommand(LevelRuntime runtime, string description,
 {
     private ObjectChange[] _changes = [.. changes];
 
+    public IEnumerable<object>? Touched => _changes.Select(c => (object)c.Id);
     public string Description { get; } = description;
 
     public void Undo()
@@ -97,6 +115,7 @@ public sealed class MaterialEditCommand(Level level, SurfaceMaterial? before, Su
     private readonly SurfaceMaterial? _before = before;
     private SurfaceMaterial? _after = after;
 
+    public IEnumerable<object>? Touched => [$"material {(_after ?? _before)!.Id}"];
     public string Description => _before is null ? $"Add material {_after?.Name}" : $"Edit material {_before.Name}";
 
     public void Undo() => Apply(_after, _before);
@@ -116,7 +135,7 @@ public sealed class MaterialEditCommand(Level level, SurfaceMaterial? before, Su
         if (to is null) level.Materials.RemoveCustom(id);
         else level.Materials.Set(to);
         var vegetation = from is null || to is null || from.Variant != to.Variant ||
-                         from.Grass != to.Grass || from.Trees != to.Trees;
+                         from.Grass != to.Grass || from.Trees != to.Trees || from.GrassHeight != to.GrassHeight;
         level.NotifyMaterialChanged(vegetation, affectsBark: from?.IsBark == true || to?.IsBark == true);
         onApplied();
     }
@@ -131,6 +150,7 @@ public sealed class EnvironmentEditCommand(
 {
     private LevelEnvironment _after = after;
 
+    public IEnumerable<object>? Touched => ["environment"];
     public string Description => "Edit environment";
 
     public void Undo() => Apply(before);
@@ -163,6 +183,7 @@ public sealed class SwitchLevelCommand(string description, Level before, Level a
 /// <summary>Groups multiple undo commands into one atomic step (e.g. deleting a custom material and remapping its chunks).</summary>
 public sealed class CompositeUndoCommand(string description, IReadOnlyList<IUndoCommand> commands) : IUndoCommand
 {
+    public IEnumerable<object>? Touched => commands.Any(c => c.Touched is null) ? null : commands.SelectMany(c => c.Touched!);
     public string Description { get; } = description;
 
     public void Undo()
@@ -203,11 +224,30 @@ public sealed class SplineEditCommand(Level level, LevelSpline? before, LevelSpl
     private readonly LevelSpline? _before = before;
     private LevelSpline? _after = after;
 
+    public IEnumerable<object>? Touched => [(_after ?? _before)!.Id];
     public string Description => _before is null ? $"Add spline {_after?.Name}"
         : _after is null ? $"Delete spline {_before.Name}" : $"Edit spline {_before.Name}";
 
-    public void Undo() => Apply(_before);
-    public void Redo() => Apply(_after);
+    public void Undo()
+    {
+        PutBack();
+        Finish();
+    }
+
+    public void Redo()
+    {
+        Apply(_after);
+        Finish();
+    }
+
+    /// <summary>Undoes the edit but leaves the terrain to <see cref="Finish" />, for undoing several at once.</summary>
+    internal void PutBack() => Apply(_before);
+
+    internal void Finish()
+    {
+        level.SyncSplines();
+        onApplied();
+    }
 
     public bool TryMerge(IUndoCommand next)
     {
@@ -234,8 +274,6 @@ public sealed class SplineEditCommand(Level level, LevelSpline? before, LevelSpl
         {
             level.Splines.Insert(Math.Clamp(index, 0, level.Splines.Count), state);
         }
-        level.SyncSplines();
-        onApplied();
     }
 }
 
@@ -248,6 +286,7 @@ public sealed class SplineChangeCommand(Guid splineId, string description, IRead
 {
     private IReadOnlyList<IUndoCommand> _steps = steps;
 
+    public IEnumerable<object>? Touched => _steps.Any(s => s.Touched is null) ? null : _steps.SelectMany(s => s.Touched!).Append(SplineId);
     public string Description { get; } = description;
     public Guid SplineId { get; } = splineId;
 
@@ -266,7 +305,11 @@ public sealed class SplineChangeCommand(Guid splineId, string description, IRead
     /// <summary>Undoes the edit for the gesture's next step, which refreshes the UI itself.</summary>
     public void TakeBack()
     {
-        for (var i = _steps.Count - 1; i >= 0; i--) _steps[i].Undo();
+        SplineEditCommand? last = null;
+        for (var i = _steps.Count - 1; i >= 0; i--)
+            if (_steps[i] is SplineEditCommand edit) (last = edit).PutBack();
+            else _steps[i].Undo();
+        last?.Finish();
     }
 
     public bool TryMerge(IUndoCommand next)
@@ -331,6 +374,7 @@ public sealed class LightEditCommand(
     private readonly LevelLight? _before = before;
     private LevelLight? _after = after;
 
+    public IEnumerable<object>? Touched => [(_after ?? _before)!.Id];
     public string Description => _before is null ? $"Add light {_after?.Name}"
         : _after is null ? $"Delete light {_before.Name}" : $"Edit light {_before.Name}";
 
@@ -367,6 +411,7 @@ public sealed class VolumeEditCommand(
     private readonly LevelVolume? _before = before;
     private LevelVolume? _after = after;
 
+    public IEnumerable<object>? Touched => [(_after ?? _before)!.Id];
     public string Description => _before is null ? $"Add volume {_after?.Name}"
         : _after is null ? $"Delete volume {_before.Name}" : $"Edit volume {_before.Name}";
 
@@ -403,6 +448,7 @@ public sealed class AudioEmitterEditCommand(
     private readonly LevelAudioEmitter? _before = before;
     private LevelAudioEmitter? _after = after;
 
+    public IEnumerable<object>? Touched => [(_after ?? _before)!.Id];
     public string Description => _before is null ? $"Add audio emitter {_after?.Name}"
         : _after is null ? $"Delete audio emitter {_before.Name}" : $"Edit audio emitter {_before.Name}";
 
@@ -439,6 +485,7 @@ public sealed class WaterBodyEditCommand(
     private readonly LevelWaterBody? _before = before;
     private LevelWaterBody? _after = after;
 
+    public IEnumerable<object>? Touched => [(_after ?? _before)!.Id];
     public string Description => _before is null ? $"Add water {_after?.Name}"
         : _after is null ? $"Delete water {_before.Name}" : $"Edit water {_before.Name}";
 
@@ -469,6 +516,7 @@ public sealed class BookmarkEditCommand(Level level, LevelBookmark? before, Leve
 {
     private int _index = before is { } old ? level.Bookmarks.FindIndex(b => b.Id == old.Id) : level.Bookmarks.Count;
 
+    public IEnumerable<object>? Touched => [(after ?? before)!.Id];
     public string Description => before is null ? $"Add bookmark {after?.Name}"
         : after is null ? $"Delete bookmark {before.Name}" : $"Edit bookmark {after.Name}";
 
@@ -489,6 +537,26 @@ public sealed class BookmarkEditCommand(Level level, LevelBookmark? before, Leve
     }
 }
 
+/// <summary>Adds, edits, or removes what was chosen for a junction.</summary>
+public sealed class JunctionEditCommand(Level level, LevelJunction? before, LevelJunction? after, Action onApplied) : IUndoCommand
+{
+    public IEnumerable<object>? Touched => [(after ?? before)!.Id];
+    public string Description => after is null ? "Reset junction" : "Edit junction";
+
+    public void Undo() => Apply(before);
+    public void Redo() => Apply(after);
+
+    private void Apply(LevelJunction? state)
+    {
+        var id = (before ?? after)!.Id;
+        var at = level.Junctions.FindIndex(j => j.Id == id);
+        if (at >= 0 && state is not null) level.Junctions[at] = state;
+        else if (at >= 0) level.Junctions.RemoveAt(at);
+        else if (state is not null) level.Junctions.Add(state);
+        onApplied();
+    }
+}
+
 /// <summary>Adds, edits, or removes one <see cref="LevelSpawn" /> by ID.</summary>
 public sealed class SpawnEditCommand(
     Level level,
@@ -500,6 +568,7 @@ public sealed class SpawnEditCommand(
     private readonly LevelSpawn? _before = before;
     private LevelSpawn? _after = after;
 
+    public IEnumerable<object>? Touched => [(_after ?? _before)!.Value.Id];
     public string Description => _before is null ? $"Add spawn {_after?.Name}"
         : _after is null ? $"Delete spawn {_before?.Name}" : $"Edit spawn {_before?.Name}";
 
@@ -544,6 +613,7 @@ public sealed class ExclusionsEditCommand(
     IReadOnlyList<VegetationExclusion> after,
     Action? onApplied = null) : IUndoCommand
 {
+    public IEnumerable<object>? Touched => ["cleared vegetation"];
     public string Description { get; } = description;
 
     public void Undo() => Apply(before);
@@ -583,6 +653,7 @@ public sealed class ImportsEditCommand(
 /// <summary>Makes <see cref="PrefabChanges" /> to the level, and takes them back.</summary>
 public sealed class PrefabInstancesCommand(LevelRuntime runtime, string description, PrefabChanges changes) : IUndoCommand
 {
+    public IEnumerable<object>? Touched => changes.Ids;
     public string Description { get; } = description;
 
     public void Undo()
@@ -794,6 +865,12 @@ public sealed class UndoStack(int maxDepth = 128)
     public bool IsDirty => _undo.Count != _savedIndex;
     public int Count => _undo.Count;
 
+    /// <summary>The command that <see cref="Undo" /> would take back next, or null.</summary>
+    public IUndoCommand? Last => _undo.Count > 0 ? _undo[^1] : null;
+
+    /// <summary>The commands that can be undone, oldest first.</summary>
+    public IReadOnlyList<IUndoCommand> Done => _undo;
+
     /// <summary>The last command while a later one could still fold into it, or null.</summary>
     public IUndoCommand? OpenCommand => _gestureOpen && _undo.Count > 0 ? _undo[^1] : null;
 
@@ -830,6 +907,34 @@ public sealed class UndoStack(int maxDepth = 128)
         cmd.Undo();
         _redo.Add(cmd);
         return true;
+    }
+
+    /// <summary>
+    ///     Takes back one of the <see cref="Done" /> edits and keeps those that came after it. That's a step of its own to
+    ///     undo. Returns the later edit that stands in the way when it can't, or null.
+    /// </summary>
+    public IUndoCommand? TakeBack(IUndoCommand edit)
+    {
+        var at = _undo.LastIndexOf(edit);
+        if (at < 0) throw new ArgumentException("It isn't one of the edits that can be undone.", nameof(edit));
+        if (at == _undo.Count - 1)
+        {
+            Undo();
+            return null;
+        }
+        // An edit and what took it back later leave things as they were.
+        var gone = new HashSet<IUndoCommand>();
+        foreach (var command in _undo)
+            if (command is TakeBackCommand back) gone.UnionWith([back, back.Edit]);
+        var touched = edit.Touched?.ToHashSet();
+        for (var i = at + 1; i < _undo.Count; i++)
+            if (!gone.Contains(_undo[i]) && (touched is null || _undo[i].Touched?.Any(touched.Contains) != false))
+                return _undo[i];
+        var takeBack = new TakeBackCommand(edit);
+        takeBack.Redo();
+        _gestureOpen = false;
+        Push(takeBack);
+        return null;
     }
 
     public bool Redo()

@@ -11,13 +11,17 @@ namespace Sundex.Engine.Input;
 /// <param name="previousButtons">Buttons held at the previous update.</param>
 /// <param name="pressed">Press events since the last update, including completed clicks.</param>
 /// <param name="released">Release events since the last update, including completed clicks.</param>
+/// <param name="isTouch">Whether a finger moves it. Between touches it's off the screen, at -1, -1.</param>
 public readonly struct PointerInput(Vector2 position, Vector2 delta, Vector2 scrollDelta, uint buttons,
-    uint previousButtons, uint pressed = 0, uint released = 0)
+    uint previousButtons, uint pressed = 0, uint released = 0, bool isTouch = false)
 {
     private readonly uint _buttons = buttons;
     private readonly uint _previousButtons = previousButtons;
     private readonly uint _pressed = pressed | (buttons & ~previousButtons);
     private readonly uint _released = released | (previousButtons & ~buttons);
+
+    /// <summary>Whether this is a finger on a touch screen rather than a mouse.</summary>
+    public bool IsTouch { get; } = isTouch;
 
     public Vector2 Position { get; } = position;
     public Vector2 Delta { get; } = delta;

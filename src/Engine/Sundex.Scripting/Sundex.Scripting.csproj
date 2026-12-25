@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>Sundex.Scripting</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Sundex.ECS\Sundex.ECS.csproj"/>
+    <ProjectReference Include="..\Sundex.ECS.Generator\Sundex.ECS.Generator.csproj"
+                      OutputItemType="Analyzer" ReferenceOutputAssembly="false"/>
+  </ItemGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="Graphs\*.snx.graph" LogicalName="%(Filename)%(Extension)"/>
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Sundex.Scripting.Tests"/>
+  </ItemGroup>
+
+</Project>

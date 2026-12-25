@@ -11,6 +11,9 @@ public static const uint PartYieldingRoadway = 3u;
 public static const uint PartRail = 4u;
 public static const uint PartConcrete = 5u;
 public static const uint PartSteel = 6u;
+public static const uint PartStone = 7u;
+public static const uint PartWood = 8u;
+public static const float ArchRing = 100.0;
 
 public struct RoadVertexIn
 {

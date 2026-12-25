@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using OpenTK.Graphics.Vulkan;
 
 namespace Sundex.Engine.Backends.Vulkan;
@@ -9,7 +10,7 @@ public unsafe partial class VkGraphicsDevice
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_inFrame) throw new InvalidOperationException("A frame is already open.");
 
-        if (_window is IGameHost host && host.VSync != _vsync)
+        if (_window.Host is { } host && host.VSync != _vsync)
         {
             _vsync = host.VSync;
             _swapchainDirty = true;
@@ -20,7 +21,7 @@ public unsafe partial class VkGraphicsDevice
         WaitForTimeline(frame.TimelineValue);
         frame.Reset();
         BlasCompactor?.OnFrameSlotCompleted(CurrentFrameIndex);
-        AsScratchPool?.BeginFrame();
+        AsScratchPool?.BeginFrame(CurrentFrameIndex);
 
         while (_crossThreadRetire.TryDequeue(out var action))
             frame.AddRetired(action);
@@ -60,9 +61,9 @@ public unsafe partial class VkGraphicsDevice
         if (HasAcquiredSwapchainImage && Swapchain.IsValid)
         {
             var presentRes = Swapchain.Present(_graphicsQueue, AcquiredImageIndex);
-            if (presentRes is VkResult.ErrorOutOfDateKhr or VkResult.SuboptimalKhr)
+            if (presentRes == VkResult.ErrorOutOfDateKhr || (presentRes == VkResult.SuboptimalKhr && !Swapchain.IsRotated))
                 _swapchainDirty = true;
-            else if (presentRes != VkResult.Success)
+            else if (presentRes is not (VkResult.Success or VkResult.SuboptimalKhr))
                 Check(presentRes, "vkQueuePresentKHR");
         }
 
@@ -71,6 +72,14 @@ public unsafe partial class VkGraphicsDevice
     }
 
     internal void TrackPendingReadback(VkReadbackResource rb) => _pendingReadbacks.Add(rb);
+
+    /// <summary>Submits what was recorded so far, waits for the GPU and logs how long it took.</summary>
+    internal void FinishStep(string name)
+    {
+        var start = Stopwatch.GetTimestamp();
+        WaitForTimeline(FlushGraphicsMidFrame());
+        _logger.Information("[GPU] {Name} took {Milliseconds:F1} ms", name, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
+    }
 
     internal ulong FlushGraphicsMidFrame()
     {
@@ -154,13 +163,16 @@ public unsafe partial class VkGraphicsDevice
 
         var sigSems = stackalloc VkSemaphoreSubmitInfo[2];
         uint sigCount = 0;
-        sigSems[sigCount++] = new VkSemaphoreSubmitInfo
+        if (!_usesSubmitFences)
         {
-            sType = VkStructureType.StructureTypeSemaphoreSubmitInfo,
-            semaphore = _timeline,
-            value = nextTimeline,
-            stageMask = VkPipelineStageFlagBits2.PipelineStage2AllCommandsBit
-        };
+            sigSems[sigCount++] = new VkSemaphoreSubmitInfo
+            {
+                sType = VkStructureType.StructureTypeSemaphoreSubmitInfo,
+                semaphore = _timeline,
+                value = nextTimeline,
+                stageMask = VkPipelineStageFlagBits2.PipelineStage2AllCommandsBit
+            };
+        }
         if (HasAcquiredSwapchainImage && Swapchain.IsValid && _commands.InFrameEndSubmit)
         {
             sigSems[sigCount++] = new VkSemaphoreSubmitInfo
@@ -181,7 +193,7 @@ public unsafe partial class VkGraphicsDevice
             signalSemaphoreInfoCount = sigCount,
             pSignalSemaphoreInfos = sigSems
         };
-        Check(Vk.QueueSubmit2(_graphicsQueue, 1, &submitInfo, VkFence.Zero), "vkQueueSubmit2");
+        Check(Vk.QueueSubmit2(_graphicsQueue, 1, &submitInfo, _usesSubmitFences ? RentSubmitFence(nextTimeline) : VkFence.Zero), "vkQueueSubmit2");
         return nextTimeline;
     }
 }

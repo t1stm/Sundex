@@ -11,8 +11,11 @@ internal unsafe partial class VkShaderResource
         var vertEntry = bundle.FindEntryPoint(ShaderStage.Vertex);
         var fragEntry = bundle.FindEntryPoint(ShaderStage.Fragment);
         var compEntry = bundle.FindEntryPoint(ShaderStage.Compute);
-        var taskEntry = bundle.FindEntryPoint(ShaderStage.Task);
-        var meshEntry = bundle.FindEntryPoint(ShaderStage.Mesh);
+        // A shader with both a mesh and a vertex stage has the latter for devices without mesh shaders.
+        var isMesh = vk.Capabilities.SupportsMeshShaders || vertEntry is null;
+        var taskEntry = isMesh ? bundle.FindEntryPoint(ShaderStage.Task) : null;
+        var meshEntry = isMesh ? bundle.FindEntryPoint(ShaderStage.Mesh) : null;
+        if (meshEntry is not null) vertEntry = null;
 
         var hasGraphics = (vertEntry is not null || meshEntry is not null) && fragEntry is not null;
         var hasCompute = compEntry is not null;
@@ -89,7 +92,7 @@ internal unsafe partial class VkShaderResource
                 var layoutInfo = new VkDescriptorSetLayoutCreateInfo
                 {
                     sType = VkStructureType.StructureTypeDescriptorSetLayoutCreateInfo,
-                    flags = VkDescriptorSetLayoutCreateFlagBits.DescriptorSetLayoutCreatePushDescriptorBit,
+                    flags = vk.PoolsDescriptors ? 0 : VkDescriptorSetLayoutCreateFlagBits.DescriptorSetLayoutCreatePushDescriptorBit,
                     bindingCount = (uint)set0Bindings.Length,
                     pBindings = set0Bindings.Length > 0 ? pBindings : null
                 };

@@ -32,6 +32,23 @@ public struct StemTube
     public property uint TriangleCount { get { return PatchSides * PatchRows * 2u; } }
     public property uint Patches { get { return Rows > 4u || Sides > 10u ? divideUp(Sides) * divideUp(Rows) : 1u; } }
 
+    // The place in the tube of a vertex of an instance's grid, which is as large as the most detailed tube without relief.
+    public uint GridVertex(uint vertex, uint sides)
+    {
+        return min(vertex / (sides + 1u), PatchRows) * (PatchSides + 1u) + min(vertex % (sides + 1u), PatchSides);
+    }
+
+    // Lowers its detail to what an instance's grid holds.
+    [mutating]
+    public void FitGrid()
+    {
+        Sides0 = min(Sides0, GridSides);
+        Sides1 = min(Sides1, GridSides);
+        Sides = min(Sides, GridSides);
+        Rows = min(Rows, GridRows);
+        SelectPatch(0u);
+    }
+
     static uint divideUp(uint quads) { return (quads + PatchQuads - 1u) / PatchQuads; }
 
     [mutating]
@@ -51,6 +68,9 @@ public struct StemTube
 };
 
 static const uint PatchQuads = 7u; // 8 x 8 vertices
+public static const uint GridSides = 8u; // of GpuTrees' stem shapes
+public static const uint GridRows = 2u;
+public static const uint ShadowGridSides = 4u;
 
 public struct StemPoint
 {

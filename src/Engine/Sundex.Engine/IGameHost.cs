@@ -32,9 +32,38 @@ public interface IGameHost
     /// <summary>Whether frames wait for the display.</summary>
     VSyncMode VSync { get; set; }
 
+    /// <summary>The most frames to draw in a second, or 0 for as many as <see cref="VSync" /> lets through.</summary>
+    int FrameRateLimit
+    {
+        get => 0;
+        set { }
+    }
+
+    /// <summary>The graphics drivers that the player can choose from, the system's first. Empty when there's no choice.</summary>
+    IReadOnlyList<string> GraphicsDrivers => [];
+
+    /// <summary>The one of <see cref="GraphicsDrivers" /> that the next start uses.</summary>
+    string GraphicsDriver
+    {
+        get => "";
+        set { }
+    }
+
     string Title { get; set; }
     MouseCursor Cursor { get; set; }
     string ClipboardString { get; set; }
 
     void Close();
+
+    /// <summary>Whether the player uses a touch screen, so that a game shows controls on it.</summary>
+    bool HasTouchScreen => false;
+
+    /// <summary>
+    ///     Parts of the window at its left, top, right and bottom edges, in logical pixels, that a camera cutout or
+    ///     rounded corners hide. The picture fills them, but keep controls out.
+    /// </summary>
+    Vector4 SafeArea => Vector4.Zero;
+
+    /// <summary>Shows or hides the on-screen keyboard, where the system has one.</summary>
+    void ShowKeyboard(bool show) { }
 }

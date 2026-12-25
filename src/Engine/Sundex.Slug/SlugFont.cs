@@ -38,11 +38,11 @@ public sealed class SlugFont
     private SlugFontFallback? _fallback;
     private SlugFontData? _builtData;
 
-    private SlugFont(FontFamily family)
+    private SlugFont(FontFamily family, FontStyle style = FontStyle.Regular)
     {
         // Size is chosen after metrics are known, so create a probe font just to read UnitsPerEm.
-        var unitsPerEm = family.CreateFont(16).FontMetrics.UnitsPerEm;
-        _font = family.CreateFont(unitsPerEm);
+        var unitsPerEm = family.CreateFont(16, style).FontMetrics.UnitsPerEm;
+        _font = family.CreateFont(unitsPerEm, style);
         _fontMetrics = _font.FontMetrics;
 
         Metrics = new SlugFontMetrics(
@@ -93,7 +93,7 @@ public sealed class SlugFont
     public SlugFontData SlugData => _slugData.Value;
 
     /// <summary>Wraps an already-loaded <see cref="FontFamily" /> (e.g. from <see cref="SystemFonts" />).</summary>
-    internal static SlugFont FromFamily(FontFamily family) => new(family);
+    internal static SlugFont FromFamily(FontFamily family, FontStyle style) => new(family, style);
 
     /// <summary>Parses a font from a TrueType or OpenType stream. The stream is read in full here.</summary>
     public static SlugFont Load(Stream stream)

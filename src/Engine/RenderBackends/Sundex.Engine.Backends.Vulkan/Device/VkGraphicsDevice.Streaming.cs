@@ -25,11 +25,12 @@ public unsafe partial class VkGraphicsDevice
     public void Preload(GPUTexture texture)
     {
         VkTextureResource texRes;
-        var uploader = new StreamingTextureUploader();
+        StreamingTextureUploader uploader;
         lock (texture.Backing)
         {
             texRes = texture.Backing.Get<VkTextureResource>(this)
                   ?? texture.Backing.Set(this, new VkTextureResource(this));
+            uploader = new StreamingTextureUploader(texRes);
             texRes.EnsureAllocated(texture, concurrentTransfer: true);
             if (!texture.Upload(uploader))
             {
@@ -233,7 +234,7 @@ public unsafe partial class VkGraphicsDevice
         }
     }
 
-    private sealed class StreamingTextureUploader : ITextureUploader
+    private sealed class StreamingTextureUploader(VkTextureResource texture) : ITextureUploader
     {
         public readonly List<(int Mip, int Layer, byte[] Data)> Regions = [];
         public int TotalBytes { get; private set; }
@@ -248,6 +249,7 @@ public unsafe partial class VkGraphicsDevice
 
         public void UploadRaw(int mip, int layer, ReadOnlySpan<byte> data)
         {
+            data = texture.ImageData(mip, data);
             Regions.Add((mip, layer, [.. data]));
             TotalBytes += (data.Length + 15) & ~15;
         }

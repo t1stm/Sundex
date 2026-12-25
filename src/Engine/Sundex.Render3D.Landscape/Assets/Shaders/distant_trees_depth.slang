@@ -30,6 +30,32 @@ struct DepthNormalCoverageOutput
 
 groupshared DistantTreeSurvivorGpu sTrees[64];
 
+DistantTreeDepthVertex treeVertex(DistantTreeSurvivorGpu rec, uint corner)
+{
+    float3 basePos = rec.BaseHeight.xyz;
+    float height = rec.BaseHeight.w;
+    float2 rightXZ = rec.RightHalfWidth.xy;
+    float halfWidth = rec.RightHalfWidth.z;
+    float3 right = float3(rightXZ.x, 0.0, rightXZ.y);
+#ifndef DEPTH_ONLY
+    float3 toCam = float3(rightXZ.y, 0.0, -rightXZ.x);
+#endif
+
+    float sideSign = (corner & 1u) == 0u ? -1.0 : 1.0;
+    float topFrac = (corner >= 2u) ? 1.0 : 0.0;
+
+    float3 worldPos = basePos + right * (sideSign * halfWidth) + float3(0.0, topFrac * height, 0.0);
+
+    DistantTreeDepthVertex o;
+    o.Pos = ViewClip(worldPos);
+    o.Uv = float2(sideSign, topFrac);
+    o.Meta = rec.Meta;
+#ifndef DEPTH_ONLY
+    o.Normal = normalize(toCam * 0.7 + float3(0.0, 0.7, 0.0));
+#endif
+    return o;
+}
+
 [shader("mesh")]
 [outputtopology("triangle")]
 [numthreads(128, 1, 1)]
@@ -55,35 +81,7 @@ void meshMain(
     GroupMemoryBarrierWithGroupSync();
 
     uint vertCount = treeCount * 4u;
-    for (uint v = gtid; v < vertCount; v += 128u)
-    {
-        uint treeIdx = v >> 2u;
-        uint corner = v & 3u;
-        DistantTreeSurvivorGpu rec = sTrees[treeIdx];
-
-        float3 basePos = rec.BaseHeight.xyz;
-        float height = rec.BaseHeight.w;
-        float2 rightXZ = rec.RightHalfWidth.xy;
-        float halfWidth = rec.RightHalfWidth.z;
-        float3 right = float3(rightXZ.x, 0.0, rightXZ.y);
-#ifndef DEPTH_ONLY
-        float3 toCam = float3(rightXZ.y, 0.0, -rightXZ.x);
-#endif
-
-        float sideSign = (corner & 1u) == 0u ? -1.0 : 1.0;
-        float topFrac = (corner >= 2u) ? 1.0 : 0.0;
-
-        float3 worldPos = basePos + right * (sideSign * halfWidth) + float3(0.0, topFrac * height, 0.0);
-
-        DistantTreeDepthVertex o;
-        o.Pos = ViewClip(worldPos);
-        o.Uv = float2(sideSign, topFrac);
-        o.Meta = rec.Meta;
-#ifndef DEPTH_ONLY
-        o.Normal = normalize(toCam * 0.7 + float3(0.0, 0.7, 0.0));
-#endif
-        verts[v] = o;
-    }
+    for (uint v = gtid; v < vertCount; v += 128u) verts[v] = treeVertex(sTrees[v >> 2u], v & 3u);
 
     if (gtid < treeCount * 2u)
     {
@@ -93,6 +91,17 @@ void meshMain(
             ? uint3(baseV, baseV + 1u, baseV + 2u)
             : uint3(baseV + 1u, baseV + 3u, baseV + 2u);
     }
+}
+
+// The same group as one instance, for GPUs without mesh shaders.
+[shader("vertex")]
+DistantTreeDepthVertex vertexMain(uint vertex : SV_VertexID, uint group : SV_InstanceID)
+{
+    uint tree = group * 64u + (vertex >> 2u);
+    if (tree < min(IndirectArgs[3], DrawInfo.MaxSurvivors)) return treeVertex(Survivors[tree], vertex & 3u);
+    DistantTreeDepthVertex o = (DistantTreeDepthVertex)0;
+    o.Pos = OutsideClip;
+    return o;
 }
 
 #ifdef DEPTH_ONLY

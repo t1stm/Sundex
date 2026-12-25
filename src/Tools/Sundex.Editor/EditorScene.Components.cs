@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Runtime.CompilerServices;
 using System.Text.Json;
 using OpenTK.Mathematics;
 using Sundex.Components.Abstractions;
@@ -11,6 +10,7 @@ using Sundex.Core.Renderer.Planes;
 using Sundex.ECS;
 using Sundex.ECS.Components;
 using Sundex.Editor.Gizmos;
+using Sundex.Editor.Picking;
 using Sundex.Render3D;
 using Sundex.Render3D.Landscape;
 using Sundex.Render3D.Landscape.Levels;
@@ -22,7 +22,7 @@ public sealed partial class EditorScene
 {
     // The cards' look comes from the component-* classes in Editor.snx.ss; this is the 3D gizmo's colour.
     private static readonly Vector4 ComponentGizmoColor = new(0.98f, 0.68f, 0.22f, 0.90f);
-    private const string LightEmitterType = "sundex.light_emitter";
+    private const string LightEmitterType = ComponentLights.ComponentType;
 
     private readonly ComponentPluginHost _componentPlugins = new(registerBuiltIns: true);
 
@@ -79,46 +79,18 @@ public sealed partial class EditorScene
         RebuildComponentsInspector();
     }
 
-    // A component is replaced when it changes, so each is parsed once.
-    private readonly ConditionalWeakTable<LevelComponentData, StrongBox<LightEmitter>> _lightEmitters = [];
-
-    private LightEmitter ReadLightEmitter(LevelComponentData component) => _lightEmitters.GetValue(component,
-        static c => new StrongBox<LightEmitter>(BuiltInComponentProvider.ReadLightEmitter(c.Data))).Value;
-
     // The flashlight of Walk mode, and lights that objects carry as Light Emitter components, lit in the editor as the game's EcsToLightSystem lights
     // them. Hidden objects give no light.
     private void AppendComponentLights(LightTable lights, float sunAltitude)
     {
         _walk?.AddFlashlight(lights);
-        foreach (var live in _runtime.Objects)
-        {
-            if (live.Hidden) continue;
-            foreach (var comp in live.Data.Components)
-            {
-                if (!string.Equals(comp.Type, LightEmitterType, StringComparison.Ordinal)) continue;
-                var light = ReadLightEmitter(comp);
-                if (light.Intensity <= 1e-4f || light.Radius <= 1e-4f || light.NightOnly && sunAltitude > 0.08f) continue;
-                var m = live.WorldMatrix;
-                var position = new Vector3(m.M41, m.M42, m.M43);
-                if (light.Type == LevelLightType.Spot)
-                    lights.AddSpotLight(position, Vector3.Normalize(new Vector3(-m.M31, -m.M32, -m.M33)), light.Radius,
-                        light.Color, light.Intensity, light.InnerCone, light.OuterCone);
-                else
-                    lights.AddPointLight(position, light.Radius, light.Color, light.Intensity);
-            }
-        }
+        ComponentLights.Append(_runtime, lights, sunAltitude);
     }
 
     // Whether the object draws nothing and is there for its light.
     private static bool IsLightOnly(LevelObject obj) => obj.Mesh.Length == 0 && FindLightEmitter(obj) is not null;
 
-    private static LevelComponentData? FindLightEmitter(LevelObject obj)
-    {
-        for (var i = 0; i < obj.Components.Count; i++)
-            if (string.Equals(obj.Components[i].Type, LightEmitterType, StringComparison.Ordinal))
-                return obj.Components[i];
-        return null;
-    }
+    private static LevelComponentData? FindLightEmitter(LevelObject obj) => ComponentLights.Find(obj.Components);
 
     /// <summary>
     ///     Adds an object that only gives light on top of the active object and under it, so it moves with it and goes
@@ -151,10 +123,11 @@ public sealed partial class EditorScene
         foreach (var live in _runtime.Objects)
         {
             if (live.Hidden || live.Data.Mesh.Length > 0 || FindLightEmitter(live.Data) is not { } comp) continue;
-            var light = ReadLightEmitter(comp);
+            var light = ComponentLights.Read(comp);
             var m = live.WorldMatrix;
+            var (intensity, color) = _runtime.LightNow(live.Id, light.Intensity, light.Color, ComponentLights.IsScheduled(light, sunAltitude) ? 1f : 0f);
             DrawLightMarker(m.Row3.Xyz, Vector3.Normalize(-m.Row2.Xyz), light.Type, light.Radius, light.InnerCone, light.OuterCone,
-                light.Color, lit: light.Intensity > 1e-3f && !(light.NightOnly && sunAltitude > 0.08f), _selection.Contains(live.Id));
+                color, lit: intensity > 1e-3f, _selection.Contains(live.Id));
         }
     }
 
@@ -169,6 +142,37 @@ public sealed partial class EditorScene
             if (HitsLightMarker(live.WorldMatrix.Row3.Xyz, origin, direction, view, ref nearest)) id = live.Id;
         }
         return id != Guid.Empty;
+    }
+
+    // A box around a tree that an object plants, narrower than its crown so that there's room to click beside it.
+    private static bool GrownTreeBox(LevelObject obj, out Vector3 min, out Vector3 max)
+    {
+        (min, max) = (default, default);
+        if (obj.Mesh.Length > 0 || !LevelGrownTree.TryRead(obj, out var tree)) return false;
+        var half = tree.Height * 0.16f;
+        (min, max) = (tree.Position - new Vector3(half, 0f, half), tree.Position + new Vector3(half, tree.Height, half));
+        return true;
+    }
+
+    private bool PickGrownTree(Vector3 origin, Vector3 direction, out Guid id)
+    {
+        id = Guid.Empty;
+        var nearest = float.MaxValue;
+        foreach (var live in _runtime.Objects)
+        {
+            if (!GrownTreeBox(live.Data, out var min, out var max) || _hidden.Contains(live.Id) || _locked.Contains(live.Id)) continue;
+            var away = ((min + max) * 0.5f - origin).LengthSquared;
+            if (away >= nearest || !MeshBvh.HitsBox(origin, new Vector3(1f / direction.X, 1f / direction.Y, 1f / direction.Z), min, max, 5000f)) continue;
+            (nearest, id) = (away, live.Id);
+        }
+        return id != Guid.Empty;
+    }
+
+    private void DrawGrownTreesOverlay()
+    {
+        foreach (var id in _selection)
+            if (_runtime.FindObject(id) is { } live && GrownTreeBox(live.Data, out var min, out var max))
+                _debug.WireBox(Matrix4.Identity, min, max, ActiveColor);
     }
 
     private void WireComponentCallbacks()

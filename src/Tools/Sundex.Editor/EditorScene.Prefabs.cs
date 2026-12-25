@@ -186,10 +186,17 @@ public sealed partial class EditorScene
         catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException) { }
     }
 
+    private Guid? SelectedPrefabInstanceId =>
+        ActiveObject?.PrefabInstanceId ?? SelectedLight?.PrefabInstanceId ?? SelectedVolume?.PrefabInstanceId;
+
     private void ApplySelectedInstanceToPrefab()
     {
-        var instId = ActiveObject?.PrefabInstanceId ?? SelectedLight?.PrefabInstanceId ?? SelectedVolume?.PrefabInstanceId;
-        if (instId is not { } id || ActiveLevel.FindPrefabInstance(id) is not { } inst) return;
+        if (SelectedPrefabInstanceId is { } id) ApplyInstanceToPrefab(id);
+    }
+
+    private void ApplyInstanceToPrefab(Guid id)
+    {
+        if (ActiveLevel.FindPrefabInstance(id) is not { } inst) return;
         try
         {
             var fullPath = _runtime.ResolveAsset(inst.PrefabPath);
@@ -212,8 +219,12 @@ public sealed partial class EditorScene
 
     private void RevertSelectedPrefabOverrides()
     {
-        var instId = ActiveObject?.PrefabInstanceId ?? SelectedLight?.PrefabInstanceId ?? SelectedVolume?.PrefabInstanceId;
-        if (instId is not { } id || ActiveLevel.FindPrefabInstance(id) is not { } inst) return;
+        if (SelectedPrefabInstanceId is { } id) RevertPrefabOverrides(id);
+    }
+
+    private void RevertPrefabOverrides(Guid id)
+    {
+        if (ActiveLevel.FindPrefabInstance(id) is not { } inst) return;
         try
         {
             var before = PrefabStateCommand.Capture(ActiveLevel);
@@ -233,8 +244,12 @@ public sealed partial class EditorScene
 
     private void UnpackSelectedPrefab()
     {
-        var instId = ActiveObject?.PrefabInstanceId ?? SelectedLight?.PrefabInstanceId ?? SelectedVolume?.PrefabInstanceId;
-        if (instId is not { } id || ActiveLevel.FindPrefabInstance(id) is not { } inst) return;
+        if (SelectedPrefabInstanceId is { } id) UnpackPrefab(id);
+    }
+
+    private void UnpackPrefab(Guid id)
+    {
+        if (ActiveLevel.FindPrefabInstance(id) is not { } inst) return;
         var before = PrefabStateCommand.Capture(ActiveLevel);
         foreach (var o in ActiveLevel.Objects.Where(x => x.PrefabInstanceId == id).ToArray())
             _runtime.UpdateObject(o with { PrefabInstanceId = null, PrefabMemberId = null });

@@ -1,9 +1,6 @@
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using OpenTK.Graphics;
 using OpenTK.Graphics.Vulkan;
-using OpenTK.Windowing.Desktop;
-using OpenTK.Windowing.GraphicsLibraryFramework;
 using Sundex.Engine.Backends.Vulkan.RayTracing;
 using Sundex.Engine.Renderer.Debug;
 using Sundex.Reactive;
@@ -14,12 +11,11 @@ public unsafe partial class VkGraphicsDevice
 {
     internal void Initialize()
     {
-        GLFWProvider.EnsureInitialized();
-        VKLoader.Init();
+        _window.LoadVulkan();
 
         DisabledFeatures = SundexEnvironment.DisabledFeatures;
         CreateInstance();
-        CreateSurface();
+        _surface = _window.CreateSurface(_instance);
 
         if (!VkPhysicalDeviceSelector.TrySelect(_instance, _surface, _requirements, DisabledFeatures,
                 out var candidate, out var reason))
@@ -29,7 +25,8 @@ public unsafe partial class VkGraphicsDevice
 
         PhysicalDevice = candidate.Device;
         GraphicsFamily = candidate.GraphicsFamily;
-        HasAsyncComputeQueue = candidate.ComputeFamily.HasValue && !DisabledFeatures.Contains("async-compute");
+        _usesSubmitFences = NeedsSubmitFences(candidate.Device);
+        HasAsyncComputeQueue = candidate.ComputeFamily.HasValue && !_usesSubmitFences && !DisabledFeatures.Contains("async-compute");
         ComputeFamily = HasAsyncComputeQueue ? candidate.ComputeFamily!.Value : GraphicsFamily;
         GraphicsSupportsTimestamps = candidate.GraphicsSupportsTimestamps;
         ComputeSupportsTimestamps = HasAsyncComputeQueue && candidate.ComputeSupportsTimestamps;
@@ -38,6 +35,8 @@ public unsafe partial class VkGraphicsDevice
         IsVulkan14 = candidate.Is14;
         SupportsDivisor = candidate.SupportsDivisor;
         SupportsInt64 = candidate.SupportsInt64;
+        PoolsDescriptors = !candidate.SupportsPushDescriptors;
+        SamplesBlocks = candidate.SupportsBlockCompression;
         SupportsMemoryBudget = candidate.Extensions.Contains("VK_EXT_memory_budget");
 
         CreateDevice(candidate);
@@ -50,7 +49,11 @@ public unsafe partial class VkGraphicsDevice
         {
             RayTracing = new VkRayTracingFunctions(_device, OpacityMicromapEnabled);
             AsScratchPool = new VkAsScratchPool(this);
-            BlasCompactor = new VkBlasCompactor(this);
+            // Mesa Turnip's bvh/copy.comp copies tu_accel_struct_header without relocating bvh_ptr to the
+            // destination address, so once the source BLAS is retired and reused, tracing the compacted BLAS
+            // follows a dangling pointer and hangs the GPU.
+            if (!IsMesaTurnip(PhysicalDevice) && !DisabledFeatures.Contains("blas-compaction"))
+                BlasCompactor = new VkBlasCompactor(this);
         }
         CreateSamplers();
         Bindless = _requirements.HasFlag(DeviceRequirements.Renderer3D) ? new VkBindless(this) : null;
@@ -59,6 +62,7 @@ public unsafe partial class VkGraphicsDevice
         Swapchain = new VkSwapchain(PhysicalDevice, _device, _surface, Capabilities.HdrOutput, HasHdrMetadata);
         _commands = new VkCommandList(this, _logger);
         RenderGraph = new VkRenderGraph(this, _logger);
+        if (_marksPasses) PassMarks = new VkPassMarks(this);
     }
 
     private void CreateInstance()
@@ -71,7 +75,7 @@ public unsafe partial class VkGraphicsDevice
             ? Vk.MAKE_API_VERSION(0, 1, 4, 0)
             : Vk.MAKE_API_VERSION(0, 1, 3, 0);
 
-        var instanceExts = new List<string>(GLFW.GetRequiredInstanceExtensions());
+        var instanceExts = new List<string>(_window.InstanceExtensions);
         var instanceLayers = new List<string>();
         if (SundexEnvironment.Hdr == true && HasInstanceExtension("VK_EXT_swapchain_colorspace"))
             instanceExts.Add("VK_EXT_swapchain_colorspace");
@@ -174,15 +178,6 @@ public unsafe partial class VkGraphicsDevice
         }
     }
 
-    private void CreateSurface()
-    {
-        var surfRes = GLFW.CreateWindowSurface(
-            new VkHandle((ulong)_instance.Handle), _window.WindowPtr, null, out var surfHandle);
-        if (surfRes != (int)VkResult.Success)
-            throw new InvalidOperationException($"GLFW.CreateWindowSurface failed: {surfRes}");
-        _surface = new VkSurfaceKHR(surfHandle.Handle);
-    }
-
     private void ReadDeviceProperties(PhysicalDeviceCandidate candidate)
     {
         var props = candidate.Properties;
@@ -251,8 +246,8 @@ public unsafe partial class VkGraphicsDevice
             HdrOutput = hdr
         };
 
-        _logger.Information("Vulkan device: {Renderer} ({Version}), 1.4={Is14}, divisor={Divisor}, budget={Budget}, taskShaders={TaskShaders}, rayQuery={RayQuery}, omm={Omm}, wave={Wave}, shadingRate={ShadingRate}",
-            Capabilities.Renderer, Capabilities.Version, candidate.Is14, SupportsDivisor, SupportsMemoryBudget, Capabilities.SupportsTaskShaders, RayQueryEnabled, OpacityMicromapEnabled, Capabilities.ComputeSubgroupSize, ShadingRateEnabled);
+        _logger.Information("Vulkan device: {Renderer} ({Version}), 1.4={Is14}, divisor={Divisor}, budget={Budget}, taskShaders={TaskShaders}, rayQuery={RayQuery}, omm={Omm}, wave={Wave}, shadingRate={ShadingRate}, pushDescriptors={PushDescriptors}, blockCompression={BlockCompression}",
+            Capabilities.Renderer, Capabilities.Version, candidate.Is14, SupportsDivisor, SupportsMemoryBudget, Capabilities.SupportsTaskShaders, RayQueryEnabled, OpacityMicromapEnabled, Capabilities.ComputeSubgroupSize, ShadingRateEnabled, !PoolsDescriptors, SamplesBlocks);
     }
 
     private int PickComputeSubgroupSize()
@@ -298,7 +293,7 @@ public unsafe partial class VkGraphicsDevice
     private void CreateCommandResources()
     {
         for (var i = 0; i < FramesInFlight; i++)
-            _frames[i] = new FrameSlot(_device, GraphicsFamily, ComputeFamily);
+            _frames[i] = new FrameSlot(_device, GraphicsFamily, ComputeFamily, SupportsAccelerationStructure);
 
         var tPoolInfo = new VkCommandPoolCreateInfo
         {

@@ -29,6 +29,28 @@ bool DrawsLeaf(uint place, uint perGroup, out uint idx)
     return CameraDrawsLeaf(Leaves, Counters, TreeDraw, place, perGroup, idx);
 }
 
+LeafDepthVertex leafVertex(LeafRecord leaf, uint corner, float3 sway)
+{
+    float3 dir = UnpackOct(leaf.PackedDir);
+    float3 side = UnpackOct(leaf.PackedSide);
+    float3 faceN = normalize(cross(side, dir));
+    float2 uv = TwigCorner(corner);
+    float3 worldPos = TwigPosition(leaf, dir, side, faceN, uv, sway,
+        TreeDraw.WindAxisAmp, TreeDraw.WindPhaseTime);
+
+    LeafDepthVertex o;
+    o.Pos = ViewClip(worldPos);
+    o.Uv = uv;
+    o.Meta = leaf.Meta;
+    o.Weight = LeafCameraWeight(leaf.PackedCrownNormal);
+    o.WorldPos = worldPos;
+    o.FaceNormal = faceN;
+#ifndef DEPTH_ONLY
+    o.CrownNormal = UnpackLeafCrown(leaf.PackedCrownNormal);
+#endif
+    return o;
+}
+
 [shader("mesh")]
 [outputtopology("triangle")]
 [numthreads(64, 1, 1)]
@@ -55,28 +77,27 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, LEAF_PAYLOA
     if (lane < leafCount * 4u)
     {
         uint localLeaf = lane >> 2u;
-        LeafRecord leaf = Leaves[GROUP_LEAF(localLeaf)];
-        float3 dir = UnpackOct(leaf.PackedDir);
-        float3 side = UnpackOct(leaf.PackedSide);
-        float3 faceN = normalize(cross(side, dir));
-        float2 uv = TwigCorner(lane & 3u);
-        float3 worldPos = TwigPosition(leaf, dir, side, faceN, uv, hasWind ? sLeafSway[localLeaf] : float3(0.0),
-            TreeDraw.WindAxisAmp, TreeDraw.WindPhaseTime);
-
-        LeafDepthVertex o;
-        o.Pos = ViewClip(worldPos);
-        o.Uv = uv;
-        o.Meta = leaf.Meta;
-        o.Weight = LeafCameraWeight(leaf.PackedCrownNormal);
-        o.WorldPos = worldPos;
-        o.FaceNormal = faceN;
-#ifndef DEPTH_ONLY
-        o.CrownNormal = UnpackLeafCrown(leaf.PackedCrownNormal);
-#endif
-        verts[lane] = o;
+        verts[lane] = leafVertex(Leaves[GROUP_LEAF(localLeaf)], lane & 3u, hasWind ? sLeafSway[localLeaf] : float3(0.0));
     }
 
     if (lane < leafCount * 2u) tris[lane] = LeafTriangle(lane);
+}
+
+// The same group as one instance, for GPUs without mesh shaders.
+[shader("vertex")]
+LeafDepthVertex vertexMain(uint vertex : SV_VertexID, uint group : SV_InstanceID)
+{
+    uint idx;
+    if (!DrawnLeaf(group * LeavesPerMeshGroup + (vertex >> 2u), idx))
+    {
+        LeafDepthVertex o = (LeafDepthVertex)0;
+        o.Pos = OutsideClip;
+        return o;
+    }
+    LeafRecord leaf = Leaves[idx];
+    bool hasWind = TreeDraw.WindAxisAmp.z > 1e-5;
+    float3 unusedDeriv;
+    return leafVertex(leaf, vertex & 3u, hasWind ? TreeWindSway(leaf.Pos, UnpackLeafSwayV(leaf.PackedSize), TreeDraw.WindAxisAmp, TreeDraw.WindPhaseTime, unusedDeriv) : float3(0.0));
 }
 
 uint LeafCoverage(LeafDepthVertex i)

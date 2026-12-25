@@ -81,6 +81,15 @@ public sealed class CookedMaterial
     public string? NormalTexture { get; set; }
     public string? MetallicRoughnessTexture { get; set; }
     public string? EmissiveTexture { get; set; }
+
+    /// <summary>How far the surface stands out, from black to white, for surfaces that show it up close.</summary>
+    public string? HeightTexture { get; set; }
+
+    /// <summary>What white in <see cref="HeightTexture" /> stands for, in metres.</summary>
+    public float HeightDepth { get; set; }
+
+    /// <summary>Its textures, null where it has none.</summary>
+    public string?[] Textures => [BaseColorTexture, NormalTexture, MetallicRoughnessTexture, EmissiveTexture, HeightTexture];
 }
 
 /// <summary>Four 16-bit joint indices per vertex (8 bytes), supporting skeletons up to 65,535 joints.</summary>

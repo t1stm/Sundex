@@ -17,7 +17,7 @@ public readonly record struct VolumeTriggerEvent(Guid VolumeId, ShapeId Visitor,
 ///     the objects in step with the level; a game without one calls <see cref="AddObject" /> and its siblings itself.
 ///     Call it from one thread.
 /// </summary>
-public sealed class LevelPhysics : IDisposable
+public sealed partial class LevelPhysics : IDisposable
 {
     /// <summary>The fixed step <see cref="Update" /> advances the world by.</summary>
     public const float TimeStep = 1f / 60f;
@@ -31,7 +31,7 @@ public sealed class LevelPhysics : IDisposable
     // How far under the lowest ground a moving object falls before it's dropped, as past the edge of a fixed-size level.
     private const float FallLimit = 100f;
 
-    private readonly record struct ObjectEntry(BodyId Body, ColliderMode Mode, string Mesh, Vector3 Scale, bool Moves);
+    private readonly record struct ObjectEntry(BodyId Body, ColliderMode Mode, string Mesh, Vector3 Scale, bool Moves, bool Driven = false);
 
     /// <summary>An object physics moves: where its body was before the last step and where it is after it.</summary>
     internal sealed class MovingObject(Guid id, BodyId body)
@@ -122,8 +122,9 @@ public sealed class LevelPhysics : IDisposable
         SyncBuildings(points);
         Landscape.Update(points);
         _accumulator = MathF.Min(_accumulator + dt, TimeStep * MaxStepsPerUpdate);
-        while (_accumulator >= TimeStep)
+        for (var steps = (int)(_accumulator / TimeStep); steps > 0; steps--)
         {
+            AimDriven(steps);
             Buoyancy.Step(TimeStep);
             Physics.Step(TimeStep);
             CollectVolumeTriggerEvents(_triggerEvents);
@@ -135,6 +136,7 @@ public sealed class LevelPhysics : IDisposable
             }
         }
 
+        SettleDriven();
         var lowest = Landscape.World.TerrainHeightRange.Min - FallLimit;
         for (var i = _moving.Count - 1; i >= 0; i--)
             if (_moving[i].To.Y < lowest)
@@ -440,11 +442,7 @@ public sealed class LevelPhysics : IDisposable
         RemoveObject(child.Id);
         if (child.Collider == ColliderMode.None) return;
         var asset = LoadAsset(child.Mesh);
-        var inverse = Quaternion.Invert(RotationOf(owner.Rotation));
-        var rotation = inverse * RotationOf(child.Rotation);
-        var position = Vector3.Transform(child.Position - owner.Position, inverse);
-        var options = new ShapeOptions { UserData = LandscapeColliders.UserData(ColliderKind.LevelObject) };
-        _attached[child.Id] = AddMovingShape(moving.Body, child, asset, position, rotation, options);
+        var (position, rotation) = AttachShape(moving.Body, owner, child, CollisionLayers.Default);
         for (var corner = 0; corner < 8; corner++)
         {
             var local = new Vector3(
@@ -457,13 +455,28 @@ public sealed class LevelPhysics : IDisposable
         }
     }
 
+    private (Vector3 Position, Quaternion Rotation) AttachShape(BodyId body, LevelObject owner, LevelObject child, ulong category)
+    {
+        var inverse = Quaternion.Invert(RotationOf(owner.Rotation));
+        var rotation = inverse * RotationOf(child.Rotation);
+        var position = Vector3.Transform(child.Position - owner.Position, inverse);
+        var options = new ShapeOptions { UserData = LandscapeColliders.UserData(ColliderKind.LevelObject), Category = category };
+        _attached[child.Id] = AddMovingShape(body, child, LoadAsset(child.Mesh), position, rotation, options);
+        return (position, rotation);
+    }
+
     /// <summary>Takes every attached object off the body it's on. They have no collider until they get one again.</summary>
     internal void DetachAll()
     {
-        foreach (var shape in _attached.Values)
+        foreach (var (id, shape) in _attached)
+        {
             if (Physics.IsValid(shape))
+            {
+                if (_objects.TryGetValue(Physics.GetBody(shape), out var owner) && _bodies[owner].Driven) continue;
                 Physics.DestroyShape(shape);
-        _attached.Clear();
+            }
+            _attached.Remove(id);
+        }
         foreach (var moving in _moving) (moving.Min, moving.Max) = (moving.OwnMin, moving.OwnMax);
     }
 
@@ -503,7 +516,7 @@ public sealed class LevelPhysics : IDisposable
             && existing.Mode == obj.Collider
             && string.Equals(existing.Mesh, obj.Mesh, StringComparison.Ordinal)
             && existing.Scale == obj.Scale
-            && !existing.Moves && (obj.Static || !MoveObjects))
+            && !existing.Moves && !existing.Driven && (obj.Static || !MoveObjects))
         {
             Physics.SetTransform(existing.Body, (Vector3d)obj.Position, RotationOf(obj.Rotation));
             return;
@@ -517,6 +530,7 @@ public sealed class LevelPhysics : IDisposable
         if (_attached.Remove(id, out var shape) && Physics.IsValid(shape)) Physics.DestroyShape(shape);
         if (!_bodies.Remove(id, out var entry)) return;
         _objects.Remove(entry.Body);
+        if (entry.Driven) _driven.RemoveAll(driven => driven.Id == id);
         if (entry.Moves)
         {
             Buoyancy.Unregister(entry.Body);
@@ -537,6 +551,7 @@ public sealed class LevelPhysics : IDisposable
         }
         _bodies.Clear();
         _moving.Clear();
+        _driven.Clear();
         _attached.Clear();
         _objects.Clear();
         foreach (var entry in _volumeBodies.Values)
@@ -555,10 +570,7 @@ public sealed class LevelPhysics : IDisposable
         Landscape.Clear();
     }
 
-    private static Quaternion RotationOf(Vector3 eulerDegrees) =>
-        (Matrix4.CreateRotationX(MathHelper.DegreesToRadians(eulerDegrees.X))
-         * Matrix4.CreateRotationY(MathHelper.DegreesToRadians(eulerDegrees.Y))
-         * Matrix4.CreateRotationZ(MathHelper.DegreesToRadians(eulerDegrees.Z))).ExtractRotation();
+    private static Quaternion RotationOf(Vector3 eulerDegrees) => Pose.RotationOf(eulerDegrees);
 
     public void Dispose()
     {
@@ -570,9 +582,11 @@ public sealed class LevelPhysics : IDisposable
     {
         var key = _assetCacheKey(meshPath);
         if (_assets.TryGetValue(key, out var cached)) return cached;
-        CookedMesh mesh;
-        using (var stream = _openAsset(meshPath)) mesh = CookedMesh.Read(stream);
-        var asset = new CollisionAsset(mesh);
+        var asset = new CollisionAsset(() =>
+        {
+            using var stream = _openAsset(meshPath);
+            return CookedMesh.Read(stream);
+        });
         _assets[key] = asset;
         return asset;
     }
@@ -580,16 +594,33 @@ public sealed class LevelPhysics : IDisposable
     private static Vector3 Abs(Vector3 v) => new(MathF.Abs(v.X), MathF.Abs(v.Y), MathF.Abs(v.Z));
 
     /// <summary>A cooked mesh's collision shapes, before an object's scale. The hull and mesh are made on first use.</summary>
-    private sealed class CollisionAsset(CookedMesh mesh) : IDisposable
+    private sealed class CollisionAsset : IDisposable
     {
-        private CookedMesh? _source = mesh;
-        private Vector3[]? _vertices;
+        private readonly Func<CookedMesh> _read;
+
+        // Most objects need one shape right after this is made, or none, so the mesh may go and be read again.
+        private readonly WeakReference<CookedMesh> _source;
         private PhysicsHull? _hull;
         private PhysicsMesh? _mesh;
         private bool _hullBuilt, _meshBuilt;
 
-        public Vector3 BoundsMin { get; } = mesh.BoundsMin;
-        public Vector3 BoundsMax { get; } = mesh.BoundsMax;
+        public CollisionAsset(Func<CookedMesh> read)
+        {
+            _read = read;
+            var mesh = read();
+            _source = new WeakReference<CookedMesh>(mesh);
+            (BoundsMin, BoundsMax) = (mesh.BoundsMin, mesh.BoundsMax);
+        }
+
+        public Vector3 BoundsMin { get; }
+        public Vector3 BoundsMax { get; }
+
+        private CookedMesh Source()
+        {
+            if (_source.TryGetTarget(out var mesh)) return mesh;
+            _source.SetTarget(mesh = _read());
+            return mesh;
+        }
 
         public PhysicsHull? Hull
         {
@@ -597,10 +628,8 @@ public sealed class LevelPhysics : IDisposable
             {
                 if (_hullBuilt) return _hull;
                 _hullBuilt = true;
-                var pts = _source!.ColliderHullVertices.Length > 0 ? _source.ColliderHullVertices : Vertices();
-                _hull = PhysicsHull.Create(pts);
-                Release();
-                return _hull;
+                var source = Source();
+                return _hull = PhysicsHull.Create(source.ColliderHullVertices.Length > 0 ? source.ColliderHullVertices : Vertices(source));
             }
         }
 
@@ -610,18 +639,12 @@ public sealed class LevelPhysics : IDisposable
             {
                 if (_meshBuilt) return _mesh;
                 _meshBuilt = true;
-                if (_source!.ColliderVertices.Length > 0 && _source.ColliderIndices.Length >= 3)
-                {
-                    var idx = new int[_source.ColliderIndices.Length];
-                    for (var i = 0; i < idx.Length; i++) idx[i] = (int)_source.ColliderIndices[i];
-                    _mesh = PhysicsMesh.Create(_source.ColliderVertices, idx);
-                }
-                else
-                {
-                    _mesh = PhysicsMesh.Create(Vertices(), Triangles());
-                }
-                Release();
-                return _mesh;
+                var source = Source();
+                if (source.ColliderVertices.Length == 0 || source.ColliderIndices.Length < 3)
+                    return _mesh = PhysicsMesh.Create(Vertices(source), Triangles(source));
+                var idx = new int[source.ColliderIndices.Length];
+                for (var i = 0; i < idx.Length; i++) idx[i] = (int)source.ColliderIndices[i];
+                return _mesh = PhysicsMesh.Create(source.ColliderVertices, idx);
             }
         }
 
@@ -631,19 +654,16 @@ public sealed class LevelPhysics : IDisposable
             _mesh?.Dispose();
         }
 
-        private Vector3[] Vertices()
+        private static Vector3[] Vertices(CookedMesh source)
         {
-            if (_vertices is not null) return _vertices;
-            var source = _source!;
-            _vertices = new Vector3[source.VertexCount];
-            for (var i = 0; i < _vertices.Length; i++) _vertices[i] = source.DequantizePosition(i);
-            return _vertices;
+            var vertices = new Vector3[source.VertexCount];
+            for (var i = 0; i < vertices.Length; i++) vertices[i] = source.DequantizePosition(i);
+            return vertices;
         }
 
         // The finest level of detail's triangles, every submesh's.
-        private int[] Triangles()
+        private static int[] Triangles(CookedMesh source)
         {
-            var source = _source!;
             var (first, count) = source.Lods.Length > 0
                 ? ((int)source.Lods[0].SubmeshOffset, (int)source.Lods[0].SubmeshCount)
                 : (0, source.Submeshes.Length);
@@ -654,14 +674,6 @@ public sealed class LevelPhysics : IDisposable
                 for (var i = 0; i < submesh.IndexCount; i++) indices.Add((int)source.Indices[submesh.IndexOffset + i]);
             }
             return indices.ToArray();
-        }
-
-        // Keep the cooked mesh only until both shapes exist.
-        private void Release()
-        {
-            if (!_hullBuilt || !_meshBuilt) return;
-            _source = null;
-            _vertices = null;
         }
     }
 }

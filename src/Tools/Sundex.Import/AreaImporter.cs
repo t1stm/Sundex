@@ -37,15 +37,15 @@ public static class AreaImporter
         var ground = source.ReadGround();
         ground.LowerBuiltUpAreas();
         log("Reading roads, water and houses...");
-        var (ways, outlines, houses, crossings, places) = source.ReadMap();
+        var map = source.ReadMap();
         var known = source.ReadKnownBuildings();
         if (onlyOsmBuildings) known.RemoveAll(building => !building.IsFromOsm);
-        var plots = BuildingMaker.Make(houses, known, ways, ground);
+        var plots = BuildingMaker.Make(map.Houses, known, map.Ways, ground);
 
         // Trees grow up to about 1,850 m in Bulgaria, and higher towards the equator.
         var treeLine = Math.Clamp(MathF.Round((70f - MathF.Abs((float)area.Latitude)) * 68f), 1f, 4000f);
         var level = new Level { Name = name, Description = known.Exists(building => !building.IsFromOsm) ? Attribution + FootprintAttribution : Attribution, TreeLine = treeLine, SnowLine = treeLine + 450f };
-        var water = new WaterMaker(outlines, ways, ground);
+        var water = new WaterMaker(map.Water, map.Ways, ground);
         water.CarveLakes();
         level.Ground = ground.Build();
         level.HeightRange = level.Ground.HeightRange;
@@ -54,13 +54,15 @@ public static class AreaImporter
         log($"{level.WaterBodies.Count} lakes and rivers.");
 
         var before = level.Splines.Count;
-        RoadMaker.AddTo(level, world, ways, crossings, ground);
+        RoadMaker.AddTo(level, world, map.Ways, map.Crossings, ground);
         log($"{level.Splines.Count - before} roads, tram tracks, tracks and paths. Joining them...");
         SplineLayers.JoinAll(level);
+        JunctionMaker.AddTo(level, world, map.Signs, map.Bans);
+        log($"{level.Junctions.Count} junctions with signals, signs or forbidden turns.");
 
         level.Plots = plots;
         log($"{plots.All.Length} buildings.");
-        PlaceMaker.AddTo(level, world, places);
+        PlaceMaker.AddTo(level, world, map.Places);
         log($"{level.Bookmarks.Count} bookmarks.");
         level.Spawn = new LevelSpawn(NearestRoad(level));
         LevelFile.Save(level, folder);

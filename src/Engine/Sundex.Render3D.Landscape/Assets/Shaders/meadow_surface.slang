@@ -88,6 +88,13 @@ public float meadowGrassCoverage(float dist, float4 handoff, uint features)
     return (1.0 - smoothstep(handoff.x, end, dist)) * grassFootprintCoverage(dist, handoff);
 }
 
+// How much of the distant meadow's color grass has. Blades and the ground between them take it on before the blades end, so
+// that there's no edge there.
+public float distantMeadowWeight(float dist)
+{
+    return smoothstep(110.0, 164.0, dist);
+}
+
 public struct MeadowDetailSample
 {
     public float3 Tint;

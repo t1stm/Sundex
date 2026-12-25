@@ -18,7 +18,7 @@ namespace Sundex.Render3D.Landscape;
 internal struct GrassPatchGpu
 {
     public Vector4 CenterAndRadius; // xyz = patch center, w = patch radius
-    public Vector4 NormalAndSeed;   // xyz = terrain normal, w = uint seed bitcast to float
+    public Vector4 NormalAndSeed;   // xyz = terrain normal, as long as its grass is tall, w = uint seed bitcast to float
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -36,6 +36,8 @@ internal struct GrassCullUniforms
     public Vector4 Detail;
     public Vector4 Handoff;
     public Vector4 PatchSizes;
+    public Matrix4 OcclusionViewProj;
+    public Vector4 OcclusionInfo; // the depth pyramid's width, height and mip count; all 0 without one
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -175,6 +177,13 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
     private readonly ComputePipeline _cull;
     private readonly ComputePipeline _writeDrawArgs;
 
+    // Without mesh shaders, grass_blades works the blades of each bucket out for the vertex shaders.
+    private const int BladeBytes = 64;
+    private const int BladesPerGroup = 32;
+    private readonly ComputePipeline? _bakeBlades;
+    private readonly GpuOnlyBuffer? _blades;
+    private readonly GpuOnlyBuffer? _bladeArgs;
+
     private readonly List<DistantChunkEntry> _distantChunks = new(256);
     private readonly List<DistantChunkEntry> _stagedDistantChunks = new(256);
 
@@ -190,6 +199,12 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
         for (var slot = poolSlots - 1; slot >= 0; slot--) _freePoolSlots.Push(slot);
         _cull = new ComputePipeline(shaders.GetOrLoad("Assets/Shaders/grass_cull"));
         _writeDrawArgs = new ComputePipeline(shaders.GetOrLoad("Assets/Shaders/grass_draw_args"));
+        if (!terrain.Groups.HasMeshShaders)
+        {
+            _bakeBlades = new ComputePipeline(shaders.GetOrLoad("Assets/Shaders/grass_blades"));
+            _blades = new GpuOnlyBuffer(BufferUsage.Storage, Buckets * BucketCapacity * BladeBytes);
+            _bladeArgs = new GpuOnlyBuffer(BufferUsage.Storage | BufferUsage.Indirect, Buckets * DrawArgsBytes);
+        }
 
         var lod0DepthShader = shaders.GetOrLoad("Assets/Shaders/grass_lod0_depth");
         var lod0DepthOnlyShader = shaders.GetOrLoad("Assets/Shaders/grass_lod0_depth_only");
@@ -339,7 +354,10 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
             {
                 // Mid-field chunks only need coarse bounds for the proxy handoff.
                 if (!_heightBounds.TryGetValue(coord, out var bounds))
-                    _heightBounds[coord] = bounds = _world.EstimateChunkHeightBounds(coord);
+                {
+                    bounds = _world.EstimateChunkHeightBounds(coord, out var isFinal);
+                    if (isFinal) _heightBounds[coord] = bounds;
+                }
                 var (minH, maxH) = bounds;
                 var minY = minH - 0.5f;
                 var maxY = maxH + 1.2f;
@@ -368,7 +386,8 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
             PruneOldGrassChunks();
 
         UploadArrivals(cmd);
-        CullPatches(cmd, camPos, planes, handoff, ctx.ScreenProj.Y);
+        // Simple shading draws grass only in the forward pass, and culls it with the depth of everything else.
+        if (!ctx.SimpleShading) CullPatches(cmd, ctx, null);
         LastCpuPrepareMs = Stopwatch.GetElapsedTime(t0).TotalMilliseconds;
     }
 
@@ -382,19 +401,29 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
         _arrivedChunks.Clear();
     }
 
-    private void CullPatches(ICommandList cmd, Vector3 camPos, ReadOnlySpan<Vector4> planes, Vector4 handoff, float screenHeight)
+    public void PrepareForward(ICommandList cmd, in Render3DContext ctx)
+    {
+        if (ctx.SimpleShading) CullPatches(cmd, ctx, ctx.OcclusionFinalDepth);
+    }
+
+    private void CullPatches(ICommandList cmd, in Render3DContext ctx, GPUTexture? occlusion)
     {
         ReadStats();
         if (_visibleChunks.Count == 0) return;
+        var camPos = ctx.Camera.Position;
+        Span<Vector4> planes = stackalloc Vector4[6];
+        ExtractFrustumPlanes(ctx.ViewProjection, planes);
         _visibleChunkBuffer.SetData(CollectionsMarshal.AsSpan(_visibleChunks));
         var uniforms = new GrassCullUniforms
         {
             // Past the far start, lod2BladeBudget in grass_common.slang gives every patch 8 blades.
-            CameraAndFarStart = new Vector4(camPos, Lod2StartFade * Math.Clamp(screenHeight / 1440f, 0.52f, 1f) + 0.5f),
+            CameraAndFarStart = new Vector4(camPos, Lod2StartFade * Math.Clamp(ctx.ScreenProj.Y / 1440f, 0.52f, 1f) + 0.5f),
             LodEnds = new Vector4(Lod0End, Lod1End, Lod2Cutoff, 0f),
             Detail = new Vector4(DetailInnerEnd, DetailOuterEnd, _world.GrassDetailRanks, 0f),
-            Handoff = handoff,
-            PatchSizes = new Vector4(PatchCellSize, PatchRadius, SubCellSize, SubCellRadius)
+            Handoff = HandoffParameters(ctx),
+            PatchSizes = new Vector4(PatchCellSize, PatchRadius, SubCellSize, SubCellRadius),
+            OcclusionViewProj = ctx.ViewProjectionNoJitter,
+            OcclusionInfo = occlusion is null ? default : new Vector4(occlusion.Width, occlusion.Height, occlusion.MipLevels, 0f)
         };
         planes.CopyTo(uniforms.Planes);
 
@@ -405,13 +434,37 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
         cmd.SetStorageBuffer(12, _visibleChunkBuffer, writable: false);
         cmd.SetStorageBuffer(10, _visiblePatches, writable: true);
         cmd.SetStorageBuffer(21, _drawArgs, writable: true);
+        // Without a pyramid nothing samples it, but the binding needs a texture.
+        cmd.SetTexture(22, occlusion ?? _wind.Cascade0Texture, occlusion is null ? Sampler.LinearClamp : Sampler.MinReduction);
         cmd.Dispatch((MaxPatchesPerChunk + 63) / 64, _visibleChunks.Count);
 
         cmd.SetComputePipeline(_writeDrawArgs);
         cmd.SetStorageBuffer(21, _drawArgs, writable: true);
         cmd.PushConstants(new Vector4i(1, 1, 1, FarPatchesPerGroup));
         cmd.Dispatch(1);
+        BakeBlades(cmd, ctx);
         cmd.CopyToReadback(_drawArgs, 0, _drawArgsReadback[_frame % _drawArgsReadback.Length], Buckets * DrawArgsBytes);
+    }
+
+    private void BakeBlades(ICommandList cmd, in Render3DContext ctx)
+    {
+        if (_bakeBlades is null) return;
+        cmd.FillBuffer(_bladeArgs!, 0, Buckets * DrawArgsBytes, 0);
+        cmd.SetComputePipeline(_bakeBlades);
+        cmd.SetStorageBuffer(23, _blades!, writable: true);
+        cmd.SetStorageBuffer(24, _bladeArgs!, writable: true);
+        for (var bucket = 0; bucket < Buckets; bucket++)
+        {
+            BindBucket(cmd, ctx, bucket, _drawArgs, previousWind: true);
+            cmd.DispatchIndirect(_drawArgs, bucket * DrawArgsBytes);
+        }
+
+        cmd.SetComputePipeline(_writeDrawArgs);
+        cmd.SetStorageBuffer(21, _bladeArgs!, writable: true);
+        cmd.PushConstants(new Vector4i(BladesPerGroup));
+        cmd.Dispatch(1);
+        for (var bucket = 0; bucket < Buckets; bucket++)
+            _terrain.Groups.Grass[Math.Min(bucket, 2)].PrepareIndirect(cmd, _bladeArgs!, bucket * DrawArgsBytes, draw: bucket == FarBucket ? 1 : 0);
     }
 
     private void ReadStats()
@@ -460,24 +513,27 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
             && _buildQueued.Add((coord, request.Generation, levelGen)))
         {
             Interlocked.Increment(ref _pendingBuilds);
-            _ = Task.Run(() =>
-            {
-                ChunkGrassData? built = null;
-                try
-                {
-                    built = BuildChunkGrass(coord, request, levelGen);
-                }
-                catch (OperationCanceledException) when (request.Token.IsCancellationRequested)
-                {
-                }
-                finally
-                {
-                    _completedBuilds.Enqueue((coord, request, levelGen, built));
-                }
-            });
+            StartBuild(coord, request, levelGen);
         }
         return cached;
     }
+
+    // Apart from GetOrQueue, which would otherwise allocate the closure for each chunk in every frame.
+    private void StartBuild(Vector2i coord, PlacementRequest request, long levelGen) => _ = Streaming.Run(() =>
+    {
+        ChunkGrassData? built = null;
+        try
+        {
+            built = BuildChunkGrass(coord, request, levelGen);
+        }
+        catch (OperationCanceledException) when (request.Token.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            _completedBuilds.Enqueue((coord, request, levelGen, built));
+        }
+    });
 
     private void CollectNear(ChunkGrassData chunk, Vector3 camPos, ReadOnlySpan<Vector4> planes,
         Vector4 handoff, bool feather, List<DistantChunkEntry> distant, bool drawGrass)
@@ -549,7 +605,7 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
             patches.Add(new GrassPatchGpu
             {
                 CenterAndRadius = new Vector4(jwx, _world.HeightAt(jwx, jwz), jwz, PatchRadius),
-                NormalAndSeed = new Vector4(normal, BitConverter.UInt32BitsToSingle(seed))
+                NormalAndSeed = new Vector4(normal * _world.GrassHeightAt(jwx, jwz), BitConverter.UInt32BitsToSingle(seed))
             });
         }
 
@@ -592,6 +648,7 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
 
     public void DrawDepth(ICommandList cmd, in Render3DContext ctx)
     {
+        if (ctx.SimpleShading) return;
         var normals = ctx.WritesNormalRoughness;
         DrawBucket(cmd, ctx, normals ? _lod0Depth : _lod0DepthOnly, 0);
         DrawBucket(cmd, ctx, normals ? _lod1Depth : _lod1DepthOnly, 1);
@@ -606,16 +663,24 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
 
     public void DrawForward(ICommandList cmd, in Render3DContext ctx)
     {
-        DrawBucket(cmd, ctx, _lod0Forward.For(ctx.Scene), 0, forward: true);
-        DrawBucket(cmd, ctx, _lod1Forward.For(ctx.Scene), 1, forward: true);
-        DrawBucket(cmd, ctx, _lod2Forward.For(ctx.Scene), 2, forward: true);
-        DrawBucket(cmd, ctx, _lod2Forward.For(ctx.Scene), FarBucket, forward: true);
+        DrawBucket(cmd, ctx, _lod0Forward.For(ctx), 0, forward: true);
+        DrawBucket(cmd, ctx, _lod1Forward.For(ctx), 1, forward: true);
+        DrawBucket(cmd, ctx, _lod2Forward.For(ctx), 2, forward: true);
+        DrawBucket(cmd, ctx, _lod2Forward.For(ctx), FarBucket, forward: true);
     }
 
     private void DrawBucket(ICommandList cmd, in Render3DContext ctx, Pipeline pipeline, int bucket, bool forward = false)
     {
         if (_visibleChunks.Count == 0) return;
+        cmd.SetPipeline(pipeline);
+        BindBucket(cmd, ctx, bucket, _bladeArgs ?? _drawArgs, previousWind: forward);
+        if (_blades is not null) cmd.SetStorageBuffer(23, _blades, writable: false);
+        cmd.PushConstants(new DrawPush { FirstBatch = 0u, Cascade = NoCascade });
+        _terrain.Groups.Grass[Math.Min(bucket, 2)].DrawIndirect(cmd, _drawArgs, bucket * DrawArgsBytes, draw: bucket == FarBucket ? 1 : 0);
+    }
 
+    private void BindBucket(ICommandList cmd, in Render3DContext ctx, int bucket, GpuBuffer counters, bool previousWind)
+    {
         var handoff = HandoffParameters(ctx);
         var drawUniforms = new GrassDrawUniforms
         {
@@ -629,14 +694,11 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
             LodLevel = (uint)Math.Min(bucket, 2),
             Features = _world.Vegetation,
             // y: the forward shaders evaluate last frame's wind only for an upscaler, as it costs a second wind sample.
-            SeasonParams = new Vector4(_world.Season, forward && ctx.Upscaling ? 1f : 0f, bucket == FarBucket ? FarPatchesPerGroup : 1, _world.SnowLine)
+            SeasonParams = new Vector4(_world.Season, previousWind && ctx.Upscaling ? 1f : 0f, bucket == FarBucket ? FarPatchesPerGroup : 1, _world.SnowLine)
         };
         var windParams = _wind.CurrentParams;
-        var push = new DrawPush { FirstBatch = 0u, Cascade = NoCascade };
-
-        cmd.SetPipeline(pipeline);
         cmd.SetStorageBuffer(10, _visiblePatches, writable: false);
-        cmd.SetStorageBuffer(21, _drawArgs, writable: false);
+        cmd.SetStorageBuffer(21, counters, writable: false);
         cmd.PushUniforms(11, in drawUniforms);
         cmd.PushUniforms(12, in windParams);
         cmd.SetTexture(13, _wind.Cascade0Texture, Sampler.LinearMipmapRepeat);
@@ -644,7 +706,7 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
         cmd.SetTexture(15, _terrain.SplatAtlas, Sampler.LinearMipmapRepeat);
         cmd.SetTexture(16, _terrain.HeightAtlas, Sampler.LinearMipmapRepeat);
         cmd.SetTexture(19, _terrain.VistaAtlas, Sampler.LinearMipmapRepeat);
-        if (forward)
+        if (previousWind)
         {
             // Last frame's wind, for motion vectors.
             var prevWindParams = _wind.PreviousParams;
@@ -652,8 +714,6 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
             cmd.SetTexture(18, _wind.PreviousCascade0Texture, Sampler.LinearMipmapRepeat);
             cmd.SetTexture(20, _wind.PreviousCascade1Texture, Sampler.LinearMipmapRepeat);
         }
-        cmd.PushConstants(in push);
-        cmd.DrawMeshTasksIndirect(_drawArgs, bucket * DrawArgsBytes);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
@@ -699,7 +759,7 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
     {
         Depth = new DepthState(Test: true, Write: false, Compare: CompareOp.Equal),
         Raster = new RasterState(CullMode.None)
-    });
+    }, simpleDepth: new DepthState(Test: true, Write: true, Compare: CompareOp.GreaterOrEqual));
 
     public void Dispose()
     {
@@ -708,6 +768,8 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
         _visibleChunkBuffer.Dispose();
         _visiblePatches.Dispose();
         _drawArgs.Dispose();
+        _blades?.Dispose();
+        _bladeArgs?.Dispose();
         foreach (var readback in _drawArgsReadback) readback.Dispose();
     }
 }

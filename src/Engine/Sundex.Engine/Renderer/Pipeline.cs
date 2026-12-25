@@ -156,4 +156,10 @@ public sealed class ComputePipeline(Shader shader, ShaderConstants constants = d
     ///     driver picks.
     /// </summary>
     public bool FixedSubgroupSize { get; init; }
+
+    /// <summary>
+    ///     Whether <see cref="ICommandList.Dispatch" /> gives the work to the GPU in slices, one after the other. For long
+    ///     jobs such as baking a texture: a phone resets its GPU when it is busy with one submission for about two seconds.
+    /// </summary>
+    public bool Sliced { get; init; }
 }

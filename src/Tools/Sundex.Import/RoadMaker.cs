@@ -2,6 +2,7 @@ using System.Globalization;
 using OpenTK.Mathematics;
 using Sundex.Render3D.Landscape;
 using Sundex.Render3D.Landscape.Levels;
+using Sundex.Render3D.Landscape.Roads;
 
 namespace Sundex.Import;
 
@@ -22,15 +23,16 @@ internal static class RoadMaker
     public static void AddTo(Level level, World world, List<MapWay> ways, List<Vector2> crossings, GroundGrid ground)
     {
         var lines = new List<(Style Style, List<Vector2> Points)>();
+        var lanes = new LaneReader(ways);
         foreach (var way in ways)
         {
             // ponytail: tunnels are left out until roads can go under the ground, and only paved roads get bridges.
             if (way.Points.Count < 2 || (way["highway"] ?? way["railway"]) is not { } kind || way["area"] == "yes" || way["tunnel"] is not (null or "no" or "building_passage")) continue;
-            if ((kind == "tram" ? TramStyle(way) : StyleOf(way, kind, ground.IsBuiltUp(way.Points[way.Points.Count / 2]))) is not { } style) continue;
+            if ((kind == "tram" ? TramStyle(way) : StyleOf(way, kind, ground.IsBuiltUp(way.Points[way.Points.Count / 2]), lanes)) is not { } style) continue;
             if (way["oneway"] == "-1") way.Points.Reverse();
             lines.Add((style, way.Points));
         }
-        lines = Lines.Join(lines, (a, b) => a == b, style => !style.OneWay && style.Left == style.Right);
+        lines = Lines.Join(lines, (a, b) => a == b, style => !style.OneWay && style.Left == style.Right && (style.Road is null || LaneReader.IsEven(style.Road.Lanes)));
         for (var i = 0; i < lines.Count; i++) lines[i] = lines[i] with { Points = Lines.Space(lines[i].Points, 1.5f, 35f) };
         lines.RemoveAll(line => line.Points.Count < 2);
         // Tram lines go on for many kilometres, and a road is built in one go.
@@ -57,6 +59,10 @@ internal static class RoadMaker
             };
             splines.Add((spline, points, runs[i]));
         }
+        var lined = splines.ConvertAll(s => s.Spline);
+        RoadAlignment.LineUp(lined);
+        RoadAlignment.AttachRamps(lined);
+        for (var i = 0; i < lined.Count; i++) splines[i] = splines[i] with { Spline = lined[i] };
         var withBridges = BridgeFinder.Apply(splines);
         for (var i = 0; i < lines.Count; i++)
             if (withBridges[i].Road is not null) sides.Add(withBridges[i], lines[i].Style.Left, lines[i].Style.Right);
@@ -222,7 +228,7 @@ internal static class RoadMaker
         RailGauge = float.TryParse(way["gauge"]?.Split(';')[0], CultureInfo.InvariantCulture, out var gauge) && gauge is >= 600f and <= 1700f ? gauge / 1000f : 1.009f
     });
 
-    private static Style? StyleOf(MapWay way, string highway, bool builtUp)
+    private static Style? StyleOf(MapWay way, string highway, bool builtUp, LaneReader reader)
     {
         var isLink = highway.EndsWith("_link", StringComparison.Ordinal);
         var rank = Array.IndexOf(Ranks, isLink ? highway[..^5] : highway);
@@ -232,11 +238,10 @@ internal static class RoadMaker
         if (rank >= 9 && !(highway == "track" && way["tracktype"] == "grade1"))
             return new Style(name, rank, width ?? (highway == "track" ? 2.6f : 1.2f), false, null);
 
-        var oneWay = way["oneway"] is "yes" or "-1" || highway == "motorway";
-        var lanes = int.TryParse(way["lanes"], CultureInfo.InvariantCulture, out var count) && count is >= 1 and <= 10
-            ? count
-            : rank >= 8 || isLink || oneWay && rank > 1 ? 1 : 2;
+        var oneWay = way["oneway"] is "yes" or "-1" || highway == "motorway" || way["oneway"] is null && way["junction"] is "roundabout" or "circular";
         var laneWidth = rank switch { 0 => 3.75f, 1 or 2 => 3.5f, <= 4 => 3.25f, <= 7 => 2.75f, _ => 3.2f };
+        var lanes = reader.Read(way, oneWay, rank >= 8 || isLink || oneWay && rank > 1 ? 1 : 2, laneWidth);
+        var laneTotal = RoadLanes.WidthOf(lanes);
         var main = rank <= 4;
         var surface = way["surface"] switch
         {
@@ -247,15 +252,15 @@ internal static class RoadMaker
             "gravel" or "fine_gravel" or "compacted" or "unpaved" or "dirt" or "ground" or "earth" or "grass" => RoadTexture.Gravel,
             _ => highway == "track" ? RoadTexture.Gravel : RoadTexture.Asphalt
         };
-        var painted = surface is RoadTexture.Asphalt or RoadTexture.Concrete && rank <= 5;
+        var painted = surface is RoadTexture.Asphalt or RoadTexture.Concrete && way["lane_markings"] != "no" && (rank <= 5 || way["lane_markings"] == "yes" || way["turn:lanes"] is not null);
         var usual = builtUp && rank is >= 2 and <= 7 && !isLink && surface != RoadTexture.Gravel ? rank <= 4 ? 2.5f : 1.5f : 0f;
         var (leftTag, rightTag) = RoadSides.TagsOf(way);
         var (left, right) = (WidthOf(leftTag), WidthOf(rightTag));
-        return new Style(name, rank, width ?? MathF.Max(lanes * laneWidth, lanes == 1 ? 3.2f : 4.5f), oneWay, new RoadProfile
+        return new Style(name, rank, width ?? MathF.Max(laneTotal, lanes.Length == 1 ? 3.2f : 4.5f), oneWay, new RoadProfile
         {
             Surface = new RoadSurface(surface),
             Lanes = lanes,
-            CentreLine = !painted || lanes < 2 ? RoadCentreLine.None : oneWay ? RoadCentreLine.Dashed : lanes >= 4 ? RoadCentreLine.Double : RoadCentreLine.Dashed,
+            LaneLines = painted,
             EdgeLines = painted && main && left == 0f && right == 0f,
             LeftSidewalk = left,
             RightSidewalk = right,

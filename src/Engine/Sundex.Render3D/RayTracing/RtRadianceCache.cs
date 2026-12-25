@@ -97,6 +97,17 @@ public sealed class RtRadianceCache : IDisposable
         _lightingDelta = 0f;
     }
 
+    // How long the cells take in new light fast after something changed.
+    private const int RefreshFrames = 30;
+    private int _refreshFrames;
+
+    /// <summary>
+    ///     Makes the cells take in light faster for a moment, for a change that's local or goes on over many frames, such as
+    ///     a door that turns or a lamp that's switched. Unlike <see cref="RequestClear" /> it keeps what they hold, so it can
+    ///     be called every frame.
+    /// </summary>
+    public void RequestRefresh() => _refreshFrames = RefreshFrames;
+
     /// <summary>
     ///     Lazily allocates and zeroes GPU cache buffers on first active use so disabled RTGI pays zero VRAM cost.
     ///     Must be called before <c>BuildFrameData</c> so buffer device addresses are populated on frame 1.
@@ -289,6 +300,12 @@ public sealed class RtRadianceCache : IDisposable
                              + geomDelta;
             _lightingDelta = MathF.Max(Math.Clamp(instantDelta, 0f, 1f), _lightingDelta * 0.85f);
             if (_lightingDelta < 0.001f) _lightingDelta = 0f;
+        }
+
+        if (_refreshFrames > 0)
+        {
+            _refreshFrames--;
+            _lightingDelta = 1f;
         }
 
         _prevSunDir = sunDir;

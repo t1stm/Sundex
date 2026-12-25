@@ -142,7 +142,7 @@ float4 TraceClouds(uint2 px, float3 rd, out float meanDist)
 
     // Shorten the first strata on long grazing paths. A fixed count avoids horizontal
     // transitions where changing the count would move every sample on the ray.
-    const int Steps = 30;
+    int Steps = clamp(int(Atmo.CloudWindOffset.w), 4, 30);
     float marchLen = tEnd - tStart;
     float bias = 0.45 * smoothstep(3000.0, 20000.0, marchLen);
     float stepLen = (marchLen / Steps) * (1.0 - bias + bias / Steps);

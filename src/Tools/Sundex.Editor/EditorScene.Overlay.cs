@@ -43,7 +43,9 @@ public sealed partial class EditorScene
             DrawDecalsAndProbes();
             DrawMarkerOverlays();
             DrawSelection();
-            if (_state.ShowSplines.Peek && ActiveLevel.Splines.Count > 0)
+            var editsJunctions = _state.Tool.Peek == EditorTool.Spline && _state.EditsJunctions.Peek;
+            if (editsJunctions) DrawJunctions();
+            else if (_state.ShowSplines.Peek && ActiveLevel.Splines.Count > 0)
                 SplineTool.DrawSplines(_debug, _runtime.World, NearSplines(), _activeSplineId, _selectedSplinePoint, CurrentView());
             if (_state.ShowSplines.Peek && NextSplinePoint(out var nextSegment) is { } extended)
             {
@@ -51,8 +53,12 @@ public sealed partial class EditorScene
                 if (_measuredAt != _cursorHit) ShowSplineMeasure(extended, nextSegment);
                 _measuredAt = _cursorHit;
             }
-            if (_state.Tool.Peek == EditorTool.Spline && _runtime.World.Roads.Of(_activeSplineId) is { } road)
+            if (_state.Tool.Peek == EditorTool.Spline && !editsJunctions && _runtime.World.Roads.Of(_activeSplineId) is { } road)
+            {
                 RoadTool.Draw(_debug, road.Path, _selectedRoadDetail, CurrentView().Position);
+                LaneTool.DrawLane(_debug, road.Path, _state.Lanes.Peek, _state.SelectedLane.Peek, CurrentView().Position);
+                DrawEndLanes();
+            }
             if (_rampStart is { } rampA)
             {
                 DrawCross(rampA + Vector3.UnitY * 0.4f, 0.8f, ActiveColor);
@@ -142,6 +148,7 @@ public sealed partial class EditorScene
         for (var i = 0; i < spawns.Count; i++)
         {
             var spawn = spawns[i];
+            if ((spawn.Position - _camera.Position.Xz).LengthSquared > 510f * 510f) continue;
             var ground = _runtime.World.HeightAt(spawn.Position.X, spawn.Position.Y);
             var feet = new Vector3(spawn.Position.X, ground, spawn.Position.Y);
             // Inside it, the marker would fill the view.

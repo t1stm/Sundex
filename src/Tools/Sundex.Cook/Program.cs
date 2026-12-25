@@ -1,4 +1,5 @@
 using Sundex.Cook;
+using Sundex.Engine.Renderer.Assets;
 
 if (args.Length >= 3 && args[0] == "pack-lib")
 {
@@ -15,6 +16,19 @@ if (args.Length >= 2 && args[0] == "bake-hlod")
         maxTris = parsed;
     var summary = HlodBaker.BakeLevel(args[1], new HlodBakeOptions { MaxTrianglesPerCell = maxTris }, Console.WriteLine);
     Console.WriteLine($"Baked {summary.CellsBaked} HLOD cells ({summary.TotalSourceTriangles} -> {summary.TotalHlodTriangles} tris, {summary.AtlasFilesWritten} atlases).");
+    return 0;
+}
+
+if (args.Length >= 2 && args[0] == "lods")
+{
+    var files = Directory.GetFiles(args[1], "*.snx.mesh", SearchOption.AllDirectories);
+    Parallel.ForEach(files, file =>
+    {
+        var mesh = CookedMesh.Load(file);
+        MeshOptimizer.Optimize(mesh);
+        mesh.Save(file);
+    });
+    Console.WriteLine($"Made the levels of detail of {files.Length} meshes again.");
     return 0;
 }
 

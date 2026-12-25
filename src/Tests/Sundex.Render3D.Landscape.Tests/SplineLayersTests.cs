@@ -664,4 +664,27 @@ public class SplineLayersTests
         Assert.True(rLevel.Splines[0].Points[1].Position.Y < riverY - 0.1f);
         Assert.Equal(rLevel.Splines[0].Points[1].Position.Y - 2f, rWorld.EvalHeight(0f, 0f), 2);
     }
+
+    /// <summary>Passing over the parts of a long spline that are far away finds the same place as looking at all of it.</summary>
+    [Fact]
+    public void SplineLines_FindTheSamePlaceAsLookingEverywhere()
+    {
+        var random = new Random(7);
+        foreach (var closed in (ReadOnlySpan<bool>)[false, true])
+        foreach (var count in (ReadOnlySpan<int>)[2, 3, 40])
+        {
+            var points = new LevelSplinePoint[count];
+            for (var i = 0; i < count; i++) points[i] = new LevelSplinePoint(new Vector3(i * 30f + random.NextSingle() * 40f, random.NextSingle() * 10f, random.NextSingle() * 60f));
+            var spline = new LevelSpline { Points = points, Closed = closed };
+            var line = LevelSplineMath.SamplePolyline(spline, 16);
+            var quick = new SplineLine(spline, 16);
+            for (var i = 0; i < 300; i++)
+            {
+                var at = new Vector2(random.NextSingle() * count * 35f - 20f, random.NextSingle() * 120f - 30f);
+                Assert.True(LevelSplineMath.ClosestPointXZ(line, spline, at, out var distance, out var height, out _, out var segment, out var part));
+                Assert.True(quick.Closest(at, out var quickDistance, out var quickHeight, out var quickSegment, out var quickPart));
+                Assert.Equal((distance, height, segment, part), (quickDistance, quickHeight, quickSegment, quickPart));
+            }
+        }
+    }
 }

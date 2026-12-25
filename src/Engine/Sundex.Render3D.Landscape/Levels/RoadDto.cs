@@ -4,13 +4,28 @@ namespace Sundex.Render3D.Landscape.Levels;
 internal sealed class RoadDto
 {
     private const int MaxDetails = 65536;
+    private const float MaxOffset = 100f;
 
     /// <summary>The name of a <see cref="RoadTexture" />, or the ID of a textured material.</summary>
     public string? Surface { get; set; }
 
     public string? SidewalkSurface { get; set; }
     public string? CurbSurface { get; set; }
+
+    /// <summary>The lanes from left to right, as <see cref="RoadLanes.Write" /> has them.</summary>
+    public string[]? LaneList { get; set; }
+
+    public float? Offset { get; set; }
+
+    /// <summary>The ID of another road and the first of its lanes that this road's lanes go on as.</summary>
+    public string? StartOn { get; set; }
+
+    public string? FinishOn { get; set; }
+    public bool? LaneLines { get; set; }
+
+    /// <summary>How many lanes there are and what's painted in the middle, in levels from before lanes had directions.</summary>
     public int? Lanes { get; set; }
+
     public string? CentreLine { get; set; }
     public bool? EdgeLines { get; set; }
     public bool? YellowCentreLine { get; set; }
@@ -25,6 +40,9 @@ internal sealed class RoadDto
 
     /// <summary>Where each bridge starts and ends, one after another.</summary>
     public float[]? Bridges { get; set; }
+
+    /// <summary>How each bridge is built, unless they're all modern.</summary>
+    public string[]? BridgeStyles { get; set; }
 
     internal sealed class DetailDto
     {
@@ -52,7 +70,8 @@ internal sealed class RoadDto
         var dto = new RoadDto
         {
             Surface = Write(road.Surface), SidewalkSurface = Write(road.SidewalkSurface), CurbSurface = Write(road.CurbSurface),
-            Lanes = road.Lanes, CentreLine = Name(road.CentreLine), EdgeLines = road.EdgeLines,
+            LaneList = [.. road.Lanes.Select(lane => RoadLanes.Write(lane))], Offset = road.Offset != 0f ? road.Offset : null,
+            StartOn = Write(road.StartOn), FinishOn = Write(road.FinishOn), LaneLines = road.LaneLines, EdgeLines = road.EdgeLines,
             YellowCentreLine = road.YellowCentreLine ? true : null, LeftSidewalk = road.LeftSidewalk, RightSidewalk = road.RightSidewalk,
             CurbHeight = road.CurbHeight, Shoulder = road.Shoulder, Wear = road.Wear,
             RailGauge = road.HasRails ? road.RailGauge : null
@@ -75,6 +94,7 @@ internal sealed class RoadDto
                 dto.Stretches.Add(new StretchDto { From = s.From, To = s.To, LeftSidewalk = s.LeftSidewalk, RightSidewalk = s.RightSidewalk });
         }
         if (road.Bridges.Count > 0) dto.Bridges = [.. road.Bridges.SelectMany(b => (float[])[b.From, b.To])];
+        if (road.Bridges.Any(b => b.Style != BridgeStyle.Modern)) dto.BridgeStyles = [.. road.Bridges.Select(b => Name(b.Style))];
         return dto;
     }
 
@@ -105,14 +125,20 @@ internal sealed class RoadDto
         if (Bridges is { } ends && (ends.Length % 2 != 0 || Array.Exists(ends, end => !float.IsFinite(end))))
             throw new InvalidDataException($"{owner} has a bridge that is nowhere.");
         var bridges = new RoadBridge[(Bridges?.Length ?? 0) / 2];
-        for (var i = 0; i < bridges.Length; i++) bridges[i] = new RoadBridge(Bridges![i * 2], Bridges[i * 2 + 1]);
+        for (var i = 0; i < bridges.Length; i++) bridges[i] = new RoadBridge(Bridges![i * 2], Bridges[i * 2 + 1], Parse(BridgeStyles?.ElementAtOrDefault(i), BridgeStyle.Modern, owner));
+        var centre = Parse(CentreLine, RoadLine.Dashed, owner);
         return new RoadProfile
         {
             Surface = Read(Surface, defaults.Surface, owner, materials),
             SidewalkSurface = Read(SidewalkSurface, defaults.SidewalkSurface, owner, materials),
             CurbSurface = Read(CurbSurface, defaults.CurbSurface, owner, materials),
-            Lanes = Math.Clamp(Lanes ?? defaults.Lanes, 1, 8),
-            CentreLine = Parse(CentreLine, defaults.CentreLine, owner),
+            Lanes = LaneList is { Length: > 0 and <= RoadLanes.Most } list ? Array.ConvertAll(list, lane => RoadLanes.Read(lane, owner))
+                : LaneList is { Length: > RoadLanes.Most } ? throw new InvalidDataException($"{owner} has more than {RoadLanes.Most} lanes.")
+                : Lanes is { } count ? RoadLanes.FromCount(count, centre) : defaults.Lanes,
+            Offset = Clamp(Offset, 0f, -MaxOffset, MaxOffset),
+            StartOn = ReadLane(StartOn, owner),
+            FinishOn = ReadLane(FinishOn, owner),
+            LaneLines = LaneLines ?? (centre != RoadLine.None || Lanes > 2),
             EdgeLines = EdgeLines ?? defaults.EdgeLines,
             YellowCentreLine = YellowCentreLine ?? false,
             LeftSidewalk = Clamp(LeftSidewalk, 0f, 0f, 30f),
@@ -125,6 +151,16 @@ internal sealed class RoadDto
             Stretches = stretches,
             Bridges = bridges
         };
+    }
+
+    private static string? Write(LanePlace? lane) => lane is { } there ? $"{there.Road} {there.Lane}" : null;
+
+    private static LanePlace? ReadLane(string? text, string owner)
+    {
+        if (text is null) return null;
+        if (text.Split(' ') is [var road, var lane] && Guid.TryParse(road, out var id) && int.TryParse(lane, out var index) && index is >= 0 and < RoadLanes.Most)
+            return new LanePlace(id, index);
+        throw new InvalidDataException($"{owner} goes on from an unknown lane '{text}'.");
     }
 
     private static string Write(RoadSurface surface) => surface.MaterialId is { } id ? id.ToString() : Name(surface.Texture);

@@ -170,11 +170,22 @@ public sealed class WindField : ICustomGeometry3D, IDisposable
         });
     }
 
+    private float _elapsed;
+
     public void Prepare(ICommandList cmd, in Render3DContext ctx)
     {
         var camPos = ctx.Camera.Position;
         var time = ctx.Time;
-        var dt = Math.Clamp(ctx.DeltaTime, 1e-4f, 0.05f);
+        _elapsed += ctx.DeltaTime;
+        // With simple shading the wind and the turbulence take turns.
+        if (ctx.SimpleShading && _initialized && (ctx.FrameIndex & 1) != 0)
+        {
+            PreviousParams = CurrentParams;
+            CurrentParams = CurrentParams with { Time = time };
+            return;
+        }
+        var dt = Math.Clamp(_elapsed, 1e-4f, 0.05f);
+        _elapsed = 0f;
 
         // 1. CPU clipmap snapping to exact texel increments (prevents any sub-texel wind shimmer).
         const float texel0 = Cascade0Size / GridSize;
@@ -289,7 +300,7 @@ public sealed class WindField : ICustomGeometry3D, IDisposable
     {
         var rev = _world.LevelRevision;
         var gen = _world.LevelGeneration;
-        return new ObstacleBake(request, origin, rev, gen, Task.Run(() => BakeObstacleMask(origin, request), request.Token));
+        return new ObstacleBake(request, origin, rev, gen, Streaming.Run(() => BakeObstacleMask(origin, request), request.Token));
     }
 
     internal void ResetForLevelSwitch()

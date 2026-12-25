@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using OpenTK.Mathematics;
+using Sundex.Render3D.Landscape.Levels;
 
 namespace Sundex.Import;
 
@@ -18,6 +19,18 @@ internal sealed record MapOutline(IReadOnlyDictionary<string, string> Tags, List
 {
     public string? this[string tag] => Tags.GetValueOrDefault(tag);
 }
+
+/// <summary>Signals or a sign at a junction or before it.</summary>
+internal readonly record struct MapSign(JunctionControl Control, Vector2 At);
+
+/// <summary>One may not go from one way to another at a place where both have an end, or may only do that.</summary>
+internal sealed record MapBan(List<Vector2> From, Vector2 Via, List<Vector2> To, bool IsOnly);
+
+/// <summary>What an area has on the map.</summary>
+/// <param name="Crossings">Where crosswalks are painted.</param>
+/// <param name="Places">The middles of towns and the like.</param>
+internal sealed record MapData(List<MapWay> Ways, List<MapOutline> Water, List<MapOutline> Houses, List<Vector2> Crossings, List<MapSign> Signs, List<MapBan> Bans,
+    List<(IReadOnlyDictionary<string, string> Tags, Vector2 At)> Places);
 
 /// <summary>Reads an area out of Copernicus, WorldCover and OpenStreetMap data with GDAL's command line tools.</summary>
 internal sealed class AreaSource : IDisposable
@@ -36,13 +49,16 @@ internal sealed class AreaSource : IDisposable
                                      attribute_name_laundering=no
                                      [points]
                                      osm_id=no
-                                     attributes=highway,crossing,crossing:markings,place,name,name:en
+                                     attributes=highway,crossing,crossing:markings,traffic_signals,place,name,name:en
                                      [lines]
                                      osm_id=no
-                                     attributes=name,highway,waterway,lanes,oneway,surface,sidewalk,sidewalk:both,sidewalk:left,sidewalk:right,width,tunnel,bridge,layer,tracktype,area,footway,railway,gauge
+                                     attributes=name,highway,waterway,lanes,lanes:forward,lanes:backward,lanes:both_ways,lanes:psv,lanes:psv:forward,lanes:psv:backward,lanes:bus,lanes:bus:forward,lanes:bus:backward,turn:lanes,turn:lanes:forward,turn:lanes:backward,bus:lanes,bus:lanes:forward,bus:lanes:backward,psv:lanes,psv:lanes:forward,psv:lanes:backward,lane_markings,cycleway,cycleway:both,cycleway:left,cycleway:right,parking:both,parking:left,parking:right,oneway,junction,surface,sidewalk,sidewalk:both,sidewalk:left,sidewalk:right,width,tunnel,bridge,layer,tracktype,area,footway,railway,gauge
                                      [multipolygons]
                                      osm_id=no
                                      attributes=name,name:en,natural,water,landuse,waterway,building,building:levels,height,layer,location,place
+                                     [other_relations]
+                                     osm_id=no
+                                     attributes=type,restriction
                                      """;
 
     private readonly ImportArea _area;
@@ -119,8 +135,7 @@ internal sealed class AreaSource : IDisposable
         return File.ReadAllBytes(output);
     }
 
-    /// <summary>The roads, tram tracks and watercourses, the water areas, the houses, where crosswalks are painted, and the middles of places.</summary>
-    public (List<MapWay> Ways, List<MapOutline> Water, List<MapOutline> Houses, List<Vector2> Crossings, List<(IReadOnlyDictionary<string, string> Tags, Vector2 At)> Places) ReadMap()
+    public MapData ReadMap()
     {
         var fields = Path.Combine(_folder, "osmconf.ini");
         File.WriteAllText(fields, OsmFields);
@@ -128,17 +143,19 @@ internal sealed class AreaSource : IDisposable
         var water = new List<MapOutline>();
         var houses = new List<MapOutline>();
         var crossings = new List<Vector2>();
+        var signs = new List<MapSign>();
+        var bans = new List<MapBan>();
         var places = new List<(IReadOnlyDictionary<string, string> Tags, Vector2 At)>();
         var placeOutlines = new List<(IReadOnlyDictionary<string, string> Tags, Vector2 At)>();
         try
         {
-            Parallel.Invoke(ReadWays, ReadOutlines, ReadPoints);
+            Parallel.Invoke(ReadWays, ReadOutlines, ReadPoints, ReadBans);
         }
         catch (AggregateException e)
         {
             throw e.InnerExceptions[0] as ImportException ?? new ImportException($"Couldn't read the map: {e.InnerExceptions[0].Message}");
         }
-        return (ways, water, houses, crossings, [.. places, .. placeOutlines]);
+        return new MapData(ways, water, houses, crossings, signs, bans, [.. places, .. placeOutlines]);
 
         void ReadWays() =>
             ReadLayer("lines", "highway IS NOT NULL OR waterway IS NOT NULL OR railway IN ('tram', 'rail', 'light_rail', 'subway')", (type, shape, tags) =>
@@ -149,12 +166,45 @@ internal sealed class AreaSource : IDisposable
             });
 
         void ReadPoints() =>
-            ReadLayer("points", "highway = 'crossing' OR place IS NOT NULL", (type, shape, tags) =>
+            ReadLayer("points", "highway IN ('crossing', 'traffic_signals', 'stop', 'give_way') OR place IS NOT NULL", (type, shape, tags) =>
             {
                 if (type != "Point") return;
                 if (PlaceMaker.IsPlace(tags)) places.Add((tags, new Vector2(shape[0].GetSingle(), -shape[1].GetSingle())));
+                JunctionControl? control = tags.GetValueOrDefault("highway") switch
+                {
+                    "traffic_signals" when tags.GetValueOrDefault("traffic_signals") is not ("pedestrian_crossing" or "crossing") => JunctionControl.Signals,
+                    "stop" => JunctionControl.Stop,
+                    "give_way" => JunctionControl.Yield,
+                    _ => null
+                };
+                if (control is { } sign) signs.Add(new MapSign(sign, new Vector2(shape[0].GetSingle(), -shape[1].GetSingle())));
                 if (tags.GetValueOrDefault("highway") != "crossing" || tags.GetValueOrDefault("crossing") is "unmarked" or "informal" or "no" || tags.GetValueOrDefault("crossing:markings") == "no") return;
                 crossings.Add(new Vector2(shape[0].GetSingle(), -shape[1].GetSingle()));
+            });
+
+        // The ways and the point of a restriction have no roles here, but they come in the order from, via, to.
+        // ponytail: those over a way instead of a point are left out, which are mostly U-turns.
+        void ReadBans() =>
+            ReadLayer("other_relations", "type = 'restriction'", (type, shape, tags) =>
+            {
+                if (type != "GeometryCollection" || tags.GetValueOrDefault("restriction") is not { } kind || kind.EndsWith("u_turn", StringComparison.Ordinal)) return;
+                var lines = new List<List<Vector2>>();
+                Vector2? via = null;
+                foreach (var part in shape.EnumerateArray())
+                {
+                    var at = part.GetProperty("coordinates");
+                    if (part.GetProperty("type").GetString() == "LineString") lines.Add(Points(at));
+                    else if (part.GetProperty("type").GetString() == "Point" && via is null) via = new Vector2(at[0].GetSingle(), -at[1].GetSingle());
+                    else return;
+                }
+                if (via is not { } point || lines.Count != 2 || !lines.TrueForAll(l => l.Count > 1 && (l[0] == point || l[^1] == point))) return;
+                var (from, to) = (lines[0], lines[1]);
+                // A left turn one way is a right turn the other way, which shows when they came in another order.
+                var turn = Vector2.PerpDot(point - Next(from), Next(to) - point);
+                if (kind.EndsWith("left_turn", StringComparison.Ordinal) && turn > 0f || kind.EndsWith("right_turn", StringComparison.Ordinal) && turn < 0f) (from, to) = (to, from);
+                bans.Add(new MapBan(from, point, to, kind.StartsWith("only_", StringComparison.Ordinal)));
+
+                Vector2 Next(List<Vector2> line) => line[0] == point ? line[1] : line[^2];
             });
 
         void ReadOutlines() =>
@@ -250,7 +300,7 @@ internal sealed class AreaSource : IDisposable
             var tags = new Dictionary<string, string>();
             foreach (var tag in feature.RootElement.GetProperty("properties").EnumerateObject())
                 if (tag.Value.ValueKind is JsonValueKind.String or JsonValueKind.Number && tag.Name != "other_tags") tags[tag.Name] = tag.Value.ToString();
-            if (geometry.TryGetProperty("coordinates", out var shape)) add(geometry.GetProperty("type").GetString()!, shape, tags);
+            if (geometry.TryGetProperty("coordinates", out var shape) || geometry.TryGetProperty("geometries", out shape)) add(geometry.GetProperty("type").GetString()!, shape, tags);
         }
     }
 

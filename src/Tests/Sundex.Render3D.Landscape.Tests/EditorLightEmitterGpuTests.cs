@@ -139,7 +139,7 @@ public sealed class EditorLightEmitterGpuTests
         void Reshape(params Vector3[] points)
         {
             var before = level.Splines[0];
-            editor.Call("CommitSplineEdit", before, before with { Points = [.. points.Select(p => new LevelSplinePoint(p))] });
+            editor.Call("CommitSplineEdit", before, before with { Points = [.. points.Select(p => new LevelSplinePoint(p))] }, null);
         }
         Reshape(new Vector3(0f, 0f, 10f), new Vector3(40f, 0f, 10f));
         state.ActiveSplineScatterSpacing.Value = 10.0;

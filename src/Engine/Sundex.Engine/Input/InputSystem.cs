@@ -286,9 +286,11 @@ public sealed class InputSystem
             pointer.ScrollDelta.LengthSquared > 0f;
 
         var padActive = gamepad.HasAnyActivity();
+        var touchActive = pointer.IsTouch && pointer.IsAnyButtonDown;
 
         InputDeviceKind next = ActiveDeviceKind;
-        if (padActive && !kbMouseActive) next = InputDeviceKind.Gamepad;
+        if (touchActive) next = InputDeviceKind.Touch;
+        else if (padActive && !kbMouseActive) next = InputDeviceKind.Gamepad;
         else if (kbMouseActive && !padActive) next = InputDeviceKind.KeyboardMouse;
 
         if (next != ActiveDeviceKind)

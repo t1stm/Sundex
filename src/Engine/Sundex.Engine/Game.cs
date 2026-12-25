@@ -136,6 +136,13 @@ public class Game : GameWindow, IGameHost
     }
 
     /// <inheritdoc />
+    public int FrameRateLimit
+    {
+        get => (int)UpdateFrequency;
+        set => UpdateFrequency = value;
+    }
+
+    /// <inheritdoc />
     public bool IsCursorInWindow { get; private set; }
 
     /// <inheritdoc />
@@ -341,7 +348,8 @@ public class Game : GameWindow, IGameHost
         CursorState = CursorCaptured ? CursorState.Grabbed : CursorState.Normal;
         var pointer = ReadPointer();
         var keyboard = ReadKeyboard();
-        Runtime.Update(SundexEnvironment.FixedDelta ?? args.Time, pointer, keyboard, ReadGamepads());
+        var touch = _touch is null ? default : ReadTouch(ref pointer);
+        Runtime.Update(SundexEnvironment.FixedDelta ?? args.Time, pointer, keyboard, ReadGamepads(), touch);
 
         if (QuitShortcut && KeyboardState.IsKeyDown(Keys.LeftControl) && KeyboardState.IsKeyDown(Keys.Q))
             Close();
@@ -425,6 +433,21 @@ public class Game : GameWindow, IGameHost
         }
 
         return new PointerInput(mouse.Position, mouse.Delta, mouse.ScrollDelta, buttons, previous);
+    }
+
+    private readonly TouchTracker? _touch = SundexEnvironment.Touch == true ? new TouchTracker() : null;
+
+    bool IGameHost.HasTouchScreen => _touch is not null;
+
+    /// <summary>The left button as a finger, for SUNDEX_TOUCH.</summary>
+    private TouchInput ReadTouch(ref PointerInput pointer)
+    {
+        if (pointer.IsButtonPressed(MouseButton.Left)) _touch!.Down(0, pointer.Position);
+        _touch!.Move(0, pointer.Position);
+        if (pointer.IsButtonReleased(MouseButton.Left)) _touch.Up(0);
+        var touch = _touch.Next();
+        pointer = _touch.Pointer;
+        return touch;
     }
 
     private KeyboardInput ReadKeyboard()

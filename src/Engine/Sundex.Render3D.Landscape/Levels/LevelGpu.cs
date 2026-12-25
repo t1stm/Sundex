@@ -42,6 +42,8 @@ public sealed class LevelGpu : IDisposable
     private int _nextSlot;
     private readonly HashSet<Vector2i> _dirtyCoords = [];
     private readonly List<(int From, int To, int Bytes)> _copies = [];
+    private readonly List<int> _changedEntries = [];
+    private readonly List<LevelChunk> _chunks = [];
     private byte[] _data = [];
 
     private Level? _boundLevel;
@@ -58,7 +60,7 @@ public sealed class LevelGpu : IDisposable
     private int HashCapacity => _hash.Length / HashEntryWords;
 
     /// <summary>Resolves bindless texture indices (+1, 0 = none) for <see cref="SurfaceMaterialVariant.Textured" /> materials.</summary>
-    public Func<SurfaceMaterial, (uint AlbedoTexIdx, uint NormalTexIdx, uint OrmTexIdx)>? MaterialTextureResolver { get; set; }
+    public Func<SurfaceMaterial, (uint AlbedoTexIdx, uint NormalTexIdx, uint OrmTexIdx, uint HeightTexIdx)>? MaterialTextureResolver { get; set; }
 
     public LevelGpu()
     {
@@ -75,6 +77,10 @@ public sealed class LevelGpu : IDisposable
     public GpuBuffer<SurfaceMaterialGpu> MaterialBuffer => _materialBuffer;
 
     /// <summary>Binds the level storage buffer (21) and material table buffer (22) on <paramref name="cmd" />.</summary>
+    /// <summary>Binds the material table alone.</summary>
+    internal void BindMaterials(ICommandList cmd) =>
+        cmd.SetStorageBuffer(MaterialTableBinding, _materialBuffer, writable: false);
+
     public void Bind(ICommandList cmd)
     {
         cmd.SetStorageBuffer(LevelBinding, _levelBuffer, writable: false);
@@ -82,7 +88,7 @@ public sealed class LevelGpu : IDisposable
     }
 
     /// <summary>Syncs header, hash table, dirty chunks, and material table to the GPU before shaders sample them.</summary>
-    public void Sync(ICommandList cmd, Level? level, int fallbackSeed)
+    public void Sync(ICommandList cmd, Level? level, int fallbackSeed, int view = 0)
     {
         if (level is null)
         {
@@ -110,11 +116,11 @@ public sealed class LevelGpu : IDisposable
         }
 
         // Before the chunks, as taking up changed water marks them.
-        var water = level.WaterForGpu();
+        var water = level.WaterForGpu(view);
         var waterRev = level.WaterBoxRevision;
         var exclusions = level.ActiveExclusions;
         var exclusionRev = level.ExclusionRevision;
-        var full = level.DrainGpuDirty(_dirtyCoords) || levelSwitched || level.StructureRevision != _uploadedStructureRev ||
+        var full = level.DrainGpuDirty(_dirtyCoords, view) || levelSwitched || level.StructureRevision != _uploadedStructureRev ||
                    exclusions.Length > _exclusionCapacity || water.Words.Length > _waterCapacity;
         if (full || !TryUploadChanges(cmd, level, exclusions, water,
                 exclusionRev != _uploadedExclusionRev || waterRev != _uploadedWaterBoxRev))
@@ -132,7 +138,8 @@ public sealed class LevelGpu : IDisposable
         if (_dirtyCoords.Count == 0 && !boxesChanged) return true;
 
         // Free what went first, so that there's room for what came.
-        var changedEntries = new List<int>();
+        var changedEntries = _changedEntries;
+        changedEntries.Clear();
         _rehashed = false;
         foreach (var coord in _dirtyCoords)
             if (level.TryGetLoadedChunk(coord) is null or { IsEmpty: true, Clearing: null } && _slots.Remove(coord, out var slot))
@@ -145,7 +152,7 @@ public sealed class LevelGpu : IDisposable
 
         var needed = HeaderBytes + _dirtyCoords.Count * ChunkBytes + _hash.Length * sizeof(uint) + exclusions.Length * ExclusionBytes +
                      water.Words.Length * sizeof(uint);
-        if (_data.Length < needed) _data = new byte[needed];
+        Reserve(needed);
         _copies.Clear();
         var length = HeaderBytes;
         var chunkBase = ChunkBase(level.Ground) * sizeof(uint);
@@ -190,6 +197,11 @@ public sealed class LevelGpu : IDisposable
             _copies.Add((length, to, bytes));
             length += bytes;
         }
+    }
+
+    private void Reserve(int bytes)
+    {
+        if (_data.Length < bytes) _data = new byte[Math.Max(bytes, Math.Min(_data.Length * 2L, Array.MaxLength))];
     }
 
     // No chunk is this far out.
@@ -272,7 +284,8 @@ public sealed class LevelGpu : IDisposable
 
     private void UploadFullLevel(ICommandList cmd, Level level, ReadOnlySpan<VegetationExclusion> exclusions, WaterGpuGrid water)
     {
-        var chunks = new List<LevelChunk>();
+        var chunks = _chunks;
+        chunks.Clear();
         foreach (var chunk in level.LoadedChunks)
             if (!chunk.IsEmpty || chunk.Clearing is not null) chunks.Add(chunk);
 
@@ -299,14 +312,18 @@ public sealed class LevelGpu : IDisposable
 
         // The header, then what follows the ground in the buffer.
         var restWords = chunkBase - HeaderWords - groundWords;
-        var data = new byte[HeaderBytes + restWords * sizeof(uint) + chunks.Count * ChunkBytes];
-        var rest = data.AsSpan(HeaderBytes);
+        var length = HeaderBytes + restWords * sizeof(uint) + chunks.Count * ChunkBytes;
+        Reserve(length);
+        var data = _data.AsSpan(0, length);
+        data.Clear();
+        var rest = data[HeaderBytes..];
         foreach (var chunk in chunks)
         {
             TryAdd(chunk.Coord, out var slot, out _);
             PackChunkBytes(chunk, rest.Slice(restWords * sizeof(uint) + slot * ChunkBytes, ChunkBytes));
         }
-        WriteHeader(MemoryMarshal.Cast<byte, uint>(data.AsSpan(0, HeaderBytes)), level, exclusions.Length, water);
+        chunks.Clear();
+        WriteHeader(MemoryMarshal.Cast<byte, uint>(data[..HeaderBytes]), level, exclusions.Length, water);
         MemoryMarshal.AsBytes(_hash.AsSpan()).CopyTo(rest);
         MemoryMarshal.AsBytes(exclusions).CopyTo(rest[((ExclusionBase(ground) - HeaderWords - groundWords) * sizeof(uint))..]);
         MemoryMarshal.AsBytes(water.Words.AsSpan()).CopyTo(rest[((WaterBase(ground) - HeaderWords - groundWords) * sizeof(uint))..]);

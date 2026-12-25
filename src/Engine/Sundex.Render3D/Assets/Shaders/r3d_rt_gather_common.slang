@@ -1,4 +1,5 @@
 // What the final gather's passes share: which full-resolution pixel a traced pixel stands for, and its world position.
+// And how much of a mirror a surface is, which decides where reflections are traced.
 module r3d_rt_gather_common;
 
 static const int2 CheckerOffsets[4] = {
@@ -8,6 +9,12 @@ static const int2 CheckerOffsets[4] = {
 public float RtGatherLuma(float3 c)
 {
     return dot(c, float3(0.2126, 0.7152, 0.0722));
+}
+
+// 1 on surfaces smooth enough to show a sharp reflection, 0 on those that only show the light around them.
+public float MirrorWeight(float roughness)
+{
+    return 1.0 - smoothstep(0.1, 0.35, roughness);
 }
 
 // The pixel of each 2x2 block that a half-resolution frame traces.

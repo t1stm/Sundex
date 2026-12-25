@@ -59,7 +59,7 @@ public sealed class GpuFallingLeaves : ICustomGeometry3D, IDisposable
     private readonly ComputePipeline _bakePipeline;
     private readonly ComputePipeline _mipPipeline;
     private readonly ComputePipeline _simPipeline;
-    private readonly Pipeline _drawPipeline;
+    private readonly LitPipeline _drawPipeline;
     private readonly GPUTexture _leafAtlas = CreateLeafAtlas();
     private readonly GpuOnlyBuffer _particleBuffer;
 
@@ -85,7 +85,7 @@ public sealed class GpuFallingLeaves : ICustomGeometry3D, IDisposable
         _bakePipeline = new ComputePipeline(shaders.GetOrLoad("Assets/Shaders/autumn_leaf_bake"));
         _mipPipeline = new ComputePipeline(shaders.GetOrLoad("Assets/Shaders/autumn_leaf_mips"));
         _simPipeline = new ComputePipeline(shaders.GetOrLoad("Assets/Shaders/autumn_leaf_sim"));
-        _drawPipeline = new Pipeline(new PipelineDescription(shaders.GetOrLoad("Assets/Shaders/autumn_leaf_draw"), [], BlendMode.Premultiplied)
+        _drawPipeline = new LitPipeline(new PipelineDescription(shaders.GetOrLoad("Assets/Shaders/autumn_leaf_draw"), [], BlendMode.Premultiplied)
         {
             Depth = new DepthState(Test: true, Write: false, Compare: CompareOp.GreaterOrEqual),
             Raster = new RasterState(CullMode.None)
@@ -181,13 +181,13 @@ public sealed class GpuFallingLeaves : ICustomGeometry3D, IDisposable
             CountsAndSeed = new Vector4i(_activeCount, _world.Seed, (int)_world.FrameFeatures, 0)
         };
 
-        cmd.SetPipeline(_drawPipeline);
+        cmd.SetPipeline(_drawPipeline.For(ctx));
         cmd.SetStorageBuffer(10, _particleBuffer, writable: false);
         cmd.PushUniforms(11, in drawUniforms);
         cmd.SetTexture(12, _terrain.HeightAtlas, Sampler.LinearMipmapRepeat);
         cmd.SetTexture(13, _terrain.VistaAtlas, Sampler.LinearMipmapRepeat);
         cmd.SetTexture(14, _leafAtlas, Sampler.AnisotropicRepeat);
-        cmd.DrawMeshTasks(_activeCount / GroupSize);
+        _terrain.Groups.Particles.Draw(cmd, _activeCount / GroupSize);
     }
 
     private void BakeLeafAtlas(ICommandList cmd)

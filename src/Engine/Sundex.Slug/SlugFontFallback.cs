@@ -1,36 +1,35 @@
 using System.Text;
 using SixLabors.Fonts;
+using SixLabors.Fonts.Unicode;
 using Sundex.Slug.Geometry;
 
 namespace Sundex.Slug;
 
 /// <summary>
 ///     On-demand fallback chain of explicit <see cref="SlugFont" />s and/or installed system fonts
-///     (via <see cref="SystemFonts" />). System families are discovered and probed lazily on the first
-///     glyph miss, and only the single requested codepoint is outlined—never a whole system font.
+///     (via <see cref="SystemFonts" />). On a glyph miss the OS is asked which installed font covers the
+///     codepoint, so only fonts that supply a glyph are parsed, and only the single requested codepoint
+///     is outlined—never a whole system font.
 /// </summary>
 public sealed class SlugFontFallback
 {
-    private static readonly string[] PreferredFamilies =
-    [
-        // Clean general-purpose sans-serif
-        "Noto Sans", "Segoe UI", "SF Pro", "DejaVu Sans", "Liberation Sans", "FreeSans", "Arial",
-        // Symbols & music (♪ ♫ ★ ♥ arrows, math)
-        "Noto Sans Symbols", "Noto Sans Symbols 2", "Segoe UI Symbol", "Apple Symbols", "Symbola",
-        "Cambria Math", "STIX Two Math",
-        // CJK
-        "Noto Sans CJK JP", "Noto Sans CJK SC", "Noto Sans CJK TC", "Noto Sans CJK KR",
-        "Noto Sans JP", "Noto Sans KR", "Noto Sans SC", "Noto Sans TC",
-        "Yu Gothic", "Meiryo", "Malgun Gothic", "Microsoft YaHei",
-        "Hiragino Sans", "PingFang SC", "IPAPGothic", "IPAPMincho", "Droid Sans Fallback"
-    ];
+    /// <summary>
+    ///     Families to ask the OS for, in order; null takes its own pick. The later ones matter when
+    ///     that pick is a bitmap emoji font, which has no outlines to draw.
+    /// </summary>
+    private static readonly string?[] Families = ["Noto Sans", null, "Segoe UI Symbol", "Apple Symbols", "Symbola"];
+
+    private static readonly string?[] CjkFamilies = ["Noto Sans CJK JP", .. Families];
 
     private readonly Lock _lock = new();
     private readonly List<Entry> _explicit = [];
     private readonly bool _useSystemFonts;
-    private FontFamily[]? _systemFamilies;
-    private Entry?[]? _systemEntries;
-    private bool[]? _systemFailed;
+
+    /// <summary>The system fonts parsed so far; null for one that wouldn't load.</summary>
+    private readonly Dictionary<(string Family, FontStyle Style), Entry?> _systemEntries = [];
+
+    /// <summary>What each of <see cref="Families" /> last matched, tried again before asking the OS.</summary>
+    private readonly Dictionary<string, Entry> _lastMatches = [];
 
     /// <summary>Shared system-font fallback chain backed by the OS's installed fonts.</summary>
     public static SlugFontFallback System { get; } = new(useSystemFonts: true);
@@ -39,6 +38,12 @@ public sealed class SlugFontFallback
     {
         _useSystemFonts = useSystemFonts;
         foreach (var font in fonts) Add(font);
+    }
+
+    /// <summary>How many system fonts have been parsed.</summary>
+    internal int SystemFontCount
+    {
+        get { lock (_lock) return _systemEntries.Count; }
     }
 
     /// <summary>Appends an explicit fallback font probed before system fonts.</summary>
@@ -56,6 +61,9 @@ public sealed class SlugFontFallback
         if (!Rune.TryCreate(codePoint, out var rune)) return false;
         var isWhiteSpace = Rune.IsWhiteSpace(rune);
 
+        // Zero-width spaces, joiners and the like draw nothing in any font: an empty glyph with no advance.
+        if (IsDefaultIgnorable(codePoint)) return true;
+
         lock (_lock)
         {
             foreach (var entry in _explicit)
@@ -65,32 +73,42 @@ public sealed class SlugFontFallback
             // Never pull random glyphs for private-use icon codepoints from arbitrary system fonts.
             if (!_useSystemFonts || IsPrivateUse(codePoint)) return false;
 
-            EnsureSystemFamilies();
-            for (var index = 0; index < _systemFamilies!.Length; index++)
+            foreach (var family in IsCjk(codePoint) ? CjkFamilies : Families)
             {
-                if (_systemFailed![index]) continue;
-
-                var entry = _systemEntries![index];
-                if (entry is null)
-                {
-                    try
-                    {
-                        entry = Entry.Create(SlugFont.FromFamily(_systemFamilies[index]));
-                        _systemEntries[index] = entry;
-                    }
-                    catch
-                    {
-                        _systemFailed[index] = true;
-                        continue;
-                    }
-                }
-
-                if (TryEntry(entry, codePoint, isWhiteSpace, shape, out advance))
+                var key = family ?? "";
+                if (_lastMatches.TryGetValue(key, out var last) && TryEntry(last, codePoint, isWhiteSpace, shape, out advance))
                     return true;
+
+                // The face that loads can lack the codepoint the OS matched its family for, so TryEntry checks.
+                if (MatchSystemFont(codePoint, family) is not { } entry || entry == last ||
+                    !TryEntry(entry, codePoint, isWhiteSpace, shape, out advance)) continue;
+
+                _lastMatches[key] = entry;
+                return true;
             }
         }
 
         return false;
+    }
+
+    /// <summary>The installed font the OS picks for <paramref name="codePoint" />, parsed on its first match.</summary>
+    private Entry? MatchSystemFont(int codePoint, string? family)
+    {
+        try
+        {
+            if (!SystemFonts.TryMatchCharacter(new CodePoint(codePoint), FontStyle.Regular, family, null, out var match))
+                return null;
+
+            var key = (match.Family.Name, match.Style);
+            if (_systemEntries.TryGetValue(key, out var entry)) return entry;
+
+            _systemEntries[key] = null;
+            return _systemEntries[key] = Entry.Create(SlugFont.FromFamily(match.Family, match.Style));
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static bool TryEntry(Entry entry, int codePoint, bool isWhiteSpace, Shape shape, out double advance)
@@ -118,48 +136,19 @@ public sealed class SlugFontFallback
         return true;
     }
 
-    private void EnsureSystemFamilies()
-    {
-        if (_systemFamilies is not null) return;
-
-        try
-        {
-            var ordered = SystemFonts.Collection.Families
-                .OrderBy(FamilyPriority)
-                .ThenBy(family => family.Name, StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-            _systemFamilies = ordered;
-            _systemEntries = new Entry?[ordered.Length];
-            _systemFailed = new bool[ordered.Length];
-        }
-        catch
-        {
-            _systemFamilies = [];
-            _systemEntries = [];
-            _systemFailed = [];
-        }
-    }
-
-    private static int FamilyPriority(FontFamily family)
-    {
-        var name = family.Name;
-        for (var index = 0; index < PreferredFamilies.Length; index++)
-            if (name.Equals(PreferredFamilies[index], StringComparison.OrdinalIgnoreCase))
-                return index;
-
-        var isNerd = name.Contains("Nerd Font", StringComparison.OrdinalIgnoreCase);
-        var isEmoji = name.Contains("Emoji", StringComparison.OrdinalIgnoreCase);
-        if (isEmoji) return 10_000;
-        if (isNerd) return 9_000;
-
-        if (name.StartsWith("Noto Sans", StringComparison.OrdinalIgnoreCase)) return 1_000;
-        if (name.StartsWith("DejaVu Sans", StringComparison.OrdinalIgnoreCase)) return 1_100;
-        if (name.StartsWith("Noto ", StringComparison.OrdinalIgnoreCase)) return 2_000;
-        return 5_000;
-    }
-
     private static bool IsPrivateUse(int codePoint) =>
         codePoint is (>= 0xE000 and <= 0xF8FF) or (>= 0xF0000 and <= 0xFFFFD) or (>= 0x100000 and <= 0x10FFFD);
+
+    private static bool IsCjk(int codePoint) =>
+        codePoint is (>= 0x2E80 and <= 0x9FFF) or (>= 0xAC00 and <= 0xD7AF) or (>= 0xF900 and <= 0xFAFF)
+            or (>= 0xFF00 and <= 0xFFEF) or (>= 0x20000 and <= 0x3FFFF);
+
+    /// <summary>Unicode's <c>Default_Ignorable_Code_Point</c> property.</summary>
+    private static bool IsDefaultIgnorable(int codePoint) =>
+        codePoint is 0x00AD or 0x034F or 0x061C or 0x115F or 0x1160 or 0x17B4 or 0x17B5 or 0x3164 or 0xFEFF or 0xFFA0
+            or (>= 0x180B and <= 0x180F) or (>= 0x200B and <= 0x200F) or (>= 0x202A and <= 0x202E)
+            or (>= 0x2060 and <= 0x206F) or (>= 0xFE00 and <= 0xFE0F) or (>= 0xFFF0 and <= 0xFFF8)
+            or (>= 0x1BCA0 and <= 0x1BCA3) or (>= 0x1D173 and <= 0x1D17A) or (>= 0xE0000 and <= 0xE0FFF);
 
     private sealed record Entry(SlugFont Font, HashSet<int> CodePoints)
     {

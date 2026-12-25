@@ -16,6 +16,7 @@ internal sealed class Render3DShaders : IDisposable
     public Shader Forward { get; }
     public Shader ForwardMesh { get; }
     public Shader Transparent { get; }
+    public Shader TransparentRt { get; }
     public Shader Sky { get; }
     public Shader SkyLut { get; }
     public Shader Clouds { get; }
@@ -50,6 +51,7 @@ internal sealed class Render3DShaders : IDisposable
     public Shader RtCacheUpdate { get; }
     public Shader RtFinalGather { get; }
     public Shader RtLightShadows { get; }
+    public Shader RtReflections { get; }
     public Shader LightShadowMap { get; }
     public Shader LightShadows { get; }
     public Shader ShadingError { get; }
@@ -72,6 +74,7 @@ internal sealed class Render3DShaders : IDisposable
         Forward = Load("forward");
         ForwardMesh = Load("forward_mesh" + noTask);
         Transparent = Load("transparent");
+        TransparentRt = Load("transparent_rt");
         Sky = Load("sky");
         SkyLut = Load("sky_lut");
         Clouds = Load("clouds");
@@ -105,6 +108,7 @@ internal sealed class Render3DShaders : IDisposable
         RtCacheUpdate = Load("r3d_rt_cache_update");
         RtFinalGather = Load("r3d_rt_final_gather");
         RtLightShadows = Load("r3d_rt_light_shadows");
+        RtReflections = Load("r3d_rt_reflections");
         LightShadowMap = Load("light_shadow_map");
         LightShadows = Load("light_shadows");
         ShadingError = Load("shading_error");

@@ -21,12 +21,14 @@ public sealed class EditorCamera
     private const float FastMultiplier = 3.5f;
     private const float MouseSensitivity = 0.0024f;
     private const float MaxPitch = 1.52f;
-    private const float TopDownHeight = 220f;
+    private const float UsualTopDown = 220f;
+    private const float LowestTopDown = 5f;
 
     // W, S, D, A, E, Q: forward, back, right, left, up, down.
     private static readonly Keys[] MoveKeys = [Keys.W, Keys.S, Keys.D, Keys.A, Keys.E, Keys.Q];
 
     private CameraBookmark _beforeTopDown;
+    private float _topDownGround;
 
     // One bit per MoveKeys entry: held since it went down with Ctrl, so it moves nothing.
     private int _chorded;
@@ -95,11 +97,17 @@ public sealed class EditorCamera
     public void Pan(Vector2 delta, float worldPerPixel) =>
         Position += (-Right * delta.X + Up * delta.Y) * worldPerPixel;
 
-    /// <summary>Scales fly speed by 1.25 a scroll notch, or in the top-down view raises and lowers the camera.</summary>
-    public void Scroll(float notches)
+    /// <summary>How far over the ground the camera was in the top-down view when it was last raised or lowered.</summary>
+    public float TopDownHeight => Position.Y - _topDownGround;
+
+    /// <summary>Scales fly speed by 1.25 a scroll notch, or in the top-down view raises and lowers the camera over the ground.</summary>
+    public void Scroll(float notches, World world)
     {
         if (TopDown)
-            Position = Position with { Y = Position.Y * MathF.Pow(0.85f, notches) };
+        {
+            _topDownGround = world.HeightAt(Position.X, Position.Z);
+            Position = Position with { Y = _topDownGround + MathF.Max(LowestTopDown, TopDownHeight * MathF.Pow(0.85f, notches)) };
+        }
         else
             Speed = Math.Clamp(Speed * MathF.Pow(1.25f, notches), 1f, 500f);
     }
@@ -146,7 +154,7 @@ public sealed class EditorCamera
         move.Normalize();
         var speed = Speed * (keys.IsKeyDown(Keys.LeftShift) || keys.IsKeyDown(Keys.RightShift) ? FastMultiplier : 1f);
         // Looking down, the view covers more ground the higher it is.
-        if (TopDown) speed *= MathF.Max(1f, Position.Y / 60f);
+        if (TopDown) speed *= MathF.Max(1f, TopDownHeight / 60f);
         Position += move * (speed * dt);
     }
 
@@ -161,7 +169,8 @@ public sealed class EditorCamera
         _beforeTopDown = Bookmark();
         TopDown = true;
         var ground = world.HeightAt(Position.X, Position.Z);
-        Position = Position with { Y = MathF.Max(Position.Y, ground + TopDownHeight) };
+        Position = Position with { Y = MathF.Max(Position.Y, ground + UsualTopDown) };
+        _topDownGround = ground;
     }
 
     /// <summary>Moves back so a sphere at <paramref name="center" /> of <paramref name="radius" /> fills the view.</summary>
@@ -260,12 +269,13 @@ public sealed class EditorCamera
     ///     Raymarches against <see cref="World.EvalHeight" /> with binary refinement to find the terrain hit. It reaches
     ///     further the higher up it starts, so that the ground below is always found.
     /// </summary>
-    public static bool RayMarchTerrain(World world, Vector3 origin, Vector3 direction, out Vector3 hitPoint)
+    /// <param name="waits">Whether to work out ground that nothing has asked for yet. If not, only the hit itself is exact there.</param>
+    public static bool RayMarchTerrain(World world, Vector3 origin, Vector3 direction, out Vector3 hitPoint, bool waits = true)
     {
         hitPoint = default;
         var t = 1.0f;
         var prevT = 0f;
-        var above = origin.Y - world.EvalHeight(origin.X, origin.Z);
+        var above = origin.Y - (waits ? world.EvalHeight(origin.X, origin.Z) : world.HeightNow(origin.X, origin.Z, float.MinValue));
         if (above <= 0f)
             return false;
         var maxDistance = 600f + 2f * above;
@@ -275,7 +285,7 @@ public sealed class EditorCamera
             var p = origin + direction * t;
             // Only a bridge that the ray comes down on, not one it passes under.
             var from = origin.Y + direction.Y * prevT;
-            var h = SurfaceHeight(world, p.X, p.Z, from);
+            var h = SurfaceHeight(world, p.X, p.Z, from, waits);
             var diff = p.Y - h;
             if (diff <= 0f)
             {
@@ -286,14 +296,14 @@ public sealed class EditorCamera
                 {
                     var mid = (lo + hi) * 0.5f;
                     var mp = origin + direction * mid;
-                    if (mp.Y - SurfaceHeight(world, mp.X, mp.Z, from) > 0f) lo = mid;
+                    if (mp.Y - SurfaceHeight(world, mp.X, mp.Z, from, waits) > 0f) lo = mid;
                     else hi = mid;
                 }
                 var finalT = (lo + hi) * 0.5f;
                 var fp = origin + direction * finalT;
                 if (world.IsOutsideVoid(fp.X, fp.Z))
                     return false;
-                hitPoint = new Vector3(fp.X, SurfaceHeight(world, fp.X, fp.Z, from), fp.Z);
+                hitPoint = new Vector3(fp.X, SurfaceHeight(world, fp.X, fp.Z, from, waits: true), fp.Z);
                 return true;
             }
 
@@ -314,5 +324,6 @@ public sealed class EditorCamera
         Position = new Vector3(at.X, _beforeTopDown.Position.Y, at.Z);
     }
 
-    private static float SurfaceHeight(World world, float x, float z, float below) => world.Roads.Raise(x, z, world.EvalHeight(x, z), below);
+    private static float SurfaceHeight(World world, float x, float z, float below, bool waits) =>
+        waits ? world.Roads.Raise(x, z, world.EvalHeight(x, z), below) : world.HeightNow(x, z, below);
 }

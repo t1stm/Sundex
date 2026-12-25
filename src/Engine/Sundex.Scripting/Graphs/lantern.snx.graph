@@ -1,0 +1,131 @@
+{
+  "version": 1,
+  "name": "Lantern",
+  "description": "E switches the lights on the object and under it on and off.",
+  "variables": [],
+  "nodes": [
+    {
+      "id": "interact",
+      "type": "event/onInteract",
+      "config": {
+        "hint": "Switch light"
+      },
+      "flows": {
+        "out": {
+          "node": "switch",
+          "socket": "in"
+        }
+      },
+      "position": [
+        0,
+        180
+      ]
+    },
+    {
+      "id": "isOn",
+      "type": "light/isEnabled",
+      "position": [
+        0,
+        360
+      ]
+    },
+    {
+      "id": "not",
+      "type": "math/not",
+      "inputs": {
+        "a": {
+          "link": {
+            "node": "isOn",
+            "socket": "enabled"
+          }
+        }
+      },
+      "position": [
+        200,
+        360
+      ]
+    },
+    {
+      "id": "switch",
+      "type": "light/setEnabled",
+      "inputs": {
+        "enabled": {
+          "link": {
+            "node": "not",
+            "socket": "value"
+          }
+        }
+      },
+      "flows": {
+        "out": {
+          "node": "show",
+          "socket": "in"
+        }
+      },
+      "position": [
+        400,
+        180
+      ]
+    },
+    {
+      "id": "isOnNow",
+      "type": "light/isEnabled",
+      "position": [
+        400,
+        360
+      ]
+    },
+    {
+      "id": "show",
+      "type": "flow/branch",
+      "inputs": {
+        "condition": {
+          "link": {
+            "node": "isOnNow",
+            "socket": "enabled"
+          }
+        }
+      },
+      "flows": {
+        "true": {
+          "node": "glow",
+          "socket": "in"
+        },
+        "false": {
+          "node": "dark",
+          "socket": "in"
+        }
+      },
+      "position": [
+        680,
+        180
+      ]
+    },
+    {
+      "id": "glow",
+      "type": "material/resetGlow",
+      "position": [
+        920,
+        100
+      ]
+    },
+    {
+      "id": "dark",
+      "type": "material/setGlow",
+      "inputs": {
+        "color": {
+          "value": [
+            0,
+            0,
+            0
+          ]
+        }
+      },
+      "position": [
+        920,
+        260
+      ],
+      "comment": "A flame that is out doesn't glow."
+    }
+  ]
+}

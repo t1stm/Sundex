@@ -9,8 +9,10 @@ using Sundex.Components.Panels;
 using Sundex.Components.Scroll;
 using Sundex.Editor;
 using Sundex.Editor.Markup;
+using Sundex.Editor.Terrain;
 using Sundex.Markup;
 using Sundex.Reactive;
+using Sundex.Render3D.Landscape.Levels;
 using Sundex.Testing;
 
 namespace Sundex.Render3D.Landscape.Tests;
@@ -115,6 +117,54 @@ public sealed class EditorLayoutTests : IDisposable
                 SelectEverything(state);
             });
             AssertLaidOutCleanly(overlay, width, height, $"inspector tab '{tab}' with a selection");
+        }
+    }
+
+    /// <summary>The lane strip and what's chosen for a lane and for a junction fit with the most lanes a road can have.</summary>
+    [Theory]
+    [MemberData(nameof(Sizes))]
+    public void LanesAndJunctions_FitTheInspector(int width, int height)
+    {
+        var road = new LevelSpline { Width = 52f, Road = RoadProfile.Country with { Lanes = RoadLanes.Even(RoadLanes.Most) } };
+        foreach (var lanes in (ReadOnlySpan<RoadLane[]>)[LaneTool.Fitted(road), .. LaneTool.Layouts.Select(l => l.Lanes)])
+        foreach (var picked in (ReadOnlySpan<int>)[-1, 0, lanes.Length - 1])
+        {
+            var (overlay, _) = Build(width, height, state =>
+            {
+                state.RightTab.Value = "spline";
+                state.HasActiveSpline.Value = true;
+                state.ActiveRoad.Value = road.Road;
+                state.Lanes.Value = lanes;
+                state.SelectedLane.Value = picked;
+            });
+            AssertLaidOutCleanly(overlay, width, height, $"{lanes.Length} lanes with {picked} picked");
+            var strip = All(overlay).OfType<Button>().Where(b => b.Classes.Contains("lane")).ToArray();
+            Assert.Equal(lanes.Length, strip.Length);
+            Assert.All(strip, lane => Assert.True(lane.Computed is { Width: >= 9, Height: >= 40 }, $"a lane is {lane.Computed.Width} × {lane.Computed.Height}"));
+        }
+
+        const RoadTurns all = RoadTurns.Left | RoadTurns.Through | RoadTurns.Right;
+        var (junction, _) = Build(width, height, state =>
+        {
+            state.RightTab.Value = "spline";
+            state.EditsJunctions.Value = state.HasJunction.Value = true;
+            state.JunctionSummary.Value = "12 arms, 40 lanes in, 40 out, changed by hand";
+            state.JunctionArms.Value = [.. Enumerable.Range(0, 12).Select(i => new JunctionArmRow(i, "NW", "Tsar Boris III Boulevard, the long way round", all, RoadTurns.Left, i % 2 == 0, RoadTurns.Right))];
+        });
+        AssertLaidOutCleanly(junction, width, height, "a junction");
+
+        foreach (var hasLane in (ReadOnlySpan<bool>)[false, true])
+        {
+            var (connector, _) = Build(width, height, state =>
+            {
+                state.RightTab.Value = "spline";
+                state.EditsJunctions.Value = true;
+                state.HasLaneEnd.Value = state.LaneEndHasWays.Value = hasLane;
+                state.LaneEndName.Value = "Lane 12 of Tsar Boris III Boulevard, the long way round";
+                state.LaneEndHint.Value = "Leads nowhere. Click one of the pink places to connect it.";
+                state.LaneLinks.Value = [.. Enumerable.Range(0, 6).Select(i => new LaneLinkRow(i, $"Lane {i} of Tsar Boris III Boulevard, the long way round"))];
+            });
+            AssertLaidOutCleanly(connector, width, height, hasLane ? "a picked lane" : "nothing picked to connect");
         }
     }
 

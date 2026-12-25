@@ -56,14 +56,16 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex,
     meshlet = payload.Meshlets[groupId.x];
     instance = payload.Instances[groupId.x];
 #endif
+    float morph = DrawnMorph(instance);
+    instance = DrawnInstance(instance);
     Meshlet m = LoadMeshlet(meshlet);
     SetMeshOutputCounts(m.VertexCount, m.TriangleCount);
     if (lane < m.VertexCount)
     {
-        uint vertex = LoadMeshletVertex(m.VertexOffset + lane);
+        MorphVertex vertex = LoadMorphVertex(m.VertexOffset + lane, morph);
         DepthVertex o;
-        o.Pos = CurrentClip(mul(float4(LoadPosition(vertex), 1.0), LoadTransform(instance)).xyz);
-        o.Uv = AlphaMask ? LoadAttributes(vertex).Uv : float2(0.0);
+        o.Pos = CurrentClip(mul(float4(vertex.Position(), 1.0), LoadTransform(instance)).xyz);
+        o.Uv = AlphaMask ? vertex.Attributes().Uv : float2(0.0);
         o.Material = LoadMaterialIndex(instance);
         verts[lane] = o;
     }

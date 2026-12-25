@@ -66,7 +66,7 @@ public sealed partial class EditorScene
                     var srcDir = Path.GetDirectoryName(srcFull)!;
                     foreach (var mat in mesh.Materials)
                     {
-                        foreach (var uri in (ReadOnlySpan<string?>)[mat.BaseColorTexture, mat.NormalTexture, mat.MetallicRoughnessTexture, mat.EmissiveTexture])
+                        foreach (var uri in mat.Textures)
                         {
                             if (string.IsNullOrEmpty(uri)) continue;
                             var ktx = Path.ChangeExtension(Uri.UnescapeDataString(uri), ".ktx2");
@@ -110,7 +110,7 @@ public sealed partial class EditorScene
                     var srcDir = Path.GetDirectoryName(srcFull)!;
                     foreach (var mat in mesh.Materials)
                     {
-                        foreach (var uri in (ReadOnlySpan<string?>)[mat.BaseColorTexture, mat.NormalTexture, mat.MetallicRoughnessTexture, mat.EmissiveTexture])
+                        foreach (var uri in mat.Textures)
                         {
                             if (string.IsNullOrEmpty(uri)) continue;
                             var ktx = Path.ChangeExtension(Uri.UnescapeDataString(uri), ".ktx2");

@@ -55,22 +55,20 @@ float SampleParticleShadow(float3 worldPos)
     return 1.0;
 }
 
-[shader("mesh")]
-[outputtopology("triangle")]
-[numthreads(64, 1, 1)]
-void meshMain(
-    uint3 groupId : SV_GroupID,
-    uint gtid : SV_GroupIndex,
-    OutputVertices<PrecipVertex, 256> verts,
-    OutputIndices<uint3, 128> tris)
+struct PrecipQuad
 {
-    if (gtid == 0u) sAlive = 0u;
-    GroupMemoryBarrierWithGroupSync();
+    bool Alive;
+    float3 Center;
+    float3 HalfU;
+    float3 HalfV;
+    float4 ColorAlpha;
+    float Seed;
+    bool IsRain;
+};
 
-    uint idx = groupId.x * 64u + gtid;
-
+PrecipQuad particleQuad(uint idx)
+{
     bool alive = false;
-    uint slot = 0u;
     float3 center = float3(0.0);
     float3 halfU = float3(0.0);
     float3 halfV = float3(0.0);
@@ -254,23 +252,64 @@ void meshMain(
         }
     }
 
+    PrecipQuad quad;
+    quad.Alive = alive;
+    quad.Center = center;
+    quad.HalfU = halfU;
+    quad.HalfV = halfV;
+    quad.ColorAlpha = colorAlpha;
+    quad.Seed = seed;
+    quad.IsRain = isRain;
+    return quad;
+}
+
+PrecipVertex quadVertex(PrecipQuad quad, uint corner)
+{
+    PrecipVertex v;
+    v.LocalUv  = float2((corner & 1u) != 0u ? 1.0 : -1.0, (corner & 2u) != 0u ? 1.0 : -1.0);
+    v.Pos      = ViewClip(quad.Center + quad.HalfU * v.LocalUv.x + quad.HalfV * v.LocalUv.y);
+    v.ColorAlp = quad.ColorAlpha;
+    v.Meta     = float2(quad.Seed, quad.IsRain ? 1.0 : 0.0);
+    return v;
+}
+
+[shader("mesh")]
+[outputtopology("triangle")]
+[numthreads(64, 1, 1)]
+void meshMain(
+    uint3 groupId : SV_GroupID,
+    uint gtid : SV_GroupIndex,
+    OutputVertices<PrecipVertex, 256> verts,
+    OutputIndices<uint3, 128> tris)
+{
+    if (gtid == 0u) sAlive = 0u;
+    GroupMemoryBarrierWithGroupSync();
+
+    uint idx = groupId.x * 64u + gtid;
+
+    PrecipQuad quad = particleQuad(idx);
+    bool alive = quad.Alive;
+    uint slot = 0u;
     if (alive) InterlockedAdd(sAlive, 1u, slot);
     GroupMemoryBarrierWithGroupSync();
     SetMeshOutputCounts(sAlive * 4u, sAlive * 2u);
     if (!alive) return;
 
     uint vBase = slot * 4u;
-    for (uint corner = 0u; corner < 4u; ++corner)
-    {
-        PrecipVertex v;
-        v.LocalUv  = float2((corner & 1u) != 0u ? 1.0 : -1.0, (corner & 2u) != 0u ? 1.0 : -1.0);
-        v.Pos      = ViewClip(center + halfU * v.LocalUv.x + halfV * v.LocalUv.y);
-        v.ColorAlp = colorAlpha;
-        v.Meta     = float2(seed, isRain ? 1.0 : 0.0);
-        verts[vBase + corner] = v;
-    }
+    for (uint corner = 0u; corner < 4u; ++corner) verts[vBase + corner] = quadVertex(quad, corner);
     tris[slot * 2u]      = uint3(vBase, vBase + 1u, vBase + 3u);
     tris[slot * 2u + 1u] = uint3(vBase, vBase + 3u, vBase + 2u);
+}
+
+// The same group as one instance, for GPUs without mesh shaders.
+[shader("vertex")]
+PrecipVertex vertexMain(uint vertex : SV_VertexID, uint group : SV_InstanceID)
+{
+    PrecipQuad quad = particleQuad(group * 64u + (vertex >> 2u));
+    if (quad.Alive) return quadVertex(quad, vertex & 3u);
+    PrecipVertex o = (PrecipVertex)0;
+    o.Pos = OutsideClip;
+    return o;
 }
 
 [shader("fragment")]

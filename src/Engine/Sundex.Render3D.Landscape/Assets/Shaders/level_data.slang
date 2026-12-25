@@ -47,7 +47,7 @@ public struct SurfaceMaterialGpu
     public float  NormalIntensity;
     public uint   NoiseOctaves;
     public float  UnderstoryWeight;
-    public float  Extra1;
+    public uint   HeightTexIdx;
     public float  Extra2;
     public float4 SecondaryColorRoughnessHigh;
     public uint   AlbedoTexIdx;

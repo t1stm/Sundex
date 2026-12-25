@@ -7,6 +7,9 @@ namespace Sundex.Engine.Backends.Vulkan;
 
 internal partial class VkCommandList
 {
+    /// <summary>Lets a pass set bindings that the last pass's shader doesn't have.</summary>
+    internal void ForgetComputePipeline() => _computePipeline = null;
+
     public void SetComputePipeline(ComputePipeline pipeline)
     {
         RequireOutsidePass();
@@ -31,9 +34,42 @@ internal partial class VkCommandList
             throw new InvalidOperationException("Select a compute pipeline before Dispatch.");
         if (groupsX <= 0 || groupsY <= 0 || groupsZ <= 0) return;
 
+        if (_computePipeline is { Sliced: true } pipeline)
+        {
+            DispatchSlices(pipeline, shaderRes, groupsX, groupsY, groupsZ);
+            return;
+        }
+
         PushComputeDescriptorsAndBarriers(shaderRes);
         Vk.CmdDispatch(MainCommandBuffer, (uint)groupsX, (uint)groupsY, (uint)groupsZ);
         MarkStorageWrites(shaderRes, VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit);
+    }
+
+    private void DispatchSlices(ComputePipeline pipeline, VkShaderResource shaderRes, int groupsX, int groupsY, int groupsZ)
+    {
+        const int sliceGroups = 2048;
+        var rows = Math.Max(1, sliceGroups / (groupsX * groupsZ));
+        for (var row = 0; row < groupsY; row += rows)
+        {
+            if (row > 0)
+            {
+                // The next command buffer starts without the pipeline and its constants, and the split made what was written
+                // readable.
+                device.FlushGraphicsMidFrame();
+                foreach (var binding in shaderRes.Reflection.Bindings)
+                {
+                    if (binding is not { Set: 0, Type: ShaderBindingType.StorageImage } ||
+                        !_storageImages.TryGetValue(binding.Binding, out var image)) continue;
+                    lock (image.Texture.Backing)
+                        if (image.Texture.Backing.Get<VkTextureResource>(device) is { } resource) MakeStorageWritable(image.Texture, resource);
+                }
+                SetComputePipeline(pipeline);
+                PushConstants(_computeConstants.AsSpan(0, _computeConstantsLength));
+            }
+            PushComputeDescriptorsAndBarriers(shaderRes);
+            Vk.CmdDispatchBase(MainCommandBuffer, 0, (uint)row, 0, (uint)groupsX, (uint)Math.Min(rows, groupsY - row), (uint)groupsZ);
+            MarkStorageWrites(shaderRes, VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit);
+        }
     }
 
     public void DispatchIndirect(GpuBuffer arguments, int byteOffset)
@@ -58,8 +94,10 @@ internal partial class VkCommandList
 
     private void PushComputeDescriptorsAndBarriers(VkShaderResource shaderRes)
     {
-        foreach (var b in shaderRes.Reflection.Bindings)
+        var bindings = shaderRes.Reflection.Bindings;
+        for (var i = 0; i < bindings.Count; i++)
         {
+            var b = bindings[i];
             if (b is { Set: 0, Type: ShaderBindingType.StorageBuffer } &&
                 _storageBuffers.TryGetValue(b.Binding, out var sb))
             {

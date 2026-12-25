@@ -36,6 +36,52 @@ public class RoadTests
         return (world, level);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Locate_FindsTheNearestPlace_AlongAWindingRoad(bool closed)
+    {
+        // Long enough for many blocks of rows, and winding, so that the nearest one isn't always the obvious one.
+        var points = new List<LevelSplinePoint>();
+        for (var i = 0; i < 24; i++)
+        {
+            var (sin, cos) = MathF.SinCos(i * MathF.Tau / 24f);
+            var radius = i % 2 == 0 ? 150f : 95f;
+            points.Add(new LevelSplinePoint(new Vector3(cos * radius, 0f, sin * radius)));
+        }
+        var path = RoadPath.Create(Street() with { Points = points, Closed = closed, Road = RoadProfile.Street })!;
+
+        var random = new Random(7);
+        for (var n = 0; n < 500; n++)
+        {
+            var point = new Vector2(random.NextSingle() - 0.5f, random.NextSingle() - 0.5f) * 400f;
+            var nearest = float.MaxValue;
+            for (var along = 0f; along <= path.Length; along += 0.25f)
+                nearest = MathF.Min(nearest, (path.Point(along, 0f).Xz - point).Length);
+
+            var place = path.Locate(point, 0, int.MaxValue / 2);
+            var at = path.Point(Math.Clamp(place.Along, 0f, path.Length), 0f).Xz;
+
+            Assert.True((at - point).Length <= nearest + 0.25f, $"{point}: found a place {(at - point).Length} m away, but one is {nearest} m away");
+        }
+    }
+
+    [Fact]
+    public void HeightNow_LeavesOutSplines_UntilTheirGroundIsComposed()
+    {
+        var (world, level) = Stamped(Street());
+        var middle = new Vector2(0f, 0f);
+
+        Assert.Equal(world.HeightWithoutSplines(middle.X, middle.Y), world.HeightNow(middle.X, middle.Y, float.MaxValue));
+        Assert.Null(level.TryGetLoadedChunk(Vector2i.Zero));
+
+        var exact = world.HeightAt(middle.X, middle.Y);
+        for (var z = -1; z <= 1; z++)
+        for (var x = -1; x <= 1; x++) level.TryGetChunk(new Vector2i(x, z));
+
+        Assert.Equal(exact, world.HeightNow(middle.X, middle.Y, float.MinValue), 0.01f);
+    }
+
     [Fact]
     public void Mesh_HasNoGapsInTheRoadway_AndFacesOutwards()
     {
@@ -174,7 +220,8 @@ public class RoadTests
             Assert.Equal(saved.Details, loaded.Details);
             Assert.Equal(saved.Stretches, loaded.Stretches);
             Assert.Equal(saved.Bridges, loaded.Bridges);
-            Assert.Equal(saved with { Details = [], Stretches = [], Bridges = [] }, loaded with { Details = [], Stretches = [], Bridges = [] });
+            Assert.Equal(saved.Lanes, loaded.Lanes);
+            Assert.Equal(saved with { Lanes = [], Details = [], Stretches = [], Bridges = [] }, loaded with { Lanes = [], Details = [], Stretches = [], Bridges = [] });
         }
         finally
         {

@@ -51,6 +51,9 @@ internal static partial class Native
     [LibraryImport(Library, EntryPoint = "sundex_device_latency")]
     public static partial double DeviceLatency(nint device);
 
+    [LibraryImport(Library, EntryPoint = "sundex_device_set_paused")]
+    public static partial void DeviceSetPaused(nint device, int paused);
+
     [LibraryImport(Library, EntryPoint = "sundex_device_suspended")]
     public static partial int DeviceSuspended(nint device);
 

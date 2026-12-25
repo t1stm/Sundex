@@ -6,6 +6,7 @@ using Sundex.Engine.Input;
 using Sundex.Engine.Renderer.Assets;
 using Sundex.Render3D;
 using Sundex.Render3D.Landscape.Levels;
+using Sundex.Scripting;
 
 namespace Sundex.Editor;
 
@@ -49,7 +50,7 @@ public sealed partial class EditorScene
             var isLocal = !path.StartsWith('$');
             if (filter == "local" && !isLocal) continue;
             if (filter == "imports" && isLocal) continue;
-            if (filter == "prefabs") continue;
+            if (filter is "prefabs" or "graphs") continue;
             var display = Path.GetFileNameWithoutExtension(path).Split('.')[0];
             if (search.Length > 0 && !display.Contains(search, StringComparison.OrdinalIgnoreCase)
                 && !path.Contains(search, StringComparison.OrdinalIgnoreCase)) continue;
@@ -76,6 +77,11 @@ public sealed partial class EditorScene
                 if (!hasThumb) QueuePrefabThumbnail(path);
             }
         }
+
+        if (filter is "all" or "local" or "graphs")
+            foreach (var path in ActiveLevel.Graphs.Keys)
+                if (path.Contains(search, StringComparison.OrdinalIgnoreCase))
+                    rows.Add(new ContentAssetRow(path, GraphName(path), "Graph", "graph", path == selected, true));
 
         _state.ContentAssets.Value = rows;
     }
@@ -231,6 +237,13 @@ public sealed partial class EditorScene
         _state.SelectedContentAsset.Value = assetPath;
         var isPrefab = assetPath.EndsWith(LevelPrefab.FileExtension, StringComparison.OrdinalIgnoreCase);
         _state.SelectedContentIsLocal.Value = !assetPath.StartsWith('$');
+        if (IsGraph(assetPath))
+        {
+            _state.SelectedContentKind.Value = "graph";
+            OpenGraph(assetPath);
+            RefreshContentBrowser();
+            return;
+        }
         _state.SelectedContentKind.Value = isPrefab ? "prefab" : "mesh";
 
         if (isPrefab)
@@ -247,8 +260,15 @@ public sealed partial class EditorScene
         RefreshContentBrowser();
     }
 
+    private static bool IsGraph(string assetPath) => assetPath.EndsWith(ScriptGraph.FileExtension, StringComparison.OrdinalIgnoreCase);
+
     private void ShowContentAssetContextMenu(Vector2 pointer, string assetPath)
     {
+        if (IsGraph(assetPath))
+        {
+            ContextMenu.ShowAt(_ui, _overlay, pointer.X, pointer.Y, GraphMenu(assetPath));
+            return;
+        }
         var isLocal = !assetPath.StartsWith('$');
         var isPrefab = assetPath.EndsWith(LevelPrefab.FileExtension, StringComparison.OrdinalIgnoreCase);
         var items = new List<MenuItemSpec>
@@ -309,16 +329,20 @@ public sealed partial class EditorScene
             _draggingAssetPath = null;
             _assetDragActive = false;
 
-            if (wasDragging && !overUi && _hasCursorHit)
+            if (wasDragging && !overUi)
             {
-                var pos = SnapGhostPosition(_cursorHit);
-                if (dropped.EndsWith(LevelPrefab.FileExtension, StringComparison.OrdinalIgnoreCase))
-                    PlacePrefabAt(dropped, pos);
-                else
+                if (IsGraph(dropped)) DropGraph(dropped, pointer);
+                else if (_hasCursorHit)
                 {
-                    _state.ActivePlaceMesh.Value = dropped;
-                    _state.ActivePlacePrefab.Value = "";
-                    PlaceActiveMeshAt(pos);
+                    var pos = SnapGhostPosition(_cursorHit);
+                    if (dropped.EndsWith(LevelPrefab.FileExtension, StringComparison.OrdinalIgnoreCase))
+                        PlacePrefabAt(dropped, pos);
+                    else
+                    {
+                        _state.ActivePlaceMesh.Value = dropped;
+                        _state.ActivePlacePrefab.Value = "";
+                        PlaceActiveMeshAt(pos);
+                    }
                 }
             }
         }
@@ -329,7 +353,7 @@ public sealed partial class EditorScene
         _ghostBoundsMin = new Vector3(-0.75f, 0f, -0.75f);
         _ghostBoundsMax = new Vector3(0.75f, 2f, 0.75f);
         _ghostEdges = [];
-        if (assetPath.EndsWith(LevelPrefab.FileExtension, StringComparison.OrdinalIgnoreCase)) return;
+        if (assetPath.EndsWith(LevelPrefab.FileExtension, StringComparison.OrdinalIgnoreCase) || IsGraph(assetPath)) return;
         try
         {
             var asset = _runtime.LoadMesh(assetPath);
@@ -382,7 +406,7 @@ public sealed partial class EditorScene
 
     private void DrawDragDropGhost()
     {
-        if (!_assetDragActive || !_hasCursorHit || _draggingAssetPath is null) return;
+        if (!_assetDragActive || !_hasCursorHit || _draggingAssetPath is null || IsGraph(_draggingAssetPath)) return;
         var pos = SnapGhostPosition(_cursorHit);
         var ghostWire = new Vector4(0.35f, 0.90f, 1.0f, 0.90f);
         var ghostFill = new Vector4(0.35f, 0.90f, 1.0f, 0.12f);
@@ -470,7 +494,7 @@ public sealed partial class EditorScene
         var assetPath = _state.SelectedContentAsset.Peek;
         if (string.IsNullOrWhiteSpace(assetPath)) return;
         var ids = ActiveLevel.Objects
-            .Where(o => string.Equals(o.Mesh, assetPath, StringComparison.OrdinalIgnoreCase))
+            .Where(o => string.Equals(o.Mesh, assetPath, StringComparison.OrdinalIgnoreCase) || o.Graphs.Any(g => g.Graph == assetPath))
             .Select(o => o.Id)
             .ToList();
         if (ids.Count == 0)
@@ -485,20 +509,28 @@ public sealed partial class EditorScene
 
     private void DeleteUnusedSelectedAsset()
     {
-        var assetPath = _state.SelectedContentAsset.Peek;
-        if (string.IsNullOrWhiteSpace(assetPath) || assetPath.StartsWith('$'))
+        if (IsGraph(_state.SelectedContentAsset.Peek))
         {
-            _state.StatusMessage.Value = "Only level-local assets can be deleted";
+            AskToDeleteGraph(_state.SelectedContentAsset.Peek);
             return;
         }
+        _state.StatusMessage.Value = DeleteUnusedAsset(_state.SelectedContentAsset.Peek, out var isDeleted);
+        if (isDeleted) _state.SelectedContentAsset.Value = "";
+    }
+
+    // Gives what to tell the user about it.
+    private string DeleteUnusedAsset(string assetPath, out bool isDeleted)
+    {
+        isDeleted = false;
+        if (string.IsNullOrWhiteSpace(assetPath) || assetPath.StartsWith('$')) return "Only level-local assets can be deleted";
         var usedByObj = ActiveLevel.Objects.Any(o => string.Equals(o.Mesh, assetPath, StringComparison.OrdinalIgnoreCase));
         var usedBySpline = ActiveLevel.Splines.Any(s => string.Equals(s.ScatterMesh, assetPath, StringComparison.OrdinalIgnoreCase));
         var usedByPrefab = ActiveLevel.PrefabInstances.Any(p => string.Equals(p.PrefabPath, assetPath, StringComparison.OrdinalIgnoreCase));
-        if (usedByObj || usedBySpline || usedByPrefab)
-        {
-            _state.StatusMessage.Value = "Cannot delete: asset is still referenced in the level";
-            return;
-        }
+        var usedByEmitter = ActiveLevel.AudioEmitters.Any(e => string.Equals(e.Clip, assetPath, StringComparison.OrdinalIgnoreCase));
+        var localAssets = Path.Combine(_objects.GetAssetsRoot(ActiveLevel), LevelFile.AssetsDirName);
+        var usedAsTexture = assetPath.EndsWith(".ktx2", StringComparison.OrdinalIgnoreCase) && Directory.Exists(localAssets)
+            && CollectReferencedLocalTextures(localAssets, ActiveLevel).Contains(Path.GetFileName(assetPath));
+        if (usedByObj || usedBySpline || usedByPrefab || usedByEmitter || usedAsTexture || IsInPrefab(assetPath)) return "Cannot delete: asset is still referenced in the level";
 
         var root = _objects.GetAssetsRoot(ActiveLevel);
         var full = LevelFile.ResolveAssetPath(root, assetPath);
@@ -511,7 +543,7 @@ public sealed partial class EditorScene
                 var mesh = CookedMesh.Load(full);
                 foreach (var mat in mesh.Materials)
                 {
-                    foreach (var uri in (ReadOnlySpan<string?>)[mat.BaseColorTexture, mat.NormalTexture, mat.MetallicRoughnessTexture, mat.EmissiveTexture])
+                    foreach (var uri in mat.Textures)
                     {
                         if (string.IsNullOrEmpty(uri)) continue;
                         candidateTextures.Add(Path.ChangeExtension(Uri.UnescapeDataString(uri), ".ktx2"));
@@ -545,12 +577,18 @@ public sealed partial class EditorScene
             }
         }
 
-        _state.SelectedContentAsset.Value = "";
+        isDeleted = true;
         RefreshLevelMeshesUi();
         RefreshContentBrowser();
-        _state.StatusMessage.Value = prunedTextures > 0
+        return prunedTextures > 0
             ? $"Deleted '{fileName}' and {prunedTextures} unused texture(s)"
             : $"Deleted unused asset '{fileName}'";
+    }
+
+    private bool IsInPrefab(string assetPath)
+    {
+        var folder = Path.Combine(_objects.GetAssetsRoot(ActiveLevel), LevelPrefab.PrefabsDirName);
+        return Directory.Exists(folder) && Directory.EnumerateFiles(folder).Any(file => File.ReadAllText(file).Contains($"\"{assetPath}\"", StringComparison.OrdinalIgnoreCase));
     }
 
     private static HashSet<string> CollectReferencedLocalTextures(string assetsDir, Level level)
@@ -561,7 +599,10 @@ public sealed partial class EditorScene
             if (mat.AlbedoTexture.Length > 0) used.Add(Path.GetFileName(mat.AlbedoTexture));
             if (mat.NormalTexture.Length > 0) used.Add(Path.GetFileName(mat.NormalTexture));
             if (mat.OrmTexture.Length > 0) used.Add(Path.GetFileName(mat.OrmTexture));
+            if (mat.HeightTexture.Length > 0) used.Add(Path.GetFileName(mat.HeightTexture));
         }
+        foreach (var texture in level.Decals.SelectMany(d => (string[])[d.AlbedoTexture, d.NormalTexture, d.OrmTexture]))
+            if (texture.Length > 0) used.Add(Path.GetFileName(texture));
         foreach (var meshFile in Directory.EnumerateFiles(assetsDir, "*" + CookedMesh.FileExtension)
             .Concat(Directory.EnumerateFiles(assetsDir, "*" + CookedMesh.LegacyFileExtension)))
         {
@@ -570,7 +611,7 @@ public sealed partial class EditorScene
                 var mesh = CookedMesh.Load(meshFile);
                 foreach (var mat in mesh.Materials)
                 {
-                    foreach (var uri in (ReadOnlySpan<string?>)[mat.BaseColorTexture, mat.NormalTexture, mat.MetallicRoughnessTexture, mat.EmissiveTexture])
+                    foreach (var uri in mat.Textures)
                     {
                         if (!string.IsNullOrEmpty(uri))
                             used.Add(Path.ChangeExtension(Uri.UnescapeDataString(uri), ".ktx2"));

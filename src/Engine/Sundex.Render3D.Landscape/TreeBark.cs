@@ -27,8 +27,8 @@ internal sealed class TreeBark : IDisposable
 
     public TreeBark(ShaderPool shaders)
     {
-        _height = new ComputePipeline(shaders.GetOrLoad("Assets/Shaders/tree_bark_height"));
-        _surface = new ComputePipeline(shaders.GetOrLoad("Assets/Shaders/tree_bark_surface"));
+        _height = new ComputePipeline(shaders.GetOrLoad("Assets/Shaders/tree_bark_height")) { Sliced = true };
+        _surface = new ComputePipeline(shaders.GetOrLoad("Assets/Shaders/tree_bark_surface")) { Sliced = true };
         _mips = new ComputePipeline(shaders.GetOrLoad("Assets/Shaders/tree_bark_mips"));
     }
 

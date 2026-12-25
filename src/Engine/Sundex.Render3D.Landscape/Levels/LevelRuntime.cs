@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using OpenTK.Mathematics;
 using SixLabors.ImageSharp;
 using SixLabors.ImageSharp.PixelFormats;
@@ -34,6 +35,9 @@ public sealed class LevelRuntimeOptions
 
     /// <summary>Watches the level folder and imported library folders and reloads saved edits in-place.</summary>
     public bool EnableHotReload { get; init; }
+
+    /// <summary>Sets <see cref="Scene3DData.MergeSubmeshes" />.</summary>
+    public bool MergeSubmeshes { get; init; }
 
     /// <summary>
     ///     When positive, streams <c>chunks.snx.bin</c> v2 chunks on demand within this radius (meters) around the
@@ -88,6 +92,12 @@ public sealed class LevelObjectRuntime
     /// <summary>Whether the object is hidden from rendering and collision.</summary>
     public bool Hidden { get; internal set; }
 
+    internal bool HiddenInEditor { get; set; }
+    internal LevelRuntime.ObjectOverride? Override { get; set; }
+
+    /// <summary>The object's components, with the values a running level gave them.</summary>
+    public IReadOnlyList<LevelComponentData> Components => Override?.Components ?? Data.Components;
+
     /// <summary>GPU scene instance slots currently owned by this object.</summary>
     public IReadOnlyList<(bool Transparent, int InstanceIndex)> InstanceHandles => Handles;
 
@@ -100,7 +110,7 @@ public sealed class LevelObjectRuntime
 ///     the objects goes through here so the scene stays in step with <see cref="Level" />. Call it from the render
 ///     thread.
 /// </summary>
-public sealed class LevelRuntime : IDisposable
+public sealed partial class LevelRuntime : IDisposable
 {
     private readonly IGraphicsDevice _device;
     private readonly ReferenceRenderer3D _renderer;
@@ -139,6 +149,7 @@ public sealed class LevelRuntime : IDisposable
         Level = level;
         World = new World(level, VistaFeatures);
         Scene = World.CreateSceneData(device, shaders, _options.EnableGrass);
+        Scene.MergeSubmeshes = _options.MergeSubmeshes;
         if (World.GpuTerrain is { } gpuTerrain)
             gpuTerrain.LevelGpu.MaterialTextureResolver = ResolveMaterialTextures;
         if (World.GpuRoads is { } gpuRoads) gpuRoads.MaterialTextureResolver = ResolveMaterialTextures;
@@ -242,6 +253,7 @@ public sealed class LevelRuntime : IDisposable
             && _meshes.Count == _sharedLibraryKeys.Count
             && level.Imports.Count > 0
             && level.Objects.Any(o => o.Mesh.StartsWith('$'));
+        ResetOverrides();
         ClearObjects(keepSharedLibraries: keepShared);
         InvalidateAssetResolver();
         _chunkStore?.Dispose();
@@ -269,6 +281,7 @@ public sealed class LevelRuntime : IDisposable
     public void ApplyEnvironment()
     {
         var env = Level.Environment;
+        _savedEnvironment = null;
         World.Season = env.Season;
         World.Weather = env.Weather;
         World.PrecipitationAmount = Math.Clamp(env.PrecipitationAmount, 0f, 1f);
@@ -307,7 +320,7 @@ public sealed class LevelRuntime : IDisposable
         _renderer.AutoExposure = env.AutoExposure;
         _renderer.Exposure = MathF.Pow(2f, Math.Clamp(env.ExposureEv, -8f, 8f));
         _savedExposure = _renderer.Exposure;
-        _renderer.NightVision = env.NightVision ? DayNight.RodRange : Vector2.Zero;
+        _nightVision = env.NightVision;
         _renderer.BloomIntensity = Math.Clamp(env.BloomIntensity, 0f, 2f);
         _renderer.BloomThreshold = Math.Clamp(env.BloomThreshold, 0.5f, 4f);
 
@@ -332,6 +345,64 @@ public sealed class LevelRuntime : IDisposable
         DayNight.Update(dt, scrubHours, World, Scene.Lights, _renderer.Atmosphere);
         Scene.Lights.AmbientGround = Seasons.AmbientGroundColor(World.Season);
         SyncLightsIfNeeded();
+        SyncNightMaterials();
+        SyncExposure();
+        SyncGrownTrees();
+    }
+
+    private bool _nightVision;
+
+    /// <summary>Whether dark places lose their colour at night, as they do to the eye. Starts as the level has it.</summary>
+    public bool NightVision
+    {
+        get => _nightVision;
+        set => _nightVision = value;
+    }
+
+    // By day a dark place is a room or deep shade, which eyes adapt to and see in colour. Rod vision is for the night.
+    private void SyncExposure()
+    {
+        var night = LevelLight.NightFactor(Ephemeris.Altitude(DayNight.Sky.TowardSun));
+        _renderer.NightVision = _nightVision ? DayNight.RodRange * night : Vector2.Zero;
+        _renderer.DeepShadeExposureStrength = DayNight.DeepShadeExposureStrength * (1f - night);
+        _renderer.AutoExposureRangeEv = new Vector2(-4f, MathHelper.Lerp(DayNight.MaxDayExposureEv, DayNight.MaxNightExposureEv, night));
+    }
+
+    private bool _grownTreesDirty;
+
+    private void SyncGrownTrees()
+    {
+        if (!_grownTreesDirty) return;
+        _grownTreesDirty = false;
+        var trees = new List<LevelGrownTree>();
+        foreach (var live in _objects)
+            if (!live.Hidden && live.Components.Count > 0 && LevelGrownTree.TryRead(live.Data with { Components = live.Components }, out var tree))
+                trees.Add(tree);
+        Level.SetGrownTrees([.. trees]);
+    }
+
+    /// <summary>What the name of a mesh's material ends with to give off its light only at night, such as a window's.</summary>
+    public const string NightSuffix = "@night";
+
+    // The materials that glow at night, with the light they give off then.
+    private readonly List<(uint Material, Vector3 Glow)> _nightMaterials = [];
+    private float _nightGlow;
+
+    private void SyncNightMaterials()
+    {
+        if (_nightMaterials.Count == 0) return;
+        var night = LevelLight.NightFactor(Ephemeris.Altitude(DayNight.Sky.TowardSun));
+        if (night == _nightGlow || MathF.Abs(night - _nightGlow) < 0.02f && night is > 0f and < 1f) return;
+        _nightGlow = night;
+        foreach (var (material, glow) in _nightMaterials) SetGlow(material, glow * night);
+        _renderer.RtCache?.RequestClear();
+    }
+
+    private void SetGlow(uint material, Vector3 glow)
+    {
+        var record = Scene.Materials[(int)material];
+        record.EmissiveAndRoughness = new Vector4(glow, record.EmissiveAndRoughness.W);
+        Scene.Materials.Set(material, record);
     }
 
     /// <summary>
@@ -433,6 +504,8 @@ public sealed class LevelRuntime : IDisposable
         Level.Spawns.AddRange(updated.Spawns);
         Level.Bookmarks.Clear();
         Level.Bookmarks.AddRange(updated.Bookmarks);
+        Level.Junctions.Clear();
+        Level.Junctions.AddRange(updated.Junctions);
         Level.Splines.Clear();
         Level.Splines.AddRange(updated.Splines);
         Level.SyncSplines();
@@ -441,6 +514,10 @@ public sealed class LevelRuntime : IDisposable
         Level.VegetationExclusions.Clear();
         Level.VegetationExclusions.AddRange(updated.VegetationExclusions);
         Level.NotifyExclusionsChanged();
+
+        Level.Graphs.Clear();
+        foreach (var (path, json) in updated.Graphs) Level.Graphs[path] = json;
+        Level.SavedGraphs.UnionWith(Level.Graphs.Keys);
 
         // 5. Diff Objects by ID (preserves existing GPU meshes/handles when only transform or metadata changed)
         var targetObjIds = new HashSet<Guid>(updated.Objects.Select(o => o.Id));
@@ -576,8 +653,15 @@ public sealed class LevelRuntime : IDisposable
         SyncMovingObjects();
         World.Roads.Sync(Level);
         World.BeginVistaFrame(VistaFeatures, cameraPosition);
-        var baseAltitude = World.ValleyBaselineAt(cameraPosition.Xz);
-        _renderer.Atmosphere.ValleyHaze = (World.FrameFeatures & VistaFeatures.ValleyHaze) != 0
+        PrepareCamera(cameraPosition, World, _renderer, Scene, ref _hadPostExposureOverride, ref _savedExposure);
+    }
+
+    /// <summary>Sets what follows from where a camera is: valley haze, the volumes it's in and the sun's horizon.</summary>
+    internal void PrepareCamera(Vector3 cameraPosition, World world, ReferenceRenderer3D renderer, Scene3DData scene,
+        ref bool hadExposureOverride, ref float savedExposure)
+    {
+        var baseAltitude = world.ValleyBaselineAt(cameraPosition.Xz);
+        renderer.Atmosphere.ValleyHaze = (world.FrameFeatures & VistaFeatures.ValleyHaze) != 0
             ? new Vector4(0.00052f, 1f / 28f, baseAltitude, 0.44f)
             : Vector4.Zero;
 
@@ -588,7 +672,7 @@ public sealed class LevelRuntime : IDisposable
         QueryVolumesContaining(cameraPosition, _activeCameraVolumes, LevelVolumeKind.Fog);
         foreach (var fog in _activeCameraVolumes)
             extraHaze += fog.TryGetFloat("density", out var d) ? MathF.Max(0f, d) : 0.004f;
-        _renderer.Atmosphere.HazeDensity = Math.Clamp(baseHaze + extraHaze, 0f, 0.05f);
+        renderer.Atmosphere.HazeDensity = Math.Clamp(baseHaze + extraHaze, 0f, 0.05f);
 
         // Apply localized PostProcess volume overrides (tonemapper / exposure) when camera enters one, restoring defaults outside.
         var targetTonemapper = Level.Environment.Tonemapper;
@@ -602,20 +686,20 @@ public sealed class LevelRuntime : IDisposable
             if (post.TryGetFloat("exposure", out var exp) && float.IsFinite(exp))
                 targetExposure = Math.Clamp(exp, -8f, 8f);
         }
-        _renderer.Tonemapper = targetTonemapper;
+        renderer.Tonemapper = targetTonemapper;
         if (targetExposure is { } ev)
         {
-            if (!_hadPostExposureOverride) _savedExposure = _renderer.Exposure;
-            _renderer.Exposure = MathF.Pow(2f, ev);
+            if (!hadExposureOverride) savedExposure = renderer.Exposure;
+            renderer.Exposure = MathF.Pow(2f, ev);
         }
-        else if (_hadPostExposureOverride)
+        else if (hadExposureOverride)
         {
-            _renderer.Exposure = _savedExposure;
+            renderer.Exposure = savedExposure;
         }
-        _hadPostExposureOverride = targetExposure.HasValue;
+        hadExposureOverride = targetExposure.HasValue;
 
-        Scene.SunShadowHeight = Scene.Lights.SunIntensity > 0f
-            ? World.GpuTerrain?.GetSunShadowHeight(cameraPosition.Xz, -Scene.Lights.SunDirection)
+        scene.SunShadowHeight = scene.Lights.SunIntensity > 0f
+            ? world.GpuTerrain?.GetSunShadowHeight(cameraPosition.Xz, -scene.Lights.SunDirection)
             : null;
     }
 
@@ -641,16 +725,19 @@ public sealed class LevelRuntime : IDisposable
         Scene.Lights.Clear();
         foreach (var light in Level.Lights)
         {
-            var intensity = light.EvaluateIntensity(timeOfDay, sunAlt);
-            if (intensity <= 1e-4f || light.Radius <= 1e-4f) continue;
+            var scheduled = light.Intensity > 0f ? light.EvaluateIntensity(timeOfDay, sunAlt) / light.Intensity : 0f;
+            var (intensity, color) = LightNow(light.Id, light.Intensity, light.Color, scheduled);
+            if (intensity <= 1e-4f || light.Radius <= 1e-4f || light.ParentId is { } parent && FindObject(parent) is { } at && IsHiddenAtRuntime(at))
+                continue;
+            var (position, direction) = PlaceLight(light);
             if (light.Type == LevelLightType.Spot)
             {
-                Scene.Lights.AddSpotLight(light.Position, light.Direction, light.Radius, light.Color, intensity,
+                Scene.Lights.AddSpotLight(position, direction, light.Radius, color, intensity,
                     light.InnerConeDegrees, light.OuterConeDegrees);
             }
             else
             {
-                Scene.Lights.AddPointLight(light.Position, light.Radius, light.Color, intensity);
+                Scene.Lights.AddPointLight(position, light.Radius, color, intensity);
             }
         }
         AppendLights?.Invoke(Scene.Lights, sunAlt);
@@ -1121,7 +1208,8 @@ public sealed class LevelRuntime : IDisposable
         if (index < 0 || index > _objects.Count) index = _objects.Count;
         Level.Objects.Insert(index, obj);
         var live = Spawn(obj, index);
-        SyncObjectExclusions();
+        ObjectsVersion++;
+        if (obj.ClearVegetationPadding > 0f) SyncObjectExclusions();
         if (AppendLights is not null) _lightsDirty = true;
         _renderer.RtCache?.RequestClear();
         return live;
@@ -1133,17 +1221,35 @@ public sealed class LevelRuntime : IDisposable
         var index = IndexOf(updated.Id);
         if (index < 0) throw new KeyNotFoundException($"No object with ID {updated.Id}.");
         var live = _objects[index];
+        var clearsVegetation = live.Data.ClearVegetationPadding > 0f || updated.ClearVegetationPadding > 0f;
         Level.Objects[index] = updated;
         _followersDirty = true;
+        _childrenDirty = true;
+        ObjectsVersion++;
+        var wasMoved = _movedObjects > 0;
+        ForgetMove(live);
         if (!string.Equals(live.Data.Mesh, updated.Mesh, StringComparison.Ordinal))
         {
             Despawn(live);
             _objects.RemoveAt(index);
             _byId.Remove(live.Id);
-            SetHidden(Spawn(updated, index), live.Hidden);
+            var replaced = Spawn(updated, index);
+            replaced.HiddenInEditor = live.HiddenInEditor;
+            if (live.Override is { } change)
+            {
+                TakeBackGlow(live, change);
+                _overridden.Remove(live);
+                replaced.Override = change;
+                _overridden.Add(replaced);
+                ApplyGlow(replaced);
+                if (change.NoCollider) RefreshCollider(replaced);
+            }
+            SetHidden(replaced, live.Hidden);
+            live = replaced;
         }
         else
         {
+            _grownTreesDirty |= live.Data.Components.Count + updated.Components.Count > 0;
             live.Data = updated;
             live.WorldMatrix = updated.BuildWorldMatrix();
             foreach (var (transparent, instance) in live.Handles)
@@ -1152,10 +1258,11 @@ public sealed class LevelRuntime : IDisposable
                 target.UpdateTransform(instance, live.WorldMatrix);
                 target.UpdateCastShadows(instance, updated.CastShadows);
             }
-            if (live.Asset is not null) UpdateCollider(updated);
+            if (Collides(live)) UpdateCollider(updated);
             else Physics?.RemoveObject(updated.Id);
         }
-        SyncObjectExclusions();
+        if (wasMoved) Resettle(live);
+        if (clearsVegetation) SyncObjectExclusions();
         if (AppendLights is not null) _lightsDirty = true;
         _renderer.RtCache?.RequestClear();
     }
@@ -1175,7 +1282,7 @@ public sealed class LevelRuntime : IDisposable
             Physics.MoveObjects = value;
             foreach (var live in _objects)
             {
-                if (live.Data.Static || live.Hidden || live.Asset is null) continue;
+                if (live.Data.Static || !Collides(live) || DriverOf(live) is not null) continue;
                 Physics.RemoveObject(live.Id);
                 AddCollider(live.Data);
                 if (!value) MoveInstances(live, live.Data.BuildWorldMatrix());
@@ -1193,7 +1300,7 @@ public sealed class LevelRuntime : IDisposable
         foreach (var (live, _, _) in _followers)
         {
             if (_byId.GetValueOrDefault(live.Id) != live) continue;
-            if (live.Asset is not null && !live.Hidden) UpdateCollider(live.Data);
+            if (Collides(live) && DriverOf(live) is null) UpdateCollider(live.Data);
             MoveInstances(live, live.Data.BuildWorldMatrix());
         }
         _followers.Clear();
@@ -1203,8 +1310,10 @@ public sealed class LevelRuntime : IDisposable
     {
         var physics = Physics!;
         if (physics.Moving.Count > 0)
-            foreach (var live in _objects)
-                AttachFollower(physics, live);
+        {
+            foreach (var live in _objects) AttachFollower(physics, live);
+            foreach (var live in _spawned) AttachFollower(physics, live);
+        }
         physics.WeighMovingObjects();
         _followersDirty = false;
     }
@@ -1212,7 +1321,7 @@ public sealed class LevelRuntime : IDisposable
     // Makes the object part of the closest moving one above it, unless it moves by itself.
     private void AttachFollower(LevelPhysics physics, LevelObjectRuntime live)
     {
-        if (live.Data.ParentId is null || physics.FindMoving(live.Id) is not null) return;
+        if (live.Data.ParentId is null || physics.FindMoving(live.Id) is not null || DriverOf(live) is not null) return;
         LevelPhysics.MovingObject? mover = null;
         LevelObjectRuntime? owner = live;
         // A level edited by hand can have objects that are each other's parents.
@@ -1224,7 +1333,7 @@ public sealed class LevelRuntime : IDisposable
         }
         if (mover is null) return;
 
-        if (live.Asset is not null && !live.Hidden) Collide(live.Data, () => physics.Attach(mover, owner.Data, live.Data));
+        if (Collides(live)) Collide(live.Data, () => physics.Attach(mover, owner.Data, live.Data));
         var placed = (owner.Data with { Scale = Vector3.One }).BuildWorldMatrix();
         _followers.Add((live, mover, live.Data.BuildWorldMatrix() * placed.Inverted()));
     }
@@ -1261,8 +1370,10 @@ public sealed class LevelRuntime : IDisposable
     public void SetHidden(Guid id, bool hidden)
     {
         if (FindObject(id) is not { } live) return;
-        SetHidden(live, hidden);
+        live.HiddenInEditor = hidden;
+        SetHidden(live, hidden || IsHiddenAtRuntime(live));
         if (AppendLights is not null) _lightsDirty = true;
+        _renderer.RtCache?.RequestClear();
     }
 
     /// <summary>Removes the object with <paramref name="id" />. Returns it and the index it had, or null when there is none.</summary>
@@ -1271,11 +1382,13 @@ public sealed class LevelRuntime : IDisposable
         index = IndexOf(id);
         if (index < 0) return null;
         var live = _objects[index];
-        Despawn(live);
+        var resettle = _movedObjects > 0 ? ChildrenOf(id).ToArray() : [];
+        Unspawn(live);
         _objects.RemoveAt(index);
-        _byId.Remove(id);
         Level.Objects.RemoveAt(index);
-        SyncObjectExclusions();
+        ObjectsVersion++;
+        foreach (var child in resettle) Resettle(child);
+        if (live.Data.ClearVegetationPadding > 0f) SyncObjectExclusions();
         if (AppendLights is not null) _lightsDirty = true;
         _renderer.RtCache?.RequestClear();
         return live.Data;
@@ -1288,21 +1401,107 @@ public sealed class LevelRuntime : IDisposable
     public LoadedMeshAsset LoadMesh(string assetPath)
     {
         var resolver = GetResolver();
+        if (_meshes.TryGetValue(resolver.Resolve(assetPath), out var cached)) return cached;
+        using var stream = resolver.OpenRead(assetPath);
+        return LoadMesh(assetPath, CookedMesh.Read(stream), null);
+    }
+
+    /// <summary>A mesh and those of its textures that no mesh before it has, read but not uploaded.</summary>
+    private readonly record struct ReadMesh(string AssetPath, CookedMesh? Mesh, Dictionary<string, Stream> Textures);
+
+    /// <summary>
+    ///     Loads the meshes of all objects. Reading and decompressing them is most of the time it takes to open a level,
+    ///     so other threads do that a few meshes ahead.
+    /// </summary>
+    private void LoadObjectMeshes()
+    {
+        if (AssetsRoot is null || Level.Objects.Count == 0) return;
+        var resolver = GetResolver();
+        var paths = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var obj in Level.Objects)
+            if (obj.Mesh.Length > 0 && seen.Add(obj.Mesh)) paths.Add(obj.Mesh);
+
+        var claimed = new ConcurrentDictionary<string, bool>(StringComparer.Ordinal);
+        var ahead = new Queue<Task<ReadMesh>>();
+        var next = 0;
+        while (next < paths.Count || ahead.Count > 0)
+        {
+            while (next < paths.Count && ahead.Count < Environment.ProcessorCount)
+            {
+                var path = paths[next++];
+                ahead.Enqueue(Task.Run(() => Read(path)));
+            }
+
+            var read = ahead.Dequeue().GetAwaiter().GetResult();
+            try
+            {
+                if (read.Mesh is not null && !_meshes.ContainsKey(resolver.Resolve(read.AssetPath)))
+                    LoadMesh(read.AssetPath, read.Mesh, read.Textures);
+            }
+            catch (Exception ex) when (IsBadAsset(ex))
+            {
+                // The object that uses it says what is wrong when it loads the mesh again.
+            }
+            foreach (var texture in read.Textures.Values) texture.Dispose();
+        }
+
+        ReadMesh Read(string path)
+        {
+            var textures = new Dictionary<string, Stream>(StringComparer.Ordinal);
+            try
+            {
+                CookedMesh mesh;
+                using (var stream = resolver.OpenRead(path)) mesh = CookedMesh.Read(stream);
+                foreach (var material in mesh.Materials)
+                {
+                    foreach (var uri in (ReadOnlySpan<string?>)
+                             [material.BaseColorTexture, material.NormalTexture, material.MetallicRoughnessTexture, material.EmissiveTexture, material.HeightTexture])
+                    {
+                        if (string.IsNullOrEmpty(uri)) continue;
+                        var texture = TextureOf(resolver, path, uri);
+                        if (claimed.TryAdd(texture, true) && resolver.Exists(texture))
+                            textures[texture] = resolver.OpenRead(texture);
+                    }
+                }
+
+                return new ReadMesh(path, mesh, textures);
+            }
+            catch (Exception ex) when (IsBadAsset(ex))
+            {
+                return new ReadMesh(path, null, textures);
+            }
+        }
+    }
+
+    private static bool IsBadAsset(Exception ex) => ex is IOException or InvalidDataException or InvalidOperationException
+        or UnauthorizedAccessException or NotSupportedException;
+
+    private static string TextureOf(LevelAssetResolver resolver, string meshPath, string uri) =>
+        resolver.ResolveRelativeTo(meshPath, Path.ChangeExtension(Uri.UnescapeDataString(uri), ".ktx2"));
+
+    private LoadedMeshAsset LoadMesh(string assetPath, CookedMesh mesh, Dictionary<string, Stream>? readTextures)
+    {
+        var resolver = GetResolver();
         var cacheKey = resolver.Resolve(assetPath);
-        if (_meshes.TryGetValue(cacheKey, out var cached)) return cached;
 
-        CookedMesh mesh;
-        using (var stream = resolver.OpenRead(assetPath))
-            mesh = CookedMesh.Read(stream);
-
+        var firstMaterial = (uint)Scene.Materials.Count;
         var asset = CookedSceneLoader.LoadMeshAsset(_device, Scene, mesh, uri =>
         {
-            var ktxName = Path.ChangeExtension(Uri.UnescapeDataString(uri), ".ktx2");
-            var siblingRef = resolver.ResolveRelativeTo(assetPath, ktxName);
+            var siblingRef = TextureOf(resolver, assetPath, uri);
             var texKey = resolver.Resolve(siblingRef);
-            return resolver.Exists(siblingRef) ? (texKey, resolver.OpenRead(siblingRef)) : (texKey, (Stream?)null);
+            if (readTextures?.ContainsKey(siblingRef) == true)
+                return (texKey, () => readTextures.Remove(siblingRef, out var read) ? read : resolver.OpenRead(siblingRef));
+            return (texKey, resolver.Exists(siblingRef) ? () => resolver.OpenRead(siblingRef) : null);
         }, _textures);
 
+        for (var i = 0; i < mesh.Materials.Length; i++)
+        {
+            if (!mesh.Materials[i].Name.EndsWith(NightSuffix, StringComparison.Ordinal)) continue;
+            var (material, glow) = (firstMaterial + (uint)i, mesh.Materials[i].EmissiveFactor);
+            _nightMaterials.Add((material, glow));
+            SetGlow(material, glow * _nightGlow);
+        }
         _meshes[cacheKey] = asset;
         if (assetPath.StartsWith('$'))
             _sharedLibraryKeys.Add(cacheKey);
@@ -1348,16 +1547,18 @@ public sealed class LevelRuntime : IDisposable
 
     private void SpawnLevelObjects()
     {
+        LoadObjectMeshes();
         for (var i = 0; i < Level.Objects.Count; i++)
             Spawn(Level.Objects[i], i);
         SyncObjectExclusions();
         _renderer.RtCache?.RequestClear();
     }
 
-    private (uint AlbedoTexIdx, uint NormalTexIdx, uint OrmTexIdx) ResolveMaterialTextures(SurfaceMaterial mat) => (
+    internal (uint AlbedoTexIdx, uint NormalTexIdx, uint OrmTexIdx, uint HeightTexIdx) ResolveMaterialTextures(SurfaceMaterial mat) => (
         LoadMaterialTexture(mat.AlbedoTexture, srgb: true),
         LoadMaterialTexture(mat.NormalTexture, srgb: false),
-        LoadMaterialTexture(mat.OrmTexture, srgb: false));
+        LoadMaterialTexture(mat.OrmTexture, srgb: false),
+        LoadMaterialTexture(mat.HeightTexture, srgb: false));
 
     private uint LoadMaterialTexture(string assetPath, bool srgb)
     {
@@ -1496,6 +1697,13 @@ public sealed class LevelRuntime : IDisposable
 
     private LevelObjectRuntime Spawn(LevelObject obj, int index)
     {
+        var live = Create(obj);
+        _objects.Insert(index, live);
+        return live;
+    }
+
+    private LevelObjectRuntime Create(LevelObject obj)
+    {
         LoadedMeshAsset? asset = null;
         string? error = null;
         try
@@ -1503,16 +1711,16 @@ public sealed class LevelRuntime : IDisposable
             // An object without a mesh only groups its children.
             if (obj.Mesh.Length > 0) asset = LoadMesh(obj.Mesh);
         }
-        catch (Exception ex) when (ex is IOException or InvalidDataException or InvalidOperationException
-                                       or UnauthorizedAccessException or NotSupportedException)
+        catch (Exception ex) when (IsBadAsset(ex))
         {
             error = ex.Message;
             _renderer.Logger?.Warning("Level object {Name} draws nothing: {Error}", obj.Name, ex.Message);
         }
 
+        _grownTreesDirty |= obj.Components.Count > 0;
         var live = new LevelObjectRuntime(obj, asset, error);
         PlaceInstances(live);
-        _objects.Insert(index, live);
+        _childrenDirty = true;
         _byId[obj.Id] = live;
         if (asset is not null) AddCollider(obj);
         return live;
@@ -1541,18 +1749,19 @@ public sealed class LevelRuntime : IDisposable
     {
         if (live.Hidden == hidden) return;
         live.Hidden = hidden;
+        _grownTreesDirty |= live.Data.Components.Count > 0;
         _followersDirty = true;
         if (hidden)
         {
             RemoveInstances(live);
-            Physics?.RemoveObject(live.Id);
+            RefreshCollider(live);
         }
         else
         {
             PlaceInstances(live);
-            if (live.Asset is not null) AddCollider(live.Data);
+            ApplyGlow(live);
+            RefreshCollider(live);
         }
-        _renderer.RtCache?.RequestClear();
     }
 
     private void PlaceInstances(LevelObjectRuntime live)
@@ -1567,7 +1776,9 @@ public sealed class LevelRuntime : IDisposable
 
     private void Despawn(LevelObjectRuntime live)
     {
+        _grownTreesDirty |= live.Data.Components.Count > 0;
         _followersDirty = true;
+        _childrenDirty = true;
         RemoveInstances(live);
         Physics?.RemoveObject(live.Id);
     }
@@ -1591,9 +1802,15 @@ public sealed class LevelRuntime : IDisposable
     // Removes every object, then frees meshes, materials and textures (unless keeping pure shared-library GPU caches).
     private void ClearObjects(bool keepSharedLibraries = false)
     {
-        foreach (var live in _objects)
-            Despawn(live);
+        foreach (var live in _objects) Despawn(live);
+        foreach (var live in _spawned) Despawn(live);
         _objects.Clear();
+        _spawned.Clear();
+        _overridden.Clear();
+        _lightOverrides.Clear();
+        _movedObjects = 0;
+        _childrenDirty = true;
+        ObjectsVersion++;
         _byId.Clear();
         _owners.Clear();
         _followers.Clear();
@@ -1606,8 +1823,11 @@ public sealed class LevelRuntime : IDisposable
         }
 
         _meshes.Clear();
+        _nightMaterials.Clear();
+        _spareMaterials.Clear();
         _sharedLibraryKeys.Clear();
         Scene.Lods.RemoveFrom(_baseMeshes.MeshCount);
+        Scene.Reliefs.RemoveFrom(_baseMeshes.MeshCount);
         Scene.MeshPool.Rewind(_baseMeshes);
         Scene.Materials.Truncate(Math.Min(_baseMaterials, Scene.Materials.Count));
         foreach (var texture in _textures.Values)

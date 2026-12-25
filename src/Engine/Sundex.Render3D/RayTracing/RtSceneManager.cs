@@ -15,21 +15,20 @@ namespace Sundex.Render3D;
 /// </summary>
 public sealed class RtSceneManager : IDisposable
 {
-    private const int MeshPositionStride = 12; // 3x float32 dequantized positions in MeshPool.PositionBuffer
-    private const ulong MinEstimatedBlasScratchBytes = 64UL * 1024UL;
-    private const ulong EstimatedScratchBytesPerTriangle = 256UL;
-
-    private readonly Dictionary<int, GpuAccelerationStructure> _meshBlases = [];
+    private readonly RtMeshBlases _meshBlases;
+    private readonly bool _ownsMeshBlases;
     private readonly RtInstanceCollector _collector = new();
-    private MeshPool? _cachedMeshPool;
-    private int _cachedMeshPoolGeneration;
+    private int _seenMeshVersion;
     private TlasInstanceData[] _builtInstances = [];
     private int _builtCount;
     private bool _blasesChanged;
     private bool _disposed;
 
-    public RtSceneManager()
+    /// <param name="sharesMeshesWith">Another manager of the same meshes, which must outlive this one. Both use and fill its BLASes.</param>
+    public RtSceneManager(RtSceneManager? sharesMeshesWith = null)
     {
+        _ownsMeshBlases = sharesMeshesWith is null;
+        _meshBlases = sharesMeshesWith?._meshBlases ?? new RtMeshBlases();
         Tlas = new GpuAccelerationStructure(topLevel: true);
         LightTlas = new GpuAccelerationStructure(topLevel: true);
         InstanceBuffer = CreateInstanceBuffer();
@@ -54,7 +53,7 @@ public sealed class RtSceneManager : IDisposable
     public GpuBuffer<RtGeometryRecord> RecordBuffer { get; }
 
     /// <summary>Maximum number of new BLAS builds allowed per frame across MeshPool and custom RT providers.</summary>
-    public int MaxBlasBuildsPerFrame { get; set; } = 4;
+    public int MaxBlasBuildsPerFrame { get; set; } = 64;
 
     /// <summary>Approximate scratch byte budget per frame across MeshPool and custom RT providers.</summary>
     public ulong MaxScratchBytesPerFrame { get; set; } = 8UL * 1024UL * 1024UL;
@@ -67,8 +66,10 @@ public sealed class RtSceneManager : IDisposable
     public int CachedMeshBlasCount => _meshBlases.Count;
     public bool HasBuiltTlas { get; private set; }
 
-    public bool TryGetMeshBlas(int meshId, out GpuAccelerationStructure? blas) =>
-        _meshBlases.TryGetValue(meshId, out blas);
+    /// <summary>Whether the last frame had nothing left to build, so that rays see everything there is.</summary>
+    public bool IsSettled { get; private set; }
+
+    public bool TryGetMeshBlas(int meshId, out GpuAccelerationStructure? blas) => (blas = _meshBlases.Find(meshId)) is not null;
 
     /// <summary>
     ///     Runs BLAS compaction and builds missing <see cref="MeshPool" /> and <see cref="IRtGeometryProvider" /> BLASes
@@ -78,26 +79,22 @@ public sealed class RtSceneManager : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        var pool = context.Scene.MeshPool;
-        if (!ReferenceEquals(_cachedMeshPool, pool) || _cachedMeshPoolGeneration != pool.Generation)
-        {
-            ClearMeshBlases();
-            _cachedMeshPool = pool;
-            _cachedMeshPoolGeneration = pool.Generation;
-        }
-
         commands.CompactPendingBlases();
 
-        _blasesChanged = false;
+        var scene = context.Scene;
         var budget = new RtBuildBudget(MaxBlasBuildsPerFrame, MaxScratchBytesPerFrame);
-        BuildMissingMeshBlases(commands, pool, ref budget);
+        _meshBlases.Update(commands, scene.MeshPool);
+        _meshBlases.Build(commands, scene.MeshPool, scene.OpaqueScene, ref budget);
+        if (IncludeTransparentScene) _meshBlases.Build(commands, scene.MeshPool, scene.TransparentScene, ref budget);
 
-        foreach (var custom in context.Scene.CustomGeometry)
+        foreach (var custom in scene.CustomGeometry)
         {
             if (custom is IRtGeometryProvider provider)
                 provider.PrepareRtGeometry(commands, in context, ref budget);
         }
-        _blasesChanged |= budget.BuildsUsed > 0;
+        IsSettled = budget.BuildsUsed == 0;
+        _blasesChanged |= !IsSettled || _seenMeshVersion != _meshBlases.Version;
+        _seenMeshVersion = _meshBlases.Version;
     }
 
     /// <summary>
@@ -138,6 +135,7 @@ public sealed class RtSceneManager : IDisposable
             _builtCount = instances.Length;
             Build(commands, Tlas, InstanceBuffer, instances);
             HasBuiltTlas = true;
+            _blasesChanged = false;
         }
 
         if (lightShadows) Build(commands, LightTlas, LightInstanceBuffer, _collector.LightInstances);
@@ -147,60 +145,6 @@ public sealed class RtSceneManager : IDisposable
         {
             buffer.SetData(instances.Length > 0 ? instances : [default]);
             commands.BuildTlas(tlas, buffer, instances.Length, AccelerationStructureFlags.PreferFastTrace);
-        }
-    }
-
-    private void BuildMissingMeshBlases(ICommandList commands, MeshPool pool, ref RtBuildBudget budget)
-    {
-        var meshes = pool.Meshes;
-        for (var i = 0; i < meshes.Count; i++)
-        {
-            var mesh = meshes[i];
-            if (mesh.IndexCount < 3 || mesh.VertexCount == 0) continue;
-
-            var primCount = (int)(mesh.IndexCount / 3);
-            var geom = new BlasTriangleGeometry(
-                VertexBuffer: pool.PositionBuffer,
-                VertexByteOffset: mesh.FirstVertex * (ulong)MeshPositionStride,
-                VertexStride: MeshPositionStride,
-                MaxVertexIndex: (int)mesh.VertexCount - 1,
-                IndexBuffer: pool.IndexBuffer,
-                IndexByteOffset: mesh.FirstIndex * sizeof(uint),
-                PrimitiveCount: primCount,
-                Index16: false,
-                Opaque: true);
-
-            if (_meshBlases.TryGetValue(mesh.Id, out var existing))
-            {
-                if (!mesh.IsSkinned) continue;
-                // Fast in-place BLAS refit for animated skinned meshes right after compute skinning completes.
-                commands.BuildBlas(existing, [geom],
-                    AccelerationStructureFlags.PreferFastTrace | AccelerationStructureFlags.AllowUpdate,
-                    update: true);
-                _blasesChanged = true;
-                continue;
-            }
-
-            var estimatedScratch = Math.Max(MinEstimatedBlasScratchBytes, (ulong)primCount * EstimatedScratchBytesPerTriangle);
-            if (!budget.CanBuild(estimatedScratch)) break;
-
-            var blas = new GpuAccelerationStructure(topLevel: false);
-            if (mesh.IsSkinned)
-            {
-                commands.BuildBlas(blas, [geom],
-                    AccelerationStructureFlags.PreferFastTrace | AccelerationStructureFlags.AllowUpdate,
-                    update: false);
-            }
-            else
-            {
-                commands.BuildBlas(blas, [geom],
-                    AccelerationStructureFlags.PreferFastTrace | AccelerationStructureFlags.AllowCompaction,
-                    update: false);
-                commands.RequestBlasCompaction(blas);
-            }
-
-            _meshBlases[mesh.Id] = blas;
-            budget.RecordBuild(estimatedScratch);
         }
     }
 
@@ -224,7 +168,7 @@ public sealed class RtSceneManager : IDisposable
         {
             var meshId = (int)meshIndices[i];
             if ((uint)meshId >= (uint)meshes.Count) continue;
-            if (!_meshBlases.TryGetValue(meshId, out var blas) || blas.DeviceAddress == 0) continue;
+            if (_meshBlases.Find(meshId) is not { DeviceAddress: not 0 } blas) continue;
 
             var mesh = meshes[meshId];
             if (mesh.IndexCount < 3 || mesh.VertexCount == 0) continue;
@@ -269,18 +213,11 @@ public sealed class RtSceneManager : IDisposable
         }
     }
 
-    private void ClearMeshBlases()
-    {
-        foreach (var blas in _meshBlases.Values)
-            blas.Dispose();
-        _meshBlases.Clear();
-    }
-
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
-        ClearMeshBlases();
+        if (_ownsMeshBlases) _meshBlases.Dispose();
         Tlas.Dispose();
         LightTlas.Dispose();
         InstanceBuffer.Dispose();

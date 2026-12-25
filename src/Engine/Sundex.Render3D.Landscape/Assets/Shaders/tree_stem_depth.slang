@@ -32,6 +32,23 @@ uint StemPatches(uint idx)
     return CameraStemPatches(seg, Species[UnpackSpecies(seg.Meta)], TreeDraw);
 }
 
+StemDepthVertex tubeVertex(StemSegmentRecord seg, StemTube tube, uint lane, bool relief, TreeSpeciesGpu species)
+{
+    StemPoint p = StemTubePoint(seg, tube, lane);
+    float3 snow = StemSnowOffset(p, TreeDraw.Season);
+    if (relief) p.Position += StemRelief(seg, tube, p, species);
+    p.Position += snow;
+
+    StemDepthVertex o;
+    o.Pos = ViewClip(p.Position);
+    o.Weight = float(TreeCameraCoverage(seg.Meta)) * (1.0 / 63.0);
+#ifndef DEPTH_ONLY
+    o.Normal = p.Normal;
+    o.WorldPos = p.Position;
+#endif
+    return o;
+}
+
 [shader("mesh")]
 [outputtopology("triangle")]
 [numthreads(64, 1, 1)]
@@ -57,25 +74,20 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, STEM_PAYLOA
     }
     SetMeshOutputCounts(tube.VertexCount, tube.TriangleCount);
 
-    if (lane < tube.VertexCount)
-    {
-        StemPoint p = StemTubePoint(seg, tube, lane);
-        float3 snow = StemSnowOffset(p, TreeDraw.Season);
-        if (relief) p.Position += StemRelief(seg, tube, p, species);
-        p.Position += snow;
-
-        StemDepthVertex o;
-        o.Pos = ViewClip(p.Position);
-        o.Weight = float(TreeCameraCoverage(seg.Meta)) * (1.0 / 63.0);
-#ifndef DEPTH_ONLY
-        o.Normal = p.Normal;
-        o.WorldPos = p.Position;
-#endif
-        verts[lane] = o;
-    }
+    if (lane < tube.VertexCount) verts[lane] = tubeVertex(seg, tube, lane, relief, species);
 
     for (uint t = lane; t < tube.TriangleCount; t += 64u)
         tris[t] = StemTubeTriangle(tube, t);
+}
+
+// The same group as one instance, for GPUs without mesh shaders.
+[shader("vertex")]
+StemDepthVertex vertexMain(uint vertex : SV_VertexID, uint group : SV_InstanceID)
+{
+    StemSegmentRecord seg = Segments[DrawnStem(group)];
+    StemTube tube = CameraStemTube(seg, false, TreeDraw);
+    tube.FitGrid();
+    return tubeVertex(seg, tube, tube.GridVertex(vertex, GridSides), false, Species[UnpackSpecies(seg.Meta)]);
 }
 
 #ifdef DEPTH_ONLY

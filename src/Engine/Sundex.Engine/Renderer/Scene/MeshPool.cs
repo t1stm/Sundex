@@ -80,9 +80,16 @@ public sealed class MeshPool(
     private readonly PoolStream _prevPositions = new(initialVertexBytes);
     private readonly PoolStream _attributes = new(initialVertexBytes);
     private readonly PoolStream _indices = new(initialIndexBytes);
+    private readonly PoolStream _depthIndices = new(16);
     private readonly PoolStream _meshlets = new(initialMeshletBytes);
     private readonly PoolStream _meshletVertices = new(initialMeshletBytes);
     private readonly PoolStream _meshletTriangles = new(initialMeshletBytes);
+    private readonly PoolStream _meshletMorphs = new(initialMeshletBytes);
+
+    // Only skinned meshes move their vertices, so the earlier positions are a copy that's made with the first of them.
+    private bool _hasPrevPositions;
+
+    private bool _hasDepthIndices;
 
     private int _nextAllocationId = 1;
     private long _syncFrame;
@@ -99,9 +106,25 @@ public sealed class MeshPool(
     public GpuOnlyBuffer PrevPositionBuffer => HasSkinnedInstances ? _prevPositions.Buffer : _positions.Buffer;
     public GpuOnlyBuffer AttributeBuffer => _attributes.Buffer;
     public GpuOnlyBuffer IndexBuffer => _indices.Buffer;
+
+    /// <summary>
+    ///     Whether <see cref="DepthIndexBuffer" /> has indices of its own for meshes that are added from now on. Costs memory, and
+    ///     gains where the vertex shader draws the scene.
+    /// </summary>
+    public bool SeparateDepthIndices { get; set; }
+
+    /// <summary>
+    ///     <see cref="IndexBuffer" /> for passes that need nothing but positions and the texture coordinates of masked materials.
+    ///     The vertices of opaque triangles are the same one wherever they're at the same place, so fewer run.
+    /// </summary>
+    public GpuOnlyBuffer DepthIndexBuffer => _hasDepthIndices ? _depthIndices.Buffer : _indices.Buffer;
+
     public GpuOnlyBuffer MeshletBuffer => _meshlets.Buffer;
     public GpuOnlyBuffer MeshletVertexBuffer => _meshletVertices.Buffer;
     public GpuOnlyBuffer MeshletTriangleBuffer => _meshletTriangles.Buffer;
+
+    /// <summary>For each entry of <see cref="MeshletVertexBuffer" />, the vertex it becomes in the next level of detail.</summary>
+    public GpuOnlyBuffer MeshletMorphBuffer => _meshletMorphs.Buffer;
 
     public IReadOnlyList<MeshHandle> Meshes => _meshes;
     public bool HasSkinnedInstances { get; private set; }
@@ -129,6 +152,9 @@ public sealed class MeshPool(
 
     /// <summary>Changes on every <see cref="Rewind" /> or <see cref="Free(MeshHandle)" />, after which a mesh ID can name a different mesh.</summary>
     public int Generation { get; private set; }
+
+    /// <summary>Which data a mesh ID names: never the same number for different data, and 0 once it's freed.</summary>
+    public int AllocationOf(int meshId) => (uint)meshId < (uint)_handleAllocationIds.Count ? _handleAllocationIds[meshId] : 0;
 
     /// <summary>Where the pool ends now, to <see cref="Rewind" /> to later.</summary>
     public MeshPoolMark Mark() => new(_meshes.Count, _totalVertices, _totalIndices, _totalMeshlets,
@@ -179,8 +205,10 @@ public sealed class MeshPool(
         _prevPositions.Rewind(mark.PositionBytes);
         _attributes.Rewind(mark.AttributeBytes);
         _indices.Rewind(mark.IndexBytes);
+        _depthIndices.Rewind(mark.IndexBytes);
         _meshlets.Rewind(mark.MeshletBytes);
         _meshletVertices.Rewind(mark.MeshletVertexBytes);
+        _meshletMorphs.Rewind(mark.MeshletVertexBytes);
         _meshletTriangles.Rewind(mark.MeshletTriangleStreamBytes);
         _totalVertices = mark.Vertices;
         _totalIndices = mark.Indices;
@@ -381,7 +409,10 @@ public sealed class MeshPool(
                 Normal = i < mesh.Normals.Length ? mesh.Normals[i] : CookedMesh.EncodeOctahedral(Vector3.UnitY),
                 Tangent = i < mesh.Tangents.Length ? mesh.Tangents[i] : CookedMesh.EncodeOctahedral(Vector3.UnitX),
                 Uv = i < mesh.UVs.Length ? mesh.UVs[i] : default,
-                TangentSign = i < mesh.TangentSigns.Length && mesh.TangentSigns[i] < 0 ? -1f : 1f
+                // The lowest 16 bits hold the material slot, which moves the sign off 1 by less than a hundredth.
+                TangentSign = BitConverter.UInt32BitsToSingle(
+                    BitConverter.SingleToUInt32Bits(i < mesh.TangentSigns.Length && mesh.TangentSigns[i] < 0 ? -1f : 1f)
+                    | (i < mesh.MaterialSlots.Length ? mesh.MaterialSlots[i] : 0u))
             };
         }
 
@@ -393,9 +424,10 @@ public sealed class MeshPool(
         var mtriByteOffset = checked((int)firstMeshletTriByte);
 
         _positions.Write(posByteOffset, positions);
-        _prevPositions.Write(posByteOffset, positions);
+        if (_hasPrevPositions) _prevPositions.Write(posByteOffset, positions);
         _attributes.Write(attrByteOffset, attributes);
         _indices.Write(idxByteOffset, mesh.Indices);
+        if (SeparateDepthIndices) _depthIndices.Write(idxByteOffset, isSkinned ? mesh.Indices : DepthIndices(mesh, positions));
 
         var meshlets = mesh.Meshlets.ToArray();
         var conservativeRadius = MathF.Max(mesh.BoundsRadius * 2.5f, 4f);
@@ -417,6 +449,9 @@ public sealed class MeshPool(
         for (var i = 0; i < meshletVertices.Length; i++)
             meshletVertices[i] = mesh.MeshletVertices[i] + firstVertex;
         _meshletVertices.Write(mvertByteOffset, meshletVertices);
+        if (mesh.MeshletMorphs.Length == meshletVertices.Length)
+            for (var i = 0; i < meshletVertices.Length; i++) meshletVertices[i] = mesh.MeshletMorphs[i] + firstVertex;
+        _meshletMorphs.Write(mvertByteOffset, meshletVertices);
 
         var triangles = new byte[paddedTriangleBytes];
         mesh.MeshletTriangles.CopyTo(triangles, 0);
@@ -440,6 +475,22 @@ public sealed class MeshPool(
         _liveVertices += vertexCount;
         _liveIndices += indexCount;
         return block;
+    }
+
+    private static uint[] DepthIndices(CookedMesh mesh, Vector3[] positions)
+    {
+        var first = new Dictionary<Vector3, uint>(positions.Length);
+        var same = new uint[positions.Length];
+        for (var i = 0u; i < positions.Length; i++)
+            same[i] = first.TryAdd(positions[i], i) ? i : first[positions[i]];
+
+        var indices = mesh.Indices.ToArray();
+        foreach (var sub in mesh.Submeshes)
+        {
+            if ((uint)sub.MaterialIndex < (uint)mesh.Materials.Length && mesh.Materials[sub.MaterialIndex].AlphaMode == CookedAlphaMode.Mask) continue;
+            foreach (ref var index in indices.AsSpan((int)sub.IndexOffset, (int)sub.IndexCount)) index = same[index];
+        }
+        return indices;
     }
 
     private static uint AllocateRange(RangeFreeList freeList, uint count, ref uint highWater)
@@ -472,11 +523,23 @@ public sealed class MeshPool(
 
         _positions.Sync(commands);
         if (HasSkinnedInstances)
+        {
+            if (!_hasPrevPositions) _prevPositions.CopyFrom(commands, _positions);
+            _hasPrevPositions = true;
             _prevPositions.Sync(commands);
+        }
         _attributes.Sync(commands);
         _indices.Sync(commands);
+        if (SeparateDepthIndices)
+        {
+            // Meshes from before it was set have the same indices in both.
+            if (!_hasDepthIndices) _depthIndices.CopyFrom(commands, _indices, keepWrites: true);
+            _hasDepthIndices = true;
+            _depthIndices.Sync(commands);
+        }
         _meshlets.Sync(commands);
         _meshletVertices.Sync(commands);
+        _meshletMorphs.Sync(commands);
         _meshletTriangles.Sync(commands);
     }
 
@@ -486,8 +549,10 @@ public sealed class MeshPool(
         _prevPositions.Dispose();
         _attributes.Dispose();
         _indices.Dispose();
+        _depthIndices.Dispose();
         _meshlets.Dispose();
         _meshletVertices.Dispose();
+        _meshletMorphs.Dispose();
         _meshletTriangles.Dispose();
     }
 
@@ -580,6 +645,8 @@ public sealed class MeshPool(
     private sealed class PoolStream(int initialBytes)
     {
         private readonly List<(int Offset, byte[] Data)> _pendingWrites = [];
+        private const int MostKeptStaging = 4 * 1024 * 1024;
+
         private int _highWaterBytes;
         private int _uploadedHighWater;
         private GpuBuffer<byte>? _staging;
@@ -610,6 +677,17 @@ public sealed class MeshPool(
             _pendingWrites.Add((byteOffset, copy));
             var end = byteOffset + copy.Length;
             if (end > _highWaterBytes) _highWaterBytes = end;
+        }
+
+        /// <summary>Takes over everything that's uploaded in <paramref name="other" />.</summary>
+        public void CopyFrom(ICommandList commands, PoolStream other, bool keepWrites = false)
+        {
+            if (!keepWrites) _pendingWrites.Clear();
+            Buffer.Dispose();
+            Buffer = new GpuOnlyBuffer(PoolUsage, other.Buffer.Capacity);
+            _highWaterBytes = _uploadedHighWater = other._uploadedHighWater;
+            _replace = false;
+            if (_uploadedHighWater > 0) commands.CopyBuffer(other.Buffer, 0, Buffer, 0, _uploadedHighWater);
         }
 
         public void Sync(ICommandList commands)
@@ -656,6 +734,12 @@ public sealed class MeshPool(
 
             _uploadedHighWater = Math.Max(_uploadedHighWater, _highWaterBytes);
             _pendingWrites.Clear();
+            if (totalBytes <= MostKeptStaging) return;
+            // Opening a level uploads all of its meshes at once, and what streams in later is small.
+            _pendingWrites.TrimExcess();
+            _stagingScratch = [];
+            _staging.Dispose();
+            _staging = null;
         }
 
         public void Dispose()

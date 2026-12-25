@@ -179,7 +179,7 @@ public sealed class GpuPrecipitation : ICustomGeometry3D, IDisposable
         cmd.PushUniforms(11, in drawUniforms);
         cmd.SetTexture(12, _terrain.HeightAtlas, Sampler.LinearMipmapRepeat);
         cmd.SetTexture(13, _terrain.VistaAtlas, Sampler.LinearMipmapRepeat);
-        cmd.DrawMeshTasks(_activeCount / GroupSize);
+        _terrain.Groups.Particles.Draw(cmd, _activeCount / GroupSize);
     }
 
     public void Dispose()

@@ -8,6 +8,10 @@ public unsafe partial class VkGraphicsDevice
     {
         private readonly VkDevice _device;
         private readonly uint _graphicsFamily;
+        private readonly bool _hasAccelerationStructures;
+        private readonly List<VkDescriptorPool> _descriptorPools = [];
+        private readonly Lock _descriptorLock = new();
+        private int _descriptorPool;
         private readonly List<Action> _retired = [];
         private readonly List<VkCommandBuffer> _extraMainCommands = [];
         private readonly List<VkCommandBuffer> _extraUploadCommands = [];
@@ -78,10 +82,11 @@ public unsafe partial class VkGraphicsDevice
             return cmd;
         }
 
-        public FrameSlot(VkDevice device, uint graphicsFamily, uint computeFamily)
+        public FrameSlot(VkDevice device, uint graphicsFamily, uint computeFamily, bool hasAccelerationStructures)
         {
             _device = device;
             _graphicsFamily = graphicsFamily;
+            _hasAccelerationStructures = hasAccelerationStructures;
             var poolInfo = new VkCommandPoolCreateInfo
             {
                 sType = VkStructureType.StructureTypeCommandPoolCreateInfo,
@@ -150,6 +155,52 @@ public unsafe partial class VkGraphicsDevice
             }
         }
 
+        /// <summary>A set that lasts as long as the frame, for drivers without push descriptors. Any thread can ask.</summary>
+        public VkDescriptorSet AllocateDescriptorSet(VkDescriptorSetLayout layout)
+        {
+            lock (_descriptorLock)
+            {
+                while (true)
+                {
+                    var isNew = _descriptorPool == _descriptorPools.Count;
+                    if (isNew) _descriptorPools.Add(CreateDescriptorPool());
+                    var info = new VkDescriptorSetAllocateInfo
+                    {
+                        sType = VkStructureType.StructureTypeDescriptorSetAllocateInfo,
+                        descriptorPool = _descriptorPools[_descriptorPool],
+                        descriptorSetCount = 1,
+                        pSetLayouts = &layout
+                    };
+                    VkDescriptorSet set;
+                    var result = Vk.AllocateDescriptorSets(_device, &info, &set);
+                    if (result == VkResult.Success) return set;
+                    if (isNew) Check(result, "vkAllocateDescriptorSets");
+                    _descriptorPool++;
+                }
+            }
+        }
+
+        private VkDescriptorPool CreateDescriptorPool()
+        {
+            const uint sets = 512;
+            var sizes = stackalloc VkDescriptorPoolSize[5];
+            sizes[0] = new VkDescriptorPoolSize { type = VkDescriptorType.DescriptorTypeUniformBuffer, descriptorCount = sets * 2 };
+            sizes[1] = new VkDescriptorPoolSize { type = VkDescriptorType.DescriptorTypeStorageBuffer, descriptorCount = sets * 8 };
+            sizes[2] = new VkDescriptorPoolSize { type = VkDescriptorType.DescriptorTypeCombinedImageSampler, descriptorCount = sets * 8 };
+            sizes[3] = new VkDescriptorPoolSize { type = VkDescriptorType.DescriptorTypeStorageImage, descriptorCount = sets * 2 };
+            sizes[4] = new VkDescriptorPoolSize { type = VkDescriptorType.DescriptorTypeAccelerationStructureKhr, descriptorCount = sets };
+            var info = new VkDescriptorPoolCreateInfo
+            {
+                sType = VkStructureType.StructureTypeDescriptorPoolCreateInfo,
+                maxSets = sets,
+                poolSizeCount = _hasAccelerationStructures ? 5u : 4u,
+                pPoolSizes = sizes
+            };
+            VkDescriptorPool pool;
+            Check(Vk.CreateDescriptorPool(_device, &info, null, &pool), "vkCreateDescriptorPool");
+            return pool;
+        }
+
         public void InitializeHostRing(VkMemoryAllocator allocator) =>
             HostRing = new VkHostRing(allocator);
 
@@ -162,6 +213,9 @@ public unsafe partial class VkGraphicsDevice
             _pendingGraphicsCommands.Clear();
             Check(Vk.ResetCommandPool(_device, CommandPool, 0), "vkResetCommandPool");
             Check(Vk.ResetCommandPool(_device, ComputeCommandPool, 0), "vkResetCommandPool(compute)");
+            _descriptorPool = 0;
+            foreach (var pool in _descriptorPools)
+                Check(Vk.ResetDescriptorPool(_device, pool, 0), "vkResetDescriptorPool");
             foreach (var wp in _workerPools)
                 Check(Vk.ResetCommandPool(_device, wp, 0), "vkResetCommandPool(worker)");
         }
@@ -185,6 +239,8 @@ public unsafe partial class VkGraphicsDevice
                     Vk.DestroyCommandPool(_device, wp, null);
             _workerPools.Clear();
             _workerCommands.Clear();
+            foreach (var pool in _descriptorPools) Vk.DestroyDescriptorPool(_device, pool, null);
+            _descriptorPools.Clear();
             if (ComputeCommandPool != VkCommandPool.Zero) Vk.DestroyCommandPool(_device, ComputeCommandPool, null);
             if (CommandPool != VkCommandPool.Zero) Vk.DestroyCommandPool(_device, CommandPool, null);
         }

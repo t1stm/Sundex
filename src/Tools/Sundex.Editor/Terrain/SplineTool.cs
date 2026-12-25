@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using OpenTK.Mathematics;
 using Sundex.Editor.Gizmos;
 using Sundex.Render3D;
@@ -114,30 +113,36 @@ public static class SplineTool
         }
     }
 
-    // The line drawn along a spline, kept until the ground may have changed.
-    private sealed record MiddleLine(World World, long Revision, Vector3[] Points);
+    // The line last drawn along a spline.
+    private sealed record MiddleLine(LevelSpline Spline, long Revision, Vector3[] Points);
 
-    private static readonly ConditionalWeakTable<LevelSpline, MiddleLine> MiddleLines = new();
+    private static readonly Dictionary<Guid, MiddleLine> MiddleLines = [];
+    private static World? _middleLinesOf;
+    private static long _lastRevision;
 
-    private static Vector3[] MiddleOf(World world, LevelSpline spline)
+    // Lines that the ground may have changed under, on their way. A river of many kilometres takes too long for a frame.
+    private static Task<MiddleLine[]>? _refresh;
+
+    private static MiddleLine MiddleOf(World world, LevelSpline spline, long revision)
     {
-        var revision = world.Level?.Revision ?? 0;
-        if (MiddleLines.TryGetValue(spline, out var known) && known.World == world && known.Revision == revision) return known.Points;
         // Over the crown of a paved road.
         var lift = spline.Road is null ? 0.25f : 0.15f + RoadProfile.Lift + RoadPath.Camber * MathF.Max(0.25f, spline.Width * 0.5f);
-        var line = LevelSplineMath.SamplePolyline(spline, StepsPerSegment);
+        var line = LevelSplineMath.SamplePolyline(spline, StepsPerSegment, throughPoints: true);
         var points = new Vector3[line.Count];
         for (var i = 0; i < points.Length; i++)
         {
             var at = line[i].Position;
             if (spline.Stamp is not null) at.Y = LevelSplineMath.EvaluateGradedHeight(spline, line[i].SegmentIndex, line[i].SegmentT);
-            points[i] = LiftAboveGround(world, at, lift);
+            // Not through the heights kept for the frame, since this runs on other threads as well.
+            points[i] = new Vector3(at.X, MathF.Max(at.Y, world.HeightAt(at.X, at.Z)) + lift, at.Z);
         }
-        MiddleLines.AddOrUpdate(spline, new MiddleLine(world, revision, points));
-        return points;
+        return new MiddleLine(spline, revision, points);
     }
 
     private const int StepsPerSegment = 16;
+
+    /// <summary>How far away the lines and points of a spline that isn't the active one are drawn.</summary>
+    public const float SeenFrom = 500f;
 
     /// <summary>Draws all splines, corridor edges, control points, and tangent handles into <paramref name="debug" />.</summary>
     public static void DrawSplines(
@@ -148,6 +153,29 @@ public static class SplineTool
         int selectedPointIndex,
         in GizmoView view)
     {
+        if (_middleLinesOf != world)
+        {
+            MiddleLines.Clear();
+            (_middleLinesOf, _refresh) = (world, null);
+        }
+        if (_refresh is { IsCompleted: true })
+        {
+            foreach (var line in _refresh.Result) MiddleLines[line.Spline.Id] = line;
+            // Those of splines left behind.
+            if (MiddleLines.Count > splines.Count * 2 + 1000)
+            {
+                var near = new HashSet<Guid>(splines.Count);
+                foreach (var spline in splines) near.Add(spline.Id);
+                foreach (var id in MiddleLines.Keys)
+                    if (!near.Contains(id)) MiddleLines.Remove(id);
+            }
+            _refresh = null;
+        }
+        // While something is being dragged, only the spline that it's about keeps up.
+        var revision = world.Level?.Revision ?? 0;
+        var isChanging = revision != _lastRevision;
+        _lastRevision = revision;
+        var stale = new List<LevelSpline>();
         foreach (var spline in splines)
         {
             var active = spline.Id == activeSplineId;
@@ -155,9 +183,15 @@ public static class SplineTool
 
             if (spline.Points.Count >= 2)
             {
-                var middle = MiddleOf(world, spline);
+                var known = MiddleLines.GetValueOrDefault(spline.Id);
+                if (known is null || known.Revision != revision || !ReferenceEquals(known.Spline, spline))
+                {
+                    if (active) MiddleLines[spline.Id] = known = MiddleOf(world, spline, revision);
+                    else stale.Add(spline);
+                }
+                var middle = known?.Points ?? [];
                 for (var i = 0; i < middle.Length - 1; i++)
-                    debug.Line(middle[i], middle[i + 1], mainCol, width: active ? 3f : 2f);
+                    if (active || IsSeen(middle[i], view)) debug.Line(middle[i], middle[i + 1], mainCol, width: active ? 3f : 2f);
             }
 
             if (active && spline.Points.Count >= 2)
@@ -212,6 +246,7 @@ public static class SplineTool
             for (var p = 0; p < spline.Points.Count; p++)
             {
                 var pt = spline.Points[p];
+                if (!active && !IsSeen(pt.Position, view)) continue;
                 var isSelected = active && p == selectedPointIndex;
                 var col = isSelected ? Vector4.One : mainCol;
                 var pos = pt.Position;
@@ -231,7 +266,17 @@ public static class SplineTool
                 }
             }
         }
+        if (stale.Count == 0 || isChanging || _refresh is not null) return;
+        _refresh = Streaming.Run(() =>
+        {
+            var lines = new MiddleLine[stale.Count];
+            Parallel.For(0, lines.Length, Streaming.Parallel, i => lines[i] = MiddleOf(world, stale[i], revision));
+            return lines;
+        });
     }
+
+    // Over the ground, so that they stay as the camera climbs.
+    private static bool IsSeen(Vector3 at, in GizmoView view) => (at.Xz - view.Position.Xz).LengthSquared < SeenFrom * SeenFrom;
 
     /// <summary>Picks the nearest control point or tangent handle along a camera ray.</summary>
     public static bool PickHandle(
@@ -385,7 +430,7 @@ public static class SplineTool
             return spline with { Points = pts };
         }
 
-        var poly = LevelSplineMath.SamplePolyline(spline, stepsPerSegment: 16);
+        var poly = LevelSplineMath.SamplePolyline(spline, 16, throughPoints: true);
         LevelSplineMath.ClosestPointXZ(poly, spline, worldPos.Xz, out _, out _, out var closest, out var seg, out _);
         insertedIndex = Math.Clamp(seg + 1, 1, pts.Count);
         pts.Insert(insertedIndex, new LevelSplinePoint(new Vector3(closest.X, worldPos.Y, closest.Z)));

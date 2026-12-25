@@ -46,6 +46,38 @@ struct ProxyForwardVertex
 static const uint TileCells = 8u;
 static const uint TileVertsSide = 9u;
 
+ProxyForwardVertex proxyVertex(uint group, uint lane)
+{
+    uint subTile = group & 15u;
+    ChunkProxyDraw p = Proxies[group >> 4u];
+    float chunkSize = p.originAndLayer.z;
+    float layer = p.originAndLayer.w;
+    uint tileOx = (subTile & 3u) * TileCells;
+    uint tileOz = (subTile >> 2u) * TileCells;
+
+    uint lx = lane % TileVertsSide;
+    uint lz = lane / TileVertsSide;
+    float2 uv = float2(float(tileOx + lx), float(tileOz + lz)) * (1.0 / 32.0);
+    float2 worldXZ = p.originAndLayer.xy + uv * chunkSize;
+
+    float3 n;
+    float cover;
+    float3 worldPos = groundedProxyVertex(worldXZ, Frame.CameraPosNear.xyz, uv, layer, p.params.xy,
+        DrawInfo, WorldHeight, SplatAtlas, VistaAtlas, ProxyAtlas, n, cover);
+
+    ProxyForwardVertex o;
+    o.Pos = ViewClip(worldPos);
+    o.WorldPos = worldPos;
+    o.Normal = n;
+    o.ChunkUv = uv;
+    o.CurrClip = ViewClipNoJitter(worldPos);
+    o.PrevClip = PrevViewClip(worldPos);
+    o.Layer = layer;
+    o.Cover = cover;
+    o.GroundXZ = worldXZ;
+    return o;
+}
+
 [shader("mesh")]
 [outputtopology("triangle")]
 [numthreads(128, 1, 1)]
@@ -56,7 +88,6 @@ void meshMain(
     OutputIndices<uint3, 128> tris)
 {
     uint chunkIdx = groupId.x >> 4u;
-    uint subTile = groupId.x & 15u;
     if (chunkIdx >= DrawInfo.counts.x)
     {
         SetMeshOutputCounts(0u, 0u);
@@ -64,36 +95,7 @@ void meshMain(
     }
 
     SetMeshOutputCounts(81u, 128u);
-    ChunkProxyDraw p = Proxies[chunkIdx];
-    float chunkSize = p.originAndLayer.z;
-    float layer = p.originAndLayer.w;
-    uint tileOx = (subTile & 3u) * TileCells;
-    uint tileOz = (subTile >> 2u) * TileCells;
-
-    if (gtid < 81u)
-    {
-        uint lx = gtid % TileVertsSide;
-        uint lz = gtid / TileVertsSide;
-        float2 uv = float2(float(tileOx + lx), float(tileOz + lz)) * (1.0 / 32.0);
-        float2 worldXZ = p.originAndLayer.xy + uv * chunkSize;
-
-        float3 n;
-        float cover;
-        float3 worldPos = groundedProxyVertex(worldXZ, Frame.CameraPosNear.xyz, uv, layer, p.params.xy,
-            DrawInfo, WorldHeight, SplatAtlas, VistaAtlas, ProxyAtlas, n, cover);
-
-        ProxyForwardVertex o;
-        o.Pos = ViewClip(worldPos);
-        o.WorldPos = worldPos;
-        o.Normal = n;
-        o.ChunkUv = uv;
-        o.CurrClip = ViewClipNoJitter(worldPos);
-        o.PrevClip = PrevViewClip(worldPos);
-        o.Layer = layer;
-        o.Cover = cover;
-        o.GroundXZ = worldXZ;
-        verts[gtid] = o;
-    }
+    if (gtid < 81u) verts[gtid] = proxyVertex(groupId.x, gtid);
 
     uint quad = gtid >> 1u;
     uint qx = quad & 7u;
@@ -103,6 +105,13 @@ void meshMain(
     uint c = a + TileVertsSide;
     uint d = c + 1u;
     tris[gtid] = (gtid & 1u) == 0u ? uint3(c, d, b) : uint3(c, b, a);
+}
+
+// The same group as one instance, for GPUs without mesh shaders.
+[shader("vertex")]
+ProxyForwardVertex vertexMain(uint vertex : SV_VertexID, uint group : SV_InstanceID)
+{
+    return proxyVertex(group, vertex);
 }
 
 [shader("fragment")]
@@ -183,7 +192,7 @@ ForwardOutput fragmentMain(ProxyForwardVertex i)
     }
     float dist = length(i.WorldPos - Frame.CameraPosNear.xyz);
     float4 handoff = float4(DrawInfo.lodDistances.zw, DrawInfo.minPatchPixels, DrawInfo.patchPixelScale);
-    uncovered = 1.0 - meadowGrassCoverage(dist, handoff, features);
+    uncovered = max(1.0 - meadowGrassCoverage(dist, handoff, features), distantMeadowWeight(dist));
     float3 normal = normalize(i.Normal);
     float snowNoise = 0.65 * macroPatch + 0.35 * fineGrain;
     float snowCover = seasonGroundSnowCover(season, i.WorldPos.y, normal.y, vista.a, snowNoise, DrawInfo.seasonParams.w);

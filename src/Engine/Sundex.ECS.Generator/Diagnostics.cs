@@ -53,4 +53,36 @@ internal static class Diagnostics
         category: Category,
         defaultSeverity: DiagnosticSeverity.Error,
         isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor InvalidNodeType = new(
+        id: "SNXNODE001",
+        title: "Invalid [SundexNode] type",
+        messageFormat: "Method '{0}' has an empty [SundexNode] type",
+        category: Category,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor UnusableNodeMethod = new(
+        id: "SNXNODE002",
+        title: "[SundexNode] must be on a static method the assembly can call",
+        messageFormat: "Method '{0}' must be static, not generic, and public or internal to the assembly",
+        category: Category,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor UnsupportedNodeType = new(
+        id: "SNXNODE003",
+        title: "Unsupported type in a [SundexNode] method",
+        messageFormat: "Method '{0}' uses type '{2}' for '{1}', which a node socket can't have",
+        category: Category,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
+
+    public static readonly DiagnosticDescriptor DuplicateNodeType = new(
+        id: "SNXNODE004",
+        title: "Duplicate [SundexNode] type",
+        messageFormat: "Another node already has the type '{0}'",
+        category: Category,
+        defaultSeverity: DiagnosticSeverity.Error,
+        isEnabledByDefault: true);
 }

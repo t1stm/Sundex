@@ -1,0 +1,238 @@
+using System.Reflection;
+using System.Runtime.Versioning;
+using Android.Content;
+using Android.Content.PM;
+using Android.OS;
+using Android.Runtime;
+using Android.Systems;
+using Android.Views;
+using Android.Widget;
+using Android.Window;
+using Serilog;
+using Sundex.Engine.Renderer.Assets;
+using Activity = Android.App.Activity;
+using AlertDialog = Android.App.AlertDialog;
+using Environment = System.Environment;
+using JavaObject = Java.Lang.Object;
+
+namespace Sundex.Engine.Android;
+
+/// <summary>
+///     The one activity of a Sundex app: a full-screen surface in landscape that a <see cref="GameRuntime" /> draws to.
+///     Derive from it, and give the derived class an <c>[Activity]</c> attribute with
+///     <see cref="HandledChanges" />.
+/// </summary>
+public abstract class SundexActivity : Activity
+{
+    /// <summary>The changes that would restart the activity, and the game with it, if it didn't declare them.</summary>
+    protected const ConfigChanges HandledChanges = ConfigChanges.Orientation | ConfigChanges.ScreenSize | ConfigChanges.SmallestScreenSize |
+                                                   ConfigChanges.ScreenLayout | ConfigChanges.Density | ConfigChanges.UiMode |
+                                                   ConfigChanges.Keyboard | ConfigChanges.KeyboardHidden | ConfigChanges.Navigation |
+                                                   ConfigChanges.FontScale | ConfigChanges.Locale | ConfigChanges.LayoutDirection;
+
+    // What the emulator lacks: the game is known to run without them.
+    private const string SaferFeatures =
+        "push-descriptor,mesh-shader,task-shader,acceleration-structure,ray-query,opacity-micromap,shading-rate,async-compute,transfer-queue";
+
+    private AndroidGame? _game;
+    private CrashReport? _crashes;
+    private ProgressBar? _loading;
+    private FrameLayout? _layout;
+    private bool _isResumed;
+    private Display.Mode? _firstMode;
+
+    /// <summary>The app's name, for its log.</summary>
+    protected abstract string Name { get; }
+
+    /// <summary>The assemblies with the app's assets.</summary>
+    protected abstract Assembly[] Assemblies { get; }
+
+    /// <summary>Queues the first scene. It runs on the game's thread, once there is something to draw on.</summary>
+    protected abstract void Start(GameRuntime runtime);
+
+    protected override void OnCreate(Bundle? savedInstanceState)
+    {
+        base.OnCreate(savedInstanceState);
+        RequestWindowFeature(WindowFeatures.NoTitle);
+        // Mesa's driver for Adreno draws a pass in tiles, and does the vertex work of a pass again for them. The scenes here
+        // have more of that than of anything else: sysmem. From Adreno 7xx on it also bins one pass while it draws another,
+        // even without tiles. That deadlocks the firmware when the system interrupts the game to draw something over it: nocb.
+        // On an Adreno 8xx parts of the picture sometimes turn into a mosaic, which looks like caches that weren't emptied in
+        // time: flushall. Other drivers don't read this.
+        Os.Setenv("TU_DEBUG", GraphicsDrivers.IsAdreno8() ? "nocb,sysmem,flushall" : "nocb,sysmem", overwrite: false);
+        ReadVariables();
+        Environment.CurrentDirectory = FilesDir!.AbsolutePath;
+        Window!.AddFlags(WindowManagerFlags.KeepScreenOn);
+        if (OperatingSystem.IsAndroidVersionAtLeast(28))
+        {
+            Window.Attributes!.LayoutInDisplayCutoutMode = OperatingSystem.IsAndroidVersionAtLeast(30)
+                ? LayoutInDisplayCutoutMode.Always
+                : LayoutInDisplayCutoutMode.ShortEdges;
+        }
+        HoldDisplayMode(0);
+
+        _layout = new FrameLayout(this);
+        SetContentView(_layout);
+        HideSystemBars();
+        _crashes = new CrashReport(this);
+        if (_crashes.TakeLast() is { } report) ShowReport(report);
+        else StartGame();
+    }
+
+    // Android otherwise changes the panel's refresh rate with the frame rate. When that varies, it does so several times
+    // a second, and some panels go blank until they are reset.
+    // A limited game gets the slowest one that shows each of its frames for as long as the next.
+    internal void HoldDisplayMode(int frameRate)
+    {
+        var display = OperatingSystem.IsAndroidVersionAtLeast(30) ? Display : WindowManager!.DefaultDisplay;
+        if (display?.GetMode() is not { } mode) return;
+        _firstMode ??= mode;
+        mode = frameRate == 0 ? _firstMode : (display.GetSupportedModes() ?? [])
+            .Where(m => m.PhysicalWidth == mode.PhysicalWidth && m.PhysicalHeight == mode.PhysicalHeight)
+            .Where(m => m.RefreshRate / frameRate is var frames && frames > 0.95f && MathF.Abs(frames - MathF.Round(frames)) < 0.05f)
+            .MinBy(m => m.RefreshRate) ?? _firstMode;
+        var attributes = Window!.Attributes!;
+        attributes.PreferredDisplayModeId = mode.ModeId;
+        Window.Attributes = attributes;
+    }
+
+    private void StartGame()
+    {
+        var logger = new LoggerConfiguration().MinimumLevelFromEnvironment().WriteTo.Sink(new LogcatSink(Name))
+            .WriteTo.File(_crashes!.StartLog()).CreateLogger();
+        _game = new AndroidGame(this, logger, Assemblies, Start);
+        _layout!.AddView(_game.View);
+        _loading = new ProgressBar(this);
+        _layout.AddView(_loading, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent, GravityFlags.Center));
+        if (OperatingSystem.IsAndroidVersionAtLeast(33))
+            OnBackInvokedDispatcher.RegisterOnBackInvokedCallback(IOnBackInvokedDispatcher.PriorityDefault, new BackCallback(_game));
+        if (_isResumed) SetActive(true);
+    }
+
+    private void SetActive(bool isActive)
+    {
+        if (_game is null) return;
+        _crashes!.MarkPlaying(isActive);
+        _game.SetActive(isActive);
+    }
+
+    // A crash in native code, such as the graphics driver's, ends the app before it can say anything. The next start does.
+    private void ShowReport(string report) => new AlertDialog.Builder(this).SetTitle($"{Name} crashed last time")!.SetMessage(report)!
+        .SetCancelable(false)!
+        .SetPositiveButton("Start", (_, _) => StartGame())!
+        .SetNegativeButton("Start with fewer GPU features", (_, _) =>
+        {
+            Environment.SetEnvironmentVariable("SUNDEX_DISABLE_FEATURES", SaferFeatures);
+            StartGame();
+        })!
+        .SetNeutralButton("Share", (_, _) =>
+        {
+            var send = new Intent(Intent.ActionSend).SetType("text/plain")!.PutExtra(Intent.ExtraText, report);
+            StartActivity(Intent.CreateChooser(send, "Share the report"));
+            ShowReport(report);
+        })!.Show();
+
+    // Newer versions of Android don't send the back gesture as a key.
+    [SupportedOSPlatform("android33.0")]
+    private sealed class BackCallback(AndroidGame game) : JavaObject, IOnBackInvokedCallback
+    {
+        public void OnBackInvoked() => game.OnBack();
+    }
+
+    /// <summary>Says why the game stopped, such as a graphics driver without a needed feature, and closes the app.</summary>
+    internal void ShowError(Exception exception)
+    {
+        HideLoading();
+        if (IsFinishing) return;
+        new AlertDialog.Builder(this).SetTitle($"{Name} stopped")!.SetMessage(exception.Message)!.SetCancelable(false)!
+            .SetPositiveButton("Close", (_, _) => FinishAndRemoveTask())!.Show();
+    }
+
+    internal void HideLoading() => _loading?.Visibility = ViewStates.Gone;
+
+    /// <summary>
+    ///     Mounts the archives in a folder of the APK's assets as files in the same folder of the app's own, and returns
+    ///     that folder. It needs the archives uncompressed, which Sundex.Engine.Android.props sees to.
+    /// </summary>
+    protected string MountArchives(string folder)
+    {
+        var target = Path.Combine(FilesDir!.AbsolutePath, folder);
+        foreach (var name in Assets!.List(folder) ?? [])
+        {
+            using var file = Assets.OpenFd($"{folder}/{name}");
+            SnxArchive.Mount(Path.Combine(target, name), PackageCodePath!, file.StartOffset);
+        }
+        return target;
+    }
+
+    // Lines of NAME=value in the file "environment" in the app's external folder, which adb can write and other apps can't.
+    private void ReadVariables()
+    {
+        if (GetExternalFilesDir(null) is not { } folder) return;
+        var file = Path.Combine(folder.AbsolutePath, "environment");
+        if (!File.Exists(file)) return;
+        foreach (var line in File.ReadLines(file))
+            if (line.Split('=', 2) is [var name, var value] && name.Trim().Length > 0)
+            {
+                Environment.SetEnvironmentVariable(name.Trim(), value.Trim());
+                // .NET keeps its own copy, which native code such as a graphics driver doesn't see.
+                Os.Setenv(name.Trim(), value.Trim(), true);
+            }
+    }
+
+    protected override void OnResume()
+    {
+        base.OnResume();
+        HideSystemBars();
+        _isResumed = true;
+        SetActive(true);
+    }
+
+    protected override void OnPause()
+    {
+        _isResumed = false;
+        SetActive(false);
+        base.OnPause();
+    }
+
+    public override void OnTrimMemory([GeneratedEnum] TrimMemory level)
+    {
+        base.OnTrimMemory(level);
+        if (level >= TrimMemory.Background) GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, true, true);
+    }
+
+    protected override void OnDestroy()
+    {
+        _game?.Stop();
+        base.OnDestroy();
+        // The engine's static state belongs to one run of the game.
+        if (IsFinishing) Process.KillProcess(Process.MyPid());
+    }
+
+    public override void OnWindowFocusChanged(bool hasFocus)
+    {
+        base.OnWindowFocusChanged(hasFocus);
+        if (hasFocus) HideSystemBars();
+    }
+
+    public override bool DispatchKeyEvent(KeyEvent? e) => (e is not null && _game?.OnKey(e) == true) || base.DispatchKeyEvent(e);
+
+    public override bool DispatchGenericMotionEvent(MotionEvent? e) =>
+        (e is not null && _game?.OnMotion(e) == true) || base.DispatchGenericMotionEvent(e);
+
+#pragma warning disable CA1422 // The calls that newer versions ignore are for the older ones.
+    private void HideSystemBars()
+    {
+        if (OperatingSystem.IsAndroidVersionAtLeast(30))
+        {
+            Window!.SetDecorFitsSystemWindows(false);
+            if (Window.InsetsController is not { } insets) return;
+            insets.SystemBarsBehavior = (int)WindowInsetsControllerBehavior.ShowTransientBarsBySwipe;
+            insets.Hide(WindowInsets.Type.SystemBars());
+            return;
+        }
+        Window!.DecorView.SystemUiFlags = SystemUiFlags.ImmersiveSticky | SystemUiFlags.Fullscreen | SystemUiFlags.HideNavigation |
+                                          SystemUiFlags.LayoutFullscreen | SystemUiFlags.LayoutHideNavigation | SystemUiFlags.LayoutStable;
+    }
+#pragma warning restore CA1422
+}

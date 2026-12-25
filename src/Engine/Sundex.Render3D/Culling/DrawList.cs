@@ -4,12 +4,18 @@ using BufferUsage = Sundex.Engine.Renderer.Buffers.BufferUsage;
 
 namespace Sundex.Render3D;
 
-/// <summary>One frame's culling result for a view: indirect commands per batch, and the instance IDs they draw.</summary>
+/// <summary>One frame's culling result for a view: indirect commands for its batches, and the instance IDs they draw.</summary>
 internal sealed class DrawList : IDisposable
 {
     public GpuOnlyBuffer? Commands { get; private set; }
     public GpuOnlyBuffer? InstanceIds { get; private set; }
+
+    /// <summary>
+    ///     How many instances each batch draws, then the batch of each command on the mesh path, and then the number of
+    ///     commands in each bucket. Only batches that draw something get a command.
+    /// </summary>
     public GpuOnlyBuffer? Counters { get; private set; }
+
     public GpuOnlyBuffer? VisibleEntries { get; private set; }
 
     /// <summary>Whether the commands are mesh task dispatches rather than indexed draws.</summary>
@@ -31,10 +37,10 @@ internal sealed class DrawList : IDisposable
         var batchCount = Math.Max(1, batches.BatchCount);
         var words = meshPath ? SceneBatches.MeshCommandWords : SceneBatches.VertexCommandWords;
         var cmdBytes = batchCount * words * sizeof(uint);
-        var counterBytes = batchCount * sizeof(uint);
+        var counterBytes = (batchCount * 2 + batches.Buckets.Length) * sizeof(uint);
         Commands = new GpuOnlyBuffer(BufferUsage.Storage | BufferUsage.Indirect, cmdBytes);
         InstanceIds = new GpuOnlyBuffer(BufferUsage.Storage, Math.Max(1, batches.SlotCount) * sizeof(uint));
-        Counters = new GpuOnlyBuffer(BufferUsage.Storage, counterBytes);
+        Counters = new GpuOnlyBuffer(BufferUsage.Storage | BufferUsage.Indirect, counterBytes);
         if (batches.BatchCount == 0)
         {
             // Zero dummy buffers once on init or transition to empty so downstream passes never observe stale draws.
@@ -73,15 +79,8 @@ internal sealed class DrawList : IDisposable
             return;
         }
         if (batches.BatchCount == 0) return;
-        if (MeshPath)
-        {
-            // cull_finalize writes the commands from the counters.
-            commands.FillBuffer(Counters!, 0, batches.BatchCount * sizeof(uint), 0);
-        }
-        else
-        {
-            commands.CopyBuffer(batches.VertexTemplate, 0, Commands, 0, batches.BatchCount * SceneBatches.VertexCommandWords * sizeof(uint));
-        }
+        // cull_finalize writes the commands from the counters.
+        commands.FillBuffer(Counters!, 0, batches.BatchCount * sizeof(uint), 0);
     }
 
     public void Dispose()

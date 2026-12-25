@@ -42,6 +42,7 @@ dotnet add package Sundex.Engine --prerelease
 | `SUNDEX_VULKAN_DEVICE` | part of a name | Picks the Vulkan device. |
 | `SUNDEX_VULKAN_VALIDATION` | `sync`, `gpu` | Adds validation-layer checks in development builds. |
 | `SUNDEX_DISABLE_FEATURES` | `mesh-shader`, `task-shader`, `ray-query`, `acceleration-structure`, `opacity-micromap`, `async-compute`, `transfer-queue`, `divisor`, `rebar`, `wave64`, `shading-rate` | Treats device features as missing. Without `wave64`, ray tracing shaders run in waves of 32. |
+| `SUNDEX_GRAPHICS_DRIVER` | name of a driver in the APK | Uses that driver in an Android app instead of the picked one. |
 | `SUNDEX_PIPELINE_CACHE` | folder or `off` | Moves or turns off the Vulkan pipeline cache. |
 | `SUNDEX_SLANGC`, `SUNDEX_SPIRV_CROSS`, `SUNDEX_SPIRV_VAL` | path | Shader tools to use instead of the ones on `PATH`. |
 | `SUNDEX_RESOLUTION` | `1280x720` | Window client size. |
@@ -54,6 +55,7 @@ dotnet add package Sundex.Engine --prerelease
 | `SUNDEX_FIXED_DT` | seconds | Fixed frame delta for updates and rendering. |
 | `SUNDEX_EXIT_AFTER` | frames | Closes the window after that many frames. |
 | `SUNDEX_CAPTURE` | `frame:path.png` | Saves that frame as a PNG, then closes unless `SUNDEX_EXIT_AFTER` is set. |
+| `SUNDEX_GPU_MARKS` | `0` or `1` | Logs the render pass that the GPU stopped in when it hangs. |
 | `SUNDEX_GPU_TIMINGS` | `path.csv` | Writes per-pass GPU times, and logs their percentiles on exit. |
 | `SUNDEX_RTGI`, `SUNDEX_RTGI_FG_DIST`, `SUNDEX_RTGI_FG_TMAX`, `SUNDEX_RTGI_SHADOWMAP`, `SUNDEX_RT_DEBUG` | see `ReferenceRenderer3D` | Ray-traced GI quality, distances and debug views. |
 

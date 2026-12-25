@@ -12,6 +12,8 @@
                 on.click="{() => { Context.ContentSourceFilter.Value = &quot;imports&quot;; Context.OnContentFilterChanged?.Invoke(); }}"><label class="btn-small" value="Imports"/></button>
         <button class="mode-btn" class.active="{Context.ContentSourceFilter.Value == &quot;prefabs&quot;}"
                 on.click="{() => { Context.ContentSourceFilter.Value = &quot;prefabs&quot;; Context.OnContentFilterChanged?.Invoke(); }}"><label class="btn-small" value="Prefabs"/></button>
+        <button class="mode-btn" class.active="{Context.ContentSourceFilter.Value == &quot;graphs&quot;}"
+                on.click="{() => { Context.ContentSourceFilter.Value = &quot;graphs&quot;; Context.OnContentFilterChanged?.Invoke(); }}"><label class="btn-small" value="Graphs"/></button>
       </flex>
       <text-input class="search" placeholder="Filter assets" value="{Context.ContentSearch.Value}"
                   on.value-changed="{t => { Context.ContentSearch.Value = ((Sundex.Components.Inputs.TextInput)t).Value; Context.OnContentFilterChanged?.Invoke(); }}"/>
@@ -26,8 +28,10 @@
             <button class="mode-btn" on.click="{() => Context.OnReplaceAllWithSelectedAsset?.Invoke()}"><label class="btn-small" value="Replace all"/></button>
           </if>
           <if condition="{Context.SelectedContentIsLocal.Value}">
-            <button class="mode-btn" on.click="{() => Context.OnRecookSelectedAsset?.Invoke()}"><label class="btn-small" value="Re-cook"/></button>
-            <button class="mode-btn" on.click="{() => Context.OnPromoteAssetToLibrary?.Invoke()}"><label class="btn-small" value="Promote"/></button>
+            <if condition="{Context.SelectedContentKind.Value != &quot;graph&quot;}">
+              <button class="mode-btn" on.click="{() => Context.OnRecookSelectedAsset?.Invoke()}"><label class="btn-small" value="Re-cook"/></button>
+              <button class="mode-btn" on.click="{() => Context.OnPromoteAssetToLibrary?.Invoke()}"><label class="btn-small" value="Promote"/></button>
+            </if>
             <button class="mode-btn danger-btn" on.click="{() => Context.OnDeleteUnusedSelectedAsset?.Invoke()}"><label class="btn-small" value="Delete"/></button>
           </if>
         </flex>
@@ -38,6 +42,9 @@
           <each items="{Context.ContentAssets.Value}" as="item" key="{item.AssetPath}">
             <outliner-row class="asset-card" class.active="{item.Selected}" row-key="{&quot;asset:&quot; + item.AssetPath}">
               <button class="asset-card-btn" on.click="{() => Context.OnSelectContentAsset?.Invoke(item.AssetPath)}">
+                <if condition="{item.Kind == &quot;graph&quot;}">
+                  <flex class="asset-thumb asset-graph"><label class="asset-graph-icon" value="{EditorIcons.Graph}"/></flex>
+                </if>
                 <if condition="{item.ThumbnailPath.Length > 0}">
                   <image class="asset-thumb" src="{item.ThumbnailPath}" storage="Disk" texture-fit="Fit"/>
                 </if>

@@ -49,6 +49,9 @@ public sealed class GameRuntime(ILogger logger, Assembly[] assemblies, IGraphics
     /// <summary>Connected gamepads as the last update saw them.</summary>
     public GamepadInput Gamepad { get; private set; }
 
+    /// <summary>The fingers on the screen as the last update saw them.</summary>
+    public TouchInput Touch { get; private set; }
+
     /// <summary>Named action map and prioritized input context stack.</summary>
     public InputSystem Input { get; } = new();
 
@@ -140,11 +143,13 @@ public sealed class GameRuntime(ILogger logger, Assembly[] assemblies, IGraphics
         Frame.Wake?.Invoke();
     }
 
-    public void Update(double delta, PointerInput pointer, KeyboardInput keyboard, GamepadInput gamepad = default)
+    public void Update(double delta, PointerInput pointer, KeyboardInput keyboard, GamepadInput gamepad = default,
+        TouchInput touch = default)
     {
         Pointer = pointer;
         Keyboard = keyboard;
         Gamepad = gamepad;
+        Touch = touch;
         Input.Update(keyboard, pointer, gamepad);
         UpdateFrame?.Invoke(new FrameEventArgs(delta));
         AssetProvider.Update();
@@ -175,7 +180,7 @@ public sealed class GameRuntime(ILogger logger, Assembly[] assemblies, IGraphics
         }
 
         SceneManager.Initialize(initArguments);
-        SceneManager.Input(pointer, keyboard, gamepad);
+        SceneManager.Input(pointer, keyboard, gamepad, touch);
         SceneManager.Update(new UpdateArguments { Delta = delta });
     }
 

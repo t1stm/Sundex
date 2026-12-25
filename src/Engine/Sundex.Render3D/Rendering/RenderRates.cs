@@ -17,6 +17,7 @@ internal static class RenderRates
     ///     out of date. The rest wait for the next frames.
     /// </summary>
     public const int LightShadowMapDraws = 2;
+    public const int SimpleLightShadowMapDraws = 1; // with ReferenceRenderer3D.SimpleShading
     public const int LightShadowMapChecks = 6;
 
     /// <summary>
@@ -31,6 +32,20 @@ internal static class RenderRates
     /// </summary>
     public const float DimSunIntensity = 0.05f;
     public const int DimNearCascadeFrames = 2;
+
+    /// <summary>
+    ///     With <see cref="ReferenceRenderer3D.SimpleShading" /> the cascades wait this many times as long, and the camera may
+    ///     move as many times as far from where they were drawn.
+    /// </summary>
+    public const int SimpleCascadeFrames = 2;
+
+    /// <summary>
+    ///     An object casts no shadow in a cascade where its bounding sphere is smaller across than two of these texels, and
+    ///     with <see cref="ReferenceRenderer3D.MeshDetail" /> below 1 it isn't drawn where it's smaller than two of these pixels.
+    ///     The detail divides both.
+    /// </summary>
+    public const float SmallestCasterTexels = 1f;
+    public const float SmallestObjectPixels = 1.5f;
 
     /// <summary>The surfaces on screen enter the radiance cache once in this many frames.</summary>
     public const int CacheSeedFrames = 2;

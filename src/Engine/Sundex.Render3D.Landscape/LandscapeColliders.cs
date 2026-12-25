@@ -148,7 +148,7 @@ public sealed class LandscapeColliders(PhysicsWorld physics, World world) : IDis
         if (_prefetchedHeights.ContainsKey(key) || !_prefetchInFlight.TryAdd(key, 0)) return;
         if (_prefetchedHeights.Count > 64) _prefetchedHeights.Clear();
         var world = World;
-        _ = Task.Run(() =>
+        _ = Streaming.Run(() =>
         {
             try
             {

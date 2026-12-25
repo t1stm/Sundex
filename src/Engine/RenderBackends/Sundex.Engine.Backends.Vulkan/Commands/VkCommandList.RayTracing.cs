@@ -9,6 +9,9 @@ namespace Sundex.Engine.Backends.Vulkan;
 
 internal unsafe partial class VkCommandList
 {
+    private const VkPipelineStageFlagBits2 AsStages =
+        VkPipelineStageFlagBits2.PipelineStage2AccelerationStructureBuildBitKhr;
+
     private bool _hasPendingAsWrite;
 
     internal void MarkAccelerationStructureWritten() => _hasPendingAsWrite = true;
@@ -142,6 +145,9 @@ internal unsafe partial class VkCommandList
             };
         }
 
+        if (device.BlasCompactor is null)
+            flags &= ~AccelerationStructureFlags.AllowCompaction;
+
         var rt = device.RayTracing!;
         fixed (VkAccelerationStructureGeometryKHR* pGeoms = vkGeoms)
         fixed (uint* pMaxPrims = maxPrims)
@@ -176,13 +182,15 @@ internal unsafe partial class VkCommandList
 
             VkAccelerationStructureResource asRes;
             bool doUpdate;
+            bool wasBuilt;
             lock (blas.Backing)
             {
                 asRes = blas.Backing.Get<VkAccelerationStructureResource>(device)
                         ?? blas.Backing.Set(device, new VkAccelerationStructureResource(device, isTopLevel: false));
 
+                wasBuilt = asRes.HasBeenBuilt;
                 doUpdate = update
-                           && asRes.HasBeenBuilt
+                           && wasBuilt
                            && !asRes.IsCompacted
                            && asRes.Handle != VkAccelerationStructureKHR.Zero
                            && asRes.SizeBytes >= sizeInfo.accelerationStructureSize
@@ -190,7 +198,7 @@ internal unsafe partial class VkCommandList
                            && flags.HasFlag(AccelerationStructureFlags.AllowUpdate);
 
                 if (!doUpdate)
-                    asRes.EnsureAllocated(sizeInfo.accelerationStructureSize, forceReallocateIfCompacted: true);
+                    asRes.EnsureAllocated(sizeInfo.accelerationStructureSize, forceReallocate: wasBuilt);
 
                 asRes.BuildFlags = flags;
                 asRes.MarkBuilt();
@@ -200,7 +208,7 @@ internal unsafe partial class VkCommandList
                 if (!asRes.IsCompacted) blas.CompactedSizeBytes = 0;
             }
 
-            if (doUpdate && _hasPendingAsWrite)
+            if ((doUpdate || wasBuilt) && _hasPendingAsWrite)
                 EmitAsBuildToAsBuildBarrier();
 
             var requiredScratch = doUpdate ? sizeInfo.updateScratchSize : sizeInfo.buildScratchSize;
@@ -223,7 +231,8 @@ internal unsafe partial class VkCommandList
         RequireOutsidePass();
         RequireAccelerationStructureSupport();
         ArgumentNullException.ThrowIfNull(blas);
-        device.BlasCompactor!.RequestCompaction(this, blas);
+        if (device.BlasCompactor is null) return;
+        device.BlasCompactor.RequestCompaction(this, blas);
     }
 
     public void CompactPendingBlases()
@@ -353,6 +362,7 @@ internal unsafe partial class VkCommandList
             var res = tlas.Backing.Get<VkAccelerationStructureResource>(device);
             if (res is null || res.Handle == VkAccelerationStructureKHR.Zero || !res.HasBeenBuilt)
                 throw new InvalidOperationException("Acceleration structure must be built before binding.");
+            res.MarkUsed();
             handle = res.Handle;
         }
 
@@ -369,10 +379,11 @@ internal unsafe partial class VkCommandList
         var barrier = new VkMemoryBarrier2
         {
             sType = VkStructureType.StructureTypeMemoryBarrier2,
-            srcStageMask = VkPipelineStageFlagBits2.PipelineStage2AccelerationStructureBuildBitKhr,
+            srcStageMask = AsStages,
             srcAccessMask = VkAccessFlagBits2.Access2AccelerationStructureWriteBitKhr,
-            dstStageMask = VkPipelineStageFlagBits2.PipelineStage2AccelerationStructureBuildBitKhr
-                           | VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit,
+            dstStageMask = AsStages
+                           | VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit
+                           | VkPipelineStageFlagBits2.PipelineStage2FragmentShaderBit,
             dstAccessMask = VkAccessFlagBits2.Access2AccelerationStructureReadBitKhr
                             | VkAccessFlagBits2.Access2AccelerationStructureWriteBitKhr
         };
@@ -393,9 +404,10 @@ internal unsafe partial class VkCommandList
         var barrier = new VkMemoryBarrier2
         {
             sType = VkStructureType.StructureTypeMemoryBarrier2,
-            srcStageMask = VkPipelineStageFlagBits2.PipelineStage2AccelerationStructureBuildBitKhr,
+            srcStageMask = AsStages,
             srcAccessMask = VkAccessFlagBits2.Access2AccelerationStructureWriteBitKhr,
-            dstStageMask = VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit,
+            dstStageMask = VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit
+                           | VkPipelineStageFlagBits2.PipelineStage2FragmentShaderBit,
             dstAccessMask = VkAccessFlagBits2.Access2AccelerationStructureReadBitKhr
         };
         var dep = new VkDependencyInfo
@@ -413,9 +425,9 @@ internal unsafe partial class VkCommandList
         var barrier = new VkMemoryBarrier2
         {
             sType = VkStructureType.StructureTypeMemoryBarrier2,
-            srcStageMask = VkPipelineStageFlagBits2.PipelineStage2AccelerationStructureBuildBitKhr,
+            srcStageMask = AsStages,
             srcAccessMask = VkAccessFlagBits2.Access2AccelerationStructureWriteBitKhr,
-            dstStageMask = VkPipelineStageFlagBits2.PipelineStage2AccelerationStructureBuildBitKhr,
+            dstStageMask = AsStages,
             dstAccessMask = VkAccessFlagBits2.Access2AccelerationStructureReadBitKhr
                             | VkAccessFlagBits2.Access2AccelerationStructureWriteBitKhr
         };

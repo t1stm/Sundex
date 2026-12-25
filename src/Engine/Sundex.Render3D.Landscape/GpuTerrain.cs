@@ -53,6 +53,7 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
         public int Seed;
         public uint Features;
         public float Season;
+        public float ReliefDepth;
     }
 
     private sealed class RtTerrainSlot : IDisposable
@@ -93,10 +94,10 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct TerrainTileGpu
+    private record struct TerrainTileGpu
     {
         public Vector4 OriginStepLevel;  // xy = tile origin XZ, z = meshStep, w = float(level)
-        public Vector4 RingOriginExtent; // xy = ringOrigin_L, z = halfExtent_L, w = 0
+        public Vector4 RingOriginExtent; // xy = ringOrigin_L, z = halfExtent_L, w = place of its baked vertices + 1, or 0
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -113,8 +114,10 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
         public Vector4 RampLine;     // xy = start XZ, zw = end XZ (active when BrushParams.w bit 2 set)
         public uint LevelFlags;
         public float SnowLine;
-        public uint Pad1;
-        public uint Pad2;
+        private readonly Vector2 _padding; // the shader starts its relief struct at a multiple of 16 bytes
+        public float ReliefDepth;
+        public float ReliefViewHeight;
+        private readonly Vector2 _end;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -134,7 +137,16 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
     private const int MacroShadowRows = 512;
     private const int MacroShadowSteps = 1024;
     private const float MacroShadowStep = 7f;
-    private readonly GPUTexture _macroShadow = new()
+    // A map is made over several frames, with the values it was started with, while the finished one is in use.
+    private const int MacroShadowRowsPerFrame = 64;
+    private const float MacroShadowJump = 50f;
+    private GPUTexture _macroShadow = CreateMacroShadow();
+    private GPUTexture _nextMacroShadow = CreateMacroShadow();
+    private MacroShadowPush _macroPush, _nextMacroPush;
+    private bool _macroShadowValid;
+    private int _macroRow;
+
+    private static GPUTexture CreateMacroShadow() => new()
     {
         Width = MacroShadowSteps, Height = MacroShadowRows,
         Format = TextureFormat.Rgba16Float,
@@ -143,7 +155,7 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
     };
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct MacroShadowPush
+    private record struct MacroShadowPush
     {
         public Vector2 Origin, Right, Forward, CameraXZ;
         public float Step, Slope, Season, TreeHandoff;
@@ -152,7 +164,22 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
         public uint LevelFlags;
         public float TreeLine;
         public Vector4 LevelBounds;
+        public uint FirstRow;
     }
+
+    // With SimpleShading the vertices of the camera's tiles are kept, since what they need of the maps costs more than drawing
+    // them. Each tile has its place by where it is in the world. A few are made again each frame for the season and the distance.
+    private const int BakedTilesPerLevel = HalfTiles * 2 * HalfTiles * 2;
+    private const int TileVertices = (TileQuads + 1) * (TileQuads + 1);
+    private const int BakedVertexBytes = 32;
+    private const int RefreshedTilesPerFrame = 32;
+    private readonly ComputePipeline _bakeVertices;
+    private GpuOnlyBuffer _bakedVertices = new(BufferUsage.Storage, BakedVertexBytes);
+    private TerrainTileGpu[] _bakedTiles = [];
+    private readonly GpuBuffer<TerrainTileGpu> _tilesToBake = new(BufferUsage.Storage) { Placement = MemoryPlacement.DeviceMapped };
+    private TerrainTileGpu[] _bakeStaging = new TerrainTileGpu[1024];
+    private int _refreshFrame;
+
     private readonly Pipeline _depthPipeline;
     private readonly Pipeline _depthOnlyPipeline;
     private readonly Pipeline _shadowPipeline;
@@ -188,12 +215,16 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
     private readonly int[] _shadowCascadeStart = new int[ShadowCascades.CascadeCount];
     private readonly int[] _shadowCascadeCount = new int[ShadowCascades.CascadeCount];
 
+    /// <summary>How the mesh groups of the landscape are drawn, for all of its parts.</summary>
+    internal GroupShape.Set Groups { get; }
+
     internal GpuTerrain(World world, WindField wind, IGraphicsDevice device, ShaderPool shaders)
     {
         _shaders = shaders;
         _world = world;
         _wind = wind;
         _ground = new GroundMaps(shaders);
+        Groups = new GroupShape.Set(device.Capabilities.SupportsMeshShaders, shaders);
         _rtSupported = device.Capabilities.SupportsRayQuery && device.Capabilities.SupportsAccelerationStructure;
 
         HeightAtlas = new GPUTexture
@@ -247,6 +278,7 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
         _macroShadowPipeline = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/macro_shadow_height"));
         _vistaClipmapPipeline = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/vista_clipmap"));
         _clipmapPipeline = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/terrain_clipmap"));
+        _bakeVertices = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/terrain_vertices"));
         if (_rtSupported) _rtEmitPipeline = new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/terrain_rt_emit"));
         var depthShader = _shaders.GetOrLoad("Assets/Shaders/terrain_depth");
         var depthOnlyShader = _shaders.GetOrLoad("Assets/Shaders/terrain_depth_only");
@@ -284,6 +316,11 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
 
     /// <summary>8-layer 256×256 toroidal RGBA8Unorm packed painted-material atlas (1 m texels at level 0).</summary>
     public GPUTexture MaterialAtlas { get; }
+
+    // The deepest relief that a ground material has, which is what the ground that casts shadows and is ray traced lies below
+    // the level's; 0 without any. Then how high the camera is over the ground.
+    private float _reliefDepth, _reliefViewHeight;
+    private (Level? Level, long Revision, bool Shown) _reliefOf;
 
     /// <summary>GPU storage buffer for level chunk edits (binding 21) and material table (binding 22).</summary>
     public LevelGpu LevelGpu { get; } = new();
@@ -424,7 +461,8 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
                     ChunkOriginXZ = new Vector2(coord.X * World.ChunkSize, coord.Y * World.ChunkSize),
                     Seed = _world.Seed,
                     Features = (uint)_world.FrameFeatures,
-                    Season = season
+                    Season = season,
+                    ReliefDepth = _reliefDepth
                 });
                 commands.Dispatch((RtVertsPerSide + 7) / 8, (RtVertsPerSide + 7) / 8);
 
@@ -475,7 +513,8 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
                 ChunkOriginXZ = new Vector2(slot.Coord.X * World.ChunkSize, slot.Coord.Y * World.ChunkSize),
                 Seed = _world.Seed,
                 Features = (uint)_world.FrameFeatures,
-                Season = season
+                Season = season,
+                ReliefDepth = _reliefDepth
             });
             commands.Dispatch((RtVertsPerSide + 7) / 8, (RtVertsPerSide + 7) / 8);
             slot.BakedSeason = season;
@@ -577,7 +616,11 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
     public SunShadowHeightMap? GetSunShadowHeight(Vector2 cameraXZ, Vector3 toSun)
     {
         var horizontal = toSun.Xz.Length;
-        if (toSun.Y <= 0f || toSun.Y > 0.70f || horizontal < 1e-3f) return null;
+        if (toSun.Y <= 0f || toSun.Y > 0.70f || horizontal < 1e-3f)
+        {
+            _macroShadowValid = false;
+            return null;
+        }
 
         var forward = -toSun.Xz / horizontal;
         var right = new Vector2(-forward.Y, forward.X);
@@ -592,22 +635,58 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
             Seed = _world.Seed, Features = (uint)_world.FrameFeatures,
             LevelFlags = _world.LevelFlags, TreeLine = _world.TreeLine, LevelBounds = _world.LevelWorldBounds
         };
-        return new SunShadowHeightMap(_macroShadow, origin,
-            forward / (MacroShadowSteps * MacroShadowStep), right / (MacroShadowRows * MacroShadowStep),
-            cmd => DispatchSunShadowHeight(cmd, push));
+
+        if (_macroRow >= MacroShadowRows)
+        {
+            (_macroShadow, _nextMacroShadow) = (_nextMacroShadow, _macroShadow);
+            _macroPush = _nextMacroPush;
+            _macroRow = 0;
+        }
+
+        var target = _nextMacroShadow;
+        var rows = MacroShadowRowsPerFrame;
+        // A new level, a jump of the camera or the sun, or the first map can't wait.
+        if (!_macroShadowValid || !IsNear(_macroPush, push) || (_macroRow > 0 && !IsNear(_nextMacroPush, push)))
+        {
+            _macroShadowValid = true;
+            _macroPush = push;
+            _macroRow = 0;
+            target = _macroShadow;
+            rows = MacroShadowRows;
+        }
+        else if (_macroRow == 0 && push == _macroPush)
+        {
+            rows = 0; // the finished map is what this one would be
+        }
+        else
+        {
+            if (_macroRow == 0) _nextMacroPush = push;
+            push = _nextMacroPush with { FirstRow = (uint)_macroRow };
+            _macroRow += rows;
+        }
+
+        return new SunShadowHeightMap(_macroShadow, _macroPush.Origin,
+            _macroPush.Forward / (MacroShadowSteps * MacroShadowStep), _macroPush.Right / (MacroShadowRows * MacroShadowStep),
+            rows > 0 ? target : null, rows > 0 ? cmd => DispatchSunShadowHeight(cmd, target, push, rows) : null);
     }
 
-    private void DispatchSunShadowHeight(ICommandList cmd, in MacroShadowPush push)
+    private static bool IsNear(in MacroShadowPush a, in MacroShadowPush b) =>
+        (a.CameraXZ - b.CameraXZ).Length < MacroShadowJump && MathF.Abs(a.Slope - b.Slope) < 0.01f
+        && Vector2.Dot(a.Forward, b.Forward) > 0.9999f
+        && a with { Origin = default, Right = default, Forward = default, CameraXZ = default, Slope = 0f, FirstRow = 0 }
+        == b with { Origin = default, Right = default, Forward = default, CameraXZ = default, Slope = 0f, FirstRow = 0 };
+
+    private void DispatchSunShadowHeight(ICommandList cmd, GPUTexture target, in MacroShadowPush push, int rows)
     {
         cmd.SetComputePipeline(_macroShadowPipeline);
-        cmd.SetStorageTexture(1, _macroShadow);
+        cmd.SetStorageTexture(1, target);
         cmd.SetTexture(16, HeightAtlas, Sampler.LinearMipmapRepeat);
         cmd.SetTexture(17, SplatAtlas, Sampler.LinearMipmapRepeat);
         // Bind a resident array even if the vista atlas is disabled by the scene.
         cmd.SetTexture(19, (push.Features & (uint)VistaFeatures.ForestEdges) != 0 ? VistaAtlas : SplatAtlas,
             Sampler.LinearMipmapRepeat);
         cmd.PushConstants(push);
-        cmd.Dispatch(MacroShadowRows, 1, 1);
+        cmd.Dispatch(rows, 1, 1);
     }
 
     public void WarmPipelines(in PipelineWarmer3D warmer)
@@ -615,6 +694,7 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
         warmer.Compute(_macroShadowPipeline);
         warmer.Compute(_vistaClipmapPipeline);
         warmer.Compute(_clipmapPipeline);
+        warmer.Compute(_bakeVertices);
         if (_rtEmitPipeline is not null) warmer.Compute(_rtEmitPipeline);
         warmer.Forward(_forwardPipeline);
     }
@@ -625,7 +705,7 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
 
         // 0. Upload any dirty level chunks / material table to GPU before clipmaps sample them.
         var lvl = _world.Level;
-        LevelGpu.Sync(cmd, lvl, _world.Seed);
+        LevelGpu.Sync(cmd, lvl, _world.Seed, _world.ViewIndex);
         _ground.Bake(cmd);
 
         _dirtyRects.Clear();
@@ -645,7 +725,20 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
             }
             _lastGlobalRev = globalRev;
             _lastMaterialRev = matRev;
-            lvl.DrainDirtyRects(_dirtyRects);
+
+            if (_reliefOf != (lvl, matRev, _world.SurfaceRelief))
+            {
+                _reliefOf = (lvl, matRev, _world.SurfaceRelief);
+                var relief = 0f;
+                if (_world.SurfaceRelief)
+                    foreach (var material in lvl.Materials.All)
+                        if (material.Variant == SurfaceMaterialVariant.Textured && material.HeightTexture.Length > 0)
+                            relief = MathF.Max(relief, material.Settings.DisplacementHeight);
+                if (relief != _reliefDepth && _rtSlots is not null)
+                    foreach (var slot in _rtSlots) slot.NeedsBlasRebuild = true;
+                _reliefDepth = relief;
+            }
+            lvl.DrainDirtyRects(_dirtyRects, _world.ViewIndex);
             if (_lastArrivedGeneration != _world.LevelGeneration) _arrived.Clear();
             _lastArrivedGeneration = _world.LevelGeneration;
             QueueArrived(camXZ);
@@ -702,7 +795,10 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
         Span<Vector4> planes = stackalloc Vector4[6];
         ExtractFrustumPlanes(ctx.ViewProjection, planes);
         _cameraTileCount = 0;
-        CollectRingTiles(0, NumLevels, planes, ref _cameraStaging, ref _cameraTileCount);
+        // Over water and in mid-air the ground is further away than its height says, which only draws more than needed.
+        _reliefViewHeight = MathF.Abs(ctx.Camera.Position.Y - _world.EvalHeight(camXZ.X, camXZ.Y));
+        CollectRingTiles(0, NumLevels, planes, ref _cameraStaging, ref _cameraTileCount, camXZ);
+        if (ctx.SimpleShading) BakeCameraTiles(cmd, ctx, all: dispatches > 0 && (ColdClipmapFill || _dirtyRects.Count > 0 || _arrivedNow.Count > 0));
         if (_cameraTileCount > 0)
             _cameraTileBuffer.SetData(_cameraStaging.AsSpan(0, _cameraTileCount));
 
@@ -723,6 +819,46 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
         LastStats = new GpuTerrainStats(_cameraTileCount, totalShadow, dispatches, HorizonRadiusMeters);
     }
 
+    private void BakeCameraTiles(ICommandList cmd, in Render3DContext ctx, bool all)
+    {
+        if (_bakedTiles.Length == 0)
+        {
+            _bakedTiles = new TerrainTileGpu[NumLevels * BakedTilesPerLevel];
+            _bakedVertices.Dispose();
+            _bakedVertices = new GpuOnlyBuffer(BufferUsage.Storage, _bakedTiles.Length * TileVertices * BakedVertexBytes);
+        }
+        // ponytail: any edit in view makes all of it again; pick the tiles by the edit's rectangle if editing with simple shading gets slow.
+        if (all) Array.Clear(_bakedTiles);
+        var parts = Math.Max(_cameraTileCount / RefreshedTilesPerFrame, 1);
+        var refreshed = _refreshFrame++ % parts;
+
+        var count = 0;
+        foreach (ref var tile in _cameraStaging.AsSpan(0, _cameraTileCount))
+        {
+            var (x, z, step, level) = tile.OriginStepLevel;
+            if (step < 1f) continue;
+            const int side = HalfTiles * 2;
+            var tileX = (int)MathF.Round(x / (step * TileQuads));
+            var tileZ = (int)MathF.Round(z / (step * TileQuads));
+            var place = (int)level * BakedTilesPerLevel + (tileZ % side + side) % side * side + (tileX % side + side) % side;
+            tile.RingOriginExtent.W = place + 1;
+            if (_bakedTiles[place] == tile && place % parts != refreshed) continue;
+            _bakedTiles[place] = tile;
+            if (count == _bakeStaging.Length) Array.Resize(ref _bakeStaging, count * 2);
+            _bakeStaging[count++] = tile;
+        }
+        if (count == 0) return;
+
+        _tilesToBake.SetData(_bakeStaging.AsSpan(0, count));
+        cmd.SetComputePipeline(_bakeVertices);
+        cmd.SetStorageBuffer(10, _tilesToBake, writable: false);
+        BindGround(cmd, ctx, count);
+        cmd.SetTexture(17, SplatAtlas, Sampler.LinearMipmapRepeat);
+        cmd.SetTexture(19, VistaAtlas, Sampler.LinearMipmapRepeat);
+        cmd.SetStorageBuffer(30, _bakedVertices, writable: true);
+        cmd.Dispatch(count);
+    }
+
     public void DrawDepth(ICommandList cmd, in Render3DContext ctx)
     {
         if (_cameraTileCount <= 0) return;
@@ -740,7 +876,7 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
     public void DrawForward(ICommandList cmd, in Render3DContext ctx)
     {
         if (_cameraTileCount <= 0) return;
-        DrawTiles(cmd, ctx, _forwardPipeline.For(ctx.Scene), _cameraTileBuffer, 0, _cameraTileCount, NoCascade, bindSplat: true);
+        DrawTiles(cmd, ctx, _forwardPipeline.For(ctx), _cameraTileBuffer, 0, _cameraTileCount, NoCascade, bindSplat: true);
     }
 
     private void DrawTiles(
@@ -752,6 +888,31 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
         int tileCount,
         uint cascade,
         bool bindSplat)
+    {
+        var push = new DrawPush { FirstBatch = (uint)firstTile, Cascade = cascade };
+
+        cmd.SetPipeline(pipeline);
+        cmd.SetStorageBuffer(10, buffer, writable: false);
+        BindGround(cmd, ctx, tileCount);
+        cmd.SetStorageBuffer(30, _bakedVertices, writable: false);
+        if (bindSplat)
+        {
+            var wind = _wind.CurrentParams;
+            cmd.PushUniforms(12, in wind);
+            cmd.SetTexture(13, _wind.Cascade0Texture, Sampler.LinearMipmapRepeat);
+            cmd.SetTexture(14, _wind.Cascade1Texture, Sampler.LinearMipmapRepeat);
+            cmd.SetTexture(17, SplatAtlas, Sampler.LinearMipmapRepeat);
+            cmd.SetTexture(19, VistaAtlas, Sampler.LinearMipmapRepeat);
+            LevelGpu.Bind(cmd);
+            var material = GroundMaterial;
+            cmd.PushUniforms(18, in material);
+            _ground.Bind(cmd);
+        }
+        cmd.PushConstants(in push);
+        Groups.GroundTile.Draw(cmd, tileCount);
+    }
+
+    private void BindGround(ICommandList cmd, in Render3DContext ctx, int tileCount)
     {
         var maxTerrainH = MathF.Max(332f, _world.TerrainHeightRange.Max + 22f);
         var uniforms = new TerrainDrawUniforms
@@ -766,30 +927,14 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
             BrushParams2 = new Vector4(BrushParams2.X, BrushParams2.Y, maxTerrainH, BrushParams2.W),
             RampLine = RampLine,
             LevelFlags = _world.LevelFlags,
-            SnowLine = _world.SnowLine
+            SnowLine = _world.SnowLine,
+            ReliefDepth = _reliefDepth,
+            ReliefViewHeight = _reliefViewHeight
         };
-        var push = new DrawPush { FirstBatch = (uint)firstTile, Cascade = cascade };
-
-        cmd.SetPipeline(pipeline);
-        cmd.SetStorageBuffer(10, buffer, writable: false);
         cmd.PushUniforms(11, in uniforms);
         cmd.SetTexture(16, HeightAtlas, Sampler.LinearMipmapRepeat);
-        if (bindSplat)
-        {
-            var wind = _wind.CurrentParams;
-            cmd.PushUniforms(12, in wind);
-            cmd.SetTexture(13, _wind.Cascade0Texture, Sampler.LinearMipmapRepeat);
-            cmd.SetTexture(14, _wind.Cascade1Texture, Sampler.LinearMipmapRepeat);
-            cmd.SetTexture(17, SplatAtlas, Sampler.LinearMipmapRepeat);
-            cmd.SetTexture(19, VistaAtlas, Sampler.LinearMipmapRepeat);
-            LevelGpu.Bind(cmd);
-            cmd.SetTexture(23, MaterialAtlas, Sampler.NearestClamp);
-            var material = GroundMaterial;
-            cmd.PushUniforms(18, in material);
-            _ground.Bind(cmd);
-        }
-        cmd.PushConstants(in push);
-        cmd.DrawMeshTasks(tileCount, 1, 1);
+        LevelGpu.BindMaterials(cmd);
+        cmd.SetTexture(23, MaterialAtlas, Sampler.NearestClamp);
     }
 
     private int UpdateClipmap(ICommandList cmd, Vector2 camXZ, Vector2i[] origins, bool[] initialized,
@@ -1004,7 +1149,8 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
         int maxLevelExclusive,
         ReadOnlySpan<Vector4> planes,
         ref TerrainTileGpu[] staging,
-        ref int count)
+        ref int count,
+        Vector2? reliefAround = null)
     {
         // Conservative world elevation bounds from Level.HeightRange (default -85 m .. +320 m) keep tile frustum culling O(1)
         // with zero per-tile CPU noise evaluations and zero false-negative mountain clipping!
@@ -1054,14 +1200,43 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
                 var center = new Vector3(ox + halfXZ, midY, oz + halfXZ);
                 if (!AabbInFrustum(center, ext, planes)) continue;
 
-                if (count >= staging.Length) Array.Resize(ref staging, staging.Length * 2);
-                staging[count++] = new TerrainTileGpu
-                {
-                    OriginStepLevel = new Vector4(ox, oz, meshStep, level),
-                    RingOriginExtent = new Vector4(ringOrigin.X, ringOrigin.Y, halfExtent, 0f)
-                };
+                var ring = new Vector4(ringOrigin.X, ringOrigin.Y, halfExtent, 0f);
+                if (level == 0 && _reliefDepth > 0f && reliefAround is { } camera)
+                    AddReliefTiles(new Vector2(ox, oz), 0, ring, camera, midY, halfY, planes, ref staging, ref count);
+                else
+                    AddTile(new Vector4(ox, oz, meshStep, level), ring, ref staging, ref count);
             }
         }
+    }
+
+    // How near the ground is drawn in quads of half a metre, a quarter and so on, in metres. As in terrain_paint.slang, which
+    // relies on a tile being drawn with those of half its size wherever a part of it is nearer than this.
+    private static readonly float[] ReliefReach = [40f, 20f, 11f, 6f, 3.2f];
+
+    private void AddReliefTiles(Vector2 corner, int finer, Vector4 ring, Vector2 camera, float midY, float halfY, ReadOnlySpan<Vector4> planes,
+        ref TerrainTileGpu[] staging, ref int count)
+    {
+        var step = 1f / (1 << finer);
+        var size = TileQuads * step;
+        var away = Vector2.Clamp(camera, corner, corner + new Vector2(size)) - camera;
+        if (finer == ReliefReach.Length || away.LengthSquared + _reliefViewHeight * _reliefViewHeight >= ReliefReach[finer] * ReliefReach[finer])
+        {
+            AddTile(new Vector4(corner.X, corner.Y, step, 0f), ring, ref staging, ref count);
+            return;
+        }
+        var half = size * 0.5f;
+        for (var i = 0; i < 4; i++)
+        {
+            var part = corner + new Vector2(i & 1, i >> 1) * half;
+            if (AabbInFrustum(new Vector3(part.X + half * 0.5f, midY, part.Y + half * 0.5f), new Vector3(half * 0.5f, halfY, half * 0.5f), planes))
+                AddReliefTiles(part, finer + 1, ring, camera, midY, halfY, planes, ref staging, ref count);
+        }
+    }
+
+    private static void AddTile(Vector4 originStepLevel, Vector4 ring, ref TerrainTileGpu[] staging, ref int count)
+    {
+        if (count >= staging.Length) Array.Resize(ref staging, staging.Length * 2);
+        staging[count++] = new TerrainTileGpu { OriginStepLevel = originStepLevel, RingOriginExtent = ring };
     }
 
     private static void ExtractFrustumPlanes(in Matrix4 vp, Span<Vector4> planes)
@@ -1097,6 +1272,7 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
 
     public void Dispose()
     {
+        Groups.Dispose();
         HeightAtlas.Dispose();
         SplatAtlas.Dispose();
         VistaAtlas.Dispose();
@@ -1104,7 +1280,10 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
         LevelGpu.Dispose();
         _ground.Dispose();
         _macroShadow.Dispose();
+        _nextMacroShadow.Dispose();
         _cameraTileBuffer.Dispose();
+        _tilesToBake.Dispose();
+        _bakedVertices.Dispose();
         _shadowTileBuffer.Dispose();
         _rtIndexBuffer?.Dispose();
         if (_rtSlots is not null)

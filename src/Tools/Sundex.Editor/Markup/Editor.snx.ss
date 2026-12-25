@@ -942,6 +942,118 @@ class preset-btn {
     padding-right = 3px;
 }
 
+// A road's lanes from left to right, each as wide as its share of the road.
+class lane-strip {
+    width = 100%;
+    height = 52px;
+    direction = "horizontal";
+    gap = 2px;
+}
+
+class lane {
+    width = 0px;
+    height = 100%;
+    direction = "vertical";
+    justify = "center";
+    gap = 4px;
+    padding-left = 0px;
+    padding-right = 0px;
+    border-radius = 4px;
+}
+
+class lane-icon {
+    font-size = 13px;
+}
+
+class lane-bus {
+    fill = #c8463f66;
+}
+
+class lane-bike {
+    fill = #57ab5a66;
+}
+
+class lane-parking {
+    fill = #539bf54d;
+}
+
+class lane-median {
+    fill = #d4a72c33;
+}
+
+class lane-emergency {
+    fill = #e5534b40;
+}
+
+class lane-on {
+    border-width = 2px;
+    border-color = $accent;
+}
+
+// A road at a junction: the way it leaves, its name, and what one may do there.
+class arm-way {
+    width = 22px;
+    shrink = 0;
+    font = "Lato Bold";
+    font-size = 11px;
+    font-color = $dim;
+}
+
+class arm-name {
+    width = 0px;
+    grow = 1;
+}
+
+class arm-name-text {
+    font-size = 12px;
+}
+
+// The marks at the ends of lanes, as they look on the roads.
+class mark {
+    width = 18px;
+    height = 20px;
+    shrink = 0;
+    align-items = "center";
+    justify = "center";
+    border-radius = 3px;
+    border-width = 2px;
+}
+
+class mark-end {
+    fill = #eef3ef;
+    border-color = #eef3ef;
+}
+
+class mark-start {
+    fill = #101a17;
+    border-color = #eef3ef;
+}
+
+class mark-open {
+    fill = #ffd27a;
+    border-color = #ffd27a;
+}
+
+class mark-number {
+    font = "Lato Bold";
+    font-size = 11px;
+    font-color = #eef3ef;
+}
+
+class mark-number-dark {
+    font-color = #101a17;
+}
+
+class lane-end-name {
+    font = "Lato Bold";
+    font-size = 12px;
+    font-color = $ink;
+}
+
+class turn-off {
+    opacity = 0.3;
+}
+
 class search {
     width = 100%;
     height = 24px;
@@ -1163,6 +1275,224 @@ class prop-choice {
 class from-start {
     justify = "start";
     padding-left = 8px;
+}
+
+class asset-graph {
+    align-items = "center";
+    justify = "center";
+    fill = $field_bg;
+}
+
+class asset-graph-icon {
+    font = "Lucide";
+    font-size = 30px;
+    font-color = $dim;
+}
+
+// ---------------------------------------------------------------- node graphs
+
+// Between the side panels, or up to the window's edge where one is hidden. Its height is dragged.
+class graph-panel {
+    position = "absolute";
+    left = 236px;
+    right = 288px;
+    bottom = 42px;
+    direction = "vertical";
+}
+
+class graph-to-left {
+    left = 8px;
+}
+
+class graph-to-right {
+    right = 8px;
+}
+
+class graph-resize {
+    width = 100%;
+    height = 6px;
+}
+
+class graph-head {
+    width = 100%;
+    direction = "horizontal";
+    align-items = "center";
+    gap = 6px;
+    padding-left = 10px;
+    padding-right = 6px;
+    padding-bottom = 5px;
+}
+
+class graph-name {
+    padding-left = 8px;
+    padding-right = 8px;
+    gap = 6px;
+    fill = $clear;
+    border-color = $clear;
+}
+
+class graph-title {
+    font = "Lato Bold";
+    font-size = 14px;
+}
+
+class graph-problems {
+    gap = 5px;
+}
+
+class graph-warnings {
+    border-color = $lit;
+}
+
+class graph-errors {
+    border-color = $danger_lit;
+}
+
+class graph-problem-icon {
+    font-color = $lit;
+}
+
+class graph-problem-error {
+    font-color = $danger_lit;
+}
+
+class graph-running {
+    font-size = 12px;
+    font-color = $lit;
+}
+
+class graph-body {
+    width = 100%;
+    height = 0px;
+    grow = 1;
+    direction = "horizontal";
+}
+
+class graph-canvas {
+    width = 0px;
+    grow = 1;
+    height = 100%;
+    fill = $field_bg;
+    border-radius = 11px;
+}
+
+// The text field over the value that is being typed.
+class graph-field {
+    fill = #0f1714;
+    border-color = $accent;
+    border-radius = 5px;
+    padding = 3px;
+}
+
+class graph-variables {
+    width = 206px;
+    height = 100%;
+    direction = "vertical";
+    gap = 4px;
+    padding-left = 8px;
+    padding-right = 2px;
+    padding-bottom = 6px;
+}
+
+class graph-variables-head {
+    width = 100%;
+    direction = "horizontal";
+    align-items = "center";
+    min-height = 24px;
+    padding-right = 8px;
+}
+
+class graph-variable {
+    width = 100%;
+    direction = "vertical";
+    gap = 3px;
+    padding-bottom = 4px;
+}
+
+class graph-variable-row {
+    width = 100%;
+    direction = "horizontal";
+    align-items = "center";
+    gap = 3px;
+}
+
+class graph-variable-type {
+    width = 88px;
+    min-height = 22px;
+    padding-left = 6px;
+    padding-right = 6px;
+}
+
+class graph-live {
+    grow = 1;
+    padding-left = 6px;
+    font-size = 12px;
+    font-color = $lit;
+}
+
+// An object's graph that is switched off.
+class graph-off {
+    opacity = 0.55;
+}
+
+class graph-open {
+    width = 0px;
+    grow = 1;
+    min-height = 24px;
+    justify = "start";
+    gap = 6px;
+    padding-left = 4px;
+    fill = $clear;
+    border-color = $clear;
+}
+
+// The list that nodes, graphs and objects are picked from.
+class search-menu {
+    width = 270px;
+    gap = 5px;
+}
+
+class search-rows {
+    width = 100%;
+    height = 250px;
+}
+
+class search-row {
+    width = 100%;
+    min-height = 24px;
+    justify = "start";
+    gap = 8px;
+    padding-left = 8px;
+    padding-right = 8px;
+    border-radius = 6px;
+    fill = $clear;
+    border-color = $clear;
+}
+
+class search-row-on {
+    fill = $accent_tint;
+}
+
+class search-group {
+    font = "Lato Bold";
+    font-size = 11px;
+    font-color = $mute;
+    margin-top = 5px;
+    margin-bottom = 1px;
+}
+
+class search-swatch {
+    width = 7px;
+    height = 7px;
+    border-radius = 4px;
+}
+
+class search-hint {
+    width = 100%;
+    height = 30px;
+    font-size = 11px;
+    font-color = $dim;
+    wrap = true;
 }
 
 // ---------------------------------------------------------------- file dialogs

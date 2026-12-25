@@ -404,6 +404,26 @@ public abstract partial class UIElement
         return false;
     }
 
+    /// <summary>Whether a finger that drags across this element scrolls it that way.</summary>
+    public virtual bool CanPan(bool vertical)
+    {
+        return false;
+    }
+
+    /// <summary>Scrolls what <see cref="CanPan" /> allows by a finger's movement in logical pixels.</summary>
+    public virtual void Pan(Vector2 by)
+    {
+    }
+
+    /// <summary>
+    ///     Receives a finger that came down on this element, or that it took before. An element that returns true for
+    ///     one that began gets the finger until it's lifted, and it works together with other fingers on other elements.
+    /// </summary>
+    public virtual bool HandleTouch(in TouchPoint point)
+    {
+        return false;
+    }
+
     /// <summary>
     ///     Receives a press at the given UI coordinates; unhandled presses bubble to ancestors.
     ///     The handling element becomes the captured element and receives
@@ -557,7 +577,8 @@ public abstract partial class UIElement
     {
         if (!Visible) return;
 
-        if (Parent == null)
+        if (Parent == null && mouse.IsTouch) Context.UpdateFinger(this, mouse);
+        else if (Parent == null)
             Context.UpdatePointer(this,
                 mouse.X, mouse.Y,
                 mouse.IsButtonDown(MouseButton.Left),

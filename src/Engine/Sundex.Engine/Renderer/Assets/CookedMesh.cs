@@ -11,7 +11,8 @@ public sealed partial class CookedMesh
 
     /// <summary>The extension v1 levels saved cooked meshes with, still read.</summary>
     public const string LegacyFileExtension = ".sxms";
-    public const uint FormatVersion = 3;
+    public const uint FormatVersion = 4;
+    public const uint V3FormatVersion = 3;
     public const uint V2FormatVersion = 2;
     public const uint LegacyFormatVersion = 1;
     public const int MaxMeshletVertices = 64;
@@ -35,6 +36,12 @@ public sealed partial class CookedMesh
     public uint[] Indices { get; set; } = [];
     public MeshletDescriptor[] Meshlets { get; set; } = [];
     public uint[] MeshletVertices { get; set; } = [];
+
+    /// <summary>
+    ///     For each of <see cref="MeshletVertices" />, the vertex it has become in the next level of detail, or itself. Empty
+    ///     when levels don't change into each other.
+    /// </summary>
+    public uint[] MeshletMorphs { get; set; } = [];
     public byte[] MeshletTriangles { get; set; } = [];
     public SubmeshDescriptor[] Submeshes { get; set; } = [];
     public LodDescriptor[] Lods { get; set; } = [];

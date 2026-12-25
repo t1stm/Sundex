@@ -27,7 +27,8 @@ namespace Sundex.Editor;
 public sealed partial class EditorScene(
     GameRuntime runtime,
     string? initialLevelPath = null,
-    IReadOnlyList<string>? gameAssemblyPaths = null) : Scene(runtime)
+    IReadOnlyList<string>? gameAssemblyPaths = null,
+    int? mcpPort = null) : Scene(runtime)
 {
     // Seconds between autosaves of unsaved changes.
     private const float AutosaveSeconds = 60f;
@@ -36,7 +37,8 @@ public sealed partial class EditorScene(
     private readonly PerspectiveCamera _camera = new(Vector3.Zero, (1, 1));
     private readonly EditorCamera _editorCamera = new();
     private readonly TerrainBrush _brush = new();
-    private readonly UndoStack _undo = new();
+    // Agents make many small edits, which shouldn't push out the user's.
+    private readonly UndoStack _undo = new(mcpPort is null ? 128 : 1024);
     private readonly EditorState _state = new();
     private readonly ObjectManager _objects = new();
     private readonly ScenePicker _picker = new();
@@ -61,6 +63,8 @@ public sealed partial class EditorScene(
     private bool _lmbStrokeActive;
     private bool _hasCursorHit;
     private Vector3 _cursorHit;
+    private (World? World, Vector3 Origin, Vector3 Direction, long Revision) _cursorRay; // that it was found with
+    private bool _cursorIsExact;
     private double _fpsTimer;
     private int _fpsFrames;
     private readonly FrameProfilerRecorder _profilerRecorder = new();
@@ -106,6 +110,7 @@ public sealed partial class EditorScene(
         BuildOverlay(Runtime.ClientSize, Runtime.FramebufferSize);
         SyncAllUiState();
         OfferRecovery();
+        if (mcpPort is { } port) StartMcp(port);
     }
 
     private static Level CreateDefaultForestLevel() => LevelRuntime.CreateProceduralLevel(1337, "Forest spawn");
@@ -204,6 +209,7 @@ public sealed partial class EditorScene(
         WireBookmarkCallbacks();
         WirePrefabCallbacks();
         WireContentBrowserCallbacks();
+        WireGraphCallbacks();
         WireLibraryCallbacks();
         WireExportCallbacks();
         WireCameraLinkCallbacks();
@@ -230,6 +236,7 @@ public sealed partial class EditorScene(
         _selectedVolumeId = null;
         _selectedAudioEmitterId = null;
         _selectedSpawnIndex = -1;
+        SelectJunction(null);
         SetSelection([]);
         _runtime.SwitchLevel(level);
         foreach (var meshRef in level.Objects.Select(o => o.Mesh).Where(m => m.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase))
@@ -269,17 +276,9 @@ public sealed partial class EditorScene(
 
     private void SaveToFolder(string folderPath)
     {
-        var level = ActiveLevel;
-        var oldRoot = _objects.GetAssetsRoot(level);
         try
         {
-            _autosave?.Wait();
-            Directory.CreateDirectory(folderPath);
-            ObjectManager.CopyAssets(oldRoot, folderPath);
-            LevelFile.Save(level, folderPath);
-            DeleteAutosave(oldRoot);
-            _undo.MarkSaved();
-            EditorSession.AddRecent(folderPath);
+            WriteLevel(folderPath);
             _state.StatusMessage.Value = $"Saved to {Path.GetFileName(Path.TrimEndingDirectorySeparator(folderPath))}";
             ShowToast(_state.StatusMessage.Peek, ToastSeverity.Success);
             SyncAllUiState();
@@ -290,6 +289,18 @@ public sealed partial class EditorScene(
             Logger.Error(ex, "Failed to save level to '{Path}'", folderPath);
             MessageDialog.Show(_ui, _overlay, "Save failed", ex.Message);
         }
+    }
+
+    private void WriteLevel(string folderPath)
+    {
+        var oldRoot = _objects.GetAssetsRoot(ActiveLevel);
+        _autosave?.Wait();
+        Directory.CreateDirectory(folderPath);
+        ObjectManager.CopyAssets(oldRoot, folderPath);
+        LevelFile.Save(ActiveLevel, folderPath);
+        DeleteAutosave(oldRoot);
+        _undo.MarkSaved();
+        EditorSession.AddRecent(folderPath);
     }
 
     // A partitioned level unloads the ground far from the camera, which would lose baked chunks before they're saved.
@@ -354,6 +365,7 @@ public sealed partial class EditorScene(
     {
         SetSelection(_selection, showInspector: false);
         RefreshLevelMeshesUi();
+        RefreshContentBrowser();
         SyncMarkersUi();
         SyncUndoAndChunksUi();
     }
@@ -542,6 +554,7 @@ public sealed partial class EditorScene(
     public override void Shutdown()
     {
         // Closing goes through CloseRequested, so whatever is unsaved now was discarded on purpose.
+        StopMcp();
         StopWalking();
         ResetAutosave();
         _cameraLink?.Dispose();

@@ -177,6 +177,8 @@ internal sealed class RoadSides
             near.RemoveAll(n => _splines[n.Road].Road is not { HasRails: false });
             if (near.Count == 0) continue;
             var nearest = near.MinBy(n => n.Distance);
+            // Where roads meet, the map often has a crossing in the middle of them.
+            if (near.Exists(n => n.Distance < 1f && MathF.Abs(Vector2.Dot(n.Direction, nearest.Direction)) < 0.8f)) continue;
             // A road that's in two parts there has half of the crosswalk on each.
             foreach (var road in near.Where(n => n.Distance < nearest.Distance + 0.5f && MathF.Abs(Vector2.Dot(n.Direction, nearest.Direction)) > 0.8f)
                          .Select(n => n.Road).Distinct())

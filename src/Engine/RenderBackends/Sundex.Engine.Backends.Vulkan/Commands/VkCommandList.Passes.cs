@@ -104,26 +104,39 @@ internal unsafe partial class VkCommandList
             }
         }
 
-        if (_activePass.Depth is not { Store: true } da || !da.Texture.Usage.HasFlag(TextureUsage.Sampled)) return;
-        lock (da.Texture.Backing)
+        if (_activePass.Depth is not { Store: true } da) return;
+        if (da.Texture.Usage.HasFlag(TextureUsage.Sampled))
         {
-            var depthRes = da.Texture.Backing.Get<VkTextureResource>(device);
-            if (da.Texture.DepthOrLayers > 1)
+            lock (da.Texture.Backing)
             {
-                depthRes?.TransitionLayer(MainCommandBuffer, da.Layer,
-                    VkImageLayout.ImageLayoutDepthReadOnlyOptimal,
-                    VkPipelineStageFlagBits2.PipelineStage2FragmentShaderBit |
-                    VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit,
-                    VkAccessFlagBits2.Access2ShaderReadBit);
+                var depthRes = da.Texture.Backing.Get<VkTextureResource>(device);
+                if (da.Texture.DepthOrLayers > 1)
+                {
+                    depthRes?.TransitionLayer(MainCommandBuffer, da.Layer,
+                        VkImageLayout.ImageLayoutDepthReadOnlyOptimal,
+                        VkPipelineStageFlagBits2.PipelineStage2FragmentShaderBit |
+                        VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit,
+                        VkAccessFlagBits2.Access2ShaderReadBit);
+                }
+                else
+                {
+                    depthRes?.Transition(MainCommandBuffer,
+                        VkImageLayout.ImageLayoutDepthReadOnlyOptimal,
+                        VkPipelineStageFlagBits2.PipelineStage2FragmentShaderBit |
+                        VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit,
+                        VkAccessFlagBits2.Access2ShaderReadBit);
+                }
             }
-            else
-            {
-                depthRes?.Transition(MainCommandBuffer,
-                    VkImageLayout.ImageLayoutDepthReadOnlyOptimal,
-                    VkPipelineStageFlagBits2.PipelineStage2FragmentShaderBit |
-                    VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit,
-                    VkAccessFlagBits2.Access2ShaderReadBit);
-            }
+        }
+
+        if (da.Resolve is not { } depthResolve || !depthResolve.Usage.HasFlag(TextureUsage.Sampled)) return;
+        lock (depthResolve.Backing)
+        {
+            depthResolve.Backing.Get<VkTextureResource>(device)?.Transition(MainCommandBuffer,
+                VkImageLayout.ImageLayoutDepthReadOnlyOptimal,
+                VkPipelineStageFlagBits2.PipelineStage2FragmentShaderBit |
+                VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit,
+                VkAccessFlagBits2.Access2ShaderReadBit);
         }
     }
 

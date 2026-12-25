@@ -1,0 +1,109 @@
+<sundex version="2.0" component="editor-graph-panel">
+  <style language="sundex" src="Markup/Editor.snx.ss"/>
+
+  <layout>
+    <flex id="graph-panel" class="graph-panel glass" class.graph-to-left="{!Context.ShowScenePanel.Value}"
+          class.graph-to-right="{!Context.ShowInspector.Value}" height="{Context.Graphs.Height.Value}">
+      <drag-handle id="graph-resize" class="graph-resize" ref="Context.Graphs.ResizeEdge"/>
+      <flex class="graph-head">
+        <label class="icon-ink" value="{EditorIcons.Graph}"/>
+        <tooltip text="Switch to another graph, rename or delete this one">
+          <button id="graph-menu" class="graph-name" on.click="{b => Context.Graphs.OnGraphMenu?.Invoke(b)}">
+            <label class="graph-title" value="{Context.Graphs.Title.Value}"/>
+            <label class="icon" value="{EditorIcons.ChevronDown}"/>
+          </button>
+        </tooltip>
+        <if condition="{Context.Graphs.Problems.Value.Length > 0}">
+          <tooltip text="Go to the next problem">
+            <button id="graph-problems" class="graph-problems" class.graph-warnings="{!Context.Graphs.HasErrors.Value}"
+                    class.graph-errors="{Context.Graphs.HasErrors.Value}"
+                    on.click="{() => Context.Graphs.OnShowProblem?.Invoke()}">
+              <label class="icon graph-problem-icon" class.graph-problem-error="{Context.Graphs.HasErrors.Value}" value="{EditorIcons.Warning}"/>
+              <label class="btn-small" value="{Context.Graphs.Problems.Value}"/>
+            </button>
+          </tooltip>
+        </if>
+        <if condition="{Context.Graphs.Running.Value.Length > 0}">
+          <label class="graph-running" value="{Context.Graphs.Running.Value}"/>
+        </if>
+        <panel class="spacer"/>
+        <button id="graph-add-node" class="key-button" on.click="{() => Context.Graphs.OnAddNode?.Invoke()}">
+          <flex class="key-chip"><label class="key-chip-label" value="Space"/></flex>
+          <label class="btn-small" value="Add node"/>
+        </button>
+        <tooltip text="Show the selected nodes, or the whole graph">
+          <button id="graph-frame" class="key-button" on.click="{() => { Context.Graphs.Canvas?.Frame(); Context.Graphs.Canvas?.Focus(); }}">
+            <flex class="key-chip"><label class="key-chip-label" value="{EditorKeys.Frame.Label}"/></flex>
+            <label class="icon-ink" value="{EditorIcons.FrameAll}"/>
+          </button>
+        </tooltip>
+        <tooltip text="Variables">
+          <button id="graph-variables-toggle" class="icon-btn" class.active="{Context.Graphs.ShowVariables.Value}"
+                  on.click="{() => { Context.Graphs.ShowVariables.Value = !Context.Graphs.ShowVariables.Value; Context.Graphs.Canvas?.Focus(); }}">
+            <label class="icon-ink" value="{EditorIcons.Variables}"/>
+          </button>
+        </tooltip>
+        <tooltip text="{Context.Graphs.Maximized.Value ? &quot;Smaller&quot; : &quot;Larger&quot;}">
+          <button id="graph-maximize" class="icon-btn" on.click="{() => { Context.Graphs.Maximized.Value = !Context.Graphs.Maximized.Value; Context.Graphs.Canvas?.Focus(); }}">
+            <label class="icon-ink" value="{Context.Graphs.Maximized.Value ? EditorIcons.Shrink : EditorIcons.Grow}"/>
+          </button>
+        </tooltip>
+        <tooltip text="Close the graph">
+          <button id="graph-close" class="icon-btn" on.click="{() => Context.Graphs.OnClose?.Invoke()}">
+            <label class="icon-ink" value="{EditorIcons.Close}"/>
+          </button>
+        </tooltip>
+      </flex>
+      <flex class="graph-body">
+        <if condition="{Context.Graphs.ShowVariables.Value}">
+          <flex id="graph-variables" class="graph-variables">
+            <flex class="graph-variables-head">
+              <label class="group-title grow" value="Variables"/>
+              <tooltip text="Add a variable">
+                <button id="graph-add-variable" class="add-btn" on.click="{() => Context.Graphs.OnAddVariable?.Invoke()}"><label class="icon" value="{EditorIcons.Plus}"/></button>
+              </tooltip>
+            </flex>
+            <scroll-view class="list-scroll">
+              <flex class="list-col">
+                <if condition="{Context.Graphs.Variables.Value.Count == 0}">
+                  <label class="hint" value="Each object that runs the graph has its own values."/>
+                </if>
+                <each items="{Context.Graphs.Variables.Value}" as="variable" key="{variable.Name}">
+                  <flex class="graph-variable">
+                    <flex class="graph-variable-row">
+                      <text-input class="prop-text" value="{variable.Name}"
+                                  on.commit="{t => Context.Graphs.OnRenameVariable?.Invoke(variable.Name, ((Sundex.Components.Inputs.TextInput)t).Value)}"/>
+                      <tooltip text="{variable.Exposed ? &quot;Objects can set it&quot; : &quot;Only the graph sets it&quot;}">
+                        <button class="tree-flag" on.click="{() => Context.Graphs.OnToggleExposed?.Invoke(variable.Name)}">
+                          <label class="icon" value="{variable.Exposed ? EditorIcons.Eye : EditorIcons.EyeOff}"/>
+                        </button>
+                      </tooltip>
+                      <tooltip text="Remove">
+                        <button class="tree-flag" on.click="{() => Context.Graphs.OnRemoveVariable?.Invoke(variable.Name)}">
+                          <label class="icon" value="{EditorIcons.Close}"/>
+                        </button>
+                      </tooltip>
+                    </flex>
+                    <flex class="graph-variable-row">
+                      <button class="graph-variable-type" on.click="{b => Context.Graphs.OnVariableType?.Invoke(variable.Name, b)}">
+                        <label class="btn-small" value="{global::Sundex.Editor.Graphs.GraphPanelState.TypeName(variable.Type)}"/>
+                      </button>
+                      <if condition="{Context.Graphs.LiveValues.Value.ContainsKey(variable.Name)}">
+                        <label class="graph-live" value="{Context.Graphs.LiveValues.Value.TryGetValue(variable.Name, out var live) ? live : &quot;&quot;}"/>
+                      </if>
+                      <if condition="{!Context.Graphs.LiveValues.Value.ContainsKey(variable.Name)}">
+                        <text-input class="prop-text" value="{variable.Value}"
+                                    on.commit="{t => Context.Graphs.OnVariableValue?.Invoke(variable.Name, ((Sundex.Components.Inputs.TextInput)t).Value)}"/>
+                      </if>
+                    </flex>
+                  </flex>
+                </each>
+              </flex>
+            </scroll-view>
+          </flex>
+        </if>
+        <graph-canvas id="graph-canvas" class="graph-canvas" ref="Context.Graphs.Canvas"/>
+      </flex>
+    </flex>
+  </layout>
+</sundex>

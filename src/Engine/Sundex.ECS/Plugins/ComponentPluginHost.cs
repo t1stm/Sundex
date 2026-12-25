@@ -49,6 +49,15 @@ public sealed class ComponentPluginHost : IDisposable
     /// <summary>Raised on the caller's thread when a plugin loads or reloads via <see cref="ReloadAssembly" /> or <see cref="PollPendingReloads" />.</summary>
     public event Action<PluginReloadEvent>? OnPluginReloaded;
 
+    /// <summary>
+    ///     Raised as an assembly is loaded or reloaded, with a name for it that <see cref="AssemblyUnloading" /> repeats.
+    ///     Sundex.Scripting takes a game's nodes from it.
+    /// </summary>
+    public event Action<Assembly, string>? AssemblyLoaded;
+
+    /// <summary>Raised before an assembly is unloaded. Whoever holds something of it has to let go, or it stays in memory.</summary>
+    public event Action<string>? AssemblyUnloading;
+
     public IReadOnlyList<LoadedComponentPlugin> GetLoadedPlugins()
     {
         lock (_gate)
@@ -236,12 +245,14 @@ public sealed class ComponentPluginHost : IDisposable
         slot.AssemblyName = assembly.GetName().Name ?? Path.GetFileNameWithoutExtension(fileName);
         slot.ComponentCount = count;
         slot.LoadedUtc = DateTime.UtcNow;
+        AssemblyLoaded?.Invoke(assembly, slot.SourceKey);
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
     private WeakReference? UnloadSlot(PluginSlot slot)
     {
         _registry.UnregisterSource(slot.SourceKey);
+        AssemblyUnloading?.Invoke(slot.SourceKey);
 
         WeakReference? weakRef = null;
         if (slot.Context is { } ctx)

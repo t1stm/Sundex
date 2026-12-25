@@ -18,8 +18,14 @@ public float4 farRoadClipPosition(float3 position)
     return clip;
 }
 
-// Closer than this the road's own mesh is there, or the painted ground. As FarRoads.From.
+struct FarRoadPush
+{
+    float From; // closer than this the road's own mesh is there, or the painted ground
+};
+
+[[vk::push_constant]] ConstantBuffer<FarRoadPush> FarRoads;
+
 public void hideNear(float3 position)
 {
-    if (length(position.xz - Frame.CameraPosNear.xz) < 1100.0) discard;
+    if (length(position.xz - Frame.CameraPosNear.xz) < FarRoads.From) discard;
 }

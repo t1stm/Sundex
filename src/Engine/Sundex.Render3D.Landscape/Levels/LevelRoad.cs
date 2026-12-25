@@ -16,15 +16,6 @@ public enum RoadTexture : byte
 /// <summary>What a part of a road is paved with: one of the engine's textures, or a textured material of the level.</summary>
 public readonly record struct RoadSurface(RoadTexture Texture, byte? MaterialId = null);
 
-/// <summary>The line down the middle of a road.</summary>
-public enum RoadCentreLine : byte
-{
-    None = 0,
-    Dashed = 1,
-    Solid = 2,
-    Double = 3
-}
-
 /// <summary>Something placed on a road.</summary>
 public enum RoadDetailKind : byte
 {
@@ -82,7 +73,20 @@ public readonly record struct RoadStretch(float From, float To, float? LeftSidew
 ///     railings. It runs at the height of the road's points, and the ground under it stays as it is. One that goes on as another
 ///     road's reaches past the end of this one.
 /// </summary>
-public readonly record struct RoadBridge(float From, float To);
+public readonly record struct RoadBridge(float From, float To, BridgeStyle Style = BridgeStyle.Modern);
+
+/// <summary>How a <see cref="RoadBridge" /> is built.</summary>
+public enum BridgeStyle
+{
+    /// <summary>A concrete deck on piers, with steel railings.</summary>
+    Modern,
+
+    /// <summary>Stone arches with a parapet. It has a single arch where another road runs under it.</summary>
+    Stone,
+
+    /// <summary>A deck and railings of wood on trestles.</summary>
+    Wood
+}
 
 /// <summary>What a <see cref="LevelSpline" /> is built as when it's a paved road rather than paint on the ground.</summary>
 public sealed record RoadProfile
@@ -118,8 +122,33 @@ public sealed record RoadProfile
     public RoadSurface SidewalkSurface { get; init; } = new(RoadTexture.Slabs);
     public RoadSurface CurbSurface { get; init; } = new(RoadTexture.Concrete);
 
-    public int Lanes { get; init; } = 2;
-    public RoadCentreLine CentreLine { get; init; } = RoadCentreLine.Dashed;
+    /// <summary>
+    ///     From left to right along the road, up to <see cref="RoadLanes.Most" />. They share the width of its spline in
+    ///     proportion to their own.
+    /// </summary>
+    public IReadOnlyList<RoadLane> Lanes { get; init; } = TwoLanes;
+
+    private static readonly RoadLane[] TwoLanes = RoadLanes.Even(2);
+    private static readonly RoadLane[] OneLane = RoadLanes.Even(1);
+
+    /// <summary>
+    ///     How far right of its spline the middle of the roadway is, in metres. Lanes can be added on one side with it while
+    ///     the others stay where they are.
+    /// </summary>
+    public float Offset { get; init; }
+
+    /// <summary>
+    ///     The lane of another road that this one's lanes go on as at its start: the first of them, as counted on that road.
+    ///     Null leaves it to the roads.
+    /// </summary>
+    public LanePlace? StartOn { get; init; }
+
+    /// <summary>As <see cref="StartOn" />, at the road's end.</summary>
+    public LanePlace? FinishOn { get; init; }
+
+    /// <summary>Whether there's paint between the lanes, before junctions and on lanes for buses and bikes.</summary>
+    public bool LaneLines { get; init; } = true;
+
     public bool EdgeLines { get; init; } = true;
     public bool YellowCentreLine { get; init; }
 
@@ -153,13 +182,13 @@ public sealed record RoadProfile
     /// <summary>A narrow gravel track.</summary>
     public static RoadProfile Track { get; } = new()
     {
-        Surface = new RoadSurface(RoadTexture.Gravel), Lanes = 1, CentreLine = RoadCentreLine.None, EdgeLines = false, Wear = 0.6f
+        Surface = new RoadSurface(RoadTexture.Gravel), Lanes = OneLane, LaneLines = false, EdgeLines = false, Wear = 0.6f
     };
 
     /// <summary>A tram track on ballast. Where it runs along a street, its rails lie in the street.</summary>
     public static RoadProfile Tram { get; } = new()
     {
-        Surface = new RoadSurface(RoadTexture.Gravel), Lanes = 1, CentreLine = RoadCentreLine.None, EdgeLines = false, Shoulder = 0.3f, Wear = 0.4f,
+        Surface = new RoadSurface(RoadTexture.Gravel), Lanes = OneLane, LaneLines = false, EdgeLines = false, Shoulder = 0.3f, Wear = 0.4f,
         RailGauge = 1.435f
     };
 
@@ -168,7 +197,8 @@ public sealed record RoadProfile
     {
         if (ReferenceEquals(a, b)) return true;
         if (a is null || b is null || a.LeftSidewalk != b.LeftSidewalk || a.RightSidewalk != b.RightSidewalk ||
-            a.CurbHeight != b.CurbHeight || a.Shoulder != b.Shoulder || a.HasRails != b.HasRails || !a.Stretches.SequenceEqual(b.Stretches) ||
+            a.CurbHeight != b.CurbHeight || a.Shoulder != b.Shoulder || a.HasRails != b.HasRails ||
+            a.Offset != b.Offset || a.StartOn != b.StartOn || a.FinishOn != b.FinishOn || !a.Stretches.SequenceEqual(b.Stretches) ||
             !a.Bridges.SequenceEqual(b.Bridges)) return false;
         // Curbs are lower at crosswalks.
         var (i, j) = (0, 0);
@@ -208,6 +238,14 @@ public sealed record RoadProfile
         if (Bridges.Count > 0 && width < BridgeSidewalk)
             width = float.Lerp(width, BridgeSidewalk, Smooth(1f + InsideBridge(along) / (taper * 2f)));
         return width;
+    }
+
+    /// <summary>The bridge that the road is on <paramref name="along" /> metres from its start.</summary>
+    public RoadBridge? BridgeAt(float along)
+    {
+        for (var i = 0; i < Bridges.Count; i++)
+            if (along >= Bridges[i].From && along <= Bridges[i].To) return Bridges[i];
+        return null;
     }
 
     /// <summary>How far inside a bridge a place along the road is, or below 0 how far the nearest one is.</summary>

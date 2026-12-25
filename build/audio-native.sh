@@ -28,6 +28,8 @@ else
     rid=$os-$arch
 fi
 cc=${2:-${CC:-cc}}
+# Android has its threads in libc.
+case $rid in android-*) threads= ;; *) threads=-lpthread ;; esac
 
 out=$src/runtimes/$rid/native
 mkdir -p "$out"
@@ -43,7 +45,7 @@ case $rid in
             -framework CoreFoundation -framework CoreAudio -framework AudioToolbox
         ;;
     *)
-        "$cc" -O2 -shared -fPIC -fvisibility=hidden -o "$out/libsundex_audio.so" -I"$miniaudio" "$src/sundex_audio.c" -ldl -lpthread -lm
+        "$cc" -O2 -shared -fPIC -fvisibility=hidden -o "$out/libsundex_audio.so" -I"$miniaudio" "$src/sundex_audio.c" -ldl -lm $threads
         ;;
 esac
 echo "$out"

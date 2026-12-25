@@ -1,9 +1,7 @@
 using System.Runtime.InteropServices;
-using OpenTK.Graphics;
 using OpenTK.Graphics.Vulkan;
 using OpenTK.Windowing.Common;
 using OpenTK.Windowing.Desktop;
-using OpenTK.Windowing.GraphicsLibraryFramework;
 using Serilog;
 using Sundex.Reactive;
 
@@ -13,18 +11,14 @@ public sealed class VulkanBackend(DeviceRequirements requirements = DeviceRequir
 {
     public override string Name => "Vulkan";
 
-    public override unsafe bool Probe(out string reason)
-    {
-        GLFWProvider.EnsureInitialized();
-        if (!GLFW.VulkanSupported())
-        {
-            reason = "GLFW reports Vulkan is not supported on this machine.";
-            return false;
-        }
+    public override bool Probe(out string reason) => Probe(new GlfwVulkanWindow(null), out reason);
 
+    /// <summary>Whether this machine can run the backend in a window like <paramref name="window" />.</summary>
+    public unsafe bool Probe(VulkanWindow window, out string reason)
+    {
         try
         {
-            VKLoader.Init();
+            window.LoadVulkan();
         }
         catch (Exception ex)
         {
@@ -40,10 +34,9 @@ public sealed class VulkanBackend(DeviceRequirements requirements = DeviceRequir
             return false;
         }
 
-        var glfwExts = GLFW.GetRequiredInstanceExtensions();
         var appName = Marshal.StringToHGlobalAnsi("SundexProbe");
         var engineName = Marshal.StringToHGlobalAnsi("Sundex");
-        var extPtrs = glfwExts.Select(Marshal.StringToHGlobalAnsi).ToArray();
+        var extPtrs = window.InstanceExtensions.Select(Marshal.StringToHGlobalAnsi).ToArray();
         VkInstance instance = default;
 
         try
@@ -93,7 +86,11 @@ public sealed class VulkanBackend(DeviceRequirements requirements = DeviceRequir
         settings.API = ContextAPI.NoAPI;
     }
 
-    public override IGraphicsDevice CreateDevice(NativeWindow window, ILogger logger)
+    public override IGraphicsDevice CreateDevice(NativeWindow window, ILogger logger) =>
+        CreateDevice(new GlfwVulkanWindow(window), logger);
+
+    /// <summary>Creates the device for a window, which must have something to draw on.</summary>
+    public VkGraphicsDevice CreateDevice(VulkanWindow window, ILogger logger)
     {
         var device = new VkGraphicsDevice(window, logger, requirements);
         device.Initialize();

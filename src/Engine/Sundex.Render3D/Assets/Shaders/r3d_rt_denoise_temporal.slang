@@ -19,7 +19,7 @@ struct RtTemporalParams
     uint     HalfRes;
     uint     HistoryValid;
     float    FgTraceMaxDist;
-    uint     Pad0;
+    float    MaxHistory; // in frames, for what doesn't sway in the wind
     uint     Pad1;
     uint     Pad2;
 };
@@ -221,9 +221,9 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     if (validHistory)
     {
         // Foliage motion guard: wind-animated leaves/grass cap history to 8 frames so swaying crowns never ghost.
-        float maxHistLen = isFoliage ? 8.0 : 24.0;
+        float maxHistLen = isFoliage ? 8.0 : Params.MaxHistory;
         outHistLen = min(prevMoments.z + 1.0, maxHistLen);
-        float alpha = max(rcp(outHistLen), isFoliage ? (1.0 / 8.0) : (1.0 / 24.0));
+        float alpha = max(rcp(outHistLen), rcp(maxHistLen));
 
         // Soft neighborhood anti-ghosting clamp on dynamic foliage / rapid lighting changes.
         float clampSigma = isFoliage ? 2.5 : 4.5;

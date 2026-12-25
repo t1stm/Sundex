@@ -16,6 +16,8 @@ internal sealed unsafe partial class VkTextureResource(VkGraphicsDevice vk) : ID
     private VkMemoryAllocation? _allocation;
     private VkCommandBuffer _activeUploadCmd;
     private bool _allocated;
+    private bool _unpacks;
+    private TextureFormat _format;
 
     public VkImage Image => _image;
     public VkImageView View => _view;
@@ -44,6 +46,11 @@ internal sealed unsafe partial class VkTextureResource(VkGraphicsDevice vk) : ID
     internal int BindlessSlot { get; set; } = -1;
     internal bool BindlessIsCube { get; set; }
     internal VkImage ImageHandle => _image;
+
+    /// <summary>One mip level's data as the image holds it, unpacked when the GPU can't sample its blocks.</summary>
+    internal ReadOnlySpan<byte> ImageData(int mip, ReadOnlySpan<byte> data) => _unpacks
+        ? BlockDecoder.Decode(_format, data, Math.Max(1, Width >> mip), Math.Max(1, Height >> mip))
+        : data;
 
     internal void EnsureAllocated(GPUTexture texture, bool concurrentTransfer = false)
     {

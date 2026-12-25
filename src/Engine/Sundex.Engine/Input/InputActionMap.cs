@@ -8,7 +8,8 @@ namespace Sundex.Engine.Input;
 public enum InputDeviceKind
 {
     KeyboardMouse,
-    Gamepad
+    Gamepad,
+    Touch
 }
 
 /// <summary>Value shape produced by a named <see cref="InputAction" />.</summary>

@@ -132,4 +132,20 @@ public abstract class Scene(GameRuntime runtime)
     public virtual void Gamepad(GamepadInput state)
     {
     }
+
+    /// <summary>
+    ///     Called each update with the fingers on a touch screen, after <see cref="Mouse" />, whose pointer follows the
+    ///     first one.
+    /// </summary>
+    public virtual void Touch(TouchInput state)
+    {
+    }
+
+    /// <summary>
+    ///     Called when the app leaves the screen, which stops the frames, and before the frame that follows its return.
+    ///     Save what must not be lost here, as the system can end an app that isn't on the screen.
+    /// </summary>
+    public virtual void Suspended(bool suspended)
+    {
+    }
 }

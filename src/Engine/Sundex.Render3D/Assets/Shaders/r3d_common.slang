@@ -8,6 +8,11 @@ __exported import r3d_shadow_receivers;
 
 // Material texture fields hold a bindless index plus one; zero means no texture.
 public static const uint NoTexture = 0u;
+// True in the pipelines for ReferenceRenderer3D.SimpleShading (LitPipeline.cs).
+[SpecializationConstant] public const bool SimpleShading = false;
+// False in the pipelines for simple shading without an upscaler, which leave out what only motion vectors need.
+[SpecializationConstant] public const bool MotionVectors = true;
+public static const float4 OutsideClip = float4(-2.0, -2.0, 0.0, 1.0); // for vertices of what isn't drawn
 public static const uint NoCascade = 0xFFFFFFFFu;
 public static const uint ClusterX = 16u;
 public static const uint ClusterY = 9u;
@@ -69,7 +74,7 @@ public struct FrameData
     public uint64_t ProbeTableAddr;
     public uint64_t ProbeClusterCountsAddr;
     public uint64_t ProbeClusterIndicesAddr;
-    public uint4 DecalProbeCounts; // x = DecalCount, y = ProbeCount
+    public uint4 DecalProbeCounts; // x = DecalCount, y = ProbeCount, z = traced reflections' bindless index plus one
     public uint64_t LightShadowsAddr; // the point and spot lights' shadow bits per pixel (r3d_rt_light_shadows or light_shadows), or 0
     public float LightShadowFadeStart; // meters from the camera where those shadows start to fade, and where they end
     public float LightShadowFadeEnd;
@@ -92,6 +97,7 @@ public struct GeometryData
     public uint64_t Batches;
     public uint64_t Counters;
     public uint64_t PrevPositions;
+    public uint64_t MeshletMorphs;
 };
 [[vk::binding(9, 0)]] public ConstantBuffer<GeometryData> Geo;
 
@@ -112,7 +118,7 @@ public struct MaterialRecord
 
 public struct DrawPush
 {
-    public uint FirstBatch;
+    public uint FirstBatch; // on mesh shaders, where Counters holds the batch of the first draw (cull_finalize)
     public uint Cascade;
 };
 [[vk::push_constant]] public ConstantBuffer<DrawPush> Push;
@@ -127,11 +133,13 @@ public float4 ViewClip(float3 world)
 
 public float4 ViewClipNoJitter(float3 world)
 {
+    if (!MotionVectors) return float4(0.0);
     return mul(float4(world - Frame.CameraPosNear.xyz, 0.0), Frame.ViewProjNoJitter) + float4(0.0, 0.0, Frame.CameraPosNear.w, 0.0);
 }
 
 public float4 PrevViewClip(float3 world)
 {
+    if (!MotionVectors) return float4(0.0);
     return mul(float4(world - Frame.PrevCameraPos.xyz, 0.0), Frame.PrevViewProj) + float4(0.0, 0.0, Frame.CameraPosNear.w, 0.0);
 }
 
@@ -169,6 +177,14 @@ public float3 DecodeOctahedral(uint packed)
 }
 
 // Decodes an IEEE half by hand, so the shader needs no 16-bit capability.
+public uint EncodeOctahedral(float3 n)
+{
+    float2 e = n.xy / max(abs(n.x) + abs(n.y) + abs(n.z), 1e-7);
+    if (n.z < 0.0) e = (1.0 - abs(e.yx)) * select(e >= 0.0, float2(1.0), float2(-1.0));
+    int2 q = int2(round(clamp(e, -1.0, 1.0) * 32767.0));
+    return (uint(q.x) & 0xFFFFu) | (uint(q.y) << 16u);
+}
+
 public float HalfToFloat(uint h)
 {
     uint sign = (h & 0x8000u) << 16;
@@ -199,7 +215,17 @@ public VertexAttributes LoadAttributes(uint vertex)
 public float4x4 LoadTransform(uint instance) { return ((float4x4*)Geo.Transforms)[instance]; }
 public float4x4 LoadPrevTransform(uint instance) { return ((float4x4*)Geo.PrevTransforms)[instance]; }
 public uint LoadMaterialIndex(uint instance) { return ((uint*)Geo.MaterialIndices)[instance]; }
-public uint LoadInstanceId(uint slot) { return ((uint*)Geo.InstanceIds)[slot]; }
+
+// The material of a vertex whose mesh may be several submeshes in one (CookedMesh.MergeSubmeshes).
+public uint LoadMaterialIndex(uint instance, uint vertex)
+{
+    return LoadMaterialIndex(instance) + (((uint*)Geo.Attributes)[vertex * 4u + 3u] & 0xFFFFu);
+}
+public uint LoadInstanceId(uint slot) { return ((uint*)Geo.InstanceIds)[slot] & 0xFFFFFFu; }
+
+// The culling's list holds an instance's index with how far it has changed into its next level of detail (cull).
+public uint DrawnInstance(uint drawn) { return drawn & 0xFFFFFFu; }
+public float DrawnMorph(uint drawn) { return float(drawn >> 24u) / 255.0; }
 
 // Normals transform by the cofactor matrix, which stays right under non-uniform scale.
 public float3 TransformNormal(float3 n, float4x4 m)
@@ -216,6 +242,18 @@ public float3 TransformDirection(float3 d, float4x4 m)
 public float4 SampleBindless(uint texture, float2 uv)
 {
     return sxTextures[NonUniformResourceIndex(texture - 1u)].Sample(sxSamplers[RepeatSampler], uv);
+}
+
+// The surface's normal with the material's normal map.
+public float3 MappedNormal(MaterialRecord mat, float2 uv, float3 normal, float4 tangent)
+{
+    float3 n = normalize(normal);
+    if (mat.NormalTex == NoTexture) return n;
+    float3 t = normalize(tangent.xyz - n * dot(n, tangent.xyz));
+    float3 b = cross(n, t) * tangent.w;
+    float2 xy = SampleBindless(mat.NormalTex, uv).xy * 2.0 - 1.0;
+    float3 tn = float3(xy, sqrt(saturate(1.0 - dot(xy, xy))));
+    return normalize(tn.x * t + tn.y * b + tn.z * n);
 }
 
 public float MaterialAlpha(MaterialRecord mat, float2 uv)
@@ -265,6 +303,58 @@ public Meshlet LoadMeshlet(uint index)
 
 public uint LoadMeshletVertex(uint index) { return ((uint*)Geo.MeshletVertices)[index]; }
 
+// A meshlet's vertex on its way to the one it becomes in the next level of detail.
+public struct MorphVertex
+{
+    public uint From;
+    public uint To;
+    public float Morph;
+
+    public float3 Position()
+    {
+        float3 p = LoadPosition(From);
+        return Morph > 0.0 && To != From ? lerp(p, LoadPosition(To), Morph) : p;
+    }
+
+    public float3 PrevPosition()
+    {
+        float3 p = LoadPrevPosition(From);
+        return Morph > 0.0 && To != From ? lerp(p, LoadPrevPosition(To), Morph) : p;
+    }
+
+    public VertexAttributes Attributes()
+    {
+        VertexAttributes a = LoadAttributes(From);
+        if (Morph <= 0.0 || To == From) return a;
+        VertexAttributes b = LoadAttributes(To);
+        // Opposite normals meet at zero.
+        float3 n = lerp(a.Normal, b.Normal, Morph);
+        a.Normal = dot(n, n) > 1e-4 ? normalize(n) : a.Normal;
+        float3 t = lerp(a.Tangent.xyz, b.Tangent.xyz, Morph);
+        a.Tangent.xyz = dot(t, t) > 1e-4 ? normalize(t) : a.Tangent.xyz;
+        a.Uv = lerp(a.Uv, b.Uv, Morph);
+        return a;
+    }
+};
+
+public MorphVertex WholeVertex(uint vertex)
+{
+    MorphVertex v;
+    v.From = vertex;
+    v.To = vertex;
+    v.Morph = 0.0;
+    return v;
+}
+
+public MorphVertex LoadMorphVertex(uint index, float morph)
+{
+    MorphVertex v;
+    v.From = LoadMeshletVertex(index);
+    v.To = morph > 0.0 ? ((uint*)Geo.MeshletMorphs)[index] : v.From;
+    v.Morph = morph;
+    return v;
+}
+
 public uint3 LoadMeshletTriangle(Meshlet m, uint triangle)
 {
     uint* words = (uint*)Geo.MeshletTriangles;
@@ -313,7 +403,7 @@ public bool SphereInView(float3 center, float radius)
 
 // Task shader body for one lane. A batch's visible instances times its meshlets make a list of (instance,
 // meshlet) pairs, and each task group takes 32 of them, so small meshes don't leave lanes idle. Culls the
-// lane's meshlet by frustum, and by normal cone for the camera.
+// lane's meshlet by frustum, and by normal cone for the camera. `instance` is for DrawnInstance and DrawnMorph.
 public bool CullMeshlet(uint3 groupId, uint lane, uint drawIndex, out uint meshlet, out uint instance)
 {
     // Groups wrap into rows of 65535 (cull_finalize); the last row's tail is past the end.
@@ -328,21 +418,21 @@ public bool CullMeshletGroup(uint3 groupId, uint drawIndex, out uint meshlet, ou
 
 bool CullMeshletPair(uint pair, uint drawIndex, out uint meshlet, out uint instance)
 {
-    uint batch = Push.FirstBatch + drawIndex;
+    uint batch = ((uint*)Geo.Counters)[Push.FirstBatch + drawIndex];
     uint4 b = LoadBatch(batch);
     meshlet = 0u;
     instance = 0u;
     if (b.w == 0u || pair >= LoadBatchInstanceCount(batch) * b.w) return false;
-    instance = LoadInstanceId(b.x + pair / b.w);
+    instance = ((uint*)Geo.InstanceIds)[b.x + pair / b.w];
     meshlet = b.z + pair % b.w;
 
     Meshlet m = LoadMeshlet(meshlet);
-    float4x4 world = LoadTransform(instance);
+    float4x4 world = LoadTransform(DrawnInstance(instance));
     float scale = sqrt(max(dot(world[0].xyz, world[0].xyz), max(dot(world[1].xyz, world[1].xyz), dot(world[2].xyz, world[2].xyz))));
     float3 center = mul(float4(m.Center, 1.0), world).xyz;
     float radius = m.Radius * scale;
     if (!SphereInView(center, radius)) return false;
-    if (m.ConeCutoff >= 1.0 || Push.Cascade != NoCascade) return true;
+    if (m.ConeCutoff >= 1.0 || Push.Cascade != NoCascade || DrawnMorph(instance) > 0.0) return true;
 
     // Bounding-sphere form of the cone test, so the apex isn't needed.
     float3 axis = TransformDirection(m.ConeAxis, world);

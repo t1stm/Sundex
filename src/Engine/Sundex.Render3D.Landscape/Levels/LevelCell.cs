@@ -172,7 +172,8 @@ public static class LevelCellFile
             Static = o.Static ? null : false,
             CastShadows = o.CastShadows ? null : false,
             Collider = o.Collider == ColliderMode.None ? null : o.Collider.ToString().ToLowerInvariant(),
-            ClearVegetationPadding = o.ClearVegetationPadding > 0f ? o.ClearVegetationPadding : null
+            ClearVegetationPadding = o.ClearVegetationPadding > 0f ? o.ClearVegetationPadding : null,
+            Graphs = LevelGraphRef.ToDtos(o.Graphs)
         }).ToList() : null,
         Lights = cell.Lights.Count > 0 ? cell.Lights.Select(l => new CellLightDto
         {
@@ -259,7 +260,8 @@ public static class LevelCellFile
                     Static = o.Static ?? true,
                     CastShadows = o.CastShadows ?? true,
                     Collider = col,
-                    ClearVegetationPadding = o.ClearVegetationPadding ?? 0f
+                    ClearVegetationPadding = o.ClearVegetationPadding ?? 0f,
+                    Graphs = LevelGraphRef.FromDtos(o.Graphs)
                 });
             }
         }
@@ -385,6 +387,7 @@ public static class LevelCellFile
         public bool? CastShadows { get; set; }
         public string? Collider { get; set; }
         public float? ClearVegetationPadding { get; set; }
+        public List<LevelGraphRef.Dto>? Graphs { get; set; }
     }
 
     private sealed class CellLightDto

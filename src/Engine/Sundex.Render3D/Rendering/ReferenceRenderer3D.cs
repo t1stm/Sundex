@@ -79,8 +79,8 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private readonly Pipeline[] _depth = new Pipeline[2];
     private readonly Pipeline[] _depthNormal = new Pipeline[2];
     private readonly Pipeline[] _shadow = new Pipeline[2];
-    private readonly Pipeline[] _forward = new Pipeline[2];
-    private readonly Pipeline _transparent;
+    private readonly LitPipeline[] _forward = new LitPipeline[2];
+    private readonly LitPipeline _transparent;
     private readonly Pipeline _sky;
     private readonly Pipeline _particles;
     private readonly Pipeline _bloomPrefilter;
@@ -161,16 +161,17 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private int _cascadeHeight;
     private bool _lastCascadeStabilized;
     private Vector3 _cascadeSunDir;
-    private (Scene3DData? Scene, int CustomCount, bool Probes, int Samples, bool ShadingRate) _warmedPipelines;
+    private (Scene3DData? Scene, int CustomCount, bool Probes, int Samples, bool ShadingRate, bool Simple, bool Upscaling) _warmedPipelines;
 
-    public ReferenceRenderer3D(IGraphicsDevice device)
+    /// <param name="sharesMeshesWith">Another renderer of the same meshes, which must outlive this one, to share their ray tracing data with.</param>
+    public ReferenceRenderer3D(IGraphicsDevice device, ReferenceRenderer3D? sharesMeshesWith = null)
     {
         _shaders = new Render3DShaders(device.Capabilities.SupportsTaskShaders);
         _device = device;
         _rtSupported = device.Capabilities.SupportsRayQuery && device.Capabilities.SupportsAccelerationStructure;
         if (_rtSupported)
         {
-            _rtScene = new RtSceneManager();
+            _rtScene = new RtSceneManager(sharesMeshesWith?._rtScene);
             _rtCache = new RtRadianceCache(_shaders);
             _rtFinalGather = new RtFinalGather(_shaders);
             _rtDebug = new ComputePipeline(_shaders.RtDebug);
@@ -221,7 +222,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
                 Raster = new RasterState(CullMode.None, DepthClamp: true, DepthBias: true),
                 Constants = constants
             });
-            _forward[bucket] = new Pipeline(new PipelineDescription(forwardShader, [], BlendMode.Opaque)
+            _forward[bucket] = new LitPipeline(new PipelineDescription(forwardShader, [], BlendMode.Opaque)
             {
                 Depth = new DepthState(Test: true, Write: false, Compare: CompareOp.GreaterOrEqual),
                 Raster = new RasterState(cull),
@@ -231,7 +232,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             });
         }
 
-        _transparent = new Pipeline(new PipelineDescription(_shaders.Transparent, [], BlendMode.Alpha)
+        _transparent = new LitPipeline(new PipelineDescription(_shaders.Transparent, [], BlendMode.Alpha)
         {
             Depth = new DepthState(Test: true, Write: false, Compare: CompareOp.GreaterOrEqual)
         });
@@ -258,6 +259,9 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     // hangs with this off too.
     public bool UseAsyncCompute { get; set; }
     public bool UseDepthBoundedClustering { get; set; } = true;
+
+    // Simple shading draws some geometry without a depth prepass, so the depth doesn't have everything that is lit.
+    private bool ClustersByDepth => UseDepthBoundedClustering && !SimpleShading;
 
     /// <summary>
     ///     Gives custom geometry the depth pyramids it needs to cull itself by occlusion
@@ -348,6 +352,9 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     /// <summary>Unified ray-tracing scene manager, or null when the device lacks RayQuery/AS support.</summary>
     public RtSceneManager? RtScene => _rtScene;
 
+    /// <summary>Whether ray-traced lighting is off or its rays see everything there is, which takes some frames after a change.</summary>
+    public bool IsRtSettled => !RtActive || _rtScene!.IsSettled;
+
     /// <summary>World-space spatial-hash radiance cache (Phase 5), or null when the device lacks RayQuery/AS support.</summary>
     public RtRadianceCache? RtCache => _rtCache;
 
@@ -397,6 +404,18 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     /// </summary>
     public ShadingView ShadingView { get; set; }
 
+    /// <summary>
+    ///     How finely meshes are drawn, up to 1. Below 1 they change to coarser levels of detail as if they were that much
+    ///     smaller, and the smallest objects on screen are left out.
+    /// </summary>
+    public float MeshDetail { get; set; } = 1f;
+
+    /// <summary>
+    ///     Whether surfaces are shaded with as little work as possible: hard-edged sun shadows, flat ground materials, and no
+    ///     ray-traced light. For GPUs of phones.
+    /// </summary>
+    public bool SimpleShading { get; set; }
+
     /// <summary>The curve that maps the HDR frame to the display.</summary>
     public Tonemapper Tonemapper { get; set; } = Tonemapper.Aces;
 
@@ -437,8 +456,9 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private uint ChooseCascades(PerspectiveCamera camera, float sunIntensity, bool refresh)
     {
         var lastInterval = Math.Max(1, LastCascadeUpdateInterval);
-        var middleInterval = Math.Min(RenderRates.MiddleCascadeFrames, lastInterval);
-        var nearInterval = sunIntensity <= RenderRates.DimSunIntensity ? Math.Min(RenderRates.DimNearCascadeFrames, lastInterval) : 1;
+        var rarer = SimpleShading ? RenderRates.SimpleCascadeFrames : 1;
+        var middleInterval = Math.Min(RenderRates.MiddleCascadeFrames * rarer, lastInterval);
+        var nearInterval = Math.Min((sunIntensity <= RenderRates.DimSunIntensity ? RenderRates.DimNearCascadeFrames : 1) * rarer, lastInterval);
         ReadOnlySpan<int> intervals = [nearInterval, nearInterval, middleInterval, lastInterval];
         _unsharedCascades = 0;
         while (_unsharedCascades < ShadowCascades.CascadeCount - 1 && intervals[_unsharedCascades] == 1) _unsharedCascades++;
@@ -447,7 +467,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         for (var i = 0; i < ShadowCascades.CascadeCount; i++)
         {
             var center = camera.Position + camera.Front * (_cascades.SplitDistances[i] * 0.5f);
-            var maxDrift = Math.Max(0f, LastCascadeMaxDriftMeters) * ShadowCascades.RelativeSize(i);
+            var maxDrift = Math.Max(0f, LastCascadeMaxDriftMeters) * ShadowCascades.RelativeSize(i) * rarer;
             if (!refresh && (center - _cascadeCenters[i]).LengthSquared <= maxDrift * maxDrift
                          && _cascadeSkippedFrames[i] + 1 < intervals[i])
             {
@@ -456,8 +476,8 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             }
             drawn |= 1u << i;
             _cascadeCenters[i] = center;
-            // After a frame that drew them all, the first of each pair goes first, so that they take turns.
-            _cascadeSkippedFrames[i] = refresh && i % 2 == 0 ? intervals[i] - 1 : 0;
+            // After a frame that drew them all, they take turns.
+            _cascadeSkippedFrames[i] = refresh ? intervals[i] - 1 - i % intervals[i] : 0;
         }
         return drawn;
     }
@@ -586,6 +606,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             _rtFinalGather!.BeginFrame(_device, width, height, RtFinalGatherHalfRes);
         else
             _rtFinalGather?.InvalidateHistory();
+        PrepareReflections(width, height);
         _customOcclusion = CustomOcclusionCulling != CustomOcclusion.Off && scene.CustomGeometry.Count > 0;
         _customTwoPhase = _customOcclusion && CustomOcclusionCulling == CustomOcclusion.TwoPhase;
         _culling.Prepare(commands, scene, width, height, _customTwoPhase);
@@ -651,7 +672,9 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             WritesNormalRoughness = RtFinalGatherActive,
             LightShadowDistance = _lightShadowsTraced ? RtLightShadowDistance : 0f,
             LightShadowMaps = _lightMapsActive,
+            RtReflections = RtReflectionsActive,
             Upscaling = Upscaling,
+            SimpleShading = SimpleShading,
             OcclusionHistory = _customTwoPhase ? _culling.HistoryHiZ : null,
             OcclusionHistoryViewProjection = _culling.HistoryViewProjection,
             OcclusionFrozen = _customTwoPhase && _culling.HistoryFrozen,
@@ -681,10 +704,10 @@ public sealed partial class ReferenceRenderer3D : IDisposable
 
     private void WarmCustomPipelines(Scene3DData scene)
     {
-        var key = (scene, scene.CustomGeometry.Count, scene.Probes.Count > 0, MsaaSamples, _shadingRateActive);
+        var key = (scene, scene.CustomGeometry.Count, scene.Probes.Count > 0, MsaaSamples, _shadingRateActive, SimpleShading, Upscaling);
         if (_warmedPipelines == key) return;
         _warmedPipelines = key;
-        var warmer = new PipelineWarmer3D(_device, scene, MsaaSamples, _shadingRateActive);
+        var warmer = new PipelineWarmer3D(_device, scene, MsaaSamples, _shadingRateActive, SimpleShading, Upscaling);
         foreach (var custom in scene.CustomGeometry) custom.WarmPipelines(in warmer);
     }
 
@@ -776,6 +799,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             ProbeClusterIndicesAddr = scene.Probes.Count > 0 ? scene.Probes.ClusterIndicesBuffer.DeviceAddress : 0UL,
             DecalCount = (uint)scene.Decals.Count,
             ProbeCount = (uint)scene.Probes.Count,
+            RtReflectionTex = _reflections is { BindlessIndex: >= 0 } ? (uint)_reflections.BindlessIndex + 1u : 0u,
             LightShadowsAddr = _lightShadowsActive ? _lightShadows!.DeviceAddress : 0UL,
             LightShadowFadeStart = _lightShadowReach * 0.8f,
             LightShadowFadeEnd = _lightShadowReach,
@@ -797,15 +821,23 @@ public sealed partial class ReferenceRenderer3D : IDisposable
 
         var hiz = _culling.HiZ!;
         var hizInfo = new Vector4(hiz.Width, hiz.Height, hiz.MipLevels, 0f);
-        var lodCamera = new Vector4(camera.Position, _proj.Y);
+        var detail = Math.Clamp(MeshDetail, 0.05f, 1f);
+        var lodCamera = new Vector4(camera.Position, _proj.Y * detail);
+        var smallest = detail < 1f ? RenderRates.SmallestObjectPixels / detail * 2f / height : 0f;
         _cullCamera = new CullingPipeline3D.CullData
         {
-            View = _view, Proj = new Vector4(_proj.X, _proj.Y, near, 0f), HiZ = hizInfo, LodCamera = lodCamera
+            View = _view, Proj = new Vector4(_proj.X, _proj.Y, near, smallest), HiZ = hizInfo, LodCamera = lodCamera
         };
         CullingPipeline3D.ExtractPlanes(_viewProj, ref _cullCamera);
         for (var c = 0; c < ShadowCascades.CascadeCount; c++)
         {
-            _cullCascades[c] = new CullingPipeline3D.CullData { HiZ = hizInfo, LodCamera = lodCamera };
+            var texel = _cascades.SplitDistances[c] * 2f / ShadowCascades.Resolution;
+            // Where meshes may lose detail that the camera sees, shadows may lose what their texels don't show.
+            var cascadeInfo = detail < 1f ? hizInfo with { W = texel / detail } : hizInfo;
+            _cullCascades[c] = new CullingPipeline3D.CullData
+            {
+                Proj = new Vector4(0f, 0f, 0f, RenderRates.SmallestCasterTexels * texel / detail), HiZ = cascadeInfo, LodCamera = lodCamera
+            };
             CullingPipeline3D.ExtractPlanes(cascades[c], ref _cullCascades[c]);
         }
     }
@@ -836,6 +868,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         _cascades.Dispose();
         _shadowTilesRaw?.Dispose();
         _contactShadows?.Dispose();
+        _reflections?.Dispose();
         _lightShadows?.Dispose();
         _lightMaps?.Dispose();
         DisposeAmbientOcclusion();

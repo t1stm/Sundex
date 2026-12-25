@@ -38,6 +38,7 @@ public sealed partial class EditorScene
     {
         DrawLightsOverlay();
         DrawLightEmittersOverlay();
+        DrawGrownTreesOverlay();
         DrawVolumesOverlay();
         DrawAudioEmittersOverlay();
         DrawWaterBodiesOverlay();

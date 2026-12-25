@@ -32,12 +32,9 @@ internal static unsafe class VertexPulling
                 return true;
             }
 
-            foreach (var elem in elements)
+            for (var i = 0; i < elements.Count; i++)
             {
-                var fmt = VkPipelineManager.MapVertexFormat(elem.Format, elem.Count);
-                VkFormatProperties props;
-                Vk.GetPhysicalDeviceFormatProperties(vk.PhysicalDevice, fmt, &props);
-                if (props.bufferFeatures.HasFlag(VkFormatFeatureFlagBits.FormatFeatureVertexBufferBit)) continue;
+                if (vk.CanFetch(VkPipelineManager.MapVertexFormat(elements[i].Format, elements[i].Count))) continue;
                 ValidatePullable(vk, pipeline, shader);
                 return true;
             }

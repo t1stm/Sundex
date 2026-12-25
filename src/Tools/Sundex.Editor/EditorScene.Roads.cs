@@ -35,6 +35,7 @@ public sealed partial class EditorScene
         };
         _state.OnAddRoadStretch = AddRoadStretch;
         _state.OnAddBridge = AddBridge;
+        WireLanes();
     }
 
     private void PaveActiveSpline(string preset)
@@ -45,6 +46,12 @@ public sealed partial class EditorScene
             CommitSplineEdit(sp, sp with { Road = null });
             return;
         }
+        var paved = Paved(sp, preset);
+        CommitSplineEdit(sp, sp.Road is null ? AttachEnds(paved, start: true, finish: true) : paved);
+    }
+
+    private static LevelSpline Paved(LevelSpline sp, string preset)
+    {
         var (road, width) = preset switch
         {
             "street" => (RoadProfile.Street, 7f),
@@ -54,10 +61,10 @@ public sealed partial class EditorScene
         };
         // Another preset keeps what was placed on the road.
         if (sp.Road is { } old) road = road with { Details = old.Details, Stretches = old.Stretches, Bridges = old.Bridges };
-        CommitSplineEdit(sp, sp with
+        return sp with
         {
             Road = road, Width = width, BlendWidth = MathF.Max(4f, sp.BlendWidth), Kind = preset == "track" ? SplineKind.Trail : SplineKind.Road
-        });
+        };
     }
 
     private void EditRoad(Func<RoadProfile, RoadProfile> edit)
@@ -96,8 +103,10 @@ public sealed partial class EditorScene
         {
             _state.PlacingRoadDetail.Value = null;
             _state.SelectedRoadDetail.Value = null;
+            _state.SelectedLane.Value = -1;
             return;
         }
+        SyncLaneUi(spline);
         _state.RoadSurfaceName.Value = Name(road.Surface);
         _state.RoadSidewalkName.Value = Name(road.SidewalkSurface);
         _state.RoadCurbName.Value = Name(road.CurbSurface);

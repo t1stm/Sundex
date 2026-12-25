@@ -11,6 +11,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../../Engine/Sundex.ECS/Sundex.ECS.csproj"/>
+    <ProjectReference Include="../../Engine/Sundex.Scripting/Sundex.Scripting.csproj"/>
     <ProjectReference Include="../../Engine/Sundex.ECS.Generator/Sundex.ECS.Generator.csproj"
                       OutputItemType="Analyzer" ReferenceOutputAssembly="false"/>
   </ItemGroup>

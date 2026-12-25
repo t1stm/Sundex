@@ -86,6 +86,10 @@ public class ScrollView : Panel
         InvalidateLayout();
     }
 
+    public override bool CanPan(bool vertical) => vertical && MaxScroll > 0;
+
+    public override void Pan(Vector2 by) => ScrollY -= by.Y;
+
     public override bool HandleScroll(Vector2 scrollDelta)
     {
         if (MaxScroll <= 0) return false;

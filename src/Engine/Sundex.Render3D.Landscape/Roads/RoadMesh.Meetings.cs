@@ -46,10 +46,10 @@ internal sealed partial class RoadMesh
     // Neighbouring roads overlap by this much, so that nothing shows between them.
     private const float Overlap = 0.015f;
 
-    private readonly List<SharedCorner> _cell = [];
-    private readonly List<SharedCorner> _part = [];
-    private readonly List<SharedCorner> _band = [];
-    private readonly List<SharedCorner> _spare = [];
+    private readonly List<SharedCorner> _cell = null!;
+    private readonly List<SharedCorner> _part = null!;
+    private readonly List<SharedCorner> _band = null!;
+    private readonly List<SharedCorner> _spare = null!;
 
     private bool IsMeeting(int row) => _layout.IsMeeting(_path.Rows[row].Distance, _path.Rows[row + 1].Distance);
 
@@ -58,12 +58,14 @@ internal sealed partial class RoadMesh
     {
         if (_layout.Meets.IsEmpty) return;
         var columns = MeetingColumns();
-        var (near, far) = (new SharedCorner[columns.Length], new SharedCorner[columns.Length]);
+        if (_scratch.Near.Length < columns.Length)
+            (_scratch.Near, _scratch.Far) = (new SharedCorner[columns.Length], new SharedCorner[columns.Length]);
+        var (near, far) = (_scratch.Near, _scratch.Far);
         var lastFilled = float.NaN;
         if (first == 0)
         {
             // With a row where the roadway stops, which has corners there.
-            AddExtension(-_layout.Start.Reach(_layout.Reach), -_layout.Start.Extension);
+            AddExtension(-_layout.ReachPast(atStart: true), -_layout.Start.Extension);
             AddExtension(-_layout.Start.Extension, 0f);
         }
         for (var row = first; row < last; row++)
@@ -72,7 +74,7 @@ internal sealed partial class RoadMesh
         if (last == _path.Rows.Length - 1)
         {
             AddExtension(_path.Length, _path.Length + _layout.Finish.Extension);
-            AddExtension(_path.Length + _layout.Finish.Extension, _path.Length + _layout.Finish.Reach(_layout.Reach));
+            AddExtension(_path.Length + _layout.Finish.Extension, _path.Length + _layout.ReachPast(atStart: false));
         }
 
         void AddExtension(float from, float to)
@@ -87,27 +89,58 @@ internal sealed partial class RoadMesh
             else Fill(near, from);
             Fill(far, to);
             lastFilled = to;
-            _onBridge = _path.IsBridge(Math.Clamp((from + to) * 0.5f, 0f, _path.Length));
+            _bridge = _path.Profile.BridgeAt(Math.Clamp((from + to) * 0.5f, 0f, _path.Length))?.Style;
             for (var i = 0; i < columns.Length - 1; i++)
             {
                 if (row >= 0 && IsFine(row, i - (columns.Length - _columns.Length) / 2)) AddFine(from, to, columns[i], columns[i + 1]);
+                else if (HidesWedge(near[i], near[i + 1], far[i], far[i + 1])) AddParts(near[i], near[i + 1], far[i], far[i + 1]);
                 else AddCell(ref near[i], ref near[i + 1], ref far[i], ref far[i + 1]);
             }
         }
 
         void Fill(SharedCorner[] line, float along)
         {
-            var wider = _layout.WiderAt(along);
-            for (var i = 0; i < line.Length; i++)
-                line[i] = CornerAt(along, columns[i] + wider * Math.Clamp(columns[i] / _path.HalfWidth, -1f, 1f));
+            for (var i = 0; i < columns.Length; i++) line[i] = CornerAt(along, _layout.Across(along, columns[i]));
+        }
+
+        // Around the ends of roads, what's between them can be a wedge that no corner of a cell is in.
+        bool HidesWedge(in SharedCorner a, in SharedCorner b, in SharedCorner c, in SharedCorner d)
+        {
+            if (MathF.Min(MathF.Min(a.Spot.Own, b.Spot.Own), MathF.Min(c.Spot.Own, d.Spot.Own)) >= 0f) return false;
+            if (MathF.Min(MathF.Min(a.Spot.Outside, b.Spot.Outside), MathF.Min(c.Spot.Outside, d.Spot.Outside)) >= 0f || !_layout.IsNearEnds(a.At)) return false;
+            if (MathF.Max(MathF.Max(a.Spot.Own, b.Spot.Own), MathF.Max(c.Spot.Own, d.Spot.Own)) > 0f) return true;
+            for (var i = 0; i < 9; i++)
+                if (Within(a, b, c, d, (i % 3 + 0.5f) / 3f, (i / 3 + 0.5f) / 3f).Spot.Own > 0f) return true;
+            return false;
+        }
+
+        SharedCorner Within(in SharedCorner a, in SharedCorner b, in SharedCorner c, in SharedCorner d, float u, float v) =>
+            CornerAt(float.Lerp(a.Along, c.Along, v), float.Lerp(float.Lerp(a.Side, b.Side, u), float.Lerp(c.Side, d.Side, u), v));
+
+        void AddParts(in SharedCorner a, in SharedCorner b, in SharedCorner c, in SharedCorner d)
+        {
+            const int parts = 4;
+            var grid = _scratch.Grid;
+            for (var y = 0; y <= parts; y++)
+            for (var x = 0; x <= parts; x++)
+                grid[y * (parts + 1) + x] = Within(a, b, c, d, (float)x / parts, (float)y / parts);
+            for (var y = 0; y < parts; y++)
+            for (var x = 0; x < parts; x++)
+            {
+                var i = y * (parts + 1) + x;
+                AddCell(ref grid[i], ref grid[i + 1], ref grid[i + parts + 1], ref grid[i + parts + 2]);
+            }
         }
 
         void AddFine(float from, float to, float left, float right)
         {
-            var grid = new SharedCorner[(Fine + 1) * (Fine + 1)];
+            var grid = _scratch.Grid;
             for (var y = 0; y <= Fine; y++)
             for (var x = 0; x <= Fine; x++)
-                grid[y * (Fine + 1) + x] = CornerAt(float.Lerp(from, to, (float)y / Fine), float.Lerp(left, right, (float)x / Fine));
+            {
+                var along = float.Lerp(from, to, (float)y / Fine);
+                grid[y * (Fine + 1) + x] = CornerAt(along, _layout.Across(along, float.Lerp(left, right, (float)x / Fine)));
+            }
             for (var y = 0; y < Fine; y++)
             for (var x = 0; x < Fine; x++)
             {
@@ -149,7 +182,7 @@ internal sealed partial class RoadMesh
         Share(ref c);
         Share(ref d);
         _cell.Clear();
-        _cell.AddRange([a, b, d, c]);
+        _cell.AddRange((ReadOnlySpan<SharedCorner>)[a, b, d, c]);
         if (!Cut(_cell, Level.Own, -Overlap, below: false, Cuts.None)) return;
 
         if (Copy(_cell, _part) && Cut(_part, Level.Outside, UnderCurb, below: true, Cuts.None)) AddSurface(_part, RoadPart.Roadway);
@@ -184,7 +217,7 @@ internal sealed partial class RoadMesh
         static bool Copy(List<SharedCorner> from, List<SharedCorner> to)
         {
             to.Clear();
-            to.AddRange(from);
+            to.AddRange(CollectionsMarshal.AsSpan(from));
             return true;
         }
 
@@ -216,7 +249,7 @@ internal sealed partial class RoadMesh
             _spare.Add(CrossingOf(from, to, u, v) with { Cuts = mark | from.Cuts & to.Cuts });
         }
         polygon.Clear();
-        polygon.AddRange(_spare);
+        polygon.AddRange(CollectionsMarshal.AsSpan(_spare));
         return polygon.Count >= 3;
 
         SharedCorner CrossingOf(in SharedCorner a, in SharedCorner b, float u, float v)
@@ -251,7 +284,7 @@ internal sealed partial class RoadMesh
 
     private void AddSurface(List<SharedCorner> polygon, RoadPart part, bool isShoulder = false)
     {
-        if (_onBridge) AddSoffit(polygon);
+        if (_bridge is not null) AddSoffit(polygon);
         Span<int> vertices = stackalloc int[polygon.Count];
         for (var i = 0; i < vertices.Length; i++)
         {
@@ -264,7 +297,7 @@ internal sealed partial class RoadMesh
         {
             var (a, b, c) = (polygon[0].At, polygon[i - 1].At, polygon[i].At);
             // In a bend so tight that its inside folds over, some would lie upside down.
-            if (Cross(b - a, c - a) < 0f) _indices.AddRange([vertices[0], vertices[i - 1], vertices[i]]);
+            if (Cross(b - a, c - a) < 0f) _indices.AddRange((ReadOnlySpan<int>)[vertices[0], vertices[i - 1], vertices[i]]);
         }
     }
 
@@ -306,7 +339,7 @@ internal sealed partial class RoadMesh
             var step = Vector2.Normalize(b.At - a.At);
             var outward = new Vector2(step.Y, -step.X);
             if (Vector2.Dot(outward, middle - a.At) > 0f) outward = -outward;
-            if (_onBridge && cut == Cuts.Outer)
+            if (_bridge is not null && cut == Cuts.Outer)
             {
                 AddMeetingEdge(a, b, outward);
                 continue;
@@ -337,7 +370,7 @@ internal sealed partial class RoadMesh
             {
                 var (from, to) = (start + row, start + rows + row);
                 if (turned) (from, to) = (to, from);
-                _indices.AddRange([from, to, from + 1, to, to + 1, from + 1]);
+                _indices.AddRange((ReadOnlySpan<int>)[from, to, from + 1, to, to + 1, from + 1]);
             }
 
             void AddWall(in SharedCorner p, Vector2 direction, Vector2 by, float height, float extra) => _vertices.Add(new RoadVertex

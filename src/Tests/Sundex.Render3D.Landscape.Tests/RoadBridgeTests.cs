@@ -100,6 +100,30 @@ public class RoadBridgeTests
         }
     }
 
+    /// <summary>Older bridges keep what runs under them free, reach the ground, and come back from a file as they were.</summary>
+    [Theory]
+    [InlineData(BridgeStyle.Stone, RoadPart.Stone)]
+    [InlineData(BridgeStyle.Wood, RoadPart.Wood)]
+    public void OlderBridges_StandOnTheGround(BridgeStyle style, RoadPart part)
+    {
+        var over = Over(RoadProfile.Country);
+        over = over with { Road = over.Road! with { Bridges = [over.Road.Bridges[0] with { Style = style }] } };
+        foreach (var world in (World[])[Build(over, Under), Build(over)])
+        {
+            var deck = world.Roads.Roads.Single(r => r.Spline.Name == "Over");
+            FacesOutwards(deck);
+            var lowest = float.MaxValue;
+            foreach (ref readonly var vertex in deck.Mesh.Vertices)
+            {
+                if ((RoadPart)vertex.Part != part) continue;
+                lowest = MathF.Min(lowest, vertex.Position.Y);
+                if (world.Roads.Roads.Count > 1 && MathF.Abs(vertex.Position.X) < 4f) Assert.True(vertex.Position.Y > Flat + 4.5f, $"The road below is blocked at {vertex.Position}.");
+            }
+            Assert.True(lowest < Flat);
+        }
+        Assert.Equal(over.Road.Bridges, RoadDto.From(over.Road).ToProfile("Over", new SurfaceMaterialTable()).Bridges);
+    }
+
     private static void FacesOutwards(Road road)
     {
         var mesh = road.Mesh;

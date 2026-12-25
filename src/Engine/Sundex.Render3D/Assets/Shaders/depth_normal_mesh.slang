@@ -11,6 +11,7 @@ struct DepthNormalVertex
     float2 Uv : TEXCOORD0;
     float3 Normal : TEXCOORD1;
     nointerpolation uint Material : TEXCOORD2;
+    float4 Tangent : TEXCOORD3;
 };
 
 #ifndef NO_TASK
@@ -58,16 +59,19 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex,
     meshlet = payload.Meshlets[groupId.x];
     instance = payload.Instances[groupId.x];
 #endif
+    float morph = DrawnMorph(instance);
+    instance = DrawnInstance(instance);
     Meshlet m = LoadMeshlet(meshlet);
     SetMeshOutputCounts(m.VertexCount, m.TriangleCount);
     if (lane < m.VertexCount)
     {
-        uint vertex = LoadMeshletVertex(m.VertexOffset + lane);
+        MorphVertex vertex = LoadMorphVertex(m.VertexOffset + lane, morph);
         float4x4 world = LoadTransform(instance);
-        VertexAttributes attr = LoadAttributes(vertex);
+        VertexAttributes attr = vertex.Attributes();
         DepthNormalVertex o;
-        o.Pos = CurrentClip(mul(float4(LoadPosition(vertex), 1.0), world).xyz);
-        o.Uv = AlphaMask ? attr.Uv : float2(0.0);
+        o.Pos = CurrentClip(mul(float4(vertex.Position(), 1.0), world).xyz);
+        o.Uv = attr.Uv;
+        o.Tangent = float4(TransformDirection(attr.Tangent.xyz, world), attr.Tangent.w);
         o.Normal = TransformNormal(attr.Normal, world);
         o.Material = LoadMaterialIndex(instance);
         verts[lane] = o;
@@ -81,7 +85,7 @@ float4 fragmentMain(DepthNormalVertex i, bool isFrontFace : SV_IsFrontFace) : SV
 {
     MaterialRecord mat = Materials[i.Material];
     if (AlphaMask && (MaterialAlpha(mat, i.Uv) < mat.AlphaCutoff || ShouldDitherDiscard(mat.DitherFade, i.Pos.xy))) discard;
-    float3 n = normalize(i.Normal);
+    float3 n = MappedNormal(mat, i.Uv, i.Normal, i.Tangent);
     if (AlphaMask && !isFrontFace) n = -n;
     return float4(n, clamp(mat.EmissiveAndRoughness.w, 0.045, 1.0));
 }

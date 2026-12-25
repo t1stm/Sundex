@@ -17,12 +17,21 @@ bool DrawsStem(uint place, uint perGroup, out uint idx)
     idx = place;
     if (place >= min(Counters[CntSegments], TreeDraw.MaxSegments)) return false;
     StemSegmentRecord seg = Segments[idx];
-    if ((UnpackVisMask(seg.Meta) & (1u << (Push.Cascade + 1u))) == 0u) return false;
-    // Cull sub-texel twigs in far shadow cascades (C2: 5.37 cm/texel, C3: 12.7 cm/texel).
-    return Push.Cascade < 2u || max(seg.R0, seg.R1) >= (Push.Cascade == 2u ? 0.022 : 0.055);
+    return ShadowDrawsStem(seg, Push.Cascade);
 }
 
 uint StemPatches(uint idx) { return 1u; }
+
+StemShadowVertex tubeVertex(StemSegmentRecord seg, StemTube tube, uint lane)
+{
+    StemPoint p = StemTubePoint(seg, tube, lane);
+    if (Push.Cascade < 2u) p.Position += StemSnowOffset(p, TreeDraw.Season);
+
+    StemShadowVertex o;
+    o.Pos = mul(float4(p.Position, 1.0), Frame.CascadeVP[Push.Cascade]);
+    o.Weight = float(TreeShadowCoverage(seg.Meta)) * (1.0 / 31.0);
+    return o;
+}
 
 [shader("mesh")]
 [outputtopology("triangle")]
@@ -41,19 +50,19 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, STEM_PAYLOA
     StemTube tube = ShadowStemTube(seg, TreeDraw, Push.Cascade);
     SetMeshOutputCounts(tube.VertexCount, tube.TriangleCount);
 
-    if (lane < tube.VertexCount)
-    {
-        StemPoint p = StemTubePoint(seg, tube, lane);
-        if (Push.Cascade < 2u) p.Position += StemSnowOffset(p, TreeDraw.Season);
-
-        StemShadowVertex o;
-        o.Pos = mul(float4(p.Position, 1.0), Frame.CascadeVP[Push.Cascade]);
-        o.Weight = float(TreeShadowCoverage(seg.Meta)) * (1.0 / 31.0);
-        verts[lane] = o;
-    }
+    if (lane < tube.VertexCount) verts[lane] = tubeVertex(seg, tube, lane);
 
     for (uint t = lane; t < tube.TriangleCount; t += 64u)
         tris[t] = StemTubeTriangle(tube, t);
+}
+
+// The same group as one instance, for GPUs without mesh shaders.
+[shader("vertex")]
+StemShadowVertex vertexMain(uint vertex : SV_VertexID, uint group : SV_InstanceID)
+{
+    StemSegmentRecord seg = Segments[DrawnStem(group)];
+    StemTube tube = ShadowStemTube(seg, TreeDraw, Push.Cascade);
+    return tubeVertex(seg, tube, tube.GridVertex(vertex, ShadowGridSides));
 }
 
 [shader("fragment")]

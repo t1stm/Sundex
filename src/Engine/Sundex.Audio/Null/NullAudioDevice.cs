@@ -19,6 +19,8 @@ public sealed class NullAudioDevice(ILogger logger, int sampleRate) : AudioDevic
     public override int SampleRate { get; } = sampleRate;
     public override double LatencySeconds => 0;
     public override bool Suspended => false;
+
+    public override void SetPaused(bool paused) { }
     public override float Volume { get; set; } = 1;
 
     /// <summary>Listener cone last set via <see cref="AudioDevice.SetListenerCone" />.</summary>

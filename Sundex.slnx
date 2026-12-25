@@ -4,6 +4,7 @@
     <Project Path="src/Engine/Sundex.Core/Sundex.Core.csproj" />
     <Project Path="src/Engine/Sundex.ECS/Sundex.ECS.csproj" />
     <Project Path="src/Engine/Sundex.ECS.Generator/Sundex.ECS.Generator.csproj" />
+    <Project Path="src/Engine/Sundex.Scripting/Sundex.Scripting.csproj" />
     <Project Path="src/Engine/Sundex.Engine/Sundex.Engine.csproj" />
     <Project Path="src/Engine/Sundex.Navigation/Sundex.Navigation.csproj" />
     <Project Path="src/Engine/Sundex.Physics/Sundex.Physics.csproj" />
@@ -36,6 +37,7 @@
     <Project Path="src/Tests/Sundex.Navigation.Tests/Sundex.Navigation.Tests.csproj" />
     <Project Path="src/Tests/Sundex.Physics.Tests/Sundex.Physics.Tests.csproj" />
     <Project Path="src/Tests/Sundex.Reactive.Tests/Sundex.Reactive.Tests.csproj" />
+    <Project Path="src/Tests/Sundex.Scripting.Tests/Sundex.Scripting.Tests.csproj" />
     <Project Path="src/Tests/Sundex.Slug.Tests/Sundex.Slug.Tests.csproj" />
     <Project Path="src/Tests/Sundex.Style.DSL.Tests/Sundex.Style.DSL.Tests.csproj" />
     <Project Path="src/Tests/Sundex.Testing/Sundex.Testing.csproj" />

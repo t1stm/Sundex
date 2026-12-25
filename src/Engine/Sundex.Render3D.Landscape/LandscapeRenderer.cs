@@ -10,9 +10,9 @@ public static class LandscapeRenderer
     /// <summary>The height the haze is thickest at over generated ground.</summary>
     internal const float HazeBaseHeight = -15f;
 
-    public static ReferenceRenderer3D Create(IGraphicsDevice device)
+    public static ReferenceRenderer3D Create(IGraphicsDevice device, ReferenceRenderer3D? sharesMeshesWith = null)
     {
-        var renderer = new ReferenceRenderer3D(device)
+        var renderer = new ReferenceRenderer3D(device, sharesMeshesWith)
         {
             Samples = 4,
             Tonemapper = Tonemapper.TonyMcMapface,

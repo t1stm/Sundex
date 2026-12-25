@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using OpenTK.Mathematics;
 using Sundex.Render3D.Landscape.Levels;
@@ -17,7 +19,11 @@ public enum RoadPart
 
     /// <summary>The deck, piers and barriers of a bridge.</summary>
     Concrete = 5,
-    Steel = 6
+    Steel = 6,
+
+    /// <summary>Blocks in courses. Past <see cref="RoadMesh.ArchRing" />, <see cref="RoadVertex.Extra" /> is how far a stone of an arch's ring is from the opening.</summary>
+    Stone = 7,
+    Wood = 8
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -58,10 +64,42 @@ internal sealed partial class RoadMesh
 
     private readonly RoadLayout _layout;
     private readonly RoadPath _path;
-    private readonly List<RoadVertex> _vertices = [];
-    private readonly List<int> _indices = [];
+    // What a chunk is built in, which the next one takes over.
+    private sealed class Scratch
+    {
+        private const int Most = 128; // kept, which is as many as a long road has chunks
+        private static readonly ConcurrentBag<Scratch> Unused = [];
+
+        public readonly List<RoadVertex> Vertices = [];
+        public readonly List<int> Indices = [];
+        public readonly List<RoadDetail> Details = [];
+        public readonly List<SharedCorner> Cell = [], Part = [], Band = [], Spare = [];
+        public readonly SharedCorner[] Grid = new SharedCorner[(Fine + 1) * (Fine + 1)];
+        public SharedCorner[] Near = [], Far = [];
+
+        public static Scratch Take() => Unused.TryTake(out var scratch) ? scratch : new Scratch();
+
+        public void Return()
+        {
+            Vertices.Clear();
+            Indices.Clear();
+            Details.Clear();
+            if (Unused.Count < Most) Unused.Add(this);
+        }
+    }
+
+    // Of a chunk while it's built.
+    private readonly Scratch _scratch = null!;
+    private readonly List<RoadVertex> _vertices = null!;
+    private readonly List<int> _indices = null!;
+    private RoadChunk _chunk;
+
+    // Of the whole road. Borrowed, and longer than what's in them.
+    private RoadVertex[] _allVertices = [];
+    private int[] _allIndices = [];
+    private int _vertexCount, _indexCount;
     private readonly List<RoadChunk> _chunks = [];
-    private readonly List<RoadDetail> _details = [];
+    private readonly List<RoadDetail> _details;
     private readonly float[] _columns;
     private readonly bool[] _fine;
     private readonly Func<float, float, float>? _groundAt;
@@ -70,9 +108,10 @@ internal sealed partial class RoadMesh
     public RoadMesh(RoadLayout layout, Func<float, float, float>? groundAt = null)
     {
         _groundAt = groundAt;
+        _details = [];
         var path = layout.Path;
         (_layout, _path) = (layout, path);
-        var half = Math.Max(1, (int)MathF.Ceiling(path.HalfWidth / ColumnWidth));
+        var half = Math.Max(1, (int)MathF.Ceiling((path.HalfWidth + layout.Widest) / ColumnWidth));
         _columns = new float[half * 2 + 1]; // the middle one is on the crown
         for (var i = 0; i < _columns.Length; i++) _columns[i] = path.HalfWidth * (i - half) / half;
 
@@ -88,7 +127,7 @@ internal sealed partial class RoadMesh
             }
 
         var pieces = new RoadMesh[(rows.Length - 2) / RowsPerChunk + 1];
-        Parallel.For(0, pieces.Length, i =>
+        Parallel.For(0, pieces.Length, Streaming.Parallel, i =>
         {
             pieces[i] = new RoadMesh(this);
             pieces[i].AddChunk(i * RowsPerChunk, Math.Min((i + 1) * RowsPerChunk, path.Rows.Length - 1));
@@ -96,31 +135,45 @@ internal sealed partial class RoadMesh
         var (vertices, indices) = (0, 0);
         foreach (var piece in pieces)
         {
-            _chunks.Add(piece._chunks[0] with { FirstVertex = vertices, FirstIndex = indices, FirstDetail = _details.Count });
+            _chunks.Add(piece._chunk with { FirstVertex = vertices, FirstIndex = indices, FirstDetail = _details.Count });
             _details.AddRange(piece._details);
             vertices += piece._vertices.Count;
             indices += piece._indices.Count;
         }
-        CollectionsMarshal.SetCount(_vertices, vertices);
-        CollectionsMarshal.SetCount(_indices, indices);
-        Parallel.For(0, pieces.Length, i =>
+        (_vertexCount, _indexCount) = (vertices, indices);
+        (_allVertices, _allIndices) = (ArrayPool<RoadVertex>.Shared.Rent(vertices), ArrayPool<int>.Shared.Rent(indices));
+        Parallel.For(0, pieces.Length, Streaming.Parallel, i =>
         {
             var chunk = _chunks[i];
-            pieces[i].Vertices.CopyTo(CollectionsMarshal.AsSpan(_vertices)[chunk.FirstVertex..]);
-            var to = CollectionsMarshal.AsSpan(_indices)[chunk.FirstIndex..];
-            var from = pieces[i].Indices;
+            pieces[i]._vertices.CopyTo(_allVertices, chunk.FirstVertex);
+            var to = _allIndices.AsSpan(chunk.FirstIndex);
+            var from = CollectionsMarshal.AsSpan(pieces[i]._indices);
             for (var n = 0; n < from.Length; n++) to[n] = from[n] + chunk.FirstVertex;
+            pieces[i]._scratch.Return();
         });
     }
 
     // One chunk of a road, built on its own.
-    private RoadMesh(RoadMesh road) => 
+    private RoadMesh(RoadMesh road)
+    {
         (_layout, _path, _columns, _fine, _groundAt) = (road._layout, road._path, road._columns, road._fine, road._groundAt);
+        _scratch = Scratch.Take();
+        (_vertices, _indices, _details) = (_scratch.Vertices, _scratch.Indices, _scratch.Details);
+        (_cell, _part, _band, _spare) = (_scratch.Cell, _scratch.Part, _scratch.Band, _scratch.Spare);
+    }
 
-    public ReadOnlySpan<RoadVertex> Vertices => CollectionsMarshal.AsSpan(_vertices);
+    /// <summary>Gives its vertices and indices back. It has none from then on.</summary>
+    public void Release()
+    {
+        ArrayPool<RoadVertex>.Shared.Return(_allVertices);
+        ArrayPool<int>.Shared.Return(_allIndices);
+        (_allVertices, _allIndices, _vertexCount, _indexCount) = ([], [], 0, 0);
+    }
+
+    public ReadOnlySpan<RoadVertex> Vertices => _allVertices.AsSpan(0, _vertexCount);
 
     /// <summary>Triangles, counter-clockwise from outside, that count vertices from the road's first.</summary>
-    public ReadOnlySpan<int> Indices => CollectionsMarshal.AsSpan(_indices);
+    public ReadOnlySpan<int> Indices => _allIndices.AsSpan(0, _indexCount);
 
     public IReadOnlyList<RoadChunk> Chunks => _chunks;
 
@@ -149,8 +202,8 @@ internal sealed partial class RoadMesh
         foreach (var detail in _path.Profile.Details)
             if (detail.Along + detail.Reach > from && detail.Along - detail.Reach < to)
                 _details.Add(detail);
-        _chunks.Add(new RoadChunk(first, last, firstVertex, _vertices.Count - firstVertex, firstIndex, _indices.Count - firstIndex,
-            min, max, firstDetail, _details.Count - firstDetail, HasBridge(first, last)));
+        _chunk = new RoadChunk(first, last, firstVertex, _vertices.Count - firstVertex, firstIndex, _indices.Count - firstIndex,
+            min, max, firstDetail, _details.Count - firstDetail, HasBridge(first, last));
     }
 
     private bool HasBridge(int first, int last)
@@ -221,7 +274,7 @@ internal sealed partial class RoadMesh
             if (i == Fine || left) AddRoadwayVertex(row, (float)i / Fine, from);
         var count = _vertices.Count - ring;
         for (var i = 0; i < count; i++)
-            _indices.AddRange([centre, ring + i, ring + (i + 1) % count]);
+            _indices.AddRange((ReadOnlySpan<int>)[centre, ring + i, ring + (i + 1) % count]);
     }
 
     private void AddRoadwayVertex(int row, float t, float side)
@@ -255,12 +308,12 @@ internal sealed partial class RoadMesh
             var far = _path.Profile.SidewalkAt(right, _path.Rows[row + 1].Distance) > 0.01f;
             if (near || far)
             {
-                AddStrip(row, right, Curb);
-                AddStrip(row, right, Sidewalk);
+                AddStrip(row, right, Section.Curb);
+                AddStrip(row, right, Section.Sidewalk);
                 if (IsBridge(row)) AddDeck(row, right);
-                else AddStrip(row, right, Skirt);
+                else AddStrip(row, right, Section.Skirt);
             }
-            if ((!near || !far) && _path.Profile.Shoulder > 0.01f) AddStrip(row, right, Shoulder);
+            if ((!near || !far) && _path.Profile.Shoulder > 0.01f) AddStrip(row, right, Section.Shoulder);
         }
     }
 
@@ -269,50 +322,64 @@ internal sealed partial class RoadMesh
 
     private static readonly Vector2 Up = new(0f, 1f);
 
-    private Corner[] Shoulder(float along, bool right)
+    private enum Section
+    {
+        Shoulder,
+        Curb,
+        Sidewalk,
+        Skirt
+    }
+
+    private const int MostCorners = 4;
+
+    // Puts the corners of a part of the cross-section into a span, and gives how many there are.
+    private int CornersOf(Section section, float along, bool right, Span<Corner> corners) => section switch
+    {
+        Section.Shoulder => Shoulder(corners),
+        Section.Curb => Curb(along, right, corners),
+        Section.Sidewalk => Sidewalk(along, right, corners),
+        _ => Skirt(along, right, corners)
+    };
+
+    private int Shoulder(Span<Corner> corners)
     {
         var width = _path.Profile.Shoulder;
         var slope = Vector2.Normalize(new Vector2(0.1f, width));
-        return
-        [
-            new Corner(0f, RoadProfile.Lift, Up, RoadPart.Roadway, 0f),
-            new Corner(width, -0.07f, slope, RoadPart.Roadway, 0f)
-        ];
+        corners[0] = new Corner(0f, RoadProfile.Lift, Up, RoadPart.Roadway, 0f);
+        corners[1] = new Corner(width, -0.07f, slope, RoadPart.Roadway, 0f);
+        return 2;
     }
 
-    private Corner[] Curb(float along, bool right)
+    private int Curb(float along, bool right, Span<Corner> corners)
     {
         var height = _path.Profile.CurbAt(right, along);
         var bevel = MathF.Min(0.02f, height * 0.5f);
         var towardRoad = new Vector2(-1f, 0f);
-        return
-        [
-            new Corner(0f, RoadProfile.Lift, towardRoad, RoadPart.Curb, 0f),
-            new Corner(0.01f, RoadProfile.Lift + height - bevel, towardRoad, RoadPart.Curb, height),
-            new Corner(0.01f + bevel, RoadProfile.Lift + height, Up, RoadPart.Curb, height + bevel),
-            new Corner(RoadProfile.CurbWidth, RoadProfile.Lift + height, Up, RoadPart.Curb, height + RoadProfile.CurbWidth)
-        ];
+        corners[0] = new Corner(0f, RoadProfile.Lift, towardRoad, RoadPart.Curb, 0f);
+        corners[1] = new Corner(0.01f, RoadProfile.Lift + height - bevel, towardRoad, RoadPart.Curb, height);
+        corners[2] = new Corner(0.01f + bevel, RoadProfile.Lift + height, Up, RoadPart.Curb, height + bevel);
+        corners[3] = new Corner(RoadProfile.CurbWidth, RoadProfile.Lift + height, Up, RoadPart.Curb, height + RoadProfile.CurbWidth);
+        return 4;
     }
 
-    private Corner[] Sidewalk(float along, bool right)
+    private int Sidewalk(float along, bool right, Span<Corner> corners)
     {
         var width = _path.Profile.SidewalkAt(right, along);
         var ramp = MathF.Min(RoadSide.Of(_path.Profile, right, along).Ramp, width);
-        return [At(0f), At(ramp), At(width)];
+        (corners[0], corners[1], corners[2]) = (At(0f), At(ramp), At(width));
+        return 3;
 
         Corner At(float beyond) => new(RoadProfile.CurbWidth + beyond, SidewalkRise(along, right, beyond), Up, RoadPart.Sidewalk, beyond);
     }
 
-    private Corner[] Skirt(float along, bool right)
+    private int Skirt(float along, bool right, Span<Corner> corners)
     {
         var width = _path.Profile.SidewalkAt(right, along);
         var rise = SidewalkRise(along, right, width);
         var facing = new Vector2(1f, 0f);
-        return
-        [
-            new Corner(RoadProfile.CurbWidth + width, rise, facing, RoadPart.Curb, 0f),
-            new Corner(RoadProfile.CurbWidth + width, rise - SkirtDepth, facing, RoadPart.Curb, SkirtDepth)
-        ];
+        corners[0] = new Corner(RoadProfile.CurbWidth + width, rise, facing, RoadPart.Curb, 0f);
+        corners[1] = new Corner(RoadProfile.CurbWidth + width, rise - SkirtDepth, facing, RoadPart.Curb, SkirtDepth);
+        return 2;
     }
 
     private float SidewalkRise(float along, bool right, float beyond)
@@ -323,18 +390,19 @@ internal sealed partial class RoadMesh
             : RoadProfile.Lift + _path.Profile.CurbAt(right, along);
     }
 
-    private void AddStrip(int row, bool right, Func<float, bool, Corner[]> section)
+    private void AddStrip(int row, bool right, Section section)
     {
         var rows = _path.Rows;
-        var near = section(rows[row].Distance, right);
-        var far = section(rows[row + 1].Distance, right);
+        Span<Corner> corners = stackalloc Corner[MostCorners];
         var start = _vertices.Count;
-        foreach (var corner in near) AddCorner(row, right, corner);
-        foreach (var corner in far) AddCorner(row + 1, right, corner);
-        for (var i = 0; i < near.Length - 1; i++)
+        var count = CornersOf(section, rows[row].Distance, right, corners);
+        foreach (ref readonly var corner in corners[..count]) AddCorner(row, right, corner);
+        CornersOf(section, rows[row + 1].Distance, right, corners);
+        foreach (ref readonly var corner in corners[..count]) AddCorner(row + 1, right, corner);
+        for (var i = 0; i < count - 1; i++)
         {
             var (a, b) = right ? (start + i, start + i + 1) : (start + i + 1, start + i);
-            AddQuad(a, b, a + near.Length, b + near.Length);
+            AddQuad(a, b, a + count, b + count);
         }
     }
 
@@ -439,11 +507,10 @@ internal sealed partial class RoadMesh
 
         void AddOutline(bool right)
         {
-            Corner[][] sections = _path.Profile.SidewalkAt(right, row.Distance) > 0.01f
-                ? [Curb(row.Distance, right), Sidewalk(row.Distance, right)]
-                : [Shoulder(row.Distance, right)];
-            foreach (var section in sections)
-                foreach (var corner in section)
+            Span<Corner> corners = stackalloc Corner[MostCorners];
+            foreach (var section in _path.Profile.SidewalkAt(right, row.Distance) > 0.01f
+                         ? (ReadOnlySpan<Section>)[Section.Curb, Section.Sidewalk] : [Section.Shoulder])
+                foreach (ref readonly var corner in corners[..CornersOf(section, row.Distance, right, corners)])
                     outline.Add(((_path.HalfWidth + corner.Out) * (right ? 1f : -1f), corner.Rise));
         }
 
@@ -459,7 +526,7 @@ internal sealed partial class RoadMesh
     }
 
     // a and b are on the near row with b to the right, c and d beyond them.
-    private void AddQuad(int a, int b, int c, int d) => _indices.AddRange([a, b, c, b, d, c]);
+    private void AddQuad(int a, int b, int c, int d) => _indices.AddRange((ReadOnlySpan<int>)[a, b, c, b, d, c]);
 
     private float Grade(int row)
     {

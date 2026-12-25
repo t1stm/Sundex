@@ -38,6 +38,7 @@ internal sealed class CullingPipeline3D : IDisposable
     {
         public uint BatchCount;
         public uint PairsPerGroup;
+        public uint SecondBucket;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -45,8 +46,6 @@ internal sealed class CullingPipeline3D : IDisposable
     {
         public uint Mode;
         public uint InstanceCount;
-        public uint MeshPath;
-        public uint Pad;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -261,7 +260,6 @@ internal sealed class CullingPipeline3D : IDisposable
         commands.SetStorageBuffer(4, batches.Batches, writable: false);
         commands.SetStorageBuffer(5, PreviousVisibility, writable: false);
         commands.SetStorageBuffer(6, CurrentVisibility, writable: true);
-        commands.SetStorageBuffer(7, list.Commands!, writable: true);
         commands.SetStorageBuffer(9, list.SortedPerInstance ? list.VisibleEntries! : list.InstanceIds!, writable: true);
         commands.SetStorageBuffer(10, list.Counters!, writable: true);
         commands.SetTexture(11, HiZ!, Sampler.MinReduction);
@@ -271,17 +269,20 @@ internal sealed class CullingPipeline3D : IDisposable
         commands.PushConstants(new CullPush
         {
             Mode = (uint)mode,
-            InstanceCount = (uint)scene.InstanceCount,
-            MeshPath = list.MeshPath ? 1u : 0u
+            InstanceCount = (uint)scene.InstanceCount
         });
         commands.Dispatch((scene.InstanceCount + 63) / 64);
 
-        if (!list.MeshPath) return;
+        if (list.SortedPerInstance) return;
         commands.SetComputePipeline(_cullFinalize);
         commands.SetStorageBuffer(4, batches.Batches, writable: false);
+        commands.SetStorageBuffer(5, batches.VertexTemplate, writable: false);
         commands.SetStorageBuffer(7, list.Commands!, writable: true);
-        commands.SetStorageBuffer(10, list.Counters!, writable: false);
-        commands.PushConstants(new CullFinalizePush { BatchCount = (uint)batches.BatchCount, PairsPerGroup = _pairsPerGroup });
+        commands.SetStorageBuffer(10, list.Counters!, writable: true);
+        commands.PushConstants(new CullFinalizePush
+        {
+            BatchCount = (uint)batches.BatchCount, PairsPerGroup = list.MeshPath ? _pairsPerGroup : 0u, SecondBucket = (uint)batches.Buckets[1].First
+        });
         commands.Dispatch((batches.BatchCount + 63) / 64);
     }
 

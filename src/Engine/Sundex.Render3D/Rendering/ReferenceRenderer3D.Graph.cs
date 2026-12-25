@@ -178,8 +178,12 @@ public sealed partial class ReferenceRenderer3D
             _hMacroShadow = _graph.Import(macro.Texture);
             if (macro.Update is { } update)
             {
-                _graph.AddPass("MacroShadowHeight", (Handle: _hMacroShadow, Update: update),
-                    static (ref b, in s) => b.Write(s.Handle),
+                _graph.AddPass("MacroShadowHeight", (Handle: _graph.Import(macro.UpdateTarget ?? macro.Texture), Update: update),
+                    static (ref b, in s) =>
+                    {
+                        b.Write(s.Handle);
+                        b.SideEffects();
+                    },
                     static (cmd, in _, in s) => s.Update(cmd));
             }
         }
@@ -307,6 +311,13 @@ public sealed partial class ReferenceRenderer3D
                     s.Renderer._culling.BuildHiZ(cmd, res.GetTexture(s.Renderer._hHiZDepth), s.Renderer._culling.FinalHiZ!));
         }
 
+        if (scene.CustomGeometry.Count > 0)
+        {
+            _graph.AddPass("CustomPrepareForward", state,
+                static (ref b, in _) => b.SideEffects(),
+                static (cmd, in _, in s) => s.Renderer.PrepareCustomForward(cmd));
+        }
+
         if (Multisampled && _gtaoActive)
         {
             _graph.AddPass("ScreenDepth", state,
@@ -347,7 +358,7 @@ public sealed partial class ReferenceRenderer3D
 
         if (scene.Lights.Count > 0 || scene.Decals.Count > 0 || scene.Probes.Count > 0)
         {
-            if (UseDepthBoundedClustering)
+            if (ClustersByDepth)
             {
                 _graph.AddPass("ClusterDepthBounds", state,
                     static (ref b, in s) =>
@@ -362,7 +373,7 @@ public sealed partial class ReferenceRenderer3D
                 static (ref b, in s) =>
                 {
                     var r = s.Renderer;
-                    if (r.UseDepthBoundedClustering)
+                    if (r.ClustersByDepth)
                         b.Read(r._hClusterDepthBounds);
                     b.Write(r._hClusterCounts);
                     b.Write(r._hClusterIndices);
@@ -578,6 +589,7 @@ public sealed partial class ReferenceRenderer3D
             }
         }
 
+        AddReflectionsPass(state);
         AddShadingRatePass(state);
         _graph.AddPass("OpaqueForward", state,
             static (ref b, in s) =>
@@ -586,7 +598,7 @@ public sealed partial class ReferenceRenderer3D
                 b.Color(r._hHdr, new Vector4(0, 0, 0, 1));
                 b.Color(r._hVelocity, Vector4.Zero);
                 if (r.Multisampled) b.Color(r._hVelocityResolved);
-                b.Depth(r._hDepth, readOnly: true);
+                b.Depth(r._hDepth, readOnly: !r.SimpleShading);
                 b.Read(r._hShadow);
                 if (r._frameData.ShadowTilesTexture != 0) b.Read(r._hShadowTiles);
                 if (r._contactShadowsActive) b.Read(r._hContactShadows);
@@ -622,6 +634,7 @@ public sealed partial class ReferenceRenderer3D
                     b.Read(r._hIndirectGi);
                     b.Read(r._hNormalRoughnessResolved);
                 }
+                if (r._reflections is not null) b.Read(r._hReflections);
             },
             static (cmd, in res, in s) => s.Renderer.OpaqueForward(cmd, res));
 
@@ -681,6 +694,7 @@ public sealed partial class ReferenceRenderer3D
                         b.Read(r._hRtCacheKeyHi);
                         b.Read(r._hRtCacheCells);
                     }
+                    if (r.RtReflectionsActive) r.ReadReflectedScene(ref b);
                 },
                 static (cmd, in res, in s) => s.Renderer.TransparentParticlesPass(cmd, res));
         }
@@ -712,6 +726,7 @@ public sealed partial class ReferenceRenderer3D
                         b.Read(r._hRtCacheKeyHi);
                         b.Read(r._hRtCacheCells);
                     }
+                    if (r.RtReflectionsActive) r.ReadReflectedScene(ref b);
                 },
                 static (cmd, in res, in s) => s.Renderer.SkyTransparentParticles(cmd, res));
         }

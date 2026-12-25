@@ -102,6 +102,19 @@ public sealed class Scene3DData : IDisposable
     /// <summary>The opaque meshes' levels of detail. Link them before the scene's first frame.</summary>
     public MeshLods Lods { get; init; } = new();
 
+    /// <summary>
+    ///     Joins the submeshes of meshes that are loaded from now on, for GPUs without mesh shaders, where every draw counts. Walls that
+    ///     are joined have no relief.
+    /// </summary>
+    public bool MergeSubmeshes
+    {
+        get;
+        set => field = MeshPool.SeparateDepthIndices = value;
+    }
+
+    /// <summary>The opaque meshes with height textures.</summary>
+    public MeshReliefs Reliefs { get; init; } = new();
+
     /// <summary>Custom GPU-driven geometry hooks drawn alongside the opaque scene. Disposable entries are disposed with the scene.</summary>
     public List<ICustomGeometry3D> CustomGeometry { get; } = [];
 
@@ -143,11 +156,12 @@ public sealed class Scene3DData : IDisposable
             for (var s = 0; s < alloc.Lod0.Length; s++)
             {
                 var prevHandle = alloc.Lod0[s].Mesh;
+                var minSize = float.MaxValue;
                 for (var l = 0; l < alloc.ExtraLods.Length; l++)
                 {
                     if (s >= alloc.ExtraLods[l].Submeshes.Length) break;
                     var nextHandle = alloc.ExtraLods[l].Submeshes[s];
-                    var minSize = Math.Clamp(alloc.ExtraLods[l].ScreenError * 4f, 0.01f, 0.8f);
+                    minSize = MeshLods.ScreenSize(alloc.ExtraLods[l].ScreenError, l, minSize);
                     Lods.Link(prevHandle, nextHandle, minSize);
                     prevHandle = nextHandle;
                 }

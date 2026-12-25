@@ -52,12 +52,30 @@ public static class SundexEnvironment
 
     /// <summary>Device features to treat as missing.</summary>
     [SundexVariable("SUNDEX_DISABLE_FEATURES", OldName = "SUNDEX_VULKAN_DISABLE",
-        Values = "async-compute|transfer-queue|mesh-shader|task-shader|acceleration-structure|ray-query|opacity-micromap|divisor|rebar|wave64|shading-rate")]
+        Values = "async-compute|transfer-queue|mesh-shader|task-shader|acceleration-structure|ray-query|opacity-micromap|divisor|rebar|wave64|shading-rate|push-descriptor|block-compression")]
     public static IReadOnlySet<string> DisabledFeatures { get; set; } = Empty;
+
+    /// <summary>
+    ///     How many of the first frames run one render pass at a time: each is submitted, waited for and logged, so the log's
+    ///     last line names the pass that hangs the GPU.
+    /// </summary>
+    [SundexVariable("SUNDEX_GPU_STEPS", Min = 0)]
+    public static int GpuSteps { get; set; }
+
+    /// <summary>
+    ///     Whether the GPU notes each render pass it starts and finishes, so that the log names the one it stopped in. Unlike
+    ///     <see cref="GpuSteps" />, passes keep overlapping as they do without it.
+    /// </summary>
+    [SundexVariable("SUNDEX_GPU_MARKS")]
+    public static bool GpuMarks { get; set; }
 
     /// <summary>Vulkan pipeline cache folder, or <c>off</c>.</summary>
     [SundexVariable("SUNDEX_PIPELINE_CACHE")]
     public static string? PipelineCache { get; set; }
+
+    /// <summary>The Vulkan driver of an Android app, by the name of one that it brings along.</summary>
+    [SundexVariable("SUNDEX_GRAPHICS_DRIVER")]
+    public static string? GraphicsDriver { get; set; }
 
     [SundexVariable("SUNDEX_SLANGC")]
     public static string? Slangc { get; set; }
@@ -94,6 +112,10 @@ public static class SundexEnvironment
     /// <summary>Overrides the desktop's reduced-motion setting.</summary>
     [SundexVariable("SUNDEX_REDUCED_MOTION")]
     public static bool? ReducedMotion { get; set; }
+
+    /// <summary>Makes the left mouse button a finger on a touch screen, to try touch controls on a desktop.</summary>
+    [SundexVariable("SUNDEX_TOUCH")]
+    public static bool? Touch { get; set; }
 
     /// <summary>Seconds passed to every update and render instead of the measured frame time.</summary>
     [SundexVariable("SUNDEX_FIXED_DT", Min = 1e-4, Max = 1)]

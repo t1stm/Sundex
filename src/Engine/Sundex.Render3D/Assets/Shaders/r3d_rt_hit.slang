@@ -110,6 +110,21 @@ public float4 RtSampleBindlessLod0(uint texturePlusOne, float2 uv)
     return sxTextures[NonUniformResourceIndex(texturePlusOne - 1u)].SampleLevel(sxSamplers[RtRepeatSampler], uv, 0.0);
 }
 
+// The mip whose texels are as wide as a ray at its hit. uvPerMeter is how fast the texture coordinates change there.
+float RtHitLod(uint texturePlusOne, float coneWidth, float uvPerMeter)
+{
+    if (coneWidth <= 0.0) return 0.0;
+    uint width, height;
+    sxTextures[NonUniformResourceIndex(texturePlusOne - 1u)].GetDimensions(width, height);
+    return max(0.0, log2(max(coneWidth * uvPerMeter * sqrt(float(width) * float(height)), 1.0)));
+}
+
+float4 RtSampleHit(uint texturePlusOne, float2 uv, float coneWidth, float uvPerMeter)
+{
+    return sxTextures[NonUniformResourceIndex(texturePlusOne - 1u)]
+        .SampleLevel(sxSamplers[RtRepeatSampler], uv, RtHitLod(texturePlusOne, coneWidth, uvPerMeter));
+}
+
 public float RtLuminance(float3 c)
 {
     return dot(c, float3(0.2126, 0.7152, 0.0722));
@@ -246,11 +261,13 @@ public float TraceRtVisibility(
     return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT ? 0.0 : 1.0;
 }
 
-// Reconstructs unified surface material properties for any GeometryKind hit.
+// Reconstructs unified surface material properties for any GeometryKind hit. coneWidth is how wide the ray is at the hit,
+// in meters, for picking the textures' mips; 0 reads the sharpest.
 public RtHitSurface FetchHitSurface(
     RtGeometryRecord rec,
     RtClosestHit hit,
-    StructuredBuffer<RtMaterialRecord> materials)
+    StructuredBuffer<RtMaterialRecord> materials,
+    float coneWidth = 0.0)
 {
     RtHitSurface s = (RtHitSurface)0;
     uint kind = RtRecordKind(rec);
@@ -283,17 +300,27 @@ public RtHitSurface FetchHitSurface(
         s.GeoNormal = RtTransformNormal3x4(localGeoN, hit.ObjectToWorld);
         s.Normal = RtTransformNormal3x4(localN, hit.ObjectToWorld);
 
+        float uvPerMeter = 0.0;
+        if (coneWidth > 0.0)
+        {
+            float3x3 toWorld = (float3x3)hit.ObjectToWorld;
+            float worldArea = length(cross(mul(toWorld, p1 - p0), mul(toWorld, p2 - p0)));
+            float2 du = u1 - u0;
+            float2 dv = u2 - u0;
+            uvPerMeter = sqrt(abs(du.x * dv.y - du.y * dv.x) / max(worldArea, 1e-9));
+        }
+
         RtMaterialRecord mat = materials[rec.MaterialId];
         float4 baseColor = mat.BaseColorFactor;
         if (mat.BaseColorTex != RtNoTexture)
-            baseColor *= RtSampleBindlessLod0(mat.BaseColorTex, uv);
+            baseColor *= RtSampleHit(mat.BaseColorTex, uv, coneWidth, uvPerMeter);
         s.Albedo = clamp(baseColor.rgb, float3(0.0), float3(RtMaxEnergySum));
 
         s.Roughness = mat.EmissiveAndRoughness.w;
         s.Metallic = mat.MetallicFactor;
         if (mat.MrTex != RtNoTexture)
         {
-            float4 mr = RtSampleBindlessLod0(mat.MrTex, uv);
+            float4 mr = RtSampleHit(mat.MrTex, uv, coneWidth, uvPerMeter);
             s.Roughness *= mr.g;
             s.Metallic *= mr.b;
         }
@@ -309,7 +336,7 @@ public RtHitSurface FetchHitSurface(
             {
                 worldT *= rsqrt(tLenSq);
                 float3 worldB = cross(s.Normal, worldT) * (localT.w >= 0.0 ? 1.0 : -1.0);
-                float2 xy = RtSampleBindlessLod0(mat.NormalTex, uv).xy * 2.0 - 1.0;
+                float2 xy = RtSampleHit(mat.NormalTex, uv, coneWidth, uvPerMeter).xy * 2.0 - 1.0;
                 float3 tn = float3(xy, sqrt(saturate(1.0 - dot(xy, xy))));
                 s.Normal = RtSafeNormalize(tn.x * worldT + tn.y * worldB + tn.z * s.Normal, s.Normal);
             }
@@ -317,7 +344,7 @@ public RtHitSurface FetchHitSurface(
 
         s.Emissive = mat.EmissiveAndRoughness.xyz;
         if (mat.EmissiveTex != RtNoTexture)
-            s.Emissive *= RtSampleBindlessLod0(mat.EmissiveTex, uv).rgb;
+            s.Emissive *= RtSampleHit(mat.EmissiveTex, uv, coneWidth, uvPerMeter).rgb;
         s.Emissive = max(s.Emissive, float3(0.0));
         return s;
     }
@@ -623,13 +650,15 @@ float RtHitRandom(float3 worldPos, uint frameIndex)
 
 // Picks one of the point and spot lights that reach the hit, in proportion to what each would add unshadowed, and scales
 // it up to stand for all of them (weighted reservoir sampling). Averaged over rays, that equals tracing to every light.
+// With strongest it always picks the light that adds the most, for reflections, where nothing averages the noise away.
 RtShadowRay SampleRtHitLight(
     RtHitSurface hit,
     RtHitFrame f,
     RtFrameData frame,
     StructuredBuffer<float4> lightBounds,
     StructuredBuffer<RtLightShade> lightShades,
-    StructuredBuffer<uint> lightGrid)
+    StructuredBuffer<uint> lightGrid,
+    bool strongest = false)
 {
     RtShadowRay ray;
     ray.Radiance = float3(0.0);
@@ -669,7 +698,7 @@ RtShadowRay SampleRtHitLight(
         if (weight <= 0.0) continue;
         weightSum += weight;
         float p = weight / weightSum;
-        if (xi < p)
+        if (strongest ? weight > pickedWeight : xi < p)
         {
             xi /= p;
             pickedWeight = weight;
@@ -747,11 +776,12 @@ public float3 EvaluateDirectHitRadianceWithShadowMap(
     StructuredBuffer<RtLightShade> lightShades,
     StructuredBuffer<uint> lightGrid,
     Sampler2DArrayShadow shadowMap,
-    bool useShadowMap)
+    bool useShadowMap,
+    bool strongestLight = false)
 {
     RtHitFrame f = MakeRtHitFrame(hit, rayDir);
     RtShadowRay sun = SampleRtHitSun(hit, f, frame);
-    RtShadowRay light = SampleRtHitLight(hit, f, frame, lightBounds, lightShades, lightGrid);
+    RtShadowRay light = SampleRtHitLight(hit, f, frame, lightBounds, lightShades, lightGrid, strongestLight);
 
     float3 radiance = hit.Emissive;
     // Static rest-pose RT tree archetypes must not sample wind-swaying rasterized shadow cascades,

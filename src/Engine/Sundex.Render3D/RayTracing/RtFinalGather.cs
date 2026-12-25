@@ -157,6 +157,7 @@ public sealed class RtFinalGather : IDisposable
         bool atmosphereEnabled,
         bool useShadowMap,
         bool cacheDirectLight,
+        float darkness,
         float rayTMax = 180f)
         where TFrameData : unmanaged
     {
@@ -186,7 +187,8 @@ public sealed class RtFinalGather : IDisposable
             RecordCount = recordCount,
             AtmosphereEnabled = atmosphereEnabled ? 1u : 0u,
             HalfRes = _halfRes ? 1u : 0u,
-            RayTMax = rayTMax
+            RayTMax = rayTMax,
+            RayCount = 1u + (uint)MathF.Round(3f * darkness)
         });
         cmd.Dispatch((_traceWidth + 7) / 8, (_traceHeight + 7) / 8);
     }
@@ -198,7 +200,8 @@ public sealed class RtFinalGather : IDisposable
         in Matrix4 prevViewProj,
         Vector4 cameraPosNear,
         uint frameIndex,
-        float fgTraceMaxDist)
+        float fgTraceMaxDist,
+        float darkness)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
@@ -217,7 +220,8 @@ public sealed class RtFinalGather : IDisposable
             PrevFrameIndex = _historyValid ? _prevFrameIndex : frameIndex,
             HalfRes = _halfRes ? 1u : 0u,
             HistoryValid = _historyValid ? 1u : 0u,
-            FgTraceMaxDist = fgTraceMaxDist
+            FgTraceMaxDist = fgTraceMaxDist,
+            MaxHistory = float.Lerp(24f, 64f, darkness)
         });
         cmd.SetTexture(2, depthTex, Sampler.NearestClamp);
         cmd.SetTexture(3, _normalRoughnessResolved!, Sampler.NearestClamp);
@@ -239,18 +243,21 @@ public sealed class RtFinalGather : IDisposable
         ICommandList cmd,
         in Matrix4 invViewProj,
         Vector4 cameraPosNear,
-        uint frameIndex)
+        uint frameIndex,
+        float darkness)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
         var groupsX = (_traceWidth + 7) / 8;
         var groupsY = (_traceHeight + 7) / 8;
-        // 5x5 on step 1 for crisp single-frame disocclusion cleanup, 3x3 on steps 2 & 4 for fast wide reach.
+        // 5x5 on step 1 for crisp single-frame disocclusion cleanup, 3x3 on steps 2 & 4 for fast wide reach. In the dark
+        // these take 5x5 too, as the rare rays that found light leave larger blotches.
+        var wide = darkness > 0f ? 2u : 1u;
         ReadOnlySpan<(uint Step, uint Radius, GPUTexture Src, GPUTexture Dst)> passes =
         [
             (1u, 2u, CurrIndirect, _atrousPing!),
-            (2u, 1u, _atrousPing!, _atrousPong!),
-            (4u, 1u, _atrousPong!, _halfRes ? _atrousPing! : _indirectGi!)
+            (2u, wide, _atrousPing!, _atrousPong!),
+            (4u, wide, _atrousPong!, _halfRes ? _atrousPing! : _indirectGi!)
         ];
 
         cmd.SetComputePipeline(_atrousPipeline);
@@ -361,7 +368,7 @@ public sealed class RtFinalGather : IDisposable
         public uint AtmosphereEnabled;
         public uint HalfRes;
         public float RayTMax;
-        public uint Pad0;
+        public uint RayCount;
         public uint Pad1;
         public uint Pad2;
     }
@@ -382,7 +389,7 @@ public sealed class RtFinalGather : IDisposable
         public uint HalfRes;
         public uint HistoryValid;
         public float FgTraceMaxDist;
-        public uint Pad0;
+        public float MaxHistory;
         public uint Pad1;
         public uint Pad2;
     }

@@ -1,6 +1,7 @@
 // Picks the grass patches the camera sees out of the visible chunks, adds the detail patches near it, and sorts them
 // into the buckets that GpuGrass draws.
 import grass_common;
+import r3d_occlusion;
 
 struct GrassCullUniforms
 {
@@ -10,6 +11,8 @@ struct GrassCullUniforms
     float4 Detail;            // inner and outer detail fade end, detail ranks drawn
     float4 Handoff;           // GpuGrass.HandoffParameters
     float4 PatchSizes;        // patch cell size and radius, sub-cell size and radius
+    float4x4 OcclusionViewProj;
+    float4 OcclusionInfo;     // OcclusionHiZ's size and mip count, or zero to cull by the frustum only
 };
 
 // GrassPatch with the seed as an integer, as a float register may change its NaN bits.
@@ -32,6 +35,7 @@ struct ChunkItem
 [[vk::binding(12, 0)]] StructuredBuffer<ChunkItem> Chunks;
 [[vk::binding(10, 0)]] RWStructuredBuffer<PackedPatch> Patches;
 [[vk::binding(21, 0)]] RWStructuredBuffer<uint> Counters;
+[[vk::binding(22, 0)]] Sampler2D OcclusionHiZ;
 
 // Sub-cells in an order where any number of them spreads over the cell.
 static const uint2 DetailSubCells[16] =
@@ -42,11 +46,11 @@ static const uint2 DetailSubCells[16] =
     uint2(1, 0), uint2(3, 2), uint2(3, 0), uint2(1, 2)
 };
 
-bool InFrustum(float3 center, float radius)
+bool IsVisible(float3 center, float radius)
 {
     for (uint i = 0u; i < 6u; i++)
         if (dot(Cull.Planes[i].xyz, center) + Cull.Planes[i].w < -radius) return false;
-    return true;
+    return !HiZOccludesSphere(OcclusionHiZ, Cull.OcclusionInfo, Cull.OcclusionViewProj, center, radius);
 }
 
 void Append(uint bucket, PackedPatch patch)
@@ -73,7 +77,7 @@ void AppendDetail(PackedPatch parent, float parentDistance)
         float2 xz = corner + (float2(cell) + 0.5 + jitter) * Cull.PatchSizes.z;
         float3 center = float3(xz.x, parent.CenterAndRadius.y, xz.y);
         float distance = length(center - Cull.CameraAndFarStart.xyz);
-        if (distance > reach || !InFrustum(center, Cull.PatchSizes.w + 0.85)) continue;
+        if (distance > reach || !IsVisible(center, Cull.PatchSizes.w + 0.85)) continue;
 
         PackedPatch patch;
         patch.CenterAndRadius = float4(center, Cull.PatchSizes.w);
@@ -96,7 +100,7 @@ void computeMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex)
     float3 center = patch.CenterAndRadius.xyz;
     float distance = length(center - Cull.CameraAndFarStart.xyz);
     if (distance >= Cull.LodEnds.z + 4.5 || Cull.Handoff.w / max(distance, 0.5) < Cull.Handoff.z) return;
-    if (!InFrustum(center, Cull.PatchSizes.y + 0.9)) return;
+    if (!IsVisible(center, Cull.PatchSizes.y + 0.9)) return;
 
     Append(distance < Cull.LodEnds.x ? 0u : distance < Cull.LodEnds.y ? 1u : distance < Cull.CameraAndFarStart.w ? 2u : 3u, patch);
     if (distance < Cull.Detail.y + 3.5) AppendDetail(patch, distance);

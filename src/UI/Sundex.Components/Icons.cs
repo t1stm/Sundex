@@ -41,6 +41,16 @@ public static class Icons
     public const string Target = "";
     public const string Image = "";
     public const string ExternalLink = "";
+    public const string Pause = "";
+    public const string Sun = "";
+    public const string User = "";
+    public const string Monitor = "";
+    public const string Map = "";
+    public const string Flashlight = "";
+    public const string ChevronsDown = "";
+    public const string Hand = "";
+    public const string LogOut = "";
+    public const string DoorOpen = "";
 
     /// <summary>Every icon above, for tests that check each one renders.</summary>
     public static readonly (string Name, string Glyph)[] All =
@@ -73,6 +83,16 @@ public static class Icons
         (nameof(VolumeX), VolumeX),
         (nameof(Target), Target),
         (nameof(Image), Image),
-        (nameof(ExternalLink), ExternalLink)
+        (nameof(ExternalLink), ExternalLink),
+        (nameof(Pause), Pause),
+        (nameof(Sun), Sun),
+        (nameof(User), User),
+        (nameof(Monitor), Monitor),
+        (nameof(Map), Map),
+        (nameof(Flashlight), Flashlight),
+        (nameof(ChevronsDown), ChevronsDown),
+        (nameof(Hand), Hand),
+        (nameof(LogOut), LogOut),
+        (nameof(DoorOpen), DoorOpen)
     ];
 }

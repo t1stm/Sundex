@@ -34,7 +34,6 @@ internal sealed class SceneBatches(int bucketCount) : IDisposable
     public GpuBuffer<float> LodSizes { get; } = Storage<float>(BufferUsage.Storage);
 
     public GpuBuffer<uint> VertexTemplate { get; } = Storage<uint>(BufferUsage.Storage);
-    public GpuBuffer<uint> BucketCounts { get; } = Storage<uint>(BufferUsage.Storage | BufferUsage.Indirect);
 
     /// <summary>Rebuilds the batches when the scene or its instance structure changed. Returns whether it did.</summary>
     public bool Update(ICommandList commands, GpuScene scene, MeshPool pool, MaterialTable materials, MeshLods lods, bool transparent)
@@ -103,19 +102,15 @@ internal sealed class SceneBatches(int bucketCount) : IDisposable
 
         BatchCount = batches.Count / 4;
         SlotCount = (int)slot;
-        var bucketCounts = new uint[Buckets.Length];
-        for (var b = 0; b < Buckets.Length; b++) bucketCounts[b] = (uint)Buckets[b].Count;
 
         // Empty storage buffers can't be bound, so each holds at least one element.
         InstanceBatch.SetData(instanceBatch.Length > 0 ? instanceBatch : new uint[1]);
         Batches.SetData(batches.Count > 0 ? batches.ToArray() : new uint[4]);
         LodSizes.SetData(lodSizes.Count > 0 ? lodSizes.ToArray() : new float[1]);
         VertexTemplate.SetData(vertexTemplate.Count > 0 ? vertexTemplate.ToArray() : new uint[5]);
-        BucketCounts.SetData(bucketCounts);
         // Binding uploads them and sets their device addresses.
         commands.SetStorageBuffer(3, InstanceBatch, writable: false);
         commands.SetStorageBuffer(4, Batches, writable: false);
-        commands.SetStorageBuffer(5, BucketCounts, writable: false);
         commands.SetStorageBuffer(6, LodSizes, writable: false);
         return true;
     }
@@ -129,6 +124,5 @@ internal sealed class SceneBatches(int bucketCount) : IDisposable
         Batches.Dispose();
         LodSizes.Dispose();
         VertexTemplate.Dispose();
-        BucketCounts.Dispose();
     }
 }

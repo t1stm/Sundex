@@ -2,6 +2,7 @@ using OpenTK.Mathematics;
 using Sundex.Cook;
 using Sundex.Engine.Renderer.Assets;
 using Sundex.Navigation;
+using Sundex.Reactive;
 using Sundex.Render3D;
 using Sundex.Render3D.Landscape.Levels;
 
@@ -125,8 +126,14 @@ public sealed partial class EditorScene
         _state.NavStatusText.Value = dirtyOnly ? "Baking dirty nav tiles..." : "Baking level navmesh...";
 
         var folder = ActiveLevel.FolderPath;
+        // Posted, not enqueued: a frame runs only one enqueued action, and there's one for each tile.
         var progress = new Progress<float>(p =>
-            Runtime.Enqueue(_ => _state.NavStatusText.Value = $"Baking navmesh... {p * 100f:F0}%"));
+        {
+            Frame.Post(() =>
+            {
+                if (_state.NavBaking.Peek) _state.NavStatusText.Value = $"Baking navmesh... {p * 100f:F0}%";
+            });
+        });
 
         _ = Task.Run(() =>
         {
@@ -138,7 +145,7 @@ public sealed partial class EditorScene
             return count;
         }, ct).ContinueWith(t =>
         {
-            Runtime.Enqueue(_ =>
+            Frame.Post(() =>
             {
                 _state.NavBaking.Value = false;
                 if (t.IsFaulted)

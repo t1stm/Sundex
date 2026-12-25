@@ -19,9 +19,16 @@ public struct ForwardVertex
 
 public ForwardVertex BuildForwardVertex(uint vertex, uint instance)
 {
-    float3 local = LoadPosition(vertex);
-    float3 prevLocal = LoadPrevPosition(vertex);
-    VertexAttributes a = LoadAttributes(vertex);
+    ForwardVertex o = BuildForwardVertex(WholeVertex(vertex), instance);
+    o.Material = LoadMaterialIndex(instance, vertex);
+    return o;
+}
+
+public ForwardVertex BuildForwardVertex(MorphVertex vertex, uint instance)
+{
+    float3 local = vertex.Position();
+    float3 prevLocal = vertex.PrevPosition();
+    VertexAttributes a = vertex.Attributes();
     float4x4 world = LoadTransform(instance);
     float4 worldPos = mul(float4(local, 1.0), world);
     float4 prevWorld = mul(float4(prevLocal, 1.0), LoadPrevTransform(instance));
@@ -30,7 +37,8 @@ public ForwardVertex BuildForwardVertex(uint vertex, uint instance)
     o.Pos = ViewClip(worldPos.xyz);
     o.WorldPos = worldPos.xyz;
     o.Normal = TransformNormal(a.Normal, world);
-    o.Tangent = float4(TransformDirection(a.Tangent.xyz, world), a.Tangent.w);
+    // Simple shading has no normal maps. An output that is always 0 costs nothing.
+    o.Tangent = SimpleShading ? float4(0.0) : float4(TransformDirection(a.Tangent.xyz, world), a.Tangent.w);
     o.Uv = a.Uv;
     o.CurrClip = ViewClipNoJitter(worldPos.xyz);
     o.PrevClip = PrevViewClip(prevWorld.xyz);

@@ -3,6 +3,7 @@ using System.Text.Json;
 using Arch.Core;
 using OpenTK.Mathematics;
 using Sundex.ECS.Components;
+using Sundex.Render3D.Landscape;
 using Sundex.Render3D.Landscape.Levels;
 
 namespace Sundex.ECS;
@@ -15,7 +16,8 @@ public sealed class BuiltInComponentProvider : ISundexComponentProvider
     private static readonly IReadOnlyList<ComponentRegistration> BuiltIns =
     [
         CreateLightEmitterRegistration(),
-        CreateAudioSourceRegistration()
+        CreateAudioSourceRegistration(),
+        CreateGrownTreeRegistration()
     ];
 
     public IReadOnlyList<ComponentRegistration> GetRegistrations() => BuiltIns;
@@ -107,6 +109,50 @@ public sealed class BuiltInComponentProvider : ISundexComponentProvider
             },
             hasOnEntity: (world, entity) => world.Has<LightEmitter>(entity),
             normalizeJson: json => { var c = Read(json); return Write(in c); });
+    }
+
+    private static ComponentRegistration CreateGrownTreeRegistration()
+    {
+        var schema = new ComponentSchema(
+            TypeId: LevelGrownTree.ComponentType,
+            DisplayName: "Grown Tree",
+            Category: "Engine",
+            Gizmo: ComponentGizmo.None,
+            Fields:
+            [
+                new ComponentFieldSchema("Species", "species", "Species", "Tree", ComponentFieldKind.Enum,
+                    EnumNames: Enum.GetNames<TreeKind>(), DefaultValueJson: "\"Oak\""),
+                new ComponentFieldSchema("Age", "age", "Age", "Tree", ComponentFieldKind.Float,
+                    Min: 0, Max: 1, Step: 0.05, DefaultValueJson: "0.7"),
+                new ComponentFieldSchema("Dead", "dead", "Dead", "Tree", ComponentFieldKind.Bool, DefaultValueJson: "false")
+            ]);
+
+        static GrownTree Read(JsonElement json)
+        {
+            var (species, age, dead) = LevelGrownTree.Read(json);
+            return new GrownTree { Species = species, Age = age, Dead = dead };
+        }
+
+        static JsonElement Write(in GrownTree value) =>
+            JsonSerializer.SerializeToElement(new { species = value.Species.ToString(), age = value.Age, dead = value.Dead });
+
+        return new ComponentRegistration(
+            schema,
+            createDefaultJson: () => Write(Read(default)),
+            attachFromJson: (world, entity, json) =>
+            {
+                var comp = Read(json);
+                if (world.Has<GrownTree>(entity)) world.Set(entity, in comp);
+                else world.Add(entity, in comp);
+            },
+            serializeFromEntity: (world, entity) =>
+                world.Has<GrownTree>(entity) ? Write(in world.Get<GrownTree>(entity)) : null,
+            removeFromEntity: (world, entity) =>
+            {
+                if (world.Has<GrownTree>(entity)) world.Remove<GrownTree>(entity);
+            },
+            hasOnEntity: (world, entity) => world.Has<GrownTree>(entity),
+            normalizeJson: json => Write(Read(json)));
     }
 
     private static ComponentRegistration CreateAudioSourceRegistration()

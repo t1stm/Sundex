@@ -21,6 +21,8 @@ public sealed class LevelWatcher : IDisposable
 
         if (Directory.Exists(LevelFolder))
             AddWatcher(LevelFolder, includeSubdirs: false, filterFiles: true);
+        var graphs = Path.Combine(LevelFolder, LevelFile.GraphsDirName);
+        if (Directory.Exists(graphs)) AddWatcher(graphs, includeSubdirs: true, filterFiles: false);
 
         if (importedFolders is not null)
         {

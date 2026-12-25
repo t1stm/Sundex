@@ -40,10 +40,12 @@ internal sealed unsafe partial class VkMemoryAllocator : IDisposable
     public bool IsSharedMemory { get; }
     public VkDevice Device => _vk.Device;
 
-    public VkMemoryAllocation AllocateBuffer(VkBuffer buffer, MemoryPlacement placement, bool deviceAddress = true)
+    public VkMemoryAllocation AllocateBuffer(VkBuffer buffer, MemoryPlacement placement, bool deviceAddress = true, ulong minAlignment = 1)
     {
         VkMemoryRequirements reqs;
         Vk.GetBufferMemoryRequirements(_vk.Device, buffer, &reqs);
+        if (minAlignment > reqs.alignment)
+            reqs.alignment = minAlignment;
 
         var effective = placement == MemoryPlacement.Auto ? MemoryPlacement.Device : placement;
         var typeIndex = ResolveMemoryType(effective, reqs.memoryTypeBits);

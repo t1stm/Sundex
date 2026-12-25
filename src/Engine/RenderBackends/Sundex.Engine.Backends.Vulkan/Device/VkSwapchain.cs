@@ -6,7 +6,7 @@ namespace Sundex.Engine.Backends.Vulkan;
 internal sealed unsafe class VkSwapchain(
     VkPhysicalDevice physicalDevice,
     VkDevice device,
-    VkSurfaceKHR surface,
+    VkSurfaceKHR initialSurface,
     bool hdr,
     bool hasHdrMetadata) : IDisposable
 {
@@ -15,11 +15,19 @@ internal sealed unsafe class VkSwapchain(
     private const float MaxNits = 812f;
 
     private VkSwapchainKHR _swapchain;
+
+    /// <summary>What it presents to. Changing it needs <see cref="Recreate" /> with a size of 0 before.</summary>
+    public VkSurfaceKHR Surface { get; set; } = initialSurface;
+
     private VkImage[] _images = [];
     private VkImageView[] _views = [];
     private VkSemaphore[] _renderFinished = [];
 
     public VkFormat Format { get; private set; }
+
+    /// <summary>Whether a suboptimal swapchain is as good as it gets, because the system rotates the picture.</summary>
+    public bool IsRotated { get; private set; }
+
     public VkExtent2D Extent { get; private set; }
     public bool SupportsTransferSrc { get; private set; }
     public bool IsValid => _swapchain != VkSwapchainKHR.Zero && Extent is { width: > 0, height: > 0 };
@@ -43,7 +51,7 @@ internal sealed unsafe class VkSwapchain(
         }
 
         VkSurfaceCapabilitiesKHR caps;
-        VkGraphicsDevice.Check(Vk.GetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice, surface, &caps),
+        VkGraphicsDevice.Check(Vk.GetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice, Surface, &caps),
             "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
 
         var extent = caps.currentExtent.width != uint.MaxValue
@@ -60,7 +68,7 @@ internal sealed unsafe class VkSwapchain(
             return;
         }
 
-        var fmts = SurfaceFormats(physicalDevice, surface);
+        var fmts = SurfaceFormats(physicalDevice, Surface);
         var chosen = fmts[0];
         foreach (var f in fmts)
         {
@@ -73,13 +81,15 @@ internal sealed unsafe class VkSwapchain(
         if (hdr && FindHdrFormat(fmts) is { } hdrFormat) chosen = hdrFormat;
 
         uint modeCount = 0;
-        Vk.GetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &modeCount, null);
+        Vk.GetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, Surface, &modeCount, null);
         var modes = new VkPresentModeKHR[modeCount];
         fixed (VkPresentModeKHR* pModes = modes)
-            Vk.GetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, surface, &modeCount, pModes);
+            Vk.GetPhysicalDeviceSurfacePresentModesKHR(physicalDevice, Surface, &modeCount, pModes);
 
         var presentMode = PickPresentMode(modes, vsync);
         var minImages = Math.Max(2u, caps.minImageCount);
+        // Android's compositor holds on to the smallest number, and the GPU would wait for the display between frames.
+        if (OperatingSystem.IsAndroid()) minImages++;
         if (caps.maxImageCount > 0) minImages = Math.Min(minImages, caps.maxImageCount);
 
         SupportsTransferSrc = caps.supportedUsageFlags.HasFlag(VkImageUsageFlagBits.ImageUsageTransferSrcBit);
@@ -92,7 +102,7 @@ internal sealed unsafe class VkSwapchain(
         var createInfo = new VkSwapchainCreateInfoKHR
         {
             sType = VkStructureType.StructureTypeSwapchainCreateInfoKhr,
-            surface = surface,
+            surface = Surface,
             minImageCount = minImages,
             imageFormat = chosen.format,
             imageColorSpace = chosen.colorSpace,
@@ -100,7 +110,10 @@ internal sealed unsafe class VkSwapchain(
             imageArrayLayers = 1,
             imageUsage = usage,
             imageSharingMode = VkSharingMode.SharingModeExclusive,
-            preTransform = caps.currentTransform,
+            // A phone held sideways rotates the picture itself then, and the app needn't.
+            preTransform = caps.supportedTransforms.HasFlag(VkSurfaceTransformFlagBitsKHR.SurfaceTransformIdentityBitKhr)
+                ? VkSurfaceTransformFlagBitsKHR.SurfaceTransformIdentityBitKhr
+                : caps.currentTransform,
             compositeAlpha = PickCompositeAlpha(caps.supportedCompositeAlpha),
             presentMode = presentMode,
             clipped = 1,
@@ -118,6 +131,7 @@ internal sealed unsafe class VkSwapchain(
         if (hasHdrMetadata && chosen.colorSpace == VkColorSpaceKHR.ColorSpaceHdr10St2084Ext) SetHdrMetadata();
         Format = chosen.format;
         Extent = extent;
+        IsRotated = createInfo.preTransform != caps.currentTransform;
 
         uint imgCount = 0;
         Vk.GetSwapchainImagesKHR(device, _swapchain, &imgCount, null);

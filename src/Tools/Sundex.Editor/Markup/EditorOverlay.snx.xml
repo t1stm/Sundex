@@ -5,13 +5,20 @@
     <!-- The 3D view fills the window behind this root; everything here floats over it. A click on the
          root itself, or on an empty part of the HUD, reaches the scene. -->
     <flex class="editor-root" pointer-events="Children">
-      <editor-viewport-hud/>
+      <if condition="{!(Context.Graphs.Open.Value &amp;&amp; Context.Graphs.Maximized.Value)}">
+        <editor-viewport-hud/>
+      </if>
       <toast-host id="toasts" class="toasts"/>
       <editor-toolbar/>
       <editor-outliner/>
-      <flex class="tool-dock-row">
-        <editor-tool-dock/>
-      </flex>
+      <if condition="{!Context.Graphs.Open.Value}">
+        <flex class="tool-dock-row">
+          <editor-tool-dock/>
+        </flex>
+      </if>
+      <if condition="{Context.Graphs.Open.Value}">
+        <editor-graph-panel/>
+      </if>
       <editor-inspector/>
       <editor-status-bar/>
     </flex>

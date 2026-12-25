@@ -32,6 +32,32 @@ struct DistantTreeForwardVertex
 
 groupshared DistantTreeSurvivorGpu sTrees[64];
 
+DistantTreeForwardVertex treeVertex(DistantTreeSurvivorGpu rec, uint corner)
+{
+    float3 basePos = rec.BaseHeight.xyz;
+    float height = rec.BaseHeight.w;
+    float2 rightXZ = rec.RightHalfWidth.xy;
+    float halfWidth = rec.RightHalfWidth.z;
+    float3 right = float3(rightXZ.x, 0.0, rightXZ.y);
+    float3 toCam = float3(rightXZ.y, 0.0, -rightXZ.x);
+
+    float sideSign = (corner & 1u) == 0u ? -1.0 : 1.0;
+    float topFrac = (corner >= 2u) ? 1.0 : 0.0;
+
+    float3 worldPos = basePos + right * (sideSign * halfWidth) + float3(0.0, topFrac * height, 0.0);
+
+    DistantTreeForwardVertex o;
+    o.Pos = ViewClip(worldPos);
+    o.WorldPos = worldPos;
+    o.Uv = float2(sideSign, topFrac);
+    o.CurrClip = ViewClipNoJitter(worldPos);
+    o.PrevClip = PrevViewClip(worldPos);
+    o.RightVec = right;
+    o.ToCamVec = toCam;
+    o.Meta = rec.Meta;
+    return o;
+}
+
 [shader("mesh")]
 [outputtopology("triangle")]
 [numthreads(128, 1, 1)]
@@ -57,35 +83,7 @@ void meshMain(
     GroupMemoryBarrierWithGroupSync();
 
     uint vertCount = treeCount * 4u;
-    for (uint v = gtid; v < vertCount; v += 128u)
-    {
-        uint treeIdx = v >> 2u;
-        uint corner = v & 3u;
-        DistantTreeSurvivorGpu rec = sTrees[treeIdx];
-
-        float3 basePos = rec.BaseHeight.xyz;
-        float height = rec.BaseHeight.w;
-        float2 rightXZ = rec.RightHalfWidth.xy;
-        float halfWidth = rec.RightHalfWidth.z;
-        float3 right = float3(rightXZ.x, 0.0, rightXZ.y);
-        float3 toCam = float3(rightXZ.y, 0.0, -rightXZ.x);
-
-        float sideSign = (corner & 1u) == 0u ? -1.0 : 1.0;
-        float topFrac = (corner >= 2u) ? 1.0 : 0.0;
-
-        float3 worldPos = basePos + right * (sideSign * halfWidth) + float3(0.0, topFrac * height, 0.0);
-
-        DistantTreeForwardVertex o;
-        o.Pos = ViewClip(worldPos);
-        o.WorldPos = worldPos;
-        o.Uv = float2(sideSign, topFrac);
-        o.CurrClip = ViewClipNoJitter(worldPos);
-        o.PrevClip = PrevViewClip(worldPos);
-        o.RightVec = right;
-        o.ToCamVec = toCam;
-        o.Meta = rec.Meta;
-        verts[v] = o;
-    }
+    for (uint v = gtid; v < vertCount; v += 128u) verts[v] = treeVertex(sTrees[v >> 2u], v & 3u);
 
     if (gtid < treeCount * 2u)
     {
@@ -95,6 +93,17 @@ void meshMain(
             ? uint3(baseV, baseV + 1u, baseV + 2u)
             : uint3(baseV + 1u, baseV + 3u, baseV + 2u);
     }
+}
+
+// The same group as one instance, for GPUs without mesh shaders.
+[shader("vertex")]
+DistantTreeForwardVertex vertexMain(uint vertex : SV_VertexID, uint group : SV_InstanceID)
+{
+    uint tree = group * 64u + (vertex >> 2u);
+    if (tree < min(IndirectArgs[3], DrawInfo.MaxSurvivors)) return treeVertex(Survivors[tree], vertex & 3u);
+    DistantTreeForwardVertex o = (DistantTreeForwardVertex)0;
+    o.Pos = OutsideClip;
+    return o;
 }
 
 [shader("fragment")]

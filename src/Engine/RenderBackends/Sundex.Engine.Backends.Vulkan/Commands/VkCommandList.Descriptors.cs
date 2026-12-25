@@ -21,8 +21,8 @@ internal unsafe partial class VkCommandList
 
         var bindings = shaderRes.Reflection.Bindings;
         var count = 0;
-        foreach (var b in bindings)
-            if (b.Set == 0)
+        for (var i = 0; i < bindings.Count; i++)
+            if (bindings[i].Set == 0)
                 count++;
         if (count == 0 && !shaderRes.UsesBindless) return;
 
@@ -33,8 +33,9 @@ internal unsafe partial class VkCommandList
         var asHandles = stackalloc VkAccelerationStructureKHR[count];
         var writeCount = 0;
 
-        foreach (var b in bindings)
+        for (var i = 0; i < bindings.Count; i++)
         {
+            var b = bindings[i];
             if (b.Set != 0) continue;
             switch (b.Type)
             {
@@ -135,7 +136,14 @@ internal unsafe partial class VkCommandList
         }
 
         if (writeCount == 0) return;
-        if (device.IsVulkan14)
+        if (device.PoolsDescriptors)
+        {
+            var set = device.CurrentFrame.AllocateDescriptorSet(shaderRes.Set0Layout);
+            for (var i = 0; i < writeCount; i++) writes[i].dstSet = set;
+            Vk.UpdateDescriptorSets(device.Device, (uint)writeCount, writes, 0, null);
+            Vk.CmdBindDescriptorSets(MainCommandBuffer, bindPoint, pipeLayout, 0, 1, &set, 0, null);
+        }
+        else if (device.IsVulkan14)
             Vk.CmdPushDescriptorSet(MainCommandBuffer, bindPoint, pipeLayout, 0, (uint)writeCount, writes);
         else
             Vk.CmdPushDescriptorSetKHR(MainCommandBuffer, bindPoint, pipeLayout, 0, (uint)writeCount, writes);

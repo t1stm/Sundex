@@ -76,7 +76,8 @@ public sealed partial class ReferenceRenderer3D
         if (_lightMapsActive)
         {
             _lightMaps ??= new LightShadowCubes(_shaders.LightShadowMap);
-            _lightShadowReach = _lightMaps.Prepare(_scene, cameraPosition, RtLightShadowDistance, RtLightSourceRadius);
+            _lightShadowReach = _lightMaps.Prepare(_scene, cameraPosition, RtLightShadowDistance, RtLightSourceRadius, MeshDetail,
+                SimpleShading ? RenderRates.SimpleLightShadowMapDraws : RenderRates.LightShadowMapDraws);
         }
         if (!enabled)
         {

@@ -24,6 +24,22 @@ struct ShrubForwardVertex
     nointerpolation float Tint : TEXCOORD5;
 };
 
+float groupScale(ShrubInstance shrub)
+{
+    return shrubScale(shrub) * lerp(1.0, 0.72, seasonSnowWeight(DrawInfo.Season));
+}
+
+ShrubForwardVertex groupVertex(ShrubInstance shrub, float scale, uint lane)
+{
+    ShrubForwardVertex o;
+    o.WorldPos = shrubVertex(shrub, scale, lane, o.Normal, o.Height);
+    o.Pos = ViewClip(o.WorldPos);
+    o.CurrClip = ViewClipNoJitter(o.WorldPos);
+    o.PrevClip = PrevViewClip(o.WorldPos);
+    o.Tint = float((shrub.Seed >> 24u) & 255u) * (1.0 / 255.0);
+    return o;
+}
+
 [shader("mesh")]
 [outputtopology("triangle")]
 [numthreads(64, 1, 1)]
@@ -31,24 +47,27 @@ void meshMain(uint3 group : SV_GroupID, uint lane : SV_GroupIndex,
     OutputVertices<ShrubForwardVertex, ShrubVertices> vertices, OutputIndices<uint3, ShrubTriangles> triangles)
 {
     ShrubInstance shrub = Shrubs[group.x];
-    float scale = shrubScale(shrub) * lerp(1.0, 0.72, seasonSnowWeight(DrawInfo.Season));
+    float scale = groupScale(shrub);
     if (scale < 0.015)
     {
         SetMeshOutputCounts(0u, 0u);
         return;
     }
     SetMeshOutputCounts(ShrubVertices, ShrubTriangles);
-    if (lane < ShrubVertices)
-    {
-        ShrubForwardVertex o;
-        o.WorldPos = shrubVertex(shrub, scale, lane, o.Normal, o.Height);
-        o.Pos = ViewClip(o.WorldPos);
-        o.CurrClip = ViewClipNoJitter(o.WorldPos);
-        o.PrevClip = PrevViewClip(o.WorldPos);
-        o.Tint = float((shrub.Seed >> 24u) & 255u) * (1.0 / 255.0);
-        vertices[lane] = o;
-    }
+    if (lane < ShrubVertices) vertices[lane] = groupVertex(shrub, scale, lane);
     if (lane < ShrubTriangles) triangles[lane] = shrubTriangle(lane);
+}
+
+// The same group as one instance, for GPUs without mesh shaders.
+[shader("vertex")]
+ShrubForwardVertex vertexMain(uint vertex : SV_VertexID, uint group : SV_InstanceID)
+{
+    ShrubInstance shrub = Shrubs[group];
+    float scale = groupScale(shrub);
+    if (scale >= 0.015) return groupVertex(shrub, scale, shrubTriangle(vertex / 3u)[vertex % 3u]);
+    ShrubForwardVertex o = (ShrubForwardVertex)0;
+    o.Pos = OutsideClip;
+    return o;
 }
 
 [shader("fragment")]

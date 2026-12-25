@@ -46,6 +46,9 @@ public abstract class AudioDevice(ILogger logger) : IDisposable
     /// <summary>True while a browser keeps the page's audio locked until a gesture. Always false on desktop.</summary>
     public abstract bool Suspended { get; }
 
+    /// <summary>Stops the output, such as while the app is in the background, or starts it again where it was.</summary>
+    public abstract void SetPaused(bool paused);
+
     /// <summary>Master gain over everything on the device: 1 leaves it as it is, past 1 amplifies.</summary>
     public abstract float Volume { get; set; }
 

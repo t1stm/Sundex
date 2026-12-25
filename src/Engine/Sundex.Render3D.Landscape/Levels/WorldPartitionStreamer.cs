@@ -304,16 +304,21 @@ public sealed class WorldPartitionStreamer : IDisposable
                 {
                     allHandles.Add(lod0[s].Mesh);
                     subMatMap[s] = lod0[s].Material;
+                    if (!isHlod && lod0[s].Material < mesh.Materials.Length
+                                && mesh.Materials[lod0[s].Material] is { AlphaMode: CookedAlphaMode.Opaque, HeightTexture: { } height } material)
+                        _scene.Reliefs.Add(lod0[s].Mesh, mesh, s, MaterialRecord.Texture(AcquireDecodedTexture(decoded.Textures, height, srgb: false, texKeys)), material.HeightDepth);
                 }
+                var lodSize = float.MaxValue;
                 for (var l = 0; l < extraLods.Length; l++)
                 {
+                    lodSize = MeshLods.ScreenSize(extraLods[l].ScreenError, l, lodSize);
                     for (var s = 0; s < extraLods[l].Submeshes.Length; s++)
                     {
                         allHandles.Add(extraLods[l].Submeshes[s]);
                         if (s < lod0.Length)
                         {
                             var prev = l == 0 ? lod0[s].Mesh : extraLods[l - 1].Submeshes[s];
-                            _scene.Lods.Link(prev, extraLods[l].Submeshes[s], Math.Clamp(extraLods[l].ScreenError * 4f, 0.01f, 0.8f));
+                            _scene.Lods.Link(prev, extraLods[l].Submeshes[s], lodSize);
                         }
                     }
                 }
@@ -369,6 +374,7 @@ public sealed class WorldPartitionStreamer : IDisposable
 
         _refMeshes.Remove(assetPath);
         _scene.MeshPool.Free(rm.AllHandles);
+        _scene.Reliefs.Remove(rm.AllHandles);
         foreach (var texKey in rm.TextureKeys)
         {
             if (_refTextures.TryGetValue(texKey, out var rt))
@@ -563,6 +569,7 @@ public sealed class WorldPartitionStreamer : IDisposable
     {
         if (!_refMeshes.Remove(assetPath, out var rm)) return;
         _scene.MeshPool.Free(rm.AllHandles);
+        _scene.Reliefs.Remove(rm.AllHandles);
         foreach (var texKey in rm.TextureKeys)
         {
             if (_refTextures.TryGetValue(texKey, out var rt))
@@ -767,7 +774,7 @@ public sealed class WorldPartitionStreamer : IDisposable
                             var dir = Path.GetDirectoryName(job.AssetPath!)?.Replace('\\', '/') ?? "";
                             foreach (var mat in mesh.Materials)
                             {
-                                foreach (var uri in (ReadOnlySpan<string?>)[mat.BaseColorTexture, mat.NormalTexture, mat.MetallicRoughnessTexture])
+                                foreach (var uri in (ReadOnlySpan<string?>)[mat.BaseColorTexture, mat.NormalTexture, mat.MetallicRoughnessTexture, mat.HeightTexture])
                                 {
                                     if (string.IsNullOrWhiteSpace(uri) || textures.ContainsKey(uri)) continue;
                                     var ktxName = Path.ChangeExtension(Uri.UnescapeDataString(uri), ".ktx2");

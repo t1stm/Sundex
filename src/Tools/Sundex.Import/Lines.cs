@@ -224,12 +224,17 @@ internal static class Lines
         return inside;
     }
 
-    public static float DistanceTo(List<Vector2> outline, Vector2 at)
+    public static float DistanceTo(List<Vector2> outline, Vector2 at) => Distance(outline, at, isClosed: true);
+
+    /// <summary>How far a place is from a line that doesn't go back to its start.</summary>
+    public static float DistanceToLine(List<Vector2> line, Vector2 at) => Distance(line, at, isClosed: false);
+
+    private static float Distance(List<Vector2> points, Vector2 at, bool isClosed)
     {
         var nearest = float.MaxValue;
-        for (int i = 0, j = outline.Count - 1; i < outline.Count; j = i++)
+        for (int i = isClosed ? 0 : 1, j = isClosed ? points.Count - 1 : 0; i < points.Count; j = i++)
         {
-            var (a, along) = (outline[j], outline[i] - outline[j]);
+            var (a, along) = (points[j], points[i] - points[j]);
             var t = Math.Clamp(Vector2.Dot(at - a, along) / MathF.Max(along.LengthSquared, 1e-6f), 0f, 1f);
             nearest = MathF.Min(nearest, (a + along * t - at).LengthSquared);
         }

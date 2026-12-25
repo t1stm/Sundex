@@ -29,7 +29,7 @@
               <details class="group" open="{true}">
                 <outliner-row class="group-head" row-key="unparent">
                   <label class="group-title" value="Objects"/>
-                  <label class="group-count" value="{Context.OutlinerRows.Value.Count.ToString()}"/>
+                  <label class="group-count" value="{Context.OutlinerCount.Value.ToString()}"/>
                   <panel class="spacer"/>
                   <tooltip text="Add">
                     <button class="add-btn" on.click="{b => Context.OnAddMenu?.Invoke(&quot;objects&quot;, b)}"><label class="icon" value="{EditorIcons.Plus}"/></button>
@@ -55,6 +55,9 @@
                     </tooltip>
                   </outliner-row>
                 </each>
+                <if condition="{Context.OutlinerCount.Value &gt; Context.OutlinerRows.Value.Count}">
+                  <label class="hint" value="{(Context.OutlinerCount.Value - Context.OutlinerRows.Value.Count) + &quot; more. Search to list them.&quot;}"/>
+                </if>
               </details>
               <details class="group" open="{true}">
                 <flex class="group-head">
@@ -110,7 +113,7 @@
               <details class="group" open="{true}">
                 <flex class="group-head">
                   <label class="group-title" value="Water"/>
-                  <label class="group-count" value="{Context.WaterBodyRows.Value.Count.ToString()}"/>
+                  <label class="group-count" value="{Context.WaterBodyCount.Value.ToString()}"/>
                   <panel class="spacer"/>
                   <tooltip text="Add">
                     <button class="add-btn" on.click="{b => Context.OnAddMenu?.Invoke(&quot;water&quot;, b)}"><label class="icon" value="{EditorIcons.Plus}"/></button>

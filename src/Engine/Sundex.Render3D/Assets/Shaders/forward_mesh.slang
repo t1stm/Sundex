@@ -50,10 +50,12 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex,
     meshlet = payload.Meshlets[groupId.x];
     instance = payload.Instances[groupId.x];
 #endif
+    float morph = DrawnMorph(instance);
+    instance = DrawnInstance(instance);
     Meshlet m = LoadMeshlet(meshlet);
     SetMeshOutputCounts(m.VertexCount, m.TriangleCount);
     if (lane < m.VertexCount)
-        verts[lane] = BuildForwardVertex(LoadMeshletVertex(m.VertexOffset + lane), instance);
+        verts[lane] = BuildForwardVertex(LoadMorphVertex(m.VertexOffset + lane, morph), instance);
     for (uint t = lane; t < m.TriangleCount; t += 64u)
         tris[t] = LoadMeshletTriangle(m, t);
 }

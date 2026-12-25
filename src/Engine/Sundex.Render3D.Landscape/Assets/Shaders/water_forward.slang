@@ -8,6 +8,9 @@ import r3d_lighting;
 import r3d_atmosphere;
 import wind_field;
 import water_common;
+#ifdef RT_REFLECTIONS
+import r3d_rt_reflection;
+#endif
 
 [[vk::binding(10, 0)]] ConstantBuffer<WaterFrameUniforms> WaterFrame;
 [[vk::binding(11, 0)]] StructuredBuffer<WaterBodyParamsGpu> WaterBodies;
@@ -98,14 +101,27 @@ float2 waterScreenUv(float4 clip)
     return float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
 }
 
+// False on Android: Turnip gives a pixel beside the water's edge garbage there, which bloom spreads over the picture.
+[SpecializationConstant] const bool AverageQuads = true;
+
+// The mean over the 2x2 pixels that are shaded together. Ripples scatter neighbouring reflected rays over leaves and the
+// gaps between them, which shows as dots.
+float3 quadAverage(float3 value, float2 pixel)
+{
+    float2 side = 0.5 - float2(uint2(pixel) & 1u); // to the other pixel's half way
+    value += ddx_fine(value) * side.x;
+    return value + ddy_fine(value) * side.y;
+}
+
 // Follows a reflected ray over SceneDepth, in steps that grow with the distance, to the shore across a lake.
 float4 traceWaterSsr(float3 worldPos, float3 reflDir)
 {
-    const float growth = 1.24;
+    const float growth = SimpleShading ? 1.6 : 1.24;
+    const int steps = SimpleShading ? 14 : 34;
     float nearP = Frame.CameraPosNear.w;
     float before = 0.0;
     float t = 0.35;
-    for (int i = 0; i < 34; i++)
+    for (int i = 0; i < steps; i++)
     {
         float4 clip = ViewClip(worldPos + reflDir * t);
         if (clip.w <= nearP)
@@ -297,7 +313,15 @@ float4 fragmentMain(WaterVertOut i, bool isFrontFace : SV_IsFrontFace) : SV_Targ
     }
 
     float4 ssr = traceWaterSsr(i.WorldPos, R);
-    float3 reflection = lerp(skyRefl, ssr.rgb, ssr.a);
+    float3 offScreen = skyRefl;
+#ifdef RT_REFLECTIONS
+    // The scene on screen has more in it than the traced one, such as grass, so rays only fill in what isn't on screen.
+    float3 traced;
+    if (ssr.a < 0.999 && TraceReflection(i.WorldPos + float3(0.0, 0.02, 0.0), R, camDist, unseen, traced))
+        offScreen = traced;
+#endif
+    float3 reflection = lerp(offScreen, ssr.rgb, ssr.a);
+    if (AverageQuads && !SimpleShading) reflection = quadAverage(reflection, i.Pos.xy);
 
     float3 color = lerp(refracted, reflection, fresnel);
 

@@ -71,7 +71,10 @@ public sealed partial class ReferenceRenderer3D
         cmd.SetTexture(2, res.GetTexture(_hPostColor), Sampler.LinearClamp);
         // The threshold follows auto exposure, so the moon and bright stars still bloom at night.
         var threshold = BloomThreshold / MathF.Pow(2f, AutoExposureEv);
-        cmd.PushConstants(new BloomPush { Threshold = threshold, Knee = threshold * 0.5f, Clamp = 64f });
+        // A window seen from a dark room by day is many stops too bright. The clamp drops faster than exposure rises, or
+        // its glow would hide the wall around it.
+        var clamp = 64f * MathF.Pow(2f, -1.4f * DeepShadeExposureStrength * MathF.Max(AutoExposureEv, 0f));
+        cmd.PushConstants(new BloomPush { Threshold = threshold, Knee = threshold * 0.5f, Clamp = clamp });
         cmd.Draw(3);
         cmd.EndPass();
 

@@ -26,6 +26,8 @@ public static class LevelFile
     public const string LegacyManifestFileName = "level.json";
     public const string LegacyChunksFileName = "chunks.bin";
     public const string AssetsDirName = "Assets";
+    public const string GraphsDirName = "Graphs";
+    public const string GraphExtension = ".snx.graph";
     public const string BundleExtension = SnxArchive.LevelExtension;
 
     /// <summary>The editor's recovery snapshots inside a level folder, left out of exports.</summary>
@@ -56,7 +58,9 @@ public static class LevelFile
         var chunks = new List<LevelChunk>(level.ChunkCount);
         chunks.AddRange(level.Chunks);
         chunks.Sort((a, b) => a.Coord.Y != b.Coord.Y ? a.Coord.Y.CompareTo(b.Coord.Y) : a.Coord.X.CompareTo(b.Coord.X));
-        return new LevelSnapshot(ToDto(level), chunks, [.. level.ChunksOnTop], level.Ground, level.Plots);
+        var removed = level.SavedGraphs.Where(path => !level.Graphs.ContainsKey(path)).ToArray();
+        level.SavedGraphs.UnionWith(level.Graphs.Keys);
+        return new LevelSnapshot(ToDto(level), chunks, [.. level.ChunksOnTop], level.Ground, level.Plots, [.. level.Graphs], removed);
     }
 
     /// <summary>A level's saved state, taken by <see cref="Capture" />.</summary>
@@ -69,8 +73,14 @@ public static class LevelFile
         private readonly RealGround? _ground;
         private readonly LevelPlots? _plots;
 
-        internal LevelSnapshot(LevelDto dto, List<LevelChunk> chunks, List<LevelChunk> onTop, RealGround? ground, LevelPlots? plots)
+        private readonly KeyValuePair<string, string>[] _graphs;
+        private readonly string[] _removedGraphs;
+
+        internal LevelSnapshot(LevelDto dto, List<LevelChunk> chunks, List<LevelChunk> onTop, RealGround? ground, LevelPlots? plots,
+            KeyValuePair<string, string>[] graphs, string[] removedGraphs)
         {
+            _graphs = graphs;
+            _removedGraphs = removedGraphs;
             _dto = dto;
             _ground = ground;
             _plots = plots;
@@ -115,9 +125,16 @@ public static class LevelFile
             var plotsPath = Path.Combine(fullFolder, PlotsFileName);
             if (_ground is not null) WriteAtomic(groundPath, _ground.Encode());
             if (_plots is not null) WriteAtomic(plotsPath, _plots.Encode());
+            foreach (var (path, json) in _graphs)
+            {
+                var graphPath = ResolveAssetPath(fullFolder, path);
+                Directory.CreateDirectory(Path.GetDirectoryName(graphPath)!);
+                WriteAtomic(graphPath, Encoding.UTF8.GetBytes(json));
+            }
             WriteAtomic(Path.Combine(fullFolder, ManifestFileName), SerializeManifestBytes());
             if (_ground is null) TryDelete(groundPath);
             if (_plots is null) TryDelete(plotsPath);
+            foreach (var path in _removedGraphs) TryDelete(ResolveAssetPath(fullFolder, path));
 
             var onTopPath = Path.Combine(fullFolder, ChunksOnTopFileName);
             if (SerializeChunksOnTopBytes() is { } onTop) WriteAtomic(onTopPath, onTop);
@@ -241,6 +258,11 @@ public static class LevelFile
             if (!File.Exists(plotsPath)) throw new InvalidDataException($"{PlotsFileName} is missing in {fullFolder}.");
             level.Plots = LevelPlots.Decode(File.ReadAllBytes(plotsPath));
         }
+        var graphsDir = Path.Combine(fullFolder, GraphsDirName);
+        if (Directory.Exists(graphsDir))
+            foreach (var file in Directory.EnumerateFiles(graphsDir, "*" + GraphExtension, SearchOption.AllDirectories))
+                level.Graphs[Path.GetRelativePath(fullFolder, file).Replace('\\', '/')] = File.ReadAllText(file);
+        level.SavedGraphs.UnionWith(level.Graphs.Keys);
 
         var onTopPath = Path.Combine(fullFolder, ChunksOnTopFileName);
         var onTop = File.Exists(onTopPath) ? File.ReadAllBytes(onTopPath) : null;
@@ -329,6 +351,9 @@ public static class LevelFile
             if (!archive.Contains(PlotsFileName)) throw new InvalidDataException($"Level archive '{archivePath}' is missing {PlotsFileName}.");
             level.Plots = LevelPlots.Decode(archive.ReadBytes(PlotsFileName));
         }
+        foreach (var entry in archive.Entries)
+            if (entry.Path.StartsWith(GraphsDirName + "/", StringComparison.Ordinal) && entry.Path.EndsWith(GraphExtension, StringComparison.OrdinalIgnoreCase))
+                level.Graphs[entry.Path] = Encoding.UTF8.GetString(archive.ReadBytes(entry.Path));
 
         List<LevelChunk> chunks = [];
         if (loadChunks && archive.Contains(ChunksFileName))
@@ -375,6 +400,7 @@ public static class LevelFile
             if (mat.AlbedoTexture.Length > 0) LevelAssetResolver.ValidateReference(mat.AlbedoTexture, level.Imports);
             if (mat.NormalTexture.Length > 0) LevelAssetResolver.ValidateReference(mat.NormalTexture, level.Imports);
             if (mat.OrmTexture.Length > 0) LevelAssetResolver.ValidateReference(mat.OrmTexture, level.Imports);
+            if (mat.HeightTexture.Length > 0) LevelAssetResolver.ValidateReference(mat.HeightTexture, level.Imports);
         }
         foreach (var obj in level.Objects)
         {
@@ -498,6 +524,7 @@ public static class LevelFile
                 RoughnessHigh = mat.RoughnessHigh,
                 Grass = mat.Grass,
                 Trees = mat.Trees,
+                GrassHeight = mat.GrassHeight != 1f ? mat.GrassHeight : null,
                 Snow = mat.Snow,
                 Scale = mat.Settings.Scale,
                 WarpStrength = mat.Settings.WarpStrength,
@@ -510,6 +537,7 @@ public static class LevelFile
                 AlbedoTexture = mat.AlbedoTexture.Length > 0 ? mat.AlbedoTexture.Replace('\\', '/') : null,
                 NormalTexture = mat.NormalTexture.Length > 0 ? mat.NormalTexture.Replace('\\', '/') : null,
                 OrmTexture = mat.OrmTexture.Length > 0 ? mat.OrmTexture.Replace('\\', '/') : null,
+                HeightTexture = mat.HeightTexture.Length > 0 ? mat.HeightTexture.Replace('\\', '/') : null,
                 TileMeters = mat.Variant == SurfaceMaterialVariant.Textured ? mat.TileMeters : null
             });
         }
@@ -537,7 +565,8 @@ public static class LevelFile
                 Collider = ColliderToJson(o.Collider),
                 ClearVegetationPadding = o.ClearVegetationPadding > 0f ? o.ClearVegetationPadding : null,
                 Properties = o.Properties.Count > 0 ? new Dictionary<string, JsonElement>(o.Properties) : null,
-                Components = o.Components.Count > 0 ? ToComponentDtos(o.Components) : null
+                Components = o.Components.Count > 0 ? ToComponentDtos(o.Components) : null,
+                Graphs = LevelGraphRef.ToDtos(o.Graphs)
             });
         }
 
@@ -912,6 +941,7 @@ public static class LevelFile
             Probes = probes,
             OffMeshLinks = offMeshLinks,
             Bookmarks = bookmarks.Count > 0 ? bookmarks : null,
+            Junctions = level.Junctions.Count > 0 ? level.Junctions.ConvertAll(JunctionDto.From) : null,
             PrefabInstances = prefabInstances,
             VegetationExclusions = exclusions
         };
@@ -1094,9 +1124,11 @@ public static class LevelFile
                 var albedoTex = m.AlbedoTexture?.Replace('\\', '/') ?? "";
                 var normalTex = m.NormalTexture?.Replace('\\', '/') ?? "";
                 var ormTex = m.OrmTexture?.Replace('\\', '/') ?? "";
+                var heightTex = m.HeightTexture?.Replace('\\', '/') ?? "";
                 if (albedoTex.Length > 0) LevelAssetResolver.ValidateReference(albedoTex, level.Imports);
                 if (normalTex.Length > 0) LevelAssetResolver.ValidateReference(normalTex, level.Imports);
                 if (ormTex.Length > 0) LevelAssetResolver.ValidateReference(ormTex, level.Imports);
+                if (heightTex.Length > 0) LevelAssetResolver.ValidateReference(heightTex, level.Imports);
 
                 var template = level.Materials[(byte)variant] ?? level.Materials[SurfaceMaterialTable.BuiltInDirt]!;
                 var settings = new SurfaceMaterialSettings(
@@ -1119,6 +1151,7 @@ public static class LevelFile
                     RoughnessHigh = m.RoughnessHigh ?? template.RoughnessHigh,
                     Grass = Math.Clamp(m.Grass ?? template.Grass, 0f, 1f),
                     Trees = Math.Clamp(m.Trees ?? template.Trees, 0f, 1f),
+                    GrassHeight = Math.Clamp(m.GrassHeight ?? 1f, SurfaceMaterial.MinGrassHeight, SurfaceMaterial.MaxGrassHeight),
                     Snow = Math.Clamp(m.Snow ?? template.Snow, 0f, 2f),
                     Extra0 = m.Extra0 ?? template.Extra0,
                     UnderstoryWeight = Math.Clamp(m.UnderstoryWeight ?? template.UnderstoryWeight, 0f, 1f),
@@ -1127,6 +1160,7 @@ public static class LevelFile
                     AlbedoTexture = albedoTex,
                     NormalTexture = normalTex,
                     OrmTexture = ormTex,
+                    HeightTexture = heightTex,
                     TileMeters = Math.Clamp(m.TileMeters ?? 2.5f, 0.1f, 256f)
                 });
             }
@@ -1190,7 +1224,8 @@ public static class LevelFile
                     Collider = ParseCollider(o.Collider),
                     ClearVegetationPadding = o.ClearVegetationPadding is { } pad && float.IsFinite(pad) && pad >= 0f ? pad : 0f,
                     Properties = o.Properties is null ? new Dictionary<string, JsonElement>() : new Dictionary<string, JsonElement>(o.Properties),
-                    Components = ReadComponents(o.Components, $"object '{o.Name}'")
+                    Components = ReadComponents(o.Components, $"object '{o.Name}'"),
+                    Graphs = LevelGraphRef.FromDtos(o.Graphs)
                 });
             }
 
@@ -1590,6 +1625,17 @@ public static class LevelFile
             }
         }
 
+        if (dto.Junctions is not null)
+        {
+            var junctionIds = new HashSet<Guid>();
+            foreach (var j in dto.Junctions)
+            {
+                var junction = j.ToJunction();
+                if (!junctionIds.Add(junction.Id)) throw new InvalidDataException($"Duplicate junction ID {junction.Id}.");
+                level.Junctions.Add(junction);
+            }
+        }
+
         if (dto.PrefabInstances is not null)
         {
             var instIds = new HashSet<Guid>();
@@ -1850,7 +1896,8 @@ public static class LevelFile
         Properties = ov.Properties is { Count: > 0 } props ? new Dictionary<string, JsonElement>(props) : null,
         RemovedProperties = ov.RemovedProperties is { Count: > 0 } rem ? [.. rem] : null,
         Components = ov.Components is { Count: > 0 } comps ? ToComponentDtos(comps) : null,
-        RemovedComponents = ov.RemovedComponents is { Count: > 0 } remComps ? [.. remComps] : null
+        RemovedComponents = ov.RemovedComponents is { Count: > 0 } remComps ? [.. remComps] : null,
+        Graphs = ov.Graphs is null ? null : LevelGraphRef.ToDtos(ov.Graphs) ?? []
     };
 
     private static PrefabMemberOverride FromOverrideDto(PrefabMemberOverrideDto d) => new()
@@ -1881,7 +1928,8 @@ public static class LevelFile
         Properties = d.Properties is null ? null : new Dictionary<string, JsonElement>(d.Properties),
         RemovedProperties = d.RemovedProperties is null ? null : d.RemovedProperties.Where(k => !string.IsNullOrWhiteSpace(k)).Select(k => k!).ToArray(),
         Components = d.Components is null ? null : ReadComponents(d.Components, "prefab override"),
-        RemovedComponents = d.RemovedComponents is null ? null : d.RemovedComponents.Where(k => !string.IsNullOrWhiteSpace(k)).Select(k => k!).ToArray()
+        RemovedComponents = d.RemovedComponents is null ? null : d.RemovedComponents.Where(k => !string.IsNullOrWhiteSpace(k)).Select(k => k!).ToArray(),
+        Graphs = d.Graphs is null ? null : LevelGraphRef.FromDtos(d.Graphs)
     };
 
     internal static List<ComponentDataDto> ToComponentDtos(IReadOnlyList<LevelComponentData> components)
@@ -1996,6 +2044,7 @@ public static class LevelFile
         public List<ProbeDto>? Probes { get; set; }
         public List<OffMeshLinkDto>? OffMeshLinks { get; set; }
         public List<BookmarkDto>? Bookmarks { get; set; }
+        public List<JunctionDto>? Junctions { get; set; }
         public List<PrefabInstanceDto>? PrefabInstances { get; set; }
         public List<ExclusionDto>? VegetationExclusions { get; set; }
     }
@@ -2099,6 +2148,7 @@ public static class LevelFile
         public float? RoughnessHigh { get; set; }
         public float? Grass { get; set; }
         public float? Trees { get; set; }
+        public float? GrassHeight { get; set; }
         public float? Snow { get; set; }
         public float? Scale { get; set; }
         public float? WarpStrength { get; set; }
@@ -2111,6 +2161,7 @@ public static class LevelFile
         public string? AlbedoTexture { get; set; }
         public string? NormalTexture { get; set; }
         public string? OrmTexture { get; set; }
+        public string? HeightTexture { get; set; }
         public float? TileMeters { get; set; }
     }
 
@@ -2135,6 +2186,7 @@ public static class LevelFile
         public float? ClearVegetationPadding { get; set; }
         public Dictionary<string, JsonElement>? Properties { get; set; }
         public List<ComponentDataDto>? Components { get; set; }
+        public List<LevelGraphRef.Dto>? Graphs { get; set; }
     }
 
     /// <summary>The spline an object follows; see <see cref="SplinePropLink" />.</summary>
@@ -2337,6 +2389,7 @@ public static class LevelFile
         public string?[]? RemovedProperties { get; set; }
         public List<ComponentDataDto>? Components { get; set; }
         public string?[]? RemovedComponents { get; set; }
+        public List<LevelGraphRef.Dto>? Graphs { get; set; }
     }
 
     internal sealed class DecalDto

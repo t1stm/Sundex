@@ -1,6 +1,6 @@
 // Phase 6 RTGI Pass 1: Per-pixel (half-res or full-res) cosine-weighted final gather (Compute RayQuery).
 // Reconstructs world position from resolved depth (_hHiZDepth) and world normal from resolved depth-prepass
-// NormalRoughness target, traces 1 cosine-weighted hemisphere ray per trace pixel, evaluates direct hit
+// NormalRoughness target, traces cosine-weighted hemisphere rays per trace pixel, evaluates direct hit
 // radiance + thin-leaf transmission + recursive multi-bounce from the Phase 5 world-space radiance cache,
 // and outputs raw indirect irradiance (E/Pi) in .rgb and hit distance (hitT) in .a.
 import sundex_bindless;
@@ -41,7 +41,7 @@ struct RtFinalGatherPush
     uint     AtmosphereEnabled;
     uint     HalfRes;
     float    RayTMax;
-    uint     Pad0;
+    uint     RayCount;
     uint     Pad1;
     uint     Pad2;
 };
@@ -111,58 +111,11 @@ bool LookupCacheBounceBda(float3 worldPos, float3 normal, float3 camPos, out flo
     return false;
 }
 
-[shader("compute")]
-[numthreads(8, 8, 1)]
-void computeMain(uint3 tid : SV_DispatchThreadID)
+// The light that one ray brings back, and how far it got.
+float3 TraceGatherRay(float3 origin, float3 rayDir, float rayTMax, float3 camPos, out float hitT)
 {
-    if (tid.x >= Push.TraceWidth || tid.y >= Push.TraceHeight) return;
-
-    uint2 fullSize = uint2(Push.FullWidth, Push.FullHeight);
-    int2 fullPx = RtGatherFullPixel(int2(tid.xy), Push.FrameIndex, Push.HalfRes != 0u, fullSize);
-
-    float depth = DepthTex.Load(int3(fullPx, 0)).r;
-    if (depth <= 1e-6)
-    {
-        OutRawGather[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
-        return;
-    }
-
-    float4 nr = NormalRoughnessTex.Load(int3(fullPx, 0));
-    float nrLenSq = dot(nr.rgb, nr.rgb);
-    if (nrLenSq < 1e-4)
-    {
-        OutRawGather[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
-        return;
-    }
-
-    float3 N = nr.rgb * rsqrt(nrLenSq);
-    bool isFoliage = nr.a > 1.1;
-
-    float3 worldPos = RtGatherWorldPos(fullPx, depth, fullSize, Push.InvViewProj);
-    float3 camPos = Frame.CameraPosNear.xyz;
-    float viewDist = length(worldPos - camPos);
-
-    float rayTMax = Push.RayTMax > 0.0 ? Push.RayTMax : 180.0;
-
-    // Hybrid distance gate: beyond the final-gather fade + 3 m guard band, skip tracing cleanly
-    // (OpaqueForward seamlessly uses the Phase 5 world-space cache out to 95-125 m).
-    if (viewDist > Frame.RtFgFadeEnd + 3.0)
-    {
-        OutRawGather[tid.xy] = float4(0.0, 0.0, 0.0, rayTMax);
-        return;
-    }
-
-    // Wind-animated foliage uses a slightly larger normal offset so swayed cards don't self-hit rest-pose BLASes.
-    float bias = isFoliage
-        ? lerp(0.055, 0.13, saturate(viewDist / 40.0))
-        : lerp(0.02, 0.08, saturate(viewDist / 40.0));
-    float3 origin = worldPos + N * bias;
-
-    float2 xi = SamplePixelR2(tid.xy, Push.FrameIndex);
-    float3 rayDir = SampleCosineHemisphere(N, xi.x, xi.y);
-
     float3 rayRad = float3(0.0);
-    float hitT = rayTMax;
+    hitT = rayTMax;
 
     RtClosestHit hitInfo;
     if (Push.RecordCount > 0u && TraceRtClosestHit(
@@ -213,8 +166,69 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     }
 
     if (any(isnan(rayRad)) || any(isinf(rayRad)))
-        rayRad = float3(0.0);
-    rayRad = min(max(rayRad, float3(0.0)), float3(16.0));
+        return float3(0.0);
+    return min(max(rayRad, float3(0.0)), float3(16.0));
+}
 
-    OutRawGather[tid.xy] = float4(rayRad, hitT);
+[shader("compute")]
+[numthreads(8, 8, 1)]
+void computeMain(uint3 tid : SV_DispatchThreadID)
+{
+    if (tid.x >= Push.TraceWidth || tid.y >= Push.TraceHeight) return;
+
+    uint2 fullSize = uint2(Push.FullWidth, Push.FullHeight);
+    int2 fullPx = RtGatherFullPixel(int2(tid.xy), Push.FrameIndex, Push.HalfRes != 0u, fullSize);
+
+    float depth = DepthTex.Load(int3(fullPx, 0)).r;
+    if (depth <= 1e-6)
+    {
+        OutRawGather[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+        return;
+    }
+
+    float4 nr = NormalRoughnessTex.Load(int3(fullPx, 0));
+    float nrLenSq = dot(nr.rgb, nr.rgb);
+    if (nrLenSq < 1e-4)
+    {
+        OutRawGather[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+        return;
+    }
+
+    float3 N = nr.rgb * rsqrt(nrLenSq);
+    bool isFoliage = nr.a > 1.1;
+
+    float3 worldPos = RtGatherWorldPos(fullPx, depth, fullSize, Push.InvViewProj);
+    float3 camPos = Frame.CameraPosNear.xyz;
+    float viewDist = length(worldPos - camPos);
+
+    float rayTMax = Push.RayTMax > 0.0 ? Push.RayTMax : 180.0;
+
+    // Hybrid distance gate: beyond the final-gather fade + 3 m guard band, skip tracing cleanly
+    // (OpaqueForward seamlessly uses the Phase 5 world-space cache out to 95-125 m).
+    if (viewDist > Frame.RtFgFadeEnd + 3.0)
+    {
+        OutRawGather[tid.xy] = float4(0.0, 0.0, 0.0, rayTMax);
+        return;
+    }
+
+    // Wind-animated foliage uses a slightly larger normal offset so swayed cards don't self-hit rest-pose BLASes.
+    float bias = isFoliage
+        ? lerp(0.055, 0.13, saturate(viewDist / 40.0))
+        : lerp(0.02, 0.08, saturate(viewDist / 40.0));
+    // Also towards the camera: in a corner the depth of one sample, taken for the whole pixel, can lie just behind the other
+    // wall. A ray from there would leave through that wall's back faces and bring daylight into a closed room.
+    float3 origin = worldPos + (N - (worldPos - camPos) / max(viewDist, 1e-3)) * bias;
+
+    // In a dark room few rays find the window, so more of them share the pixel there.
+    uint rayCount = max(Push.RayCount, 1u);
+    float3 sumRad = float3(0.0);
+    float sumT = 0.0;
+    for (uint ray = 0u; ray < rayCount; ray++)
+    {
+        float2 xi = SamplePixelR2(tid.xy, Push.FrameIndex * rayCount + ray);
+        float hitT;
+        sumRad += TraceGatherRay(origin, SampleCosineHemisphere(N, xi.x, xi.y), rayTMax, camPos, hitT);
+        sumT += hitT;
+    }
+    OutRawGather[tid.xy] = float4(sumRad, sumT) / float(rayCount);
 }

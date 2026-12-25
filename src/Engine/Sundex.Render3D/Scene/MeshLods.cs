@@ -29,6 +29,21 @@ public sealed class MeshLods
         Version++;
     }
 
+    /// <summary>
+    ///     The screen size to give <see cref="Link" /> for a cooked level with <paramref name="screenError" />, its error over its
+    ///     size: where the error is about 2 pixels high at 1080p. Always below <paramref name="previous" />, that of the level before it.
+    /// </summary>
+    public static float ScreenSize(float screenError, int extraLodIndex, float previous)
+    {
+        var raw = screenError > 1e-4f
+            ? 0.0025f / screenError
+            : 0.18f / (1 << Math.Min(extraLodIndex, 6));
+        var clamped = Math.Clamp(raw, 0.005f, 0.5f);
+        if (clamped >= previous)
+            clamped = MathF.Max(0.002f, previous * 0.5f);
+        return clamped;
+    }
+
     /// <summary>Removes every registered LOD link.</summary>
     public void Clear()
     {
@@ -52,7 +67,8 @@ public sealed class MeshLods
         Version++;
     }
 
-    internal bool TryGetNext(int mesh, out int next, out float minScreenSize)
+    /// <summary>What <see cref="Link" /> has set for a mesh.</summary>
+    public bool TryGetNext(int mesh, out int next, out float minScreenSize)
     {
         var found = _links.TryGetValue(mesh, out var link);
         (next, minScreenSize) = link;

@@ -6,6 +6,7 @@ using Sundex.Cook;
 using Sundex.Editor.Terrain;
 using Sundex.Render3D.Landscape;
 using Sundex.Render3D.Landscape.Levels;
+using Sundex.Render3D.Landscape.Roads;
 
 namespace Sundex.Editor;
 
@@ -171,6 +172,7 @@ public sealed partial class EditorScene
         {
             _activeSplineId = id;
             _selectedSplinePoint = -1;
+            _state.EditsJunctions.Value = false;
             _state.Tool.Value = EditorTool.Spline;
             _state.RightTab.Value = "spline";
             SyncSplineUi();
@@ -286,6 +288,7 @@ public sealed partial class EditorScene
             Secondary = _state.MatSecondary.Peek,
             Grass = (float)_state.MatGrass.Peek,
             Trees = (float)_state.MatTrees.Peek,
+            GrassHeight = Math.Clamp((float)_state.MatGrassHeight.Peek, SurfaceMaterial.MinGrassHeight, SurfaceMaterial.MaxGrassHeight),
             Snow = (float)_state.MatSnow.Peek,
             Roughness = (float)_state.MatRoughness.Peek,
             RoughnessHigh = (float)_state.MatRoughnessHigh.Peek,
@@ -295,6 +298,7 @@ public sealed partial class EditorScene
             AlbedoTexture = _state.MatAlbedoTex.Peek.Trim(),
             NormalTexture = _state.MatNormalTex.Peek.Trim(),
             OrmTexture = _state.MatOrmTex.Peek.Trim(),
+            HeightTexture = _state.MatHeightTex.Peek.Trim(),
             TileMeters = Math.Clamp((float)_state.MatTileMeters.Peek, 0.1f, 256f)
         };
         if (updated == current) return;
@@ -302,7 +306,8 @@ public sealed partial class EditorScene
         level.Materials.Set(updated);
         var vegChanged = updated.Variant != current.Variant
                          || MathF.Abs(updated.Grass - current.Grass) > 1e-4f
-                         || MathF.Abs(updated.Trees - current.Trees) > 1e-4f;
+                         || MathF.Abs(updated.Trees - current.Trees) > 1e-4f
+                         || MathF.Abs(updated.GrassHeight - current.GrassHeight) > 1e-4f;
         level.NotifyMaterialChanged(affectsVegetation: vegChanged, affectsBark: current.IsBark || updated.IsBark);
         _undo.Push(new MaterialEditCommand(level, current, updated, SyncMaterialsUi));
         if (updated.Name != current.Name || updated.Variant != current.Variant)
@@ -348,27 +353,8 @@ public sealed partial class EditorScene
         void PerformDelete()
         {
             var commands = new List<IUndoCommand>();
-            if (usage > 0)
-            {
-                var chunkChanges = level.RemapMaterialInChunks(id, SurfaceMaterialTable.BuiltInDirt);
-                if (chunkChanges.Count > 0)
-                    commands.Add(new ChunkEditCommand(level, $"Remap '{mat.Name}' chunks", chunkChanges));
-            }
-            for (var s = 0; s < 3; s++)
-            {
-                if (level.TreeBark[s] == id)
-                {
-                    var fallback = (byte)(SurfaceMaterialTable.BuiltInOakBark + s);
-                    level.SetTreeBark(s, fallback);
-                    commands.Add(new TreeBarkEditCommand(level, s, id, fallback, SyncMaterialsUi));
-                }
-            }
-            SplineLayers.RemapMaterial(level, id, SurfaceMaterialTable.BuiltInDirt, commands);
+            RemoveMaterial(mat, commands);
             SyncSplineUi();
-            level.Materials.RemoveCustom(id);
-            level.NotifyMaterialChanged(affectsVegetation: usage > 0, affectsBark: mat.IsBark || usedByBark);
-            commands.Add(new MaterialEditCommand(level, mat, null, SyncMaterialsUi));
-
             _undo.Push(commands.Count == 1 ? commands[0] : new CompositeUndoCommand($"Delete material '{mat.Name}'", commands));
             _state.SelectedMaterialId.Value = SurfaceMaterialTable.BuiltInDirt;
             _state.SyncMaterialsFromLevel(level);
@@ -386,6 +372,29 @@ public sealed partial class EditorScene
         {
             PerformDelete();
         }
+    }
+
+    // What used the material gets the ground's or the tree's usual one.
+    private void RemoveMaterial(SurfaceMaterial mat, List<IUndoCommand> commands)
+    {
+        var level = ActiveLevel;
+        var id = mat.Id;
+        var chunkChanges = level.RemapMaterialInChunks(id, SurfaceMaterialTable.BuiltInDirt);
+        if (chunkChanges.Count > 0)
+            commands.Add(new ChunkEditCommand(level, $"Remap '{mat.Name}' chunks", chunkChanges));
+        var usedByBark = false;
+        for (var s = 0; s < 3; s++)
+        {
+            if (level.TreeBark[s] != id) continue;
+            usedByBark = true;
+            var fallback = (byte)(SurfaceMaterialTable.BuiltInOakBark + s);
+            level.SetTreeBark(s, fallback);
+            commands.Add(new TreeBarkEditCommand(level, s, id, fallback, SyncMaterialsUi));
+        }
+        SplineLayers.RemapMaterial(level, id, SurfaceMaterialTable.BuiltInDirt, commands);
+        level.Materials.RemoveCustom(id);
+        level.NotifyMaterialChanged(affectsVegetation: chunkChanges.Count > 0, affectsBark: mat.IsBark || usedByBark);
+        commands.Add(new MaterialEditCommand(level, mat, null, SyncMaterialsUi));
     }
 
     private void PickMaterialTexture(string channel)
@@ -409,6 +418,7 @@ public sealed partial class EditorScene
                         case "albedo": _state.MatAlbedoTex.Value = relPath; break;
                         case "normal": _state.MatNormalTex.Value = relPath; break;
                         case "orm": _state.MatOrmTex.Value = relPath; break;
+                        case "height": _state.MatHeightTex.Value = relPath; break;
                     }
                     ApplyCompleteMaterialEdit();
                     _state.StatusMessage.Value = $"Cooked {channel} texture '{fileName}'";
@@ -552,6 +562,24 @@ public sealed partial class EditorScene
     {
         if (ActiveSpline() is not { } sp) return;
         var steps = new List<IUndoCommand>();
+        var propCount = RemoveSpline(sp, steps);
+        _activeSplineId = ActiveLevel.Splines.Count > 0 ? ActiveLevel.Splines[0].Id : null;
+        _selectedSplinePoint = -1;
+        _undo.Push(new CompositeUndoCommand($"Delete spline {sp.Name}", steps));
+        SyncMarkersUi();
+        SyncSplineUi();
+        SyncSelectionUi();
+        SyncUndoAndChunksUi();
+        var restored = sp.Stamp is not null ? " and restored the terrain under it" : "";
+        _state.StatusMessage.Value = propCount > 0
+            ? $"Deleted spline '{sp.Name}' with its {propCount} props{restored}"
+            : $"Deleted spline '{sp.Name}'{restored}";
+    }
+
+    /// <summary>Takes a spline out of the level with all that follows it.</summary>
+    /// <returns>How many props went with it.</returns>
+    private int RemoveSpline(LevelSpline sp, List<IUndoCommand> steps)
+    {
         var touched = new List<Guid>();
         // A stamped spline takes its stamp with it: the terrain goes back to how it was, keeping later edits.
         if (sp.Stamp is not null)
@@ -569,23 +597,15 @@ public sealed partial class EditorScene
         steps.Add(new SplineEditCommand(ActiveLevel, ActiveLevel.Splines[idx], null, idx, SyncSplineUi));
         ActiveLevel.Splines.RemoveAt(idx);
         FollowSplines(touched, steps);
-        _activeSplineId = ActiveLevel.Splines.Count > 0 ? ActiveLevel.Splines[0].Id : null;
-        _selectedSplinePoint = -1;
-        _undo.Push(new CompositeUndoCommand($"Delete spline {sp.Name}", steps));
-        SyncMarkersUi();
-        SyncSplineUi();
-        SyncSelectionUi();
-        SyncUndoAndChunksUi();
-        var restored = sp.Stamp is not null ? " and restored the terrain under it" : "";
-        _state.StatusMessage.Value = propCount > 0
-            ? $"Deleted spline '{sp.Name}' with its {propCount} props{restored}"
-            : $"Deleted spline '{sp.Name}'{restored}";
+        FollowJunctions(sp with { Road = null }, [], _ => -1, steps);
+        return propCount;
     }
 
-    private void CommitSplineEdit(LevelSpline before, LevelSpline after)
+    /// <param name="laneMoved">Gives where a lane of the road went, or -1 for one that's gone, when they changed places.</param>
+    private void CommitSplineEdit(LevelSpline before, LevelSpline after, Func<int, int>? laneMoved = null)
     {
         if (before == after) return;
-        PushSplineEdit(TakeBackSplineEdit(before), after);
+        PushSplineEdit(TakeBackSplineEdit(before), after, laneMoved);
         if (!_lastPointer.IsButtonDown(MouseButton.Left)) RefreshOutliner();
     }
 
@@ -602,9 +622,24 @@ public sealed partial class EditorScene
     }
 
     /// <summary>Puts the edited spline in the level with the terrain, props and water that follow it, as one undo step.</summary>
-    private void PushSplineEdit(LevelSpline before, LevelSpline after)
+    private void PushSplineEdit(LevelSpline before, LevelSpline after, Func<int, int>? laneMoved = null)
     {
         var steps = new List<IUndoCommand>();
+        if (!ChangeSpline(before, after, laneMoved, steps)) return;
+        var id = after.Id;
+        NotifyRiverMoved(id);
+        _undo.Push(new SplineChangeCommand(id, $"Edit spline {before.Name}", steps, () =>
+        {
+            NotifyRiverMoved(id);
+            SyncSplineUi();
+        }));
+        SyncSplineUi();
+        SyncUndoAndChunksUi();
+    }
+
+    private bool ChangeSpline(LevelSpline before, LevelSpline after, Func<int, int>? laneMoved, List<IUndoCommand> steps)
+    {
+        var junctions = ChosenJunctionsOf(before);
         var touched = new List<Guid>();
         after = after with { Stamp = before.Stamp };
         if (!ReferenceEquals(before.Points, after.Points) || before.Closed != after.Closed) after = RoadTool.KeepInPlace(before, after);
@@ -618,23 +653,16 @@ public sealed partial class EditorScene
         else
         {
             var idx = ActiveLevel.Splines.FindIndex(s => s.Id == before.Id);
-            if (idx < 0) return;
+            if (idx < 0) return false;
             ActiveLevel.Splines[idx] = after;
             steps.Add(new SplineEditCommand(ActiveLevel, before, after, idx, () => { }));
             touched.Add(after.Id);
         }
         if (paves || before.Closed != after.Closed || before.Stamp is not null || !before.Points.SequenceEqual(after.Points))
             FollowSplines(touched, steps);
-
-        var id = after.Id;
-        NotifyRiverMoved(id);
-        _undo.Push(new SplineChangeCommand(id, $"Edit spline {before.Name}", steps, () =>
-        {
-            NotifyRiverMoved(id);
-            SyncSplineUi();
-        }));
-        SyncSplineUi();
-        SyncUndoAndChunksUi();
+        if (!ReferenceEquals(before.Road?.Lanes, after.Road?.Lanes)) laneMoved ??= i => i;
+        FollowJunctions(after, junctions, laneMoved, steps);
+        return true;
     }
 
     private readonly Dictionary<Guid, LevelSpline> _sculptSplineOriginals = [];
@@ -946,9 +974,11 @@ public sealed partial class EditorScene
 
     // Beyond this many splines, only those near the camera are drawn as lines and can be clicked.
     private const int MaxFarSplines = 500;
-    private const float SplineRange = 500f;
+    private const float SplineRange = SplineTool.SeenFrom;
     private readonly List<LevelSpline> _nearSplines = [];
     private LevelSpline[] _nearSplinesOf = [];
+    private (Vector2 Min, Vector2 Max)[] _nearSplinesBoxes = [];
+    private int _nearSplinesCount = -1;
     private Vector2 _nearSplinesTo;
     private Guid? _nearSplinesActive;
 
@@ -957,23 +987,35 @@ public sealed partial class EditorScene
         var splines = ActiveLevel.Splines;
         if (splines.Count <= MaxFarSplines) return splines;
         var camera = CurrentView().Position.Xz;
-        var same = splines.Count == _nearSplinesOf.Length && _activeSplineId == _nearSplinesActive &&
-                   (camera - _nearSplinesTo).LengthSquared < 16f * 16f;
-        for (var i = 0; same && i < splines.Count; i++) same = ReferenceEquals(splines[i], _nearSplinesOf[i]);
-        if (same) return _nearSplines;
-
-        (_nearSplinesTo, _nearSplinesActive, _nearSplinesOf) = (camera, _activeSplineId, [.. splines]);
-        _nearSplines.Clear();
-        foreach (var spline in splines)
+        if (_nearSplinesOf.Length < splines.Count)
         {
+            Array.Resize(ref _nearSplinesOf, splines.Count + splines.Count / 8);
+            Array.Resize(ref _nearSplinesBoxes, _nearSplinesOf.Length);
+        }
+        var same = splines.Count == _nearSplinesCount && _activeSplineId == _nearSplinesActive &&
+                   (camera - _nearSplinesTo).LengthSquared < 16f * 16f;
+        for (var i = 0; i < splines.Count; i++)
+        {
+            var spline = splines[i];
+            if (ReferenceEquals(spline, _nearSplinesOf[i])) continue;
+            same = false;
             var (min, max) = (new Vector2(float.MaxValue), new Vector2(float.MinValue));
-            for (var i = 0; i < spline.Points.Count; i++)
+            for (var p = 0; p < spline.Points.Count; p++)
             {
-                var at = spline.Points[i].Position.Xz;
+                var at = spline.Points[p].Position.Xz;
                 (min, max) = (Vector2.ComponentMin(min, at), Vector2.ComponentMax(max, at));
             }
-            if (spline.Id == _activeSplineId || (Vector2.Clamp(camera, min, max) - camera).LengthSquared < SplineRange * SplineRange)
-                _nearSplines.Add(spline);
+            (_nearSplinesOf[i], _nearSplinesBoxes[i]) = (spline, (min, max));
+        }
+        if (same) return _nearSplines;
+
+        (_nearSplinesTo, _nearSplinesActive, _nearSplinesCount) = (camera, _activeSplineId, splines.Count);
+        _nearSplines.Clear();
+        for (var i = 0; i < splines.Count; i++)
+        {
+            var (min, max) = _nearSplinesBoxes[i];
+            if ((Vector2.Clamp(camera, min, max) - camera).LengthSquared < SplineRange * SplineRange || splines[i].Id == _activeSplineId)
+                _nearSplines.Add(splines[i]);
         }
         return _nearSplines;
     }
@@ -985,6 +1027,7 @@ public sealed partial class EditorScene
             _activeSplineId = splines.Count > 0 ? splines[0].Id : null;
 
         SyncSplineRows();
+        SyncJunctionUi();
 
         var active = ActiveSpline();
         _state.HasActiveSpline.Value = active is not null;
@@ -997,6 +1040,7 @@ public sealed partial class EditorScene
         }
         SyncRoadUi(active);
         _state.HasSplinePoint.Value = _selectedSplinePoint >= 0 && _selectedSplinePoint < active.Points.Count;
+        SyncEndUi(active);
         if (_state.HasSplinePoint.Peek) _state.SplinePointHeight.Value = Math.Round(active.Points[_selectedSplinePoint].Position.Y, 2);
 
         _state.ActiveSplineName.Value = active.Name;
@@ -1020,6 +1064,11 @@ public sealed partial class EditorScene
 
     private void HandleSplinePress(Vector3 rayOrigin, Vector3 rayDir, bool shiftDown)
     {
+        if (_state.EditsJunctions.Peek)
+        {
+            HandleJunctionPress();
+            return;
+        }
         if (_state.PlacingRoadDetail.Peek is not null && HandleRoadPress()) return;
         // From one end onto the other closes the loop.
         if (_state.ShowSplines.Peek && !shiftDown && ActiveSpline() is { Closed: false, Points.Count: >= 3 } open && ExtendsSpline(open) &&
@@ -1071,13 +1120,17 @@ public sealed partial class EditorScene
                 sp = ActiveSpline()!;
             }
             _selectedRoadDetail = null;
-            var extended = SplineTool.Extend(sp, AtSplineStart(sp), _cursorHit, out _selectedSplinePoint);
-            CommitSplineEdit(sp, extended);
+            CommitSplineEdit(sp, Extended(sp, out _selectedSplinePoint));
             return;
         }
 
         if (HandleRoadPress()) return;
         _selectedRoadDetail = null;
+        if (PickLane())
+        {
+            SyncSplineUi();
+            return;
+        }
         _selectedSplinePoint = -1;
         if (SplineTool.SplineAt(NearSplines(), _cursorHit.Xz) is { } under) _activeSplineId = under.Id;
         else ShowHud("Pick an end of the spline to extend it, or Shift+click to add a point to it", 3f);
@@ -1088,16 +1141,25 @@ public sealed partial class EditorScene
     private bool ExtendsSpline(LevelSpline spline) =>
         spline.Points.Count < 2 || !spline.Closed && (_selectedSplinePoint == 0 || _selectedSplinePoint == spline.Points.Count - 1);
 
+    // To the place under the cursor, or onto the lane of a road there.
+    private LevelSpline Extended(LevelSpline spline, out int added)
+    {
+        var atStart = AtSplineStart(spline);
+        var extended = SplineTool.Extend(RoadAlignment.Release(spline, atStart), atStart, _cursorHit, out added);
+        // The first point couldn't tell which way the road would go.
+        return AttachEnds(extended, atStart || extended.Points.Count == 2, !atStart);
+    }
+
     private bool AtSplineStart(LevelSpline spline) => _selectedSplinePoint == 0 && spline.Points.Count >= 2;
 
     /// <summary>The active spline as a click under the cursor would extend it, or null when it wouldn't.</summary>
     private LevelSpline? NextSplinePoint(out int segment)
     {
         segment = 0;
-        if (_state.Tool.Peek != EditorTool.Spline || !_hasCursorHit || _draggingSpline || _rmbCaptured || _state.PlacingRoadDetail.Peek is not null ||
+        if (_state.Tool.Peek != EditorTool.Spline || _state.EditsJunctions.Peek || !_hasCursorHit || _draggingSpline || _rmbCaptured || _state.PlacingRoadDetail.Peek is not null ||
             _lastPointer.IsButtonDown(MouseButton.Left) || IsShiftDown(_modifiers) ||
             ActiveSpline() is not { Points.Count: > 0 } sp || !ExtendsSpline(sp)) return null;
-        var extended = SplineTool.Extend(sp, AtSplineStart(sp), _cursorHit, out var added);
+        var extended = Extended(sp, out var added);
         segment = Math.Min(added, extended.Points.Count - 2);
         return extended;
     }
@@ -1142,8 +1204,11 @@ public sealed partial class EditorScene
             };
         }
         sp = sp with { Points = pts };
+        if (_dragSplineHandle == SplineHandleKind.Point && !_splineDragLifts)
+            sp = AttachEnds(sp, _selectedSplinePoint == 0, _selectedSplinePoint == pts.Count - 1);
         PushSplineEdit(start, sp);
-        if (pts.Count >= 2) ShowSplineMeasure(ActiveSpline() ?? sp, Math.Min(_selectedSplinePoint, LevelSplineMath.SegmentCount(sp) - 1));
+        if (_endRoad is { } on && _state.EndLane.Peek >= 0) ShowHud($"On lane {_state.EndLane.Peek + 1} of {on.Spline.Name}. Hold Ctrl to place it freely");
+        else if (pts.Count >= 2) ShowSplineMeasure(ActiveSpline() ?? sp, Math.Min(_selectedSplinePoint, LevelSplineMath.SegmentCount(sp) - 1));
     }
 
     private void EditSplinePoint(Func<LevelSplinePoint, LevelSplinePoint> edit)
@@ -1169,10 +1234,11 @@ public sealed partial class EditorScene
     {
         if (_state.Tool.Peek != EditorTool.Spline || ActiveSpline() is not { } sp) return false;
         if (_selectedSplinePoint < 0 || _selectedSplinePoint >= sp.Points.Count) return false;
-        var pts = new List<LevelSplinePoint>(sp.Points);
+        var rest = IsAtRoadEnd(sp, out var atStart) ? RoadAlignment.Release(sp, atStart) : sp;
+        var pts = new List<LevelSplinePoint>(rest.Points);
         pts.RemoveAt(_selectedSplinePoint);
         _selectedSplinePoint = Math.Min(_selectedSplinePoint, pts.Count - 1);
-        CommitSplineEdit(sp, sp with { Points = pts });
+        CommitSplineEdit(sp, rest with { Points = pts });
         return true;
     }
 

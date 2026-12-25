@@ -53,9 +53,13 @@ public sealed partial class EditorScene
 
     private void SyncWaterBodiesUi()
     {
-        var rows = new List<WaterBodyRow>(ActiveLevel.WaterBodies.Count);
-        foreach (var wb in ActiveLevel.WaterBodies)
+        var bodies = ActiveLevel.WaterBodies;
+        var filter = bodies.Count > MaxSplineRows ? _state.OutlinerFilter.Peek.Trim() : "";
+        var rows = new List<WaterBodyRow>(Math.Min(bodies.Count, MaxSplineRows));
+        foreach (var wb in bodies)
         {
+            // As the splines.
+            if (wb.Id != _selectedWaterBodyId && (rows.Count >= MaxSplineRows || !wb.Name.Contains(filter, StringComparison.OrdinalIgnoreCase))) continue;
             var kindLabel = wb.Kind switch
             {
                 WaterBodyKind.River => "river",
@@ -65,6 +69,7 @@ public sealed partial class EditorScene
             rows.Add(new WaterBodyRow(wb.Id, wb.Name, kindLabel, wb.Id == _selectedWaterBodyId, wb.Enabled));
         }
         _state.WaterBodyRows.Value = rows;
+        _state.WaterBodyCount.Value = bodies.Count;
         SyncSelectedWaterBodyUi(SelectedWaterBody);
     }
 
@@ -112,14 +117,23 @@ public sealed partial class EditorScene
     private void GenerateWater()
     {
         var radius = Math.Clamp((float)_state.WaterGenerateRadius.Peek, 50f, 1000f);
-        var water = WaterGenerator.Generate(_runtime.World, _camera.Position.Xz, radius, (float)_state.WaterGenerateWetness.Peek);
-        if (water.Lakes.Count == 0 && water.Streams.Count == 0)
+        var steps = new List<IUndoCommand>();
+        var water = AddGeneratedWater(_camera.Position.Xz, radius, (float)_state.WaterGenerateWetness.Peek, steps);
+        if (steps.Count == 0)
         {
             _state.StatusMessage.Value = "Found no room for water here. Try a larger radius or more wetness";
             return;
         }
+        _undo.Push(new CompositeUndoCommand("Generate water", steps));
+        SyncMarkersUi();
+        SyncSplineUi();
+        SyncUndoAndChunksUi();
+        _state.StatusMessage.Value = $"Added {water.Lakes.Count} lakes and {water.Streams.Count} streams";
+    }
 
-        var steps = new List<IUndoCommand>();
+    private GeneratedWater AddGeneratedWater(Vector2 center, float radius, float wetness, List<IUndoCommand> steps)
+    {
+        var water = WaterGenerator.Generate(_runtime.World, center, radius, wetness);
         var touched = new List<Guid>();
         foreach (var lake in water.Lakes) Add(lake);
         foreach (var (course, body) in water.Streams)
@@ -130,11 +144,7 @@ public sealed partial class EditorScene
             Add(body);
         }
         FollowSplines(touched, steps);
-        _undo.Push(new CompositeUndoCommand("Generate water", steps));
-        SyncMarkersUi();
-        SyncSplineUi();
-        SyncUndoAndChunksUi();
-        _state.StatusMessage.Value = $"Added {water.Lakes.Count} lakes and {water.Streams.Count} streams";
+        return water;
 
         void Add(LevelWaterBody body)
         {

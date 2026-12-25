@@ -91,7 +91,8 @@ public sealed class GpuWater : ICustomGeometry3D, IDisposable
     private readonly GpuPrecipitation? _precipitation;
 
     private readonly ComputePipeline _rippleSimPipeline;
-    private readonly Pipeline _forwardPipeline;
+    private readonly LitPipeline _forwardPipeline;
+    private readonly LitPipeline _forwardRtPipeline; // with ray-traced reflections
     private readonly ComputePipeline _underwaterPipeline;
 
     private readonly GPUTexture[] _rippleTex = [CreateRippleTexture(), CreateRippleTexture()];
@@ -134,10 +135,13 @@ public sealed class GpuWater : ICustomGeometry3D, IDisposable
             .Push(VertexFormat.Float, 2)  // RiverUV
             .Push(VertexFormat.Float, 2); // Meta
 
-        _forwardPipeline = new Pipeline(new PipelineDescription(shaders.GetOrLoad("Assets/Shaders/water_forward"), [layout], BlendMode.Alpha)
+        _forwardPipeline = Forward("water_forward");
+        _forwardRtPipeline = Forward("water_forward_rt");
+        LitPipeline Forward(string shader) => new(new PipelineDescription(shaders.GetOrLoad($"Assets/Shaders/{shader}"), [layout], BlendMode.Alpha)
         {
             Depth = new DepthState(Test: true, Write: false, Compare: CompareOp.GreaterOrEqual),
-            Raster = new RasterState(CullMode.None)
+            Raster = new RasterState(CullMode.None),
+            Constants = default(ShaderConstants).With("AverageQuads", !OperatingSystem.IsAndroid())
         });
 
         var (oceanVerts, oceanIdx) = WaterMeshBuilder.BuildOceanGrid();
@@ -270,7 +274,7 @@ public sealed class GpuWater : ICustomGeometry3D, IDisposable
         };
         var windParams = _wind.CurrentParams;
 
-        cmd.SetPipeline(_forwardPipeline);
+        cmd.SetPipeline((ctx.RtReflections ? _forwardRtPipeline : _forwardPipeline).For(ctx));
         cmd.PushUniforms(10, in waterFrame);
         cmd.SetStorageBuffer(11, _bodyParamsBuffer, writable: false);
         cmd.PushUniforms(12, in windParams);

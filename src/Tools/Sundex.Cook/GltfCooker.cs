@@ -504,6 +504,11 @@ public static class GltfCooker
             }
             cm.NormalTexture = ResolveTexture(m, "normalTexture", srgb: false, isNormal: true);
             cm.EmissiveTexture = ResolveTexture(m, "emissiveTexture", srgb: true);
+            if (m.TryGetProperty("extras", out var extras) && extras.ValueKind == JsonValueKind.Object && extras.TryGetProperty("heightDepth", out var depth))
+            {
+                cm.HeightTexture = ResolveTexture(extras, "heightTexture", srgb: false);
+                cm.HeightDepth = depth.GetSingle();
+            }
             if (m.TryGetProperty("emissiveFactor", out var ef) && ef.GetArrayLength() == 3)
                 cm.EmissiveFactor = new Vector3(ef[0].GetSingle(), ef[1].GetSingle(), ef[2].GetSingle());
             if (m.TryGetProperty("alphaMode", out var am))

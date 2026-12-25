@@ -24,6 +24,7 @@ public sealed record PrefabObjectEntry
     public float ClearVegetationPadding { get; init; }
     public IReadOnlyDictionary<string, JsonElement> Properties { get; init; } = EmptyProperties;
     public IReadOnlyList<LevelComponentData> Components { get; init; } = [];
+    public IReadOnlyList<LevelGraphRef> Graphs { get; init; } = [];
 }
 
 /// <summary>One light entry stored inside a <see cref="LevelPrefab" />, with transforms relative to the prefab pivot.</summary>
@@ -106,6 +107,9 @@ public sealed record PrefabMemberOverride
     public IReadOnlyList<LevelComponentData>? Components { get; init; }
     public IReadOnlyList<string>? RemovedComponents { get; init; }
 
+    /// <summary>All the graphs of the member when they differ from the prefab's.</summary>
+    public IReadOnlyList<LevelGraphRef>? Graphs { get; init; }
+
     public bool IsEmpty =>
         Name is null && Mesh is null && Position is null && Rotation is null && Scale is null
         && Layer is null && Tags is null && Static is null && CastShadows is null && Collider is null && ClearVegetationPadding is null
@@ -115,7 +119,8 @@ public sealed record PrefabMemberOverride
         && (Properties is null || Properties.Count == 0)
         && (RemovedProperties is null || RemovedProperties.Count == 0)
         && (Components is null || Components.Count == 0)
-        && (RemovedComponents is null || RemovedComponents.Count == 0);
+        && (RemovedComponents is null || RemovedComponents.Count == 0)
+        && Graphs is null;
 }
 
 /// <summary>A placed prefab instance tracked in <see cref="Level.PrefabInstances" />.</summary>
@@ -211,7 +216,8 @@ public sealed class LevelPrefab
                 Collider = o.Collider,
                 ClearVegetationPadding = o.ClearVegetationPadding,
                 Properties = new Dictionary<string, JsonElement>(o.Properties),
-                Components = CloneComponents(o.Components)
+                Components = CloneComponents(o.Components),
+                Graphs = LevelGraphRef.Copy(o.Graphs)
             });
         }
 
@@ -426,7 +432,8 @@ public sealed class LevelPrefab
                 Collider = ov?.Collider ?? entry.Collider,
                 ClearVegetationPadding = ov?.ClearVegetationPadding ?? entry.ClearVegetationPadding,
                 Properties = MergeProperties(entry.Properties, ov),
-                Components = MergeComponents(entry.Components, ov)
+                Components = MergeComponents(entry.Components, ov),
+                Graphs = LevelGraphRef.Copy(ov?.Graphs ?? entry.Graphs)
             });
         }
 
@@ -547,7 +554,8 @@ public sealed class LevelPrefab
             Properties = addedOrChanged,
             RemovedProperties = removed,
             Components = addedOrChangedComponents,
-            RemovedComponents = removedComponents
+            RemovedComponents = removedComponents,
+            Graphs = LevelGraphRef.Same(current.Graphs, entry.Graphs) ? null : LevelGraphRef.Copy(current.Graphs)
         };
         if (ov.IsEmpty) instance.Overrides.Remove(memberId);
         else instance.Overrides[memberId] = ov;
@@ -992,7 +1000,8 @@ public sealed class LevelPrefab
                     Collider = LevelFile.ColliderToJson(o.Collider),
                     ClearVegetationPadding = o.ClearVegetationPadding > 0f ? o.ClearVegetationPadding : null,
                     Properties = o.Properties.Count > 0 ? new Dictionary<string, JsonElement>(o.Properties) : null,
-                    Components = o.Components.Count > 0 ? LevelFile.ToComponentDtos(o.Components) : null
+                    Components = o.Components.Count > 0 ? LevelFile.ToComponentDtos(o.Components) : null,
+                    Graphs = LevelGraphRef.ToDtos(o.Graphs)
                 });
         }
         if (prefab.Lights.Count > 0)
@@ -1076,7 +1085,8 @@ public sealed class LevelPrefab
                     Collider = LevelFile.ParseCollider(o.Collider),
                     ClearVegetationPadding = o.ClearVegetationPadding ?? 0f,
                     Properties = o.Properties is null ? new Dictionary<string, JsonElement>() : new Dictionary<string, JsonElement>(o.Properties),
-                    Components = LevelFile.ReadComponents(o.Components, $"prefab object '{o.Name}'")
+                    Components = LevelFile.ReadComponents(o.Components, $"prefab object '{o.Name}'"),
+                    Graphs = LevelGraphRef.FromDtos(o.Graphs)
                 });
             }
         }
@@ -1177,6 +1187,7 @@ public sealed class LevelPrefab
         public float? ClearVegetationPadding { get; set; }
         public Dictionary<string, JsonElement>? Properties { get; set; }
         public List<LevelFile.ComponentDataDto>? Components { get; set; }
+        public List<LevelGraphRef.Dto>? Graphs { get; set; }
     }
 
     private sealed class PrefabLightDto

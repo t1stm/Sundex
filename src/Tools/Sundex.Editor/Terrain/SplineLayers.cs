@@ -43,7 +43,14 @@ public static class SplineLayers
     {
         if (place == SplineStampPlace.Top && after.Points.Count >= 2 && level.PutEditsUnder(after) is { Count: > 0 } moved)
             steps.Add(new ChunkEditCommand(level, $"Stamp spline '{after.Name}'", moved));
-        foreach (var (from, to) in Change(level, [(before, after)], place, touched))
+        Change(level, [(before, after)], place, steps, touched);
+    }
+
+    /// <summary>The same for several splines at once, none of which goes on top of others.</summary>
+    public static void Change(Level level, List<(LevelSpline Before, LevelSpline After)> edits, SplineStampPlace place,
+        List<IUndoCommand> steps, List<Guid>? touched)
+    {
+        foreach (var (from, to) in Change(level, edits, place, touched))
         {
             var index = level.Splines.FindIndex(s => s.Id == from.Id);
             if (index < 0) continue;
@@ -268,7 +275,7 @@ public static class SplineLayers
             min = Vector2.ComponentMin(min, Vector2.ComponentMin(Vector2.ComponentMin(a.Xz, b.Xz), Vector2.ComponentMin(c.Xz, d.Xz)));
             max = Vector2.ComponentMax(max, Vector2.ComponentMax(Vector2.ComponentMax(a.Xz, b.Xz), Vector2.ComponentMax(c.Xz, d.Xz)));
         }
-        var reach = new Vector2(SplineGround.HalfWidth(spline));
+        var reach = new Vector2(SplineGround.HalfWidth(spline) + MathF.Abs(spline.Road?.Offset ?? 0f));
         return (min - reach, max + reach);
     }
 
@@ -284,14 +291,14 @@ public static class SplineLayers
     // The heights that a spline takes from the others, the first of them first, where it runs over them.
     private static SplineJoin[] JoinsOf(LevelSpline spline, List<LevelSpline> others)
     {
-        var givers = new List<(LevelSpline Spline, List<SplineSample> Line, float Reach)>();
+        var givers = new List<(LevelSpline Spline, SplineLine Line, float Reach)>();
         var alone = spline.Joins.Count > 0 ? spline with { Joins = [] } : spline;
         foreach (var other in others)
         {
             if (!MayMeet(other, spline)) continue;
             // A paved road runs just under the other's roadway, whose surface is the one to see.
             var reach = spline.Road is not null && other.Road is not null ? other.Width * 0.5f : SplineGround.HalfWidth(other);
-            givers.Add((other, LevelSplineMath.SamplePolyline(other, StepsOf(other)), reach));
+            givers.Add((other, new SplineLine(other, StepsOf(other)), reach));
         }
         if (givers.Count == 0) return [];
 
@@ -324,7 +331,7 @@ public static class SplineLayers
             {
                 if (line[i].Distance < clear[giver]) continue;
                 var (other, otherLine, reach) = givers[giver];
-                if (!LevelSplineMath.ClosestPointXZ(otherLine, other, line[i].Position, out var distance, out var height, out _, out var segment, out var part)) continue;
+                if (!otherLine.Closest(line[i].Position, out var distance, out var height, out var segment, out var part)) continue;
                 if (distance > reach)
                 {
                     clear[giver] = line[i].Distance + distance - reach;

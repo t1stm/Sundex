@@ -26,7 +26,7 @@ internal unsafe partial class VkPipelineManager
                 VertexPulling.BuildSpecializationData(pipeline, shader.Reflection, out vertSpecEntries,
                     out vertSpecData);
 
-            // Also append user ShaderConstants for both vertex and fragment stages.
+            // Also append user ShaderConstants. The task and mesh stages take the same ones as the fragment stage.
             AppendUserConstants(pipeline.Constants, shader.Reflection, ref vertSpecEntries, ref vertSpecData,
                 out var fragSpecEntries, out var fragSpecData);
 
@@ -61,7 +61,8 @@ internal unsafe partial class VkPipelineManager
                             sType = VkStructureType.StructureTypePipelineShaderStageCreateInfo,
                             stage = VkShaderStageFlagBits.ShaderStageTaskBitExt,
                             module = shader.TaskModule,
-                            pName = (byte*)taskName
+                            pName = (byte*)taskName,
+                            pSpecializationInfo = fragSpecEntries.Length > 0 ? &fragSpecInfo : null
                         };
                     }
 
@@ -70,7 +71,8 @@ internal unsafe partial class VkPipelineManager
                         sType = VkStructureType.StructureTypePipelineShaderStageCreateInfo,
                         stage = VkShaderStageFlagBits.ShaderStageMeshBitExt,
                         module = shader.MeshModule,
-                        pName = (byte*)meshName
+                        pName = (byte*)meshName,
+                        pSpecializationInfo = fragSpecEntries.Length > 0 ? &fragSpecInfo : null
                     };
                 }
                 else

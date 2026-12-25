@@ -124,7 +124,7 @@ public static class LevelValidator
                     using (var s = resolver.OpenRead(meshPath)) mesh = CookedMesh.Read(s);
                     foreach (var mat in mesh.Materials)
                     {
-                        foreach (var uri in (ReadOnlySpan<string?>)[mat.BaseColorTexture, mat.NormalTexture, mat.MetallicRoughnessTexture, mat.EmissiveTexture])
+                        foreach (var uri in mat.Textures)
                         {
                             if (string.IsNullOrEmpty(uri)) continue;
                             var ktxUri = Path.ChangeExtension(Uri.UnescapeDataString(uri), ".ktx2");
@@ -146,6 +146,7 @@ public static class LevelValidator
                 if (mat.AlbedoTexture.Length > 0) InspectTexture(mat.AlbedoTexture, $"Material '{mat.Name}' albedo");
                 if (mat.NormalTexture.Length > 0) InspectTexture(mat.NormalTexture, $"Material '{mat.Name}' normal");
                 if (mat.OrmTexture.Length > 0) InspectTexture(mat.OrmTexture, $"Material '{mat.Name}' ORM");
+                if (mat.HeightTexture.Length > 0) InspectTexture(mat.HeightTexture, $"Material '{mat.Name}' height");
             }
 
             // 3. Objects
@@ -159,6 +160,10 @@ public static class LevelValidator
                 }
                 if (!string.IsNullOrWhiteSpace(obj.Mesh))
                     InspectMesh(obj.Mesh, $"Object '{obj.Name}'");
+                foreach (var graph in obj.Graphs)
+                    if (!level.Graphs.ContainsKey(graph.Graph))
+                        report.Issues.Add(new ValidationIssue(ValidationSeverity.Error, "Graph",
+                            $"Object '{obj.Name}' runs missing graph '{graph.Graph}'."));
             }
 
             // 4. Splines
@@ -246,6 +251,12 @@ public static class LevelValidator
                     }
                 }
             }
+
+            foreach (var decal in level.Decals)
+                foreach (var texture in (ReadOnlySpan<string>)[decal.AlbedoTexture, decal.NormalTexture, decal.OrmTexture])
+                    if (!string.IsNullOrWhiteSpace(texture)) CheckAssetRef(texture, $"Decal '{decal.Name}'");
+            foreach (var probe in level.Probes)
+                if (!string.IsNullOrWhiteSpace(probe.CubemapPath)) CheckAssetRef(probe.CubemapPath, $"Probe '{probe.Name}'");
 
             // 6. Prefab references (verify prefab file + every mesh referenced inside it)
             var checkedPrefabs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);

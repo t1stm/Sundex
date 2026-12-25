@@ -9,12 +9,16 @@ public readonly struct PipelineWarmer3D
 {
     private readonly IGraphicsDevice _device;
     private readonly Scene3DData _scene;
+    private readonly bool _simpleShading;
+    private readonly bool _upscaling;
     private readonly AttachmentSignature _forward;
 
-    internal PipelineWarmer3D(IGraphicsDevice device, Scene3DData scene, int samples, bool shadingRate)
+    internal PipelineWarmer3D(IGraphicsDevice device, Scene3DData scene, int samples, bool shadingRate, bool simpleShading, bool upscaling)
     {
         _device = device;
         _scene = scene;
+        _simpleShading = simpleShading;
+        _upscaling = upscaling;
         // The attachments of ReferenceRenderer3D's OpaqueForward pass.
         _forward = new AttachmentSignature(TextureFormat.Rgba16Float, HasDepth: true, samples,
             SecondColorFormat: TextureFormat.Rg16Float, ShadingRate: shadingRate);
@@ -26,5 +30,5 @@ public readonly struct PipelineWarmer3D
     public void Forward(Pipeline pipeline) => _device.WarmPipeline(pipeline, _forward);
 
     /// <inheritdoc cref="Forward(Pipeline)" />
-    public void Forward(LitPipeline pipeline) => Forward(pipeline.For(_scene));
+    public void Forward(LitPipeline pipeline) => Forward(pipeline.For(_scene, _simpleShading, _upscaling));
 }

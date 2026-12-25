@@ -20,7 +20,7 @@ DepthVertex vertexMain(uint vid : SV_VertexID, uint iid : SV_InstanceID,
     DepthVertex o;
     o.Pos = CurrentClip(mul(float4(LoadPosition(vertex), 1.0), LoadTransform(instance)).xyz);
     o.Uv = AlphaMask ? LoadAttributes(vertex).Uv : float2(0.0);
-    o.Material = LoadMaterialIndex(instance);
+    o.Material = AlphaMask ? LoadMaterialIndex(instance, vertex) : 0u;
     return o;
 }
 

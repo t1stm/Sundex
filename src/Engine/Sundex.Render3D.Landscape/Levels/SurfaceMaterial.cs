@@ -51,7 +51,7 @@ public struct SurfaceMaterialGpu
     /// <summary>Procedural surface noise scale (<see cref="SurfaceMaterialSettings.Scale" />).</summary>
     public float Scale;
 
-    /// <summary>Procedural domain warp strength.</summary>
+    /// <summary>Procedural domain warp strength. 0 tiles a texture as it is instead of shuffling its copies.</summary>
     public float WarpStrength;
 
     /// <summary>Procedural displacement height.</summary>
@@ -66,8 +66,8 @@ public struct SurfaceMaterialGpu
     /// <summary>Near procedural ground detail weight [0..1].</summary>
     public float UnderstoryWeight;
 
-    /// <summary>Variant-specific extra parameter 1.</summary>
-    public float Extra1;
+    /// <summary>Bindless height texture index + 1 for <see cref="SurfaceMaterialVariant.Textured" /> (0 = none).</summary>
+    public uint HeightTexIdx;
 
     /// <summary>Variant-specific extra parameter 2.</summary>
     public float Extra2;
@@ -102,6 +102,13 @@ public sealed record SurfaceMaterial
     public float RoughnessHigh { get; init; } = 0.96f;
     public float Grass { get; init; }
     public float Trees { get; init; }
+
+    /// <summary>How tall its grass grows, from <see cref="MinGrassHeight" /> for a mown lawn to <see cref="MaxGrassHeight" />; a meadow has 1.</summary>
+    public float GrassHeight { get; init; } = 1f;
+
+    public const float MinGrassHeight = 0.08f;
+    public const float MaxGrassHeight = 2f;
+
     public float Snow { get; init; } = 1f;
     public float Extra0 { get; init; } = 1f;
     public float UnderstoryWeight { get; init; } = 1f;
@@ -118,6 +125,12 @@ public sealed record SurfaceMaterial
 
     /// <summary>Relative or imported asset path to ORM (R=AO, G=Roughness, B=Metallic) KTX2/PNG texture.</summary>
     public string OrmTexture { get; init; } = "";
+
+    /// <summary>
+    ///     Relative or imported asset path to a texture of the ground's relief. Close to the camera its black parts lie
+    ///     <see cref="SurfaceMaterialSettings.DisplacementHeight" /> metres below its white ones.
+    /// </summary>
+    public string HeightTexture { get; init; } = "";
 
     /// <summary>World-space metres per texture tile repeat for <see cref="SurfaceMaterialVariant.Textured" />.</summary>
     public float TileMeters { get; init; } = 2.5f;
@@ -143,7 +156,7 @@ public sealed record SurfaceMaterial
 
     public bool Paintable => !IsBark;
 
-    public SurfaceMaterialGpu ToGpu(uint albedoTexIdx = 0u, uint normalTexIdx = 0u, uint ormTexIdx = 0u) => new()
+    public SurfaceMaterialGpu ToGpu(uint albedoTexIdx = 0u, uint normalTexIdx = 0u, uint ormTexIdx = 0u, uint heightTexIdx = 0u) => new()
     {
         LowColorRoughness = new Vector4(Low.X, Low.Y, Low.Z, Math.Clamp(Roughness, 0.04f, 1f)),
         HighColorGrass = new Vector4(High.X, High.Y, High.Z, Math.Clamp(Grass, 0f, 1f)),
@@ -162,6 +175,7 @@ public sealed record SurfaceMaterial
         AlbedoTexIdx = albedoTexIdx,
         NormalTexIdx = normalTexIdx,
         OrmTexIdx = ormTexIdx,
+        HeightTexIdx = heightTexIdx,
         TileMeters = Math.Clamp(TileMeters, 0.1f, 256f)
     };
 
@@ -323,7 +337,7 @@ public sealed class SurfaceMaterialTable
 
     public void FillGpuBuffer(
         Span<SurfaceMaterialGpu> destination,
-        Func<SurfaceMaterial, (uint AlbedoTexIdx, uint NormalTexIdx, uint OrmTexIdx)>? resolveTextures = null)
+        Func<SurfaceMaterial, (uint AlbedoTexIdx, uint NormalTexIdx, uint OrmTexIdx, uint HeightTexIdx)>? resolveTextures = null)
     {
         if (destination.Length < Capacity)
             throw new ArgumentException($"Destination must have at least {Capacity} entries.", nameof(destination));
@@ -333,8 +347,8 @@ public sealed class SurfaceMaterialTable
             if (_entries[i] is not { } mat) continue;
             if (mat.Variant == SurfaceMaterialVariant.Textured && resolveTextures is not null)
             {
-                var (albedo, normal, orm) = resolveTextures(mat);
-                destination[i] = mat.ToGpu(albedo, normal, orm);
+                var (albedo, normal, orm, height) = resolveTextures(mat);
+                destination[i] = mat.ToGpu(albedo, normal, orm, height);
             }
             else
             {

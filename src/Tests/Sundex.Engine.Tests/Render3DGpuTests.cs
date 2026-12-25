@@ -34,6 +34,18 @@ public class Render3DGpuTests
     }
 
     [Fact]
+    public void ExposureTarget_OpensFurtherOnlyInDeepShade()
+    {
+        // Outdoors, a bit brighter or darker than noon, only the common share counts.
+        Assert.Equal(-0.45f, ReferenceRenderer3D.ExposureTarget(1f, 0.45f, 0.9f), 4);
+        Assert.Equal(0.9f, ReferenceRenderer3D.ExposureTarget(-2f, 0.45f, 0.9f), 4);
+        // A room 7 EV darker gets the higher share of what is below deep shade.
+        Assert.Equal(0.45f * 7f + 0.45f * 4.5f, ReferenceRenderer3D.ExposureTarget(-7f, 0.45f, 0.9f), 4);
+        // At night there is no higher share.
+        Assert.Equal(0.45f * 7f, ReferenceRenderer3D.ExposureTarget(-7f, 0.45f, 0f), 4);
+    }
+
+    [Fact]
     public void ReferenceRenderer3D_Renders_PBR_Shadows_Sky_Bloom_Velocity_WithZeroValidationErrors()
     {
         var hasDisplay = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) ||

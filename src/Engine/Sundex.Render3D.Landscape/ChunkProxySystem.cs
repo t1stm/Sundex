@@ -234,33 +234,37 @@ public sealed class ChunkProxySystem : ICustomGeometry3D, IDisposable
             return cached;
 
         Interlocked.Increment(ref _pendingJobs);
-        _ = Task.Run(() =>
-        {
-            BakedChunkProxy? baked = null;
-            try
-            {
-                baked = BakeChunkProxy(coord, request, levelGen);
-            }
-            catch (OperationCanceledException) when (request.Token.IsCancellationRequested)
-            {
-            }
-            finally
-            {
-                _completedBakes.Enqueue((coord, request, levelGen, baked));
-            }
-        });
+        StartBake(coord, request, levelGen);
         return cached;
     }
 
+    // Apart from GetOrQueue, which would otherwise allocate the closure for each chunk in every frame.
+    private void StartBake(Vector2i coord, PlacementRequest request, long levelGen) => _ = Streaming.Run(() =>
+    {
+        BakedChunkProxy? baked = null;
+        try
+        {
+            baked = BakeChunkProxy(coord, request, levelGen);
+        }
+        catch (OperationCanceledException) when (request.Token.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            _completedBakes.Enqueue((coord, request, levelGen, baked));
+        }
+    });
+
     public void DrawDepth(ICommandList cmd, in Render3DContext ctx)
     {
-        if (_drawCount == 0) return;
+        if (_drawCount == 0 || ctx.SimpleShading) return;
         BindAndDraw(cmd, ctx, ctx.WritesNormalRoughness ? _depthPipeline : _depthOnlyPipeline, bindWind: false);
     }
 
     public void DrawForward(ICommandList cmd, in Render3DContext ctx)
     {
-        if (_drawCount == 0) return;
+        // The ground has the same colour, so simple shading leaves the shells of far grass out.
+        if (_drawCount == 0 || ctx.SimpleShading) return;
         BindAndDraw(cmd, ctx, _forwardPipeline, bindWind: true);
     }
 
@@ -295,7 +299,7 @@ public sealed class ChunkProxySystem : ICustomGeometry3D, IDisposable
         cmd.SetTexture(17, _proxyAtlas, Sampler.LinearClamp);
         cmd.SetTexture(19, _terrain.VistaAtlas, Sampler.LinearMipmapRepeat);
         cmd.PushConstants(in push);
-        cmd.DrawMeshTasks(_drawCount * 16, 1, 1);
+        _terrain.Groups.GroundTile.Draw(cmd, _drawCount * 16);
     }
 
     private int EnsureResidentInVram(ProxyKey key, BakedChunkProxy baked)

@@ -9,7 +9,7 @@ public unsafe partial class VkGraphicsDevice
     private void CreateDevice(PhysicalDeviceCandidate candidate)
     {
         var devExts = new List<string> { "VK_KHR_swapchain" };
-        if (!candidate.Is14) devExts.Add("VK_KHR_push_descriptor");
+        if (candidate is { Is14: false, SupportsPushDescriptors: true }) devExts.Add("VK_KHR_push_descriptor");
         if (candidate is { Is14: false, SupportsDivisor: true } && candidate.Extensions.Contains("VK_KHR_vertex_attribute_divisor"))
             devExts.Add("VK_KHR_vertex_attribute_divisor");
         if (SupportsMemoryBudget) devExts.Add("VK_EXT_memory_budget");
@@ -45,6 +45,7 @@ public unsafe partial class VkGraphicsDevice
         ShadingRateEnabled = candidate.SupportsShadingRate && EnableFor3D("VK_KHR_fragment_shading_rate");
 
         // FSR 4's shaders need these. Its library looks at what the GPU supports, so whatever the GPU has must be on.
+        _marksPasses = SundexEnvironment.GpuMarks && EnableFor3D(VkPassMarks.Extension);
         var enableCoopMatrix = EnableFor3D("VK_KHR_cooperative_matrix");
         var enableFloat8 = EnableFor3D("VK_EXT_shader_float8");
         var enableDerivatives = EnableFor3D("VK_KHR_compute_shader_derivatives");
@@ -144,7 +145,7 @@ public unsafe partial class VkGraphicsDevice
                 multiDrawIndirect = renderer3D,
                 drawIndirectFirstInstance = renderer3D,
                 depthClamp = renderer3D,
-                textureCompressionBC = renderer3D,
+                textureCompressionBC = SamplesBlocks ? renderer3D : 0,
                 imageCubeArray = renderer3D,
                 independentBlend = renderer3D,
                 samplerAnisotropy = supported10.samplerAnisotropy,
@@ -219,7 +220,7 @@ public unsafe partial class VkGraphicsDevice
             {
                 sType = VkStructureType.StructureTypePhysicalDeviceVulkan14Features,
                 pNext = extFeatTail,
-                pushDescriptor = candidate.Is14 ? 1 : 0,
+                pushDescriptor = candidate is { Is14: true, SupportsPushDescriptors: true } ? 1 : 0,
                 vertexAttributeInstanceRateDivisor = candidate is { Is14: true, SupportsDivisor: true } ? 1 : 0
             };
 

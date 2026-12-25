@@ -47,9 +47,14 @@ public sealed class WalkPreview : IDisposable
         };
         _body.EnableSensorVisitor();
         _body.EnableBody();
+        physics.Characters.Add(_body);
     }
 
-    public void Dispose() => _body.Dispose();
+    public void Dispose()
+    {
+        _physics.Characters.Remove(_body);
+        _body.Dispose();
+    }
 
     public float Yaw { get; private set; }
     public float Pitch { get; private set; }
@@ -138,7 +143,7 @@ public sealed class WalkPreview : IDisposable
             intensityCandela: 6000f, innerConeDegrees: 7f, outerConeDegrees: 24f);
     }
 
-    private Vector3 Front
+    public Vector3 Front
     {
         get
         {

@@ -1,4 +1,6 @@
+using System.Buffers;
 using System.IO.Compression;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using OpenTK.Mathematics;
 using Sundex.Engine.AssetManagement.Helpers;
@@ -23,6 +25,9 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     private const uint FlagCracks = 4;
     private const uint FlagTurnRoad = 8;
     private const uint FlagTurnSidewalk = 16;
+    private const uint FlagLaneLines = 32;
+    private const uint FlagEmergencyLeft = 64;
+    private const uint FlagEmergencyRight = 128;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct DetailGpu
@@ -44,8 +49,9 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     [StructLayout(LayoutKind.Sequential)]
     private struct UniformsGpu
     {
-        public float HalfWidth, Lanes;
-        public uint CentreLine, Flags;
+        public float Length;
+        public uint LaneCount, Flags;
+        public float RailGauge;
         public float Wear, Season, Wet, SnowLine;
         public TexturesGpu Road, Sidewalk, Curb, Gravel, Manhole, Drain;
         public Vector4 LevelBounds;
@@ -53,17 +59,29 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         public int Seed;
         public uint Features;
         public float MaxTerrainHeight;
-        public float RailGauge, Pad0, Pad1, Pad2;
+        public float StartTaper, FinishTaper, Pad0, Pad1;
+        public Vector4 LeftEdge; // of the first lane: along the road, at its start and at its end
+        public LanesGpu Lanes;
+    }
+
+    // The right edge of each lane as LeftEdge, and what the lane is.
+    [InlineArray(RoadLanes.Most)]
+    private struct LanesGpu
+    {
+        private Vector4 _first;
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private readonly record struct Push(uint FirstDetail, uint DetailCount);
+    private readonly record struct Push(uint FirstDetail, uint DetailCount, uint FirstPaint, uint PaintCount);
 
     private sealed class RoadBuffers : IDisposable
     {
         public readonly GpuBuffer<RoadVertex> Vertices = new(BufferUsage.Vertex) { Placement = MemoryPlacement.DeviceMapped };
         public readonly GpuBuffer<uint> Indices = new(BufferUsage.Index) { Placement = MemoryPlacement.DeviceMapped };
         public readonly GpuBuffer<DetailGpu> Details = new(BufferUsage.Storage) { Placement = MemoryPlacement.DeviceMapped };
+        public GpuBuffer<RoadPaint>? Paint;
+        public (uint First, uint Count)[] PaintOf = []; // of every chunk
+        public int PaintVersion = -1;
 
         public BridgeShape? Bridges;
 
@@ -72,6 +90,7 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             Vertices.Dispose();
             Indices.Dispose();
             Details.Dispose();
+            Paint?.Dispose();
             Bridges?.Dispose();
         }
     }
@@ -117,6 +136,7 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     // From there on they're FarRoads.
     private const float Range = 1200f;
     private const int UploadsPerFrame = 8;
+    private static readonly int MostAtOnce = Math.Max(4, Environment.ProcessorCount / 2);
     private const float RtRange = 250f;
 
     private readonly World _world;
@@ -127,14 +147,17 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     private readonly Pipeline _shadowPipeline;
     private readonly LitPipeline _forwardPipeline;
     private readonly Dictionary<Guid, Shown> _shown = [];
-    private readonly HashSet<Road> _near = [];
+    private readonly Dictionary<Road, float> _near = [];
+    private readonly List<(Road Road, float Distance)> _nearest = []; // the same, nearest first
+    private bool _isFirst = true;
     private Vector2 _nearTo;
     private int _nearVersion = -1;
-    private readonly List<(Road Road, RoadBuffers Buffers, RoadChunk Chunk)> _visible = [];
+    private readonly List<(Road Road, RoadBuffers Buffers, int Chunk)> _visible = [];
     private readonly List<(RoadBuffers Buffers, RoadChunk Chunk)> _casters = [];
     private long _bridgeGeneration;
     private readonly Dictionary<string, GPUTexture> _textures = [];
-    private readonly Dictionary<SurfaceMaterial, (uint Albedo, uint Normal, uint Orm)> _materials = new(ReferenceEqualityComparer.Instance);
+    private readonly Dictionary<string, TexturesGpu> _builtIn = [];
+    private readonly Dictionary<SurfaceMaterial, (uint Albedo, uint Normal, uint Orm, uint Height)> _materials = new(ReferenceEqualityComparer.Instance);
 
     internal GpuRoads(World world, IGraphicsDevice device, ShaderPool shaders)
     {
@@ -168,7 +191,7 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     }
 
     /// <summary>Loads the textures of a level's material and gives their bindless indices plus one.</summary>
-    internal Func<SurfaceMaterial, (uint Albedo, uint Normal, uint Orm)>? MaterialTextureResolver { get; set; }
+    internal Func<SurfaceMaterial, (uint Albedo, uint Normal, uint Orm, uint Height)>? MaterialTextureResolver { get; set; }
 
     /// <summary>Pieces of road drawn in the last frame.</summary>
     public int VisibleChunks => _visible.Count;
@@ -180,12 +203,19 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         foreach (var shown in _shown.Values) shown.Release();
         _shown.Clear();
         _nearVersion = -1;
+        _isFirst = true;
         _bridgeGeneration++;
     }
 
     public void Prepare(ICommandList commands, in Render3DContext context)
     {
-        _far.Prepare(context);
+        var camera = context.Camera.Position.Xz;
+        _far.Prepare(context, MathF.Min(PrepareNear(context), _world.Level?.ComposedReach(camera) ?? float.MaxValue));
+    }
+
+    // Gives how far around the camera every road has its mesh.
+    private float PrepareNear(in Render3DContext context)
+    {
         _visible.Clear();
         _casters.Clear();
         var roads = _world.Roads;
@@ -195,8 +225,11 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             (_nearVersion, _nearTo) = (roads.Version, camera);
             _near.Clear();
             roads.Near(camera, Range, _near);
+            _nearest.Clear();
+            foreach (var (road, distance) in _near) _nearest.Add((road, distance));
+            _nearest.Sort(static (a, b) => a.Distance.CompareTo(b.Distance));
             foreach (var (id, shown) in _shown)
-                if (roads.Of(id) is not { } road || !_near.Contains(road))
+                if (roads.Of(id) is not { } road || !_near.ContainsKey(road))
                 {
                     if (shown.Buffers?.Bridges is not null) _bridgeGeneration++;
                     shown.Release();
@@ -204,42 +237,57 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
                 }
         }
         // The roads read the terrain's maps.
-        if (_near.Count == 0 || _world.GpuTerrain is null) return;
+        if (_near.Count == 0 || _world.GpuTerrain is null) return float.MaxValue;
 
-        // The first ones are waited for, and those that come into range later appear as they get done.
-        var first = _shown.Count == 0;
+        // Those of a new level are waited for, and those that come into range later appear as they get done.
+        var first = _isFirst;
+        _isFirst = false;
         if (first)
-            foreach (var road in _near)
-                _ = road.HasMesh;
+            foreach (var (road, _) in _nearest)
+                _ = road.HasMesh & road.HasPaint;
         Span<Vector4> planes = stackalloc Vector4[6];
         GpuDistantTrees.ExtractFrustumPlanes(context.ViewProjection, planes);
-        var uploads = 0;
-        foreach (var road in _near)
+        var (uploads, building) = (0, 0);
+        var reach = float.MaxValue;
+        foreach (var (road, distance) in _nearest)
         {
             if (!_shown.TryGetValue(road.Spline.Id, out var shown)) _shown[road.Spline.Id] = shown = new Shown(road);
             // While a road is being reshaped, the last mesh that got done is drawn until the next one is.
             if (shown.Road == road) shown.Next = null;
-            else if (shown.Buffers is null || road.HasMesh) shown.Show(road);
+            else if (shown.Buffers is null || road.HasMesh && road.HasPaint) shown.Show(road);
             else if (shown.Next is null) shown.Next = road;
-            else if (shown.Next.HasMesh)
+            else if (shown.Next.HasMesh && shown.Next.HasPaint)
             {
                 shown.Show(shown.Next);
                 shown.Next = road;
             }
             if (shown.Buffers is null)
             {
-                if (!first && (uploads >= UploadsPerFrame || !shown.Road.HasMesh)) continue;
+                if (!first)
+                {
+                    var isReady = (shown.Road.IsStarted || building < MostAtOnce) && shown.Road.HasMesh & shown.Road.HasPaint;
+                    if (!isReady && shown.Road.IsStarted) building++;
+                    if (!isReady || uploads >= UploadsPerFrame)
+                    {
+                        reach = MathF.Min(reach, distance);
+                        continue;
+                    }
+                }
                 shown.Buffers = Upload(shown.Road);
                 uploads++;
                 if (shown.Buffers.Bridges is not null) _bridgeGeneration++;
             }
+            // Other paint appears as soon as it's worked out.
+            if (shown.Buffers.PaintVersion != shown.Road.PaintVersion && shown.Road.HasPaint) UploadPaint(shown.Road, shown.Buffers);
             if (shown.Buffers.Bridges is { } bridges)
                 foreach (var chunk in bridges.Chunks)
                     _casters.Add((shown.Buffers, chunk));
-            foreach (var chunk in shown.Road.Mesh.Chunks)
-                if (GpuDistantTrees.AabbInFrustum((chunk.Min + chunk.Max) * 0.5f, (chunk.Max - chunk.Min) * 0.5f, planes))
-                    _visible.Add((shown.Road, shown.Buffers, chunk));
+            var chunks = shown.Road.Mesh.Chunks;
+            for (var i = 0; i < chunks.Count; i++)
+                if (GpuDistantTrees.AabbInFrustum((chunks[i].Min + chunks[i].Max) * 0.5f, (chunks[i].Max - chunks[i].Min) * 0.5f, planes))
+                    _visible.Add((shown.Road, shown.Buffers, i));
         }
+        return reach;
     }
 
     private static RoadBuffers Upload(Road road)
@@ -247,7 +295,9 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         var buffers = new RoadBuffers();
         buffers.Vertices.SetData(road.Mesh.Vertices);
         buffers.Indices.SetData(MemoryMarshal.Cast<int, uint>(road.Mesh.Indices));
-        var details = new DetailGpu[Math.Max(1, road.Mesh.Details.Length)];
+        var count = Math.Max(1, road.Mesh.Details.Length);
+        var details = ArrayPool<DetailGpu>.Shared.Rent(count);
+        details[0] = default;
         for (var i = 0; i < road.Mesh.Details.Length; i++)
         {
             var detail = road.Mesh.Details[i];
@@ -258,9 +308,39 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
                 Cos = cos, Sin = sin, Stretch = detail.Stretch, Seed = RoadPath.SeedOf(detail.Id), Kind = (uint)detail.Kind
             };
         }
-        buffers.Details.SetData(details);
+        buffers.Details.SetData(details.AsSpan(0, count));
+        ArrayPool<DetailGpu>.Shared.Return(details);
+        UploadPaint(road, buffers);
         if (road.Path.Profile.Bridges.Count > 0) buffers.Bridges = ShapeOf(road);
         return buffers;
+    }
+
+    [ThreadStatic] private static List<RoadPaint>? _paintScratch;
+    private static List<RoadPaint> PaintScratch => _paintScratch ??= [];
+
+    // What's painted near each chunk, one after another.
+    private static void UploadPaint(Road road, RoadBuffers buffers)
+    {
+        var chunks = road.Mesh.Chunks;
+        var all = PaintScratch;
+        all.Clear();
+        var of = new (uint, uint)[chunks.Count];
+        for (var i = 0; i < of.Length; i++)
+        {
+            var first = all.Count;
+            foreach (ref readonly var paint in road.Paint.AsSpan())
+            {
+                var (min, max) = paint.Bounds;
+                if (min.X <= chunks[i].Max.X && max.X >= chunks[i].Min.X && min.Y <= chunks[i].Max.Z && max.Y >= chunks[i].Min.Z) all.Add(paint);
+            }
+            of[i] = ((uint)first, (uint)(all.Count - first));
+        }
+        if (all.Count == 0) all.Add(default);
+        // The old one may still be drawn from.
+        buffers.Paint?.Dispose();
+        buffers.Paint = new GpuBuffer<RoadPaint>(BufferUsage.Storage) { Placement = MemoryPlacement.DeviceMapped };
+        buffers.Paint.SetData(CollectionsMarshal.AsSpan(all));
+        (buffers.PaintOf, buffers.PaintVersion) = (of, road.PaintVersion);
     }
 
     private static BridgeShape? ShapeOf(Road road)
@@ -278,8 +358,12 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
                 vertices.Add(new RtVertex
                 {
                     Position = vertex.Position, PackedOctNormal = RtVertex.PackOctNormal(vertex.Normal),
-                    PackedTintAo = (RoadPart)vertex.Part is RoadPart.Roadway or RoadPart.YieldingRoadway
-                        ? RtVertex.PackTintAo(70, 70, 70, 225) : RtVertex.PackTintAo(138, 136, 130, 225)
+                    PackedTintAo = (RoadPart)vertex.Part switch
+                    {
+                        RoadPart.Roadway or RoadPart.YieldingRoadway => RtVertex.PackTintAo(70, 70, 70, 225),
+                        RoadPart.Wood => RtVertex.PackTintAo(104, 94, 80, 225),
+                        _ => RtVertex.PackTintAo(138, 136, 130, 225)
+                    }
                 });
             foreach (var index in road.Mesh.Indices.Slice(chunk.FirstIndex, chunk.IndexCount)) indices.Add((uint)(index + by));
         }
@@ -399,7 +483,7 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
 
     public void DrawForward(ICommandList commands, in Render3DContext context)
     {
-        if (_visible.Count > 0) Draw(commands, _forwardPipeline.For(context.Scene), _world.GpuTerrain);
+        if (_visible.Count > 0) Draw(commands, _forwardPipeline.For(context), _world.GpuTerrain);
         _far.DrawForward(commands, context);
     }
 
@@ -424,8 +508,9 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             commands.SetTexture(19, shadeWith.VistaAtlas, Sampler.LinearMipmapRepeat);
         }
         RoadBuffers? bound = null;
-        foreach (var (road, buffers, chunk) in _visible)
+        foreach (var (road, buffers, index) in _visible)
         {
+            var chunk = road.Mesh.Chunks[index];
             if (buffers != bound)
             {
                 bound = buffers;
@@ -434,11 +519,16 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
                 if (shadeWith is not null)
                 {
                     commands.SetStorageBuffer(10, buffers.Details, writable: false);
+                    commands.SetStorageBuffer(12, buffers.Paint!, writable: false);
                     var uniforms = Uniforms(road);
                     commands.PushUniforms(11, in uniforms);
                 }
             }
-            if (shadeWith is not null) commands.PushConstants(new Push((uint)chunk.FirstDetail, (uint)chunk.DetailCount));
+            if (shadeWith is not null)
+            {
+                var (firstPaint, paintCount) = buffers.PaintOf[index];
+                commands.PushConstants(new Push((uint)chunk.FirstDetail, (uint)chunk.DetailCount, firstPaint, paintCount));
+            }
             commands.DrawIndexed(chunk.IndexCount, 1, chunk.FirstIndex, 0, 0);
         }
     }
@@ -449,6 +539,9 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         var (rain, intensity) = _world.ResolveWeather();
         var flags = 0u;
         if (profile.EdgeLines) flags |= FlagEdgeLines;
+        if (profile.LaneLines) flags |= FlagLaneLines;
+        if (profile.Lanes[0].Kind == RoadLaneKind.Emergency) flags |= FlagEmergencyLeft;
+        if (profile.Lanes[^1].Kind == RoadLaneKind.Emergency) flags |= FlagEmergencyRight;
         if (profile.YellowCentreLine) flags |= FlagYellowCentre;
         if (profile.Surface is { MaterialId: null, Texture: RoadTexture.Asphalt }) flags |= FlagCracks;
         if (HasNoDirection(profile.Surface)) flags |= FlagTurnRoad;
@@ -462,9 +555,8 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         }
         return new UniformsGpu
         {
-            HalfWidth = road.Path.HalfWidth,
-            Lanes = Math.Max(1, profile.Lanes),
-            CentreLine = (uint)profile.CentreLine,
+            Length = road.Path.Length,
+            LaneCount = (uint)Math.Min(profile.Lanes.Count, RoadLanes.Most),
             Flags = flags,
             Wear = Math.Clamp(profile.Wear, 0f, 1f),
             Season = _world.Season,
@@ -481,8 +573,29 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             Seed = _world.Seed,
             Features = (uint)_world.FrameFeatures,
             MaxTerrainHeight = MathF.Max(332f, _world.TerrainHeightRange.Max + 22f),
-            RailGauge = profile.RailGauge
+            RailGauge = profile.RailGauge,
+            StartTaper = road.Layout.Start is { Edges: not null } start ? start.Taper : 0f,
+            FinishTaper = road.Layout.Finish is { Edges: not null } finish ? finish.Taper : 0f,
+            LeftEdge = EdgeOf(road, 0, 0f),
+            Lanes = LanesOf(road)
         };
+    }
+
+    private static Vector4 EdgeOf(Road road, int edge, float what) => new(road.Path.LaneEdges[edge],
+        road.Layout.Start.Edges is { } start ? start[edge] : 0f, road.Layout.Finish.Edges is { } finish ? finish[edge] : 0f, what);
+
+    private static LanesGpu LanesOf(Road road)
+    {
+        var lanes = road.Path.Profile.Lanes;
+        var gpu = new LanesGpu();
+        for (var i = 0; i < Math.Min(lanes.Count, RoadLanes.Most); i++)
+        {
+            var line = RoadLanes.LineAfter(lanes, i);
+            // Yellow paint is only for the line between the two directions.
+            var isCentre = i + 1 < lanes.Count && lanes[i].IsDriven && lanes[i + 1].IsDriven && lanes[i].Direction != lanes[i + 1].Direction;
+            gpu[i] = EdgeOf(road, i + 1, (uint)line | (uint)lanes[i].Kind << 3 | (isCentre ? 1u << 6 : 0u));
+        }
+        return gpu;
     }
 
     private static bool HasNoDirection(RoadSurface surface) =>
@@ -498,7 +611,8 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
                 return new TexturesGpu
                 {
                     Color = own.Albedo, Normal = own.Normal, Orm = own.Orm, Tile = MathF.Max(0.05f, material.TileMeters),
-                    Tint = Vector3.One, Roughness = material.Roughness
+                    // As the ground is drawn that's painted with it.
+                    Tint = Vector3.ComponentMax(material.High, new Vector3(0.01f)), Roughness = material.Roughness
                 };
         }
         // The tile sizes are those of the photographed ground.
@@ -513,11 +627,15 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         };
     }
 
-    private TexturesGpu BuiltIn(string name, float tile, float brightness, float roughness) => new()
+    private TexturesGpu BuiltIn(string name, float tile, float brightness, float roughness)
     {
-        Color = Load($"{name}_color", srgb: true), Normal = Load($"{name}_normal", srgb: false), Tile = tile,
-        Tint = new Vector3(brightness), Roughness = roughness
-    };
+        if (_builtIn.TryGetValue(name, out var known)) return known;
+        return _builtIn[name] = new TexturesGpu
+        {
+            Color = Load($"{name}_color", srgb: true), Normal = Load($"{name}_normal", srgb: false), Tile = tile,
+            Tint = new Vector3(brightness), Roughness = roughness
+        };
+    }
 
     // Loaded when the first road needs it, so levels without roads pay nothing.
     private uint Load(string name, bool srgb)

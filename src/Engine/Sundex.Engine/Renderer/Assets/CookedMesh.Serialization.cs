@@ -112,6 +112,15 @@ public sealed partial class CookedMesh
                 if (ch.Values.Length > 0) WriteStructArray(bw, ch.Values);
             }
         }
+
+        // Format v4: how levels of detail change into each other, and the materials' relief.
+        bw.Write(MeshletMorphs.Length);
+        WriteStructArray(bw, MeshletMorphs);
+        foreach (var mat in Materials)
+        {
+            WriteOptString(bw, mat.HeightTexture);
+            bw.Write(mat.HeightDepth);
+        }
     }
 
     public static CookedMesh Read(Stream stream)
@@ -196,7 +205,7 @@ public sealed partial class CookedMesh
             if (colIdxCount > 0) mesh.ColliderIndices = ReadStructArray<uint>(br, colIdxCount);
         }
 
-        if (ver >= FormatVersion)
+        if (ver >= V3FormatVersion)
         {
             var jointArrLen = br.ReadInt32();
             var weightArrLen = br.ReadInt32();
@@ -262,6 +271,18 @@ public sealed partial class CookedMesh
             }
             mesh.AnimationClips = clips;
         }
+        if (ver >= FormatVersion)
+        {
+            var morphCount = br.ReadInt32();
+            if (morphCount != 0 && morphCount != meshletVertCount) throw new InvalidDataException("Invalid cooked level of detail stream.");
+            mesh.MeshletMorphs = ReadStructArray<uint>(br, morphCount);
+            foreach (var mat in mesh.Materials)
+            {
+                mat.HeightTexture = ReadOptString(br);
+                mat.HeightDepth = br.ReadSingle();
+            }
+        }
+
         return mesh;
     }
 

@@ -6,6 +6,7 @@ import sundex_bindless;
 import r3d_common;
 import r3d_atmosphere;
 import r3d_rt_cache_common;
+import r3d_rt_gather_common;
 import r3d_macro_shadow;
 
 public struct LightShade
@@ -37,6 +38,7 @@ public struct DirectSurfaceLighting
     public float3 SpecularNormal;
     public float SpecularRoughness; // Zero uses the surface normal and roughness.
     public float3 SunTransmission; // Transmitted radiance per unit of incident sunlight.
+    public float SpecularDim; // 0 keeps the whole reflection of a light, 1 none of it.
 };
 
 // Reads the material's textures for a point with the given interpolated vertex data.
@@ -59,16 +61,7 @@ public Surface LoadSurface(MaterialRecord mat, float2 uv, float3 normal, float4 
     s.Roughness = clamp(s.Roughness, 0.045, 1.0);
     s.Metallic = saturate(s.Metallic);
 
-    float3 n = normalize(normal);
-    if (mat.NormalTex != NoTexture)
-    {
-        float3 t = normalize(tangent.xyz - n * dot(n, tangent.xyz));
-        float3 b = cross(n, t) * tangent.w;
-        float2 xy = SampleBindless(mat.NormalTex, uv).xy * 2.0 - 1.0;
-        float3 tn = float3(xy, sqrt(saturate(1.0 - dot(xy, xy))));
-        n = normalize(tn.x * t + tn.y * b + tn.z * n);
-    }
-    s.Normal = n;
+    s.Normal = SimpleShading ? normalize(normal) : MappedNormal(mat, uv, normal, tangent);
 
     s.Emissive = mat.EmissiveAndRoughness.xyz;
     if (mat.EmissiveTex != NoTexture) s.Emissive *= SampleBindless(mat.EmissiveTex, uv).rgb;
@@ -115,6 +108,7 @@ float3 Brdf(Surface s, float3 v, float3 l, float3 radiance, DirectSurfaceLightin
     float nl = saturate(dot(s.Normal, l));
     float specNl = separateSpecular ? saturate(dot(specNormal, l)) : nl;
     if (max(nl, specNl) <= 0.0) return 0.0;
+    if (SimpleShading) return radiance * s.BaseColor * ((1.0 - s.Metallic) * nl / Pi);
 
     float3 h = v + l;
     h *= rsqrt(max(dot(h, h), 1e-8));
@@ -129,7 +123,7 @@ float3 Brdf(Surface s, float3 v, float3 l, float3 radiance, DirectSurfaceLightin
     float3 specular = DistributionGgx(nh, a) * VisibilitySmithGgx(nv, specNl, a) * f;
     // Bounds fireflies on flat sub-pixel geometry, where the derivatives see no normal variance.
     // specNl equals nl without a separate specular normal.
-    float3 specContrib = min(specular * specNl, float3(0.5));
+    float3 specContrib = min(specular * specNl, float3(0.5)) * (1.0 - direct.SpecularDim);
     return (diffuse * nl + specContrib) * radiance;
 }
 
@@ -206,6 +200,9 @@ float CascadeSunShadow(float3 worldPos, float3 receiverNormal, float2 fragPos, f
 
         float weight = c == LastSunCascade && Frame.LastCascadeFadeFraction > 0.0 ? LastCascadeWeight(sc.xyz) : 1.0;
         if (weight <= 0.0) return distantVisibility;
+
+        if (SimpleShading)
+            return lerp(distantVisibility, ShadowMap.SampleCmpLevelZero(float3(uv, float(c)), sc.z + Frame.CascadeBias[c]), weight);
 
         uint w, h, layers;
         ShadowMap.GetDimensions(w, h, layers);
@@ -339,7 +336,7 @@ LightShadows GatherLightShadows(float3 worldPos, float4 fragCoord, float depthWi
     int2 center = int2(fragCoord.xy);
     bool checkerboard = Frame.Counts.z > 1u;
     bool traced = !checkerboard || ((center.x + center.y) & 1) == 0;
-    for (uint t = traced ? 0u : 1u; t < LightShadowTaps; t++)
+    for (uint t = traced ? 0u : 1u; t < (SimpleShading ? (traced ? 1u : 2u) : LightShadowTaps); t++)
     {
         int2 px = center + (checkerboard && traced ? LightShadowDiagonals[t] : LightShadowOffsets[t]);
         if (any(px < 0) || any(px >= size)) continue;
@@ -649,6 +646,14 @@ public float3 SampleGlobalIndirectDiffuse(float3 worldPos, float3 normal, float2
         found = RtCacheSampleTangentBilinearBda(
             Frame.RtCacheKeyLoAddr, Frame.RtCacheKeyHiAddr, Frame.RtCacheCellAddr,
             worldPos, normal, lod, float2(ign0, ign1), cacheRad);
+
+        // The next cells are twice as large, which would show as a line.
+        float nextWeight = found ? RtCacheNextLodWeight(dist, lod) : 0.0;
+        float3 nextRad;
+        if (nextWeight > 0.0 && RtCacheSampleTangentBilinearBda(
+                Frame.RtCacheKeyLoAddr, Frame.RtCacheKeyHiAddr, Frame.RtCacheCellAddr,
+                worldPos, normal, lod + 1u, float2(ign0, ign1), nextRad))
+            cacheRad = lerp(cacheRad, nextRad, nextWeight);
     }
     else
     {
@@ -698,17 +703,29 @@ float3 DebugShading(uint view, Surface s, float3 worldPos)
     }
 }
 
-// Lit color of a surface point. fragCoord is SV_Position: pixel position and reversed-Z depth.
+// What rays found a smooth opaque surface to reflect (r3d_rt_reflections), and how much of its reflection that is.
+float4 TracedReflection(Surface s, float4 fragCoord)
+{
+    float weight = Frame.DecalProbeCounts.z != 0u ? MirrorWeight(s.Roughness) : 0.0;
+    if (weight <= 0.0) return float4(0.0);
+    int3 pixel = int3(int2(fragCoord.xy), 0);
+    float4 traced = sxTextures[NonUniformResourceIndex(Frame.DecalProbeCounts.z - 1u)].Load(pixel);
+    // Under MSAA a pixel's normal can be a mix of several surfaces', which reflects none of them.
+    float3 tracedNormal = sxTextures[NonUniformResourceIndex(Frame.RtNormalRoughnessTex)].Load(pixel).xyz;
+    return float4(traced.rgb, weight * traced.a * smoothstep(0.9, 0.98, dot(tracedNormal, s.Normal)));
+}
+
+// Lit color of a surface point. reflection replaces what the surface shows of the light around it, by its w. fragCoord is SV_Position: pixel position and reversed-Z depth.
 public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoord,
     float3 v, float3 sunL, DirectSurfaceLighting direct, float materialOcclusion, float lightScale = 1.0,
-    float sunVisibility = 1.0, float distantSunVisibility = 1.0, float3 giOffset = float3(0.0))
+    float sunVisibility = 1.0, float distantSunVisibility = 1.0, float3 giOffset = float3(0.0), float4 reflection = float4(0.0))
 {
     if (Frame.Counts.y != 0u) return DebugShading(Frame.Counts.y, s, worldPos);
     float3 aaNormal = direct.SpecularRoughness > 0.0 ? direct.SpecularNormal : s.Normal;
-    float specAaVariance = GeometricSpecularAaVariance(aaNormal);
+    float specAaVariance = SimpleShading ? 0.0 : GeometricSpecularAaVariance(aaNormal);
     float3 color = 0.0;
     float3 receiverNormal = s.Normal;
-    if (Frame.LastCascadePlaneBias > 0.0)
+    if (!SimpleShading && Frame.LastCascadePlaneBias > 0.0)
     {
         float3 planeNormal = cross(ddx(worldPos), ddy(worldPos));
         float normalLengthSq = dot(planeNormal, planeNormal);
@@ -730,7 +747,7 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
         (direct.SpecularRoughness > 0.0 && dot(direct.SpecularNormal, sunL) > 0.0) ||
         any(direct.SunTransmission > 0.0))
     {
-        float cloudShadow = EvaluateCloudShadow(
+        float cloudShadow = SimpleShading ? 1.0 : EvaluateCloudShadow(
             worldPos, sunL, Frame.CloudShadowInfo.xy, Frame.CloudShadowInfo.z,
             Frame.CloudShadowInfo.w, Frame.HorizonColor.w, Frame.CloudShadowContrast);
         float3 sunRadiance = Frame.SunColor.rgb * Frame.SunDirIntensity.w;
@@ -750,11 +767,11 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
         if (visibility <= 0.0) continue;
         uint index = ClusterIndices[lightCluster * MaxLightsPerCluster + i];
         float4 bounds = LightBounds[index];
-        LightShade shade = LightShades[index];
         float3 toLight = bounds.xyz - worldPos;
         float d2 = dot(toLight, toLight);
         float r = bounds.w;
         if (d2 >= r * r) continue;
+        LightShade shade = LightShades[index];
         float3 l = toLight * rsqrt(max(d2, 1e-12));
         float spot = saturate(dot(-l, shade.SpotDirScale.xyz) + shade.SpotDirScale.w);
         if (spot <= 0.0) continue;
@@ -786,7 +803,7 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
     float3 indirectIrradianceOverPi;
     float fgWeight = 0.0;
     float3 fgGi = float3(0.0);
-    if ((Frame.RtGiFlags & 2u) != 0u)
+    if (!SimpleShading && (Frame.RtGiFlags & 2u) != 0u)
     {
         float dist = length(worldPos - Frame.CameraPosNear.xyz);
         float fgDistWeight = 1.0 - smoothstep(Frame.RtFgFadeStart, Frame.RtFgFadeEnd, dist);
@@ -818,7 +835,11 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
             }
         }
     }
-    if (fgWeight >= 0.999)
+    if (SimpleShading)
+    {
+        indirectIrradianceOverPi = fallbackAmbient;
+    }
+    else if (fgWeight >= 0.999)
     {
         indirectIrradianceOverPi = fgGi;
     }
@@ -829,12 +850,22 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
         float3 cacheIndirect = SampleGlobalIndirectDiffuse(worldPos + giOffset, s.Normal, fragCoord.xy, fallbackAmbient);
         indirectIrradianceOverPi = fgWeight > 0.001 ? lerp(cacheIndirect, fgGi, fgWeight) : cacheIndirect;
     }
+    if (SimpleShading)
+    {
+        color += indirectIrradianceOverPi * (ambientOcclusion * (1.0 - s.Metallic) * s.BaseColor) + s.Emissive;
+        return ApplyAerialPerspective(
+            color * lightScale, worldPos, Frame.CameraPosNear.xyz, sunL,
+            Frame.SunColor.rgb * Frame.SunColor.w, Frame.HorizonColor.rgb, Frame.ZenithColor.rgb, Frame.AtmosphereFog, Frame.ValleyHaze);
+    }
     float3 fAmbient = f0 + (max(float3(1.0 - s.Roughness), f0) - f0) * pow(1.0 - max(dot(s.Normal, v), 0.0), 5.0);
     float specAtten = lerp((1.0 - s.Roughness) * (1.0 - s.Roughness), 1.0 - s.Roughness * 0.5, s.Metallic);
     float specAo = saturate(ambientOcclusion * ambientOcclusion + 0.15 * (1.0 - s.Roughness));
     float3 indirectSpecular = probeSpecW > 0.001
         ? lerp(indirectIrradianceOverPi * specAtten, probeSpec, probeSpecW)
         : indirectIrradianceOverPi * specAtten;
+    float4 traced = TracedReflection(s, fragCoord);
+    if (traced.w > 0.0) reflection = traced;
+    indirectSpecular = lerp(indirectSpecular, reflection.rgb, reflection.w);
     color += indirectIrradianceOverPi * (ambientOcclusion * (1.0 - fAmbient) * (1.0 - s.Metallic) * s.BaseColor)
         + indirectSpecular * (specAo * fAmbient);
     color += s.Emissive;
@@ -846,11 +877,11 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
 }
 
 public float3 Shade(Surface s, float3 worldPos, float4 fragCoord, float ambientOcclusion = 1.0,
-    float sunVisibility = 1.0, float distantSunVisibility = 1.0, float3 giOffset = float3(0.0))
+    float sunVisibility = 1.0, float distantSunVisibility = 1.0, float3 giOffset = float3(0.0), float4 reflection = float4(0.0))
 {
     float3 v = normalize(Frame.CameraPosNear.xyz - worldPos);
     float3 sunL = -normalize(Frame.SunDirIntensity.xyz);
     DirectSurfaceLighting direct = (DirectSurfaceLighting)0;
     return ShadeWithDirectLighting(s, worldPos, fragCoord, v, sunL, direct, ambientOcclusion, 1.0,
-        sunVisibility, distantSunVisibility, giOffset);
+        sunVisibility, distantSunVisibility, giOffset, reflection);
 }

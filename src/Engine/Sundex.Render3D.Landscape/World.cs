@@ -122,6 +122,9 @@ public sealed class World
 
     public TreeDetail TreeDetail { get; set; } = TreeDetail.High;
 
+    /// <summary>Whether the ground, walls and other objects with a height texture show their relief close to the camera.</summary>
+    public bool SurfaceRelief { get; set; } = true;
+
     /// <summary>
     ///     How far from the camera trees are full models, in meters, 150 to 475. They turn into impostors over the last
     ///     64 m.
@@ -164,7 +167,8 @@ public sealed class World
 
     public void BeginVistaFrame(VistaFeatures requested, Vector3 cameraPosition)
     {
-        Level?.ComposeAround(cameraPosition.Xz);
+        if (ViewIndex == 0) Level?.ComposeAround(cameraPosition.Xz);
+        else Level?.ComposeForSecondView(cameraPosition.Xz);
         var features = requested & VistaFeatures.Placement;
         if (features != (PendingPlacement ?? ActivePlacement).Features)
         {
@@ -219,8 +223,12 @@ public sealed class World
             Span<float> samples = stackalloc float[25];
             for (var j = 0; j < 5; j++)
             for (var i = 0; i < 5; i++)
-                samples[j * 5 + i] = EvalHeight((coord.X + (i - 2) * 0.25f) * regionSize,
-                                                 (coord.Y + (j - 2) * 0.25f) * regionSize);
+            {
+                // Without the splines, whose ground may not be composed yet.
+                var at = new Vector2(coord.X + (i - 2) * 0.25f, coord.Y + (j - 2) * 0.25f) * regionSize;
+                if (Level is { } level) at = level.ClampWorldForVoid(at.X, at.Y);
+                samples[j * 5 + i] = HeightWithoutSplines(at.X, at.Y);
+            }
             samples.Sort();
             if (_valleyBaselines.Count >= 128) _valleyBaselines.Clear();
             return _valleyBaselines[coord] = samples[5];
@@ -252,6 +260,9 @@ public sealed class World
     }
 
     public int Seed { get; private set; }
+
+    /// <summary>1 for the world of a <see cref="Levels.LevelView" />, which draws a level that another world draws too.</summary>
+    internal int ViewIndex { get; init; }
 
     /// <summary>Scenic meadow spawn location overlooking rolling forested hills and distant mountain ridges.</summary>
     public Vector2 SpawnPosition { get; private set; }
@@ -427,27 +438,26 @@ public sealed class World
         return GenerateChunk(coord, stamp, edges, GetNeighborhoodRevision(coord));
     }
 
-    /// <summary>Fast O(1) height bounds estimate for a 32×32 m chunk without spawning its trees.</summary>
+    /// <summary>Fast O(1) height bounds estimate for a 32×32 m chunk without spawning its trees or composing its splines.</summary>
+    /// <param name="isFinal">Whether they stay the same until the ground changes. Not while the chunk's splines aren't composed.</param>
     [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-    public (float MinHeight, float MaxHeight) EstimateChunkHeightBounds(Vector2i coord)
+    public (float MinHeight, float MaxHeight) EstimateChunkHeightBounds(Vector2i coord, out bool isFinal)
     {
         var ox = coord.X * ChunkSize;
         var oz = coord.Y * ChunkSize;
-        var h0 = EvalHeight(ox, oz);
-        var h1 = EvalHeight(ox + ChunkSize, oz);
-        var h2 = EvalHeight(ox, oz + ChunkSize);
-        var h3 = EvalHeight(ox + ChunkSize, oz + ChunkSize);
-        var hc = EvalHeight(ox + ChunkSize * 0.5f, oz + ChunkSize * 0.5f);
+        var h0 = EvalBaseHeight(ox, oz);
+        var h1 = EvalBaseHeight(ox + ChunkSize, oz);
+        var h2 = EvalBaseHeight(ox, oz + ChunkSize);
+        var h3 = EvalBaseHeight(ox + ChunkSize, oz + ChunkSize);
+        var hc = EvalBaseHeight(ox + ChunkSize * 0.5f, oz + ChunkSize * 0.5f);
         var minH = MathF.Min(MathF.Min(MathF.Min(h0, h1), MathF.Min(h2, h3)), hc) - 6f;
         var maxH = MathF.Max(MathF.Max(MathF.Max(h0, h1), MathF.Max(h2, h3)), hc) + 6f;
-        if (Level?.TryGetChunk(coord) is { HasHeightEdits: true } edited)
+        var loaded = Level?.TryGetLoadedChunk(coord);
+        isFinal = loaded is not null || Level?.Stamps.At(coord) is null;
+        if ((loaded ?? Level?.TryGetChunkUnder(coord)) is { HasHeightEdits: true } edited)
         {
-            var baseMin = MathF.Min(MathF.Min(EvalBaseHeight(ox, oz), EvalBaseHeight(ox + ChunkSize, oz)),
-                MathF.Min(EvalBaseHeight(ox, oz + ChunkSize), EvalBaseHeight(ox + ChunkSize, oz + ChunkSize))) - 6f;
-            var baseMax = MathF.Max(MathF.Max(EvalBaseHeight(ox, oz), EvalBaseHeight(ox + ChunkSize, oz)),
-                MathF.Max(EvalBaseHeight(ox, oz + ChunkSize), EvalBaseHeight(ox + ChunkSize, oz + ChunkSize))) + 6f;
-            minH = MathF.Min(minH, baseMin + edited.MinHeightDelta);
-            maxH = MathF.Max(maxH, baseMax + edited.MaxHeightDelta);
+            minH += MathF.Min(0f, edited.MinHeightDelta);
+            maxH += MathF.Max(0f, edited.MaxHeightDelta);
         }
         return (minH, maxH);
     }
@@ -463,6 +473,22 @@ public sealed class World
 
     /// <summary>As <see cref="HeightAt(float, float)" />, or the surface of a bridge there that's no higher than <paramref name="below" />.</summary>
     public float HeightAt(float x, float z, float below) => Roads.Raise(x, z, TerrainHeightAt(x, z), below);
+
+    /// <summary>
+    ///     About the height that <see cref="HeightAt(float, float, float)" /> gives, without waiting for anything: where splines aren't
+    ///     composed yet it's the ground without them, and roads that aren't built are left out.
+    /// </summary>
+    public float HeightNow(float x, float z, float below)
+    {
+        var (cx, cz) = (LevelChunk.FloorDiv32((int)MathF.Floor(x)), LevelChunk.FloorDiv32((int)MathF.Floor(z)));
+        var (toX, toZ) = (LevelChunk.FloorDiv32((int)MathF.Floor(x) + 1), LevelChunk.FloorDiv32((int)MathF.Floor(z) + 1));
+        var isThere = true;
+        if (Level is { Stamps.Count: > 0 } level)
+            for (var j = cz; j <= toZ; j++)
+            for (var i = cx; i <= toX; i++)
+                isThere &= level.TryGetLoadedChunk(new Vector2i(i, j)) is not null || level.Stamps.At(new Vector2i(i, j)) is null;
+        return Roads.Raise(x, z, isThere ? EvalHeight(x, z) : HeightWithoutSplines(x, z), below, waits: false);
+    }
 
     private float TerrainHeightAt(float x, float z)
     {
@@ -614,6 +640,19 @@ public sealed class World
 
     private static readonly SurfaceMaterialTable BuiltInMaterials = new();
 
+    /// <summary>How tall grass grows at world (x, z), as <see cref="SurfaceMaterial.GrassHeight" /> of what's painted there.</summary>
+    internal float GrassHeightAt(float x, float z)
+    {
+        if (Level is not { } level) return 1f;
+        var materials = level.Materials;
+        var wild = materials[SurfaceMaterialTable.BuiltInGrass]?.GrassHeight ?? 1f;
+        var packed = level.SampleSurfacePackedGrid((int)MathF.Round(x), (int)MathF.Round(z));
+        if (packed == 0u) return wild;
+        var (a, b, blend, cover) = LevelChunk.UnpackSurface(packed);
+        var painted = float.Lerp(materials[a]?.GrassHeight ?? 1f, materials[b]?.GrassHeight ?? 1f, blend / 255f);
+        return float.Lerp(wild, painted, cover / 255f);
+    }
+
     /// <summary>Feathered grass allowance [0..1] at world (x, z) matching <c>terrain_clipmap.slang</c>.</summary>
     public float GrassDensityAt(float x, float z)
     {
@@ -751,7 +790,7 @@ public sealed class World
         GpuPrecipitation? gpuPrecipitation = null;
         GpuFallingLeaves? gpuFallingLeaves = null;
 
-        if (device.Capabilities.SupportsMeshShaders)
+        if (device.Capabilities.Supports3D)
         {
             gpuTerrain = new GpuTerrain(this, windField, device, shaders);
             turbulenceField = new TurbulenceField(this, windField, gpuTerrain, shaders);
@@ -811,6 +850,7 @@ public sealed class World
         if (turbulenceField is not null) scene.CustomGeometry.Add(turbulenceField);
         scene.CustomGeometry.Add(GpuRoads);
         scene.CustomGeometry.Add(GpuBuildings);
+        if (gpuTerrain is not null) scene.CustomGeometry.Add(new GpuWallRelief(this, shaders));
         if (gpuTrees is not null) scene.CustomGeometry.Add(gpuTrees);
         if (gpuDistantTrees is not null) scene.CustomGeometry.Add(gpuDistantTrees);
         if (gpuGrass is not null) scene.CustomGeometry.Add(gpuGrass);
@@ -912,6 +952,11 @@ public sealed class World
                 snag,
                 treeAge));
         }
+
+        if (Level is not { } level) return;
+        foreach (ref readonly var tree in level.GrownTreesIn(chunk.Coord))
+            // On its own as far as shrubs around it go.
+            chunk.Trees.Add(new Tree(tree.Position, TreeSpecies.All[(int)tree.Species], tree.Seed, tree.Yaw, tree.Scale, 0.04f, tree.IsDead, tree.Age));
     }
 
     private Vector2 FindScenicSpawn()

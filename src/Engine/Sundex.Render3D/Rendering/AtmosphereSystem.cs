@@ -207,7 +207,7 @@ internal sealed class AtmosphereSystem : IDisposable
             SunDirIntensity = sunDirIntensity,
             SunColorCoverage = sunColorCoverage,
             CloudLayer = cloudLayer,
-            CloudWindOffset = new Vector4(_windOffset.X, _windOffset.Y, behindGeometry ? 1f : 0f, 0f),
+            CloudWindOffset = new Vector4(_windOffset.X, _windOffset.Y, behindGeometry ? 1f : 0f, settings.CloudSteps),
             ScreenAndFrame = new Vector4(dst.Width, dst.Height, frameIndex, reset ? 1f : 0f),
             PrevCameraPos = _lastCloudUniforms.CameraPosTime,
             WindDelta = new Vector4(_windOffset.X - _lastCloudUniforms.CloudWindOffset.X,

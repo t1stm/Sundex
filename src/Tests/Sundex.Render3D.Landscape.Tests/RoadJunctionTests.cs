@@ -13,6 +13,14 @@ public class RoadJunctionTests
         Name = name, Width = width, BlendWidth = 4f, Road = profile, Points = Array.ConvertAll(points, p => new LevelSplinePoint(p))
     };
 
+    private static LevelSpline OfLanes(LevelSpline road, int back, int along) => road with
+    {
+        Road = road.Road! with
+        {
+            Lanes = [.. Enumerable.Repeat(new RoadLane(RoadLaneKind.Car, RoadLaneDirection.Backward), back), .. Enumerable.Repeat(new RoadLane(RoadLaneKind.Car, RoadLaneDirection.Forward), along)]
+        }
+    };
+
     private static World Build(params LevelSpline[] roads)
     {
         var level = new Level { Generator = LevelGenerator.Flat, Bounds = new LevelBounds(new Vector2i(-6, -6), new Vector2i(6, 6)) };
@@ -28,7 +36,7 @@ public class RoadJunctionTests
 
     private static LevelSpline Main(RoadProfile profile) => Line("Main", 7f, profile, new(-80f, 20f, 3f), new(0f, 24f, 0f), new(80f, 27f, 4f));
 
-    public static TheoryData<string> Shapes => ["T", "X", "Skew", "Merge", "Bend", "Star", "Wider", "Country", "Roundabout", "Divided", "Beside"];
+    public static TheoryData<string> Shapes => ["T", "X", "Skew", "Merge", "Bend", "Star", "Wider", "Country", "Roundabout", "Divided", "Beside", "Carriageways", "Ramp", "Narrows"];
 
     private static LevelSpline[] Shape(string shape) => shape switch
     {
@@ -44,6 +52,11 @@ public class RoadJunctionTests
         // Two carriageways that part, with a driveway to one of them.
         "Divided" => [Line("Main", 8f, RoadProfile.Street, new(-60f, 24f, 0f), new(0f, 24f, 0f)), Line("There", 4f, RoadProfile.Street, new(0f, 24f, 0f), new(25f, 24f, 4f), new(70f, 24f, 6f)),
             Line("Back", 4f, RoadProfile.Street, new(0f, 24f, 0f), new(25f, 24f, -4f), new(70f, 24f, -6f)), Line("Drive", 3.2f, RoadProfile.Track, new(24f, 24f, 4f), new(22f, 24f, 40f))],
+        // Five lanes that part into two and one, with a side road on the other side of it.
+        "Carriageways" => [OfLanes(Line("Main", 16.25f, RoadProfile.Street, new(-60f, 24f, 0f), new(0f, 24f, 0f)), 3, 2), OfLanes(Line("There", 6.5f, RoadProfile.Street, new(0f, 24f, 0f), new(25f, 24f, 6f), new(70f, 24f, 9f)), 0, 2),
+            OfLanes(Line("Back", 3.25f, RoadProfile.Street, new(70f, 24f, -9f), new(25f, 24f, -6f), new(0f, 24f, 0f)), 0, 1), Line("Side", 6f, RoadProfile.Street, new(-20f, 24f, 0f), new(-18f, 24f, 60f))],
+        "Ramp" => [OfLanes(Line("Main", 9.75f, RoadProfile.Country, new(-80f, 24f, 0f), new(80f, 24f, 0f)), 0, 3), OfLanes(Line("On", 4f, RoadProfile.Country, new(-70f, 24f, 35f), new(-25f, 24f, 10f), new(0f, 24f, 2f)), 0, 1)],
+        "Narrows" => [OfLanes(Line("Main", 13f, RoadProfile.Street, new(-60f, 24f, 0f), new(0f, 24f, 0f)), 2, 2), OfLanes(Line("On", 6.5f, RoadProfile.Street, new(0f, 24f, 0f), new(70f, 24f, 0f)), 1, 1)],
         // A frontage road on the main road's sidewalk.
         "Beside" => [Main(RoadProfile.Street), Line("Side", 4f, RoadProfile.Street, new(-80f, 20f, 10f), new(0f, 24f, 7f), new(80f, 27f, 11f))],
         _ => [Line("Ring", 6f, RoadProfile.Street, [.. Enumerable.Range(0, 12).Select(i => new Vector3(15f * MathF.Cos(i * MathF.PI / 6f), 24f, 15f * MathF.Sin(i * MathF.PI / 6f)))]) with { Closed = true },

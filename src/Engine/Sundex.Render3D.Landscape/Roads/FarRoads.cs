@@ -4,6 +4,7 @@ using Sundex.Engine.AssetManagement.Helpers;
 using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.Buffers;
 using Sundex.Engine.Renderer.Textures;
+using Sundex.Render3D.Landscape.Buildings;
 using Sundex.Render3D.Landscape.Levels;
 using BufferUsage = Sundex.Engine.Renderer.Buffers.BufferUsage;
 
@@ -19,13 +20,14 @@ internal sealed class FarRoads : IDisposable
     private const int TileChunks = Level.SplineTileChunks;
     private const float TileSize = TileChunks * LevelChunk.Side;
 
-    // As hideNear in road_far_common.slang.
+    // Closer than this the road's own mesh is there, or the painted ground.
     private const float From = 1100f;
     private const float Range = 4500f;
     private const float WideRange = 9000f;
     private const float Wide = 7f;
     private const float RowSpacing = 12f;
     private const int UploadsPerFrame = 4;
+    private const int StartsPerFrame = 4;
 
     /// <summary>How a road looks from far away.</summary>
     internal readonly record struct Look(uint Texture, Vector3 Tint, float Roughness);
@@ -93,6 +95,8 @@ internal sealed class FarRoads : IDisposable
     private readonly Dictionary<Vector2i, Tile> _tiles = [];
     private readonly List<(Tile Tile, int IndexCount)> _visible = [];
     private bool _isCutEverywhere;
+    private float _from = From;
+    private static readonly Vector2i[] NearestTiles = GpuBuildings.Around((int)(WideRange / TileSize) + 1);
 
     public FarRoads(World world, ShaderPool shaders, Func<LevelSpline, Look> lookOf)
     {
@@ -114,8 +118,10 @@ internal sealed class FarRoads : IDisposable
         });
     }
 
-    public void Prepare(in Render3DContext context)
+    /// <param name="nearReach">How far around the camera what's nearer is there. These take the place of what isn't.</param>
+    public void Prepare(in Render3DContext context, float nearReach)
     {
+        _from = Math.Clamp(nearReach, 0f, From);
         _visible.Clear();
         if (_world.Level is not { Stamps.Count: > 0 } level || _world.GpuTerrain is null)
         {
@@ -137,19 +143,17 @@ internal sealed class FarRoads : IDisposable
             }
         Span<Vector4> planes = stackalloc Vector4[6];
         GpuDistantTrees.ExtractFrustumPlanes(context.ViewProjection, planes);
-        var uploads = 0;
-        const int reach = (int)(WideRange / TileSize) + 1;
-        var (cx, cz) = ((int)MathF.Floor(camera.X / TileSize), (int)MathF.Floor(camera.Y / TileSize));
-        for (var z = cz - reach; z <= cz + reach; z++)
-        for (var x = cx - reach; x <= cx + reach; x++)
+        var (uploads, starts) = (0, 0);
+        var middle = new Vector2i((int)MathF.Floor(camera.X / TileSize), (int)MathF.Floor(camera.Y / TileSize));
+        foreach (var offset in NearestTiles)
         {
-            var at = new Vector2i(x, z);
+            var at = middle + offset;
             var distance = Distance(at);
             if (distance > WideRange) continue;
-            var corner = new Vector2(x, z) * TileSize;
-            if (((corner - camera).LengthSquared < From * From) && ((corner + new Vector2(TileSize) - camera).LengthSquared < From * From) &&
-                ((corner + new Vector2(TileSize, 0f) - camera).LengthSquared < From * From) &&
-                ((corner + new Vector2(0f, TileSize) - camera).LengthSquared < From * From)) continue;
+            var corner = new Vector2(at.X, at.Y) * TileSize;
+            if (((corner - camera).LengthSquared < _from * _from) && ((corner + new Vector2(TileSize) - camera).LengthSquared < _from * _from) &&
+                ((corner + new Vector2(TileSize, 0f) - camera).LengthSquared < _from * _from) &&
+                ((corner + new Vector2(0f, TileSize) - camera).LengthSquared < _from * _from)) continue;
             var revision = level.SplineTileRevision(at);
             if (revision == 0) continue;
 
@@ -168,12 +172,11 @@ internal sealed class FarRoads : IDisposable
                     uploads++;
                 }
             }
-            if (tile.Building is null && tile.Revision != revision)
+            if (tile.Building is null && tile.Revision != revision && starts < StartsPerFrame)
             {
+                starts++;
                 tile.Revision = revision;
-                var splines = SplinesIn(level, at);
-                var ground = _isCutEverywhere ? null : _world;
-                tile.Building = Task.Run(() => Build(splines, corner, ground));
+                tile.Building = Start(SplinesIn(level, at), corner);
             }
             if (tile is not { Shown: { } mesh, Vertices: not null }) continue;
             var count = distance > Range ? mesh.WideIndices : mesh.Indices.Length;
@@ -186,6 +189,13 @@ internal sealed class FarRoads : IDisposable
             var min = new Vector2(at.X, at.Y) * TileSize;
             return (Vector2.Clamp(camera, min, min + new Vector2(TileSize)) - camera).Length;
         }
+    }
+
+    // Apart from Prepare, which would otherwise allocate the closure for each tile in every frame.
+    private Task<Mesh> Start(List<(LevelSpline Spline, Look Look)> splines, Vector2 corner)
+    {
+        var ground = _isCutEverywhere ? null : _world;
+        return Streaming.Run(() => Build(splines, corner, ground));
     }
 
     private List<(LevelSpline Spline, Look Look)> SplinesIn(Level level, Vector2i tile)
@@ -261,12 +271,13 @@ internal sealed class FarRoads : IDisposable
         Draw(commands, context.WritesNormalRoughness ? _depthPipeline : _depthOnlyPipeline, null);
 
     public void DrawForward(ICommandList commands, in Render3DContext context) =>
-        Draw(commands, _forwardPipeline.For(context.Scene), _world.GpuTerrain);
+        Draw(commands, _forwardPipeline.For(context), _world.GpuTerrain);
 
     private void Draw(ICommandList commands, Pipeline pipeline, GpuTerrain? shadeWith)
     {
         if (_visible.Count == 0) return;
         commands.SetPipeline(pipeline);
+        commands.PushConstants(_from);
         if (shadeWith is not null)
         {
             commands.SetTexture(16, shadeWith.HeightAtlas, Sampler.LinearMipmapRepeat);

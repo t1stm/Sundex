@@ -42,10 +42,7 @@ internal sealed unsafe class VkReadbackResource : IDisposable, IReadbackBacking
             return false;
         }
 
-        ulong completed = 0;
-        VkGraphicsDevice.Check(Vk.GetSemaphoreCounterValue(_vk.Device, _vk.TimelineSemaphore, &completed),
-            "vkGetSemaphoreCounterValue");
-        if (completed < ReadyTimeline)
+        if (_vk.CompletedSubmission < ReadyTimeline)
         {
             frame = 0;
             return false;

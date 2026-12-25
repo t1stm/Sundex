@@ -44,11 +44,15 @@ public sealed class ObjectManager : IDisposable
     public string GetAssetsRoot(Level level) =>
         !string.IsNullOrWhiteSpace(level.FolderPath) ? level.FolderPath : StagingFolder;
 
+    /// <summary>What agents built models from. It lies beside the assets, not among them, so that games don't get it.</summary>
+    public const string ModelRecipesDirName = "agent-models";
+
     /// <summary>Copies <paramref name="fromRoot" />'s level-local assets and prefabs into <paramref name="destinationLevelFolder" />.</summary>
     public static void CopyAssets(string fromRoot, string destinationLevelFolder)
     {
         CopySubdir(fromRoot, destinationLevelFolder, LevelFile.AssetsDirName);
         CopySubdir(fromRoot, destinationLevelFolder, LevelPrefab.PrefabsDirName);
+        CopySubdir(fromRoot, destinationLevelFolder, ModelRecipesDirName);
     }
 
     private static void CopySubdir(string fromRoot, string destinationLevelFolder, string subdir)

@@ -10,6 +10,8 @@ public static const uint  RT_CACHE_TOMBSTONE      = 0xFFFFFFFFu;
 public static const uint  RT_CACHE_MAX_PROBES     = 16u;
 public static const uint  RT_CACHE_MAX_LOD        = 5u;
 public static const float RT_CACHE_BASE_CELL      = 0.25;  // meters at LOD 0 (< 8 m)
+public static const float RT_CACHE_NEXT_LOD_START = 0.8;   // how far through a LOD the next one starts to blend in
+public static const uint  RT_CACHE_ANCHOR_CHANCE  = 64u;   // one in this many camera rays moves the point its cell is lit at
 public static const float RT_CACHE_FADE_START     = 95.0;  // meters
 public static const float RT_CACHE_FADE_END       = 125.0; // meters
 public static const float RT_CACHE_MAX_SAMPLES    = 80.0;
@@ -62,6 +64,14 @@ public uint RtCacheComputeLod(float distToCam)
 {
     float scaled = max(distToCam, 1.0) * 0.25;
     return clamp(uint(floor(log2(max(scaled, 1.0)))), 0u, RT_CACHE_MAX_LOD);
+}
+
+// How far a point is into the change from its cells to the next ones, twice as large: 0 up to four fifths of the way
+// through its LOD, 1 at the end.
+public float RtCacheNextLodWeight(float distToCam, uint lod)
+{
+    float through = log2(max(distToCam, 1.0) * 0.25) - float(lod);
+    return lod < RT_CACHE_MAX_LOD ? smoothstep(RT_CACHE_NEXT_LOD_START, 1.0, through) : 0.0;
 }
 
 public float RtCacheCellSize(uint lod)
@@ -389,8 +399,7 @@ public bool RtCacheProbeBuffers(
 // Pass 1 scans read-only to EMPTY or MAX_PROBES (zero atomics on the common hit path) and records the
 // earliest reusable TOMBSTONE or EMPTY slot. Pass 2 claims via 32-bit atomic CAS on HashKeyLo, retrying
 // forward if another thread concurrently claims a slot.
-// CellMeta is locked on initial slot allocation and never overwritten on subsequent touches, preventing
-// non-atomic races and anchor-position thrashing from jittered screen-tile seed rays.
+// CellMeta, the point a cell is lit at, only changes afterwards with moveAnchor. lodStep picks larger cells.
 public uint RtCacheInsertOrTouch(
     RWStructuredBuffer<uint> keyLoBuf,
     RWStructuredBuffer<uint> keyHiBuf,
@@ -401,13 +410,15 @@ public uint RtCacheInsertOrTouch(
     float3 normal,
     float3 camPos,
     uint frameIndex,
-    uint flags)
+    uint flags,
+    uint lodStep = 0u,
+    bool moveAnchor = false)
 {
     float dist = length(worldPos - camPos);
     if (dist > RT_CACHE_FADE_END + 8.0)
         return 0xFFFFFFFFu;
 
-    uint lod = RtCacheComputeLod(dist);
+    uint lod = min(RtCacheComputeLod(dist) + lodStep, RT_CACHE_MAX_LOD);
     uint faceId = RtCacheNormalFace(normal);
     int3 cell = RtCacheCellCoord(worldPos, lod);
     uint keyLo, keyHi, startSlot;
@@ -437,6 +448,13 @@ public uint RtCacheInsertOrTouch(
             if (existingHi == keyHi)
             {
                 lastUsedBuf[slot] = frameIndex;
+                if (moveAnchor)
+                {
+                    RtCacheMeta moved;
+                    moved.Position = worldPos;
+                    moved.PackedNormalLodFlags = RtCachePackMeta(normal, lod, faceId, flags);
+                    metaBuf[slot] = moved;
+                }
                 return slot;
             }
             if (existingHi == 0u)

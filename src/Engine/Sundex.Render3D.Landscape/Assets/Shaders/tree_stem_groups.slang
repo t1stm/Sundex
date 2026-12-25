@@ -6,6 +6,15 @@
 [[vk::binding(12, 0)]] StructuredBuffer<uint> Counters;
 [[vk::binding(13, 0)]] ConstantBuffer<TreeDrawUniforms> TreeDraw;
 
+[[vk::binding(14, 0)]] StructuredBuffer<uint> Drawn;     // of tree_draw_lists
+[[vk::binding(15, 0)]] StructuredBuffer<uint> DrawnArgs;
+
+// The segment at a place in the current view's list, for GPUs without mesh shaders.
+uint DrawnStem(uint place)
+{
+    return Drawn[DrawnBase(Push.Cascade == NoCascade ? 0u : Push.Cascade + 1u, 0u, TreeDraw.MaxSegments, TreeDraw.MaxLeaves) + place];
+}
+
 static const uint NoStem = 0xFFFFFFFFu;
 #ifdef NO_TASK
 static const bool StemsHavePatches = false;

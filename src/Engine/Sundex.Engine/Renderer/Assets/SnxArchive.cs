@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.IO.Compression;
 using System.Text;
 
@@ -30,13 +31,18 @@ public sealed class SnxArchive : IDisposable
     public const string LibraryExtension = ".snx.lib";
     public const string LevelExtension = ".snx.lvl";
 
+    // Archives inside larger files, see Mount.
+    private static readonly ConcurrentDictionary<string, long> Mounts = new();
+
     private readonly FileStream _stream;
+    private readonly long _start;
     private readonly Lock _readLock = new();
     private readonly Dictionary<string, SnxArchiveEntry> _byPath = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<SnxArchiveEntry> _entries = [];
 
-    private SnxArchive(string filePath, FileStream stream, SnxArchiveKind kind)
+    private SnxArchive(string filePath, FileStream stream, SnxArchiveKind kind, long start)
     {
+        _start = start;
         FilePath = Path.GetFullPath(filePath);
         _stream = stream;
         Kind = kind;
@@ -46,11 +52,26 @@ public sealed class SnxArchive : IDisposable
     public SnxArchiveKind Kind { get; }
     public IReadOnlyList<SnxArchiveEntry> Entries => _entries;
 
+    /// <summary>
+    ///     Makes <paramref name="linkPath" /> a link to the archive that lies uncompressed at <paramref name="start" /> in
+    ///     <paramref name="filePath" />, such as an asset in an APK. It opens like any other archive from then on.
+    /// </summary>
+    public static void Mount(string linkPath, string filePath, long start)
+    {
+        linkPath = Path.GetFullPath(linkPath);
+        Directory.CreateDirectory(Path.GetDirectoryName(linkPath)!);
+        File.Delete(linkPath);
+        File.CreateSymbolicLink(linkPath, filePath);
+        Mounts[linkPath] = start;
+    }
+
     public static SnxArchive Open(string filePath)
     {
         var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
         try
         {
+            var start = Mounts.GetValueOrDefault(Path.GetFullPath(filePath));
+            fs.Position = start;
             Span<byte> header = stackalloc byte[24];
             fs.ReadExactly(header);
             var magic = BinaryPrimitives.ReadUInt32LittleEndian(header[0..4]);
@@ -62,11 +83,11 @@ public sealed class SnxArchive : IDisposable
             var kind = (SnxArchiveKind)BinaryPrimitives.ReadUInt32LittleEndian(header[8..12]);
             var entryCount = BinaryPrimitives.ReadInt32LittleEndian(header[12..16]);
             var dirOffset = BinaryPrimitives.ReadUInt64LittleEndian(header[16..24]);
-            if (entryCount < 0 || (long)dirOffset > fs.Length)
+            if (entryCount < 0 || (long)dirOffset > fs.Length - start)
                 throw new InvalidDataException($"Corrupt SNXA archive directory in '{filePath}'.");
 
-            var archive = new SnxArchive(filePath, fs, kind);
-            fs.Position = (long)dirOffset;
+            var archive = new SnxArchive(filePath, fs, kind, start);
+            fs.Position = start + (long)dirOffset;
             using var br = new BinaryReader(fs, Encoding.UTF8, leaveOpen: true);
             for (var i = 0; i < entryCount; i++)
             {
@@ -105,7 +126,7 @@ public sealed class SnxArchive : IDisposable
         var raw = new byte[entry.CompressedLength];
         lock (_readLock)
         {
-            _stream.Position = (long)entry.Offset;
+            _stream.Position = _start + (long)entry.Offset;
             _stream.ReadExactly(raw);
         }
 
@@ -144,7 +165,7 @@ public sealed class SnxArchive : IDisposable
     {
         lock (_readLock)
         {
-            _stream.Position = absoluteOffset;
+            _stream.Position = _start + absoluteOffset;
             return _stream.Read(buffer, offset, count);
         }
     }

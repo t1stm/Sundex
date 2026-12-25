@@ -51,7 +51,7 @@ public sealed partial class ReferenceRenderer3D
         public ulong ProbeTableAddr;
         public ulong ProbeClusterCountsAddr;
         public ulong ProbeClusterIndicesAddr;
-        public uint DecalCount, ProbeCount, DecalProbePad0, DecalProbePad1;
+        public uint DecalCount, ProbeCount, RtReflectionTex, DecalProbePad;
         public ulong LightShadowsAddr;
         public float LightShadowFadeStart, LightShadowFadeEnd;
         public Vector4 PrevCameraPos;
@@ -61,7 +61,7 @@ public sealed partial class ReferenceRenderer3D
     private struct GeometryData
     {
         public ulong Positions, Attributes, Transforms, PrevTransforms, MaterialIndices, InstanceIds;
-        public ulong Meshlets, MeshletVertices, MeshletTriangles, Batches, Counters, PrevPositions;
+        public ulong Meshlets, MeshletVertices, MeshletTriangles, Batches, Counters, PrevPositions, MeshletMorphs;
     }
 
     [StructLayout(LayoutKind.Sequential)]

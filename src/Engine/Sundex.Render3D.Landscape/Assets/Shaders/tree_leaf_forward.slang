@@ -62,6 +62,35 @@ bool DrawsLeaf(uint place, uint perGroup, out uint idx)
     return CameraDrawsLeaf(Leaves, Counters, TreeDraw, place, perGroup, idx);
 }
 
+LeafForwardVertex leafVertex(LeafRecord leaf, uint corner, float3 sway, float3 swayPrev)
+{
+    float3 dir = UnpackOct(leaf.PackedDir);
+    float3 side = UnpackOct(leaf.PackedSide);
+    float3 faceN = normalize(cross(side, dir));
+    float3 crownN = UnpackLeafCrown(leaf.PackedCrownNormal);
+
+    float2 uv = TwigCorner(corner);
+    float2 cardSize = UnpackSize(leaf.PackedSize);
+    float3 restPos = leaf.Pos + dir * (uv.y * cardSize.x) + side * ((uv.x - 0.5) * cardSize.y);
+    float3 worldPos = TwigPosition(leaf, dir, side, faceN, uv, sway,
+        TreeDraw.WindAxisAmp, TreeDraw.WindPhaseTime);
+    float3 prevWorldPos = TwigPosition(leaf, dir, side, faceN, uv, swayPrev,
+        TreeDraw.WindAxisAmp, TreeDraw.WindPhaseTime.zwzw);
+
+    LeafForwardVertex o;
+    o.Pos = ViewClip(worldPos);
+    o.WorldPos = worldPos;
+    o.CrownNormal = crownN;
+    o.Uv = uv;
+    o.CurrClip = ViewClipNoJitter(worldPos);
+    o.PrevClip = PrevViewClip(prevWorldPos);
+    o.Meta = leaf.Meta;
+    o.FaceNormal = faceN;
+    o.PackedSide = leaf.PackedSide;
+    o.RestPos = restPos;
+    return o;
+}
+
 [shader("mesh")]
 [outputtopology("triangle")]
 [numthreads(64, 1, 1)]
@@ -90,37 +119,29 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, LEAF_PAYLOA
     if (lane < leafCount * 4u)
     {
         uint localLeaf = lane >> 2u;
-        LeafRecord leaf = Leaves[GROUP_LEAF(localLeaf)];
-
-        float3 dir = UnpackOct(leaf.PackedDir);
-        float3 side = UnpackOct(leaf.PackedSide);
-        float3 faceN = normalize(cross(side, dir));
-        float3 crownN = UnpackLeafCrown(leaf.PackedCrownNormal);
-
-        float2 uv = TwigCorner(lane & 3u);
-        float2 cardSize = UnpackSize(leaf.PackedSize);
-        float3 restPos = leaf.Pos + dir * (uv.y * cardSize.x) + side * ((uv.x - 0.5) * cardSize.y);
-        float3 leafSway = hasWind ? sLeafSway[localLeaf] : float3(0.0);
-        float3 worldPos = TwigPosition(leaf, dir, side, faceN, uv, leafSway,
-            TreeDraw.WindAxisAmp, TreeDraw.WindPhaseTime);
-        float3 prevWorldPos = TwigPosition(leaf, dir, side, faceN, uv, hasWind ? sLeafSwayPrev[localLeaf] : float3(0.0),
-            TreeDraw.WindAxisAmp, TreeDraw.WindPhaseTime.zwzw);
-
-        LeafForwardVertex o;
-        o.Pos = ViewClip(worldPos);
-        o.WorldPos = worldPos;
-        o.CrownNormal = crownN;
-        o.Uv = uv;
-        o.CurrClip = ViewClipNoJitter(worldPos);
-        o.PrevClip = PrevViewClip(prevWorldPos);
-        o.Meta = leaf.Meta;
-        o.FaceNormal = faceN;
-        o.PackedSide = leaf.PackedSide;
-        o.RestPos = restPos;
-        verts[lane] = o;
+        verts[lane] = leafVertex(Leaves[GROUP_LEAF(localLeaf)], lane & 3u, hasWind ? sLeafSway[localLeaf] : float3(0.0),
+            hasWind ? sLeafSwayPrev[localLeaf] : float3(0.0));
     }
 
     if (lane < leafCount * 2u) tris[lane] = LeafTriangle(lane);
+}
+
+// The same group as one instance, for GPUs without mesh shaders.
+[shader("vertex")]
+LeafForwardVertex vertexMain(uint vertex : SV_VertexID, uint group : SV_InstanceID)
+{
+    uint idx;
+    if (!DrawnLeaf(group * LeavesPerMeshGroup + (vertex >> 2u), idx))
+    {
+        LeafForwardVertex o = (LeafForwardVertex)0;
+        o.Pos = OutsideClip;
+        return o;
+    }
+    LeafRecord leaf = Leaves[idx];
+    bool hasWind = TreeDraw.WindAxisAmp.z > 1e-5;
+    float3 unusedDeriv;
+    return leafVertex(leaf, vertex & 3u, hasWind ? TreeWindSway(leaf.Pos, UnpackLeafSwayV(leaf.PackedSize), TreeDraw.WindAxisAmp, TreeDraw.WindPhaseTime, unusedDeriv) : float3(0.0),
+        hasWind ? TreeWindSway(leaf.Pos, UnpackLeafSwayV(leaf.PackedSize), TreeDraw.WindAxisAmp, TreeDraw.WindPhaseTime.zwzw, unusedDeriv) : float3(0.0));
 }
 
 [shader("fragment")]
@@ -190,7 +211,7 @@ TreeForwardOutput fragmentMain(LeafForwardVertex i, bool isFrontFace : SV_IsFron
     float3 sunL = -normalize(Frame.SunDirIntensity.xyz);
     float distantSun = distantTerrainSun(HeightAtlas, i.WorldPos, TreeDraw.TerrainSeed);
     float sunVisibility = lerp(1.0, ao, CrownSunOcclusion);
-    float cloudShadow = EvaluateCloudShadow(
+    float cloudShadow = SimpleShading ? 1.0 : EvaluateCloudShadow(
         i.WorldPos, sunL, Frame.CloudShadowInfo.xy, Frame.CloudShadowInfo.z,
         Frame.CloudShadowInfo.w, Frame.HorizonColor.w, Frame.CloudShadowContrast);
 

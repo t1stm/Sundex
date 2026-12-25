@@ -243,6 +243,26 @@ public sealed class LevelAudioRuntime : IDisposable
         return true;
     }
 
+    /// <summary>
+    ///     Plays a clip at a place in the level and returns its voice, which the caller disposes. Null when there's no such
+    ///     clip.
+    /// </summary>
+    public AudioVoice? Play(string clipPath, Vector3 position, float volume = 1f, float pitch = 1f, bool looping = false)
+    {
+        if (_disposed || ResolveClipBuffer(clipPath, allowFallback: false) is not { } buffer) return null;
+        var voice = buffer.CreateVoice(SfxBus, spatial: true);
+        voice.SetAttenuation(AudioAttenuationModel.Inverse, 1.5f, 40f);
+        voice.WorldPosition = ToNumerics(position);
+        voice.Volume = Math.Clamp(volume, 0f, 4f);
+        voice.Pitch = Math.Clamp(pitch, 0.1f, 4f);
+        voice.Looping = looping;
+        voice.Paused = false;
+        return voice;
+    }
+
+    /// <summary>Moves a voice of <see cref="Play" />.</summary>
+    public static void Place(AudioVoice voice, Vector3 position) => voice.WorldPosition = ToNumerics(position);
+
     /// <summary>Convenience overload accepting OpenTK vectors.</summary>
     public void Update(float dt, Vector3 position, Vector3 forward, Vector3 up, Vector3 velocity = default)
     {

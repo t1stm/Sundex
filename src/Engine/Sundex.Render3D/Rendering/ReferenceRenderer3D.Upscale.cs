@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using OpenTK.Mathematics;
 using Sundex.Engine.Renderer;
@@ -12,6 +13,8 @@ public sealed partial class ReferenceRenderer3D
     private const float MinRenderScale = 0.33f;
 
     private float _renderScale = 1f;
+    private readonly DynamicScale _dynamicScale = new();
+    private long _lastFrameStart;
     private Fsr3Upscaler? _fsr3;
     private FfxUpscaler? _fsr4;
     private ComputePipeline? _upscaleInputs;
@@ -34,6 +37,21 @@ public sealed partial class ReferenceRenderer3D
     {
         get => _renderScale;
         set => _renderScale = Math.Clamp(value, MinRenderScale, 1f);
+    }
+
+    /// <summary>
+    ///     The frames per second to hold by rendering at down to 0.8 of <see cref="RenderScale" />, without an upscaler. 0 keeps
+    ///     the scale.
+    /// </summary>
+    public int TargetFrameRate
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            _dynamicScale.Reset();
+        }
     }
 
     /// <summary>Sharpening after the upscale, 0 (off) to 1.</summary>
@@ -87,7 +105,11 @@ public sealed partial class ReferenceRenderer3D
         // History from before a stretch without the upscaler is stale.
         if (_upscaler is null) _resetHistory = true;
 
-        var scale = debugView ? 1f : _renderScale;
+        var now = Stopwatch.GetTimestamp();
+        if (TargetFrameRate > 0 && _lastFrameStart != 0)
+            _dynamicScale.Add((float)Stopwatch.GetElapsedTime(_lastFrameStart, now).TotalMilliseconds, 1000f / TargetFrameRate);
+        _lastFrameStart = now;
+        var scale = debugView ? 1f : Upscaling ? _renderScale : Math.Max(_renderScale * _dynamicScale.Scale, MinRenderScale);
         width = Math.Max(1, (int)MathF.Round(width * scale));
         height = Math.Max(1, (int)MathF.Round(height * scale));
         RenderSize = new Vector2i(width, height);

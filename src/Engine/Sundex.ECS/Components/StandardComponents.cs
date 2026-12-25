@@ -2,6 +2,7 @@ using System.Text.Json;
 using Arch.Core;
 using OpenTK.Mathematics;
 using Sundex.Physics;
+using Sundex.Render3D.Landscape;
 using Sundex.Render3D.Landscape.Levels;
 
 namespace Sundex.ECS.Components;
@@ -139,6 +140,15 @@ public struct LightEmitter
         OuterCone = 38f,
         NightOnly = false
     };
+}
+
+/// <summary>Marks an entity that stands where a <see cref="LevelGrownTree" /> grows.</summary>
+public struct GrownTree
+{
+    public TreeKind Species;
+    /// <summary>From 0, a sapling, to 1.</summary>
+    public float Age;
+    public bool Dead;
 }
 
 /// <summary>Links an entity to a level volume sensor receiving <see cref="VolumeTriggerEvent" /> dispatches.</summary>

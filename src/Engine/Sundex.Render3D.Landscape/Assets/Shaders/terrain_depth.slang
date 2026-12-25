@@ -6,6 +6,7 @@ import r3d_common;
 import world_terrain;
 import level_data;
 import seasons;
+import terrain_paint;
 
 public struct TerrainTileGpu
 {
@@ -26,13 +27,14 @@ public struct TerrainDrawUniforms
     public float4 RampLine;     // xy = start XZ, zw = end XZ
     public uint LevelFlags;
     public float SnowLine;
-    public uint Pad1;
-    public uint Pad2;
+    public ReliefView Relief;
 };
 
 [[vk::binding(10, 0)]] StructuredBuffer<TerrainTileGpu> Tiles;
 [[vk::binding(11, 0)]] ConstantBuffer<TerrainDrawUniforms> DrawInfo;
 [[vk::binding(16, 0)]] Sampler2DArray HeightAtlas;
+[[vk::binding(22, 0)]] StructuredBuffer<SurfaceMaterialGpu> SurfaceMaterials;
+[[vk::binding(30, 0)]] StructuredBuffer<BakedGroundVertex> Baked;
 
 struct TerrainDepthVertex
 {
@@ -40,11 +42,53 @@ struct TerrainDepthVertex
 #ifndef DEPTH_ONLY
     float3 Normal : TEXCOORD0;
     float3 WorldPos : TEXCOORD1;
+    nointerpolation uint Level : TEXCOORD2;
+    float Morph : TEXCOORD3;
 #endif
 };
 
 static const uint TileCells = 8u;
 static const uint TileVertsSide = 9u;
+
+TerrainDepthVertex terrainVertex(uint group, uint lane)
+{
+    TerrainTileGpu tile = Tiles[Push.FirstBatch + group];
+    float2 tileOrigin = tile.originStepLevel.xy;
+    float step = tile.originStepLevel.z;
+    uint level = uint(tile.originStepLevel.w + 0.5);
+    float2 ringOrigin = tile.ringOriginExtent.xy;
+    float halfExtent = tile.ringOriginExtent.z;
+
+    uint lx = lane % TileVertsSide;
+    uint lz = lane / TileVertsSide;
+    GroundVertex v;
+    uint baked = bakedTile(tile.ringOriginExtent);
+    if (baked != 0u)
+    {
+        BakedGroundVertex b = Baked[(baked - 1u) * 81u + lane];
+        v.Position = b.Position;
+        v.Normal = DecodeOctahedral(b.Normal);
+        v.Morph = float(b.Rest >> 24u) / 255.0;
+    }
+    else
+    {
+        v = groundVertex(HeightAtlas, SurfaceMaterials, tileOrigin, uint2(lx, lz), step, level, ringOrigin, halfExtent,
+            (DrawInfo.LevelFlags & LevelFlagVoidOutside) != 0u, DrawInfo.LevelBounds, DrawInfo.Relief);
+    }
+    float3 worldPos = v.Position;
+    // The relief lies below the ground that casts shadows on it.
+    if (Push.Cascade != NoCascade) worldPos.y -= DrawInfo.Relief.Depth;
+
+    TerrainDepthVertex o;
+    o.Pos = CurrentClip(worldPos);
+#ifndef DEPTH_ONLY
+    o.Normal = v.Normal;
+    o.WorldPos = worldPos;
+    o.Level = level;
+    o.Morph = v.Morph;
+#endif
+    return o;
+}
 
 [shader("mesh")]
 [outputtopology("triangle")]
@@ -63,47 +107,7 @@ void meshMain(
     }
 
     SetMeshOutputCounts(81u, 128u);
-    TerrainTileGpu tile = Tiles[Push.FirstBatch + localIdx];
-    float2 tileOrigin = tile.originStepLevel.xy;
-    float step = tile.originStepLevel.z;
-    uint level = uint(tile.originStepLevel.w + 0.5);
-    float2 ringOrigin = tile.ringOriginExtent.xy;
-    float halfExtent = tile.ringOriginExtent.z;
-
-    if (gtid < 81u)
-    {
-        uint lx = gtid % TileVertsSide;
-        uint lz = gtid / TileVertsSide;
-        float2 rawXZ = tileOrigin + float2(float(lx), float(lz)) * step;
-        int ix = int(round(tileOrigin.x / step)) + int(lx);
-        int iz = int(round(tileOrigin.y / step)) + int(lz);
-
-        float2 worldXZ = (DrawInfo.LevelFlags & LevelFlagVoidOutside) != 0u
-            ? clamp(rawXZ, DrawInfo.LevelBounds.xy, DrawInfo.LevelBounds.zw)
-            : rawXZ;
-        float morph = terrainRingMorph(worldXZ, ringOrigin, halfExtent, level);
-        float h = terrainVertexHeight(HeightAtlas, worldXZ, int2(ix, iz), step, level, morph);
-        float3 worldPos = float3(worldXZ.x, h, worldXZ.y);
-
-        TerrainDepthVertex o;
-        o.Pos = CurrentClip(worldPos);
-#ifndef DEPTH_ONLY
-        float3 n = float3(0.0, 1.0, 0.0);
-        if (Push.Cascade == NoCascade)
-        {
-            float3 nFine = sampleClipmapNormal(HeightAtlas, worldXZ, level);
-            n = nFine;
-            if (morph > 0.001 && level < ClipmapLevels - 1u)
-            {
-                float3 nCoarse = sampleClipmapNormal(HeightAtlas, worldXZ, level + 1u);
-                n = normalize(lerp(nFine, nCoarse, morph));
-            }
-        }
-        o.Normal = n;
-        o.WorldPos = worldPos;
-#endif
-        verts[gtid] = o;
-    }
+    if (gtid < 81u) verts[gtid] = terrainVertex(localIdx, gtid);
 
     uint quad = gtid >> 1u;
     uint qx = quad & 7u;
@@ -116,6 +120,13 @@ void meshMain(
     tris[gtid] = (gtid & 1u) == 0u ? uint3(c, d, b) : uint3(c, b, a);
 }
 
+// The same group as one instance, for GPUs without mesh shaders.
+[shader("vertex")]
+TerrainDepthVertex vertexMain(uint vertex : SV_VertexID, uint group : SV_InstanceID)
+{
+    return terrainVertex(group, vertex);
+}
+
 #ifdef DEPTH_ONLY
 [shader("fragment")]
 void fragmentMain(TerrainDepthVertex i)
@@ -126,7 +137,13 @@ void fragmentMain(TerrainDepthVertex i)
 float4 fragmentMain(TerrainDepthVertex i) : SV_Target0
 {
     float3 n = normalize(i.Normal);
-    float snowCover = seasonGroundSnowCover(DrawInfo.Season, i.WorldPos.y, n.y, 0.0, 0.5, DrawInfo.SnowLine);
+    // The final gather lights the ground by this, as far as it reaches.
+    float3 dx = ddx(i.WorldPos), dy = ddy(i.WorldPos);
+    float3 geometric = n;
+    if (length(i.WorldPos - Frame.CameraPosNear.xyz) < Frame.RtFgFadeEnd)
+        n = paintedNormal(SurfaceMaterials, paintAt(i.WorldPos, i.Level, i.Morph), i.WorldPos, dx, dy, n);
+    float snowCover = seasonGroundSnowCover(DrawInfo.Season, i.WorldPos.y, geometric.y, 0.0, 0.5, DrawInfo.SnowLine);
+    n = normalize(lerp(n, geometric, 0.75 * snowCover));
     return float4(n, lerp(0.90, 0.65, snowCover));
 }
 #endif

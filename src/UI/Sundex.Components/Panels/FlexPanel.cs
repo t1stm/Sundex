@@ -370,6 +370,14 @@ public class FlexPanel : Panel, IPositioningElement
         else jump(position() - delta * 96);
     }
 
+    public override bool CanPan(bool vertical) => vertical ? ScrollsY && MaxScrollY > 0 : ScrollsX && MaxScrollX > 0;
+
+    public override void Pan(Vector2 by)
+    {
+        if (CanPan(vertical: true)) ScrollY -= by.Y;
+        if (CanPan(vertical: false)) ScrollX -= by.X;
+    }
+
     public override bool HandleScroll(Vector2 scrollDelta)
     {
         // Shift owns the gesture even at an edge or when all the content fits.

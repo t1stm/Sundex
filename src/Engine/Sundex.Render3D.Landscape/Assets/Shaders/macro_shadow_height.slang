@@ -19,6 +19,7 @@ struct ShadowPush
     uint LevelFlags;
     float TreeLine;
     float4 LevelBounds; // minX, minZ, maxX, maxZ
+    uint FirstRow;
 };
 
 [[vk::push_constant]] ConstantBuffer<ShadowPush> Push;
@@ -114,9 +115,10 @@ HorizonPair sampleHorizon(float2 p, float s)
 [numthreads(128, 1, 1)]
 void computeMain(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 {
+    uint row = Push.FirstRow + group.x;
     HorizonPair localExclusive[BlockSize];
     HorizonPair local = emptyHorizon();
-    float2 rowOrigin = Push.Origin + Push.Right * ((float(group.x) + 0.5) * Push.Step);
+    float2 rowOrigin = Push.Origin + Push.Right * ((float(row) + 0.5) * Push.Step);
     uint start = lane * BlockSize;
     [unroll]
     for (uint i = 0u; i < BlockSize; ++i)
@@ -159,6 +161,6 @@ void computeMain(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     for (uint i = 0u; i < BlockSize; ++i)
     {
         uint column = i * ThreadCount + lane;
-        Horizon[uint2(column, group.x)] = RowOutput[column];
+        Horizon[uint2(column, row)] = RowOutput[column];
     }
 }

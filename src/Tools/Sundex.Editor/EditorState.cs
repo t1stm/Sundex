@@ -3,6 +3,7 @@ using OpenTK.Mathematics;
 using Sundex.Audio;
 using Sundex.Components.Panels;
 using Sundex.Editor.Gizmos;
+using Sundex.Editor.Graphs;
 using Sundex.Editor.Terrain;
 using Sundex.Render3D;
 using Sundex.Render3D.Landscape;
@@ -67,6 +68,12 @@ public enum EditorViewMode
 public sealed record OutlinerRow(Guid Id, string Name, int Depth, bool Selected, bool Active, bool Hidden, bool Locked, bool IsGroup, bool IsLight);
 
 public sealed record SpawnRow(int Index, string Id, string Name, string Tags, bool Active, bool Valid, string Warning);
+
+/// <summary>A road that leads to the selected junction: the way it leaves, its name, and the turns one may take from it, and those with a lane of their own.</summary>
+public sealed record JunctionArmRow(int Index, string Direction, string Name, RoadTurns There, RoadTurns Allowed, bool HasCrosswalk, RoadTurns TurnLanes);
+
+/// <summary>An end that the picked lane is connected to.</summary>
+public sealed record LaneLinkRow(int Index, string Name);
 
 public sealed record BookmarkRow(Guid Id, string Name, string Kind);
 
@@ -136,6 +143,7 @@ public sealed class EditorState
     public State<Vector3> MatSecondary { get; } = Rx.State(new Vector3(0.115f, 0.072f, 0.040f));
     public State<double> MatGrass { get; } = Rx.State(0.0);
     public State<double> MatTrees { get; } = Rx.State(0.0);
+    public State<double> MatGrassHeight { get; } = Rx.State(1.0);
     public State<double> MatSnow { get; } = Rx.State(1.0);
     public State<double> MatRoughness { get; } = Rx.State(0.95);
     public State<double> MatRoughnessHigh { get; } = Rx.State(0.98);
@@ -149,6 +157,7 @@ public sealed class EditorState
     public State<string> MatAlbedoTex { get; } = Rx.State("");
     public State<string> MatNormalTex { get; } = Rx.State("");
     public State<string> MatOrmTex { get; } = Rx.State("");
+    public State<string> MatHeightTex { get; } = Rx.State("");
     public State<double> MatTileMeters { get; } = Rx.State(2.5);
 
     // Tree Bark assignments
@@ -185,6 +194,73 @@ public sealed class EditorState
     public State<string> RoadCurbName { get; } = Rx.State("");
     public State<RoadDetailKind?> PlacingRoadDetail { get; } = Rx.State<RoadDetailKind?>(null);
     public State<RoadDetail?> SelectedRoadDetail { get; } = Rx.State<RoadDetail?>(null);
+
+    /// <summary>The road's lanes from left to right, with the widths they have on it.</summary>
+    public State<IReadOnlyList<RoadLane>> Lanes { get; } = Rx.State<IReadOnlyList<RoadLane>>([]);
+
+    /// <summary>Which of them is selected, or -1.</summary>
+    public State<int> SelectedLane { get; } = Rx.State(-1);
+
+    /// <summary>The lanes of the road that the selected end of the active one is on, if it's on one with more lanes.</summary>
+    public State<IReadOnlyList<RoadLane>> EndRoadLanes { get; } = Rx.State<IReadOnlyList<RoadLane>>([]);
+    public State<string> EndRoadName { get; } = Rx.State("");
+
+    /// <summary>The first of the lanes that were chosen for the end, or -1, and how many it takes.</summary>
+    public State<int> EndLane { get; } = Rx.State(-1);
+    public State<int> EndLaneCount { get; } = Rx.State(1);
+
+    /// <summary>Whether the Spline tool works on junctions rather than on splines.</summary>
+    public State<bool> EditsJunctions { get; } = Rx.State(false);
+    public State<bool> HasJunction { get; } = Rx.State(false);
+    public State<string> JunctionSummary { get; } = Rx.State("");
+    public State<LevelJunction> Junction { get; } = Rx.State(new LevelJunction());
+    public State<IReadOnlyList<JunctionArmRow>> JunctionArms { get; } = Rx.State<IReadOnlyList<JunctionArmRow>>([]);
+
+    /// <summary>The picked end of a lane: its name, what's known about where it leads, and the ends it's connected to.</summary>
+    public State<bool> HasLaneEnd { get; } = Rx.State(false);
+    public State<string> LaneEndName { get; } = Rx.State("");
+    public State<string> LaneEndHint { get; } = Rx.State("");
+    public State<IReadOnlyList<LaneLinkRow>> LaneLinks { get; } = Rx.State<IReadOnlyList<LaneLinkRow>>([]);
+
+    /// <summary>Whether ways through a junction can be chosen for the picked end, and whether they were.</summary>
+    public State<bool> LaneEndHasWays { get; } = Rx.State(false);
+    public State<bool> LaneEndIsChosen { get; } = Rx.State(false);
+
+    public RoadLane EndLaneAt(int index) => index >= 0 && index < EndRoadLanes.Value.Count ? EndRoadLanes.Value[index] : default;
+
+    public bool HasEmergencyLane()
+    {
+        foreach (var lane in Lanes.Value)
+            if (lane.Kind == RoadLaneKind.Emergency) return true;
+        return false;
+    }
+
+    public RoadLane LaneAt(int index) => index >= 0 && index < Lanes.Value.Count ? Lanes.Value[index] : default;
+
+    public static string LaneIcon(RoadLaneKind kind) => kind switch
+    {
+        RoadLaneKind.Bus => EditorIcons.Bus,
+        RoadLaneKind.Bike => EditorIcons.Bike,
+        RoadLaneKind.Parking => EditorIcons.Parking,
+        RoadLaneKind.Median => EditorIcons.Median,
+        RoadLaneKind.Emergency => EditorIcons.Emergency,
+        _ => EditorIcons.Car
+    };
+
+    public static string LaneWay(RoadLane lane) => !lane.IsDriven ? "" : lane.Direction switch
+    {
+        RoadLaneDirection.Backward => EditorIcons.Backward,
+        RoadLaneDirection.Both => EditorIcons.BothWays,
+        _ => EditorIcons.Forward
+    };
+
+    public static string TurnIcon(RoadTurns turn) => turn switch
+    {
+        RoadTurns.Left => EditorIcons.TurnLeft,
+        RoadTurns.Right => EditorIcons.TurnRight,
+        RoadTurns.UTurn => EditorIcons.TurnBack,
+        _ => EditorIcons.Forward
+    };
 
     /// <summary>What the editor calls something placed on a road.</summary>
     public static string RoadDetailName(RoadDetailKind kind) => kind switch
@@ -336,6 +412,7 @@ public sealed class EditorState
 
     // Water & Hydrology authoring state
     public State<IReadOnlyList<WaterBodyRow>> WaterBodyRows { get; } = Rx.State<IReadOnlyList<WaterBodyRow>>([]);
+    public State<int> WaterBodyCount { get; } = Rx.State(0);
     public State<double> WaterGenerateRadius { get; } = Rx.State(400.0);
     public State<double> WaterGenerateWetness { get; } = Rx.State(0.5);
     public State<bool> HasSelectedWaterBody { get; } = Rx.State(false);
@@ -467,6 +544,7 @@ public sealed class EditorState
     public State<string> RightTab { get; } = Rx.State("terrain");
     public State<string> OutlinerFilter { get; } = Rx.State("");
     public State<IReadOnlyList<OutlinerRow>> OutlinerRows { get; } = Rx.State<IReadOnlyList<OutlinerRow>>([]);
+    public State<int> OutlinerCount { get; } = Rx.State(0);
     public State<IReadOnlyList<SpawnRow>> SpawnRows { get; } = Rx.State<IReadOnlyList<SpawnRow>>([]);
     public State<string> BookmarkFilter { get; } = Rx.State("");
     public State<IReadOnlyList<BookmarkRow>> BookmarkRows { get; } = Rx.State<IReadOnlyList<BookmarkRow>>([]);
@@ -534,7 +612,7 @@ public sealed class EditorState
     public Action? OnDeleteSelectedMaterial { get; set; }
     public Action<byte>? OnSelectMaterial { get; set; }
     public Action? OnMaterialSlidersChanged { get; set; }
-    public Action<string>? OnPickMaterialTexture { get; set; } // "albedo" | "normal" | "orm"
+    public Action<string>? OnPickMaterialTexture { get; set; } // "albedo" | "normal" | "orm" | "height"
     public Action<int>? OnCycleTreeBark { get; set; } // 0=Oak, 1=Birch, 2=Spruce
     public Action<int, object>? OnTreeBarkMenu { get; set; }
     public Action<object>? OnScatterFilterMatMenu { get; set; }
@@ -572,6 +650,22 @@ public sealed class EditorState
     public Action? OnScatterRoadWear { get; set; }
     public Action? OnAddRoadStretch { get; set; }
     public Action? OnAddBridge { get; set; }
+    public Action<Func<RoadLane, RoadLane>>? OnEditLane { get; set; }
+    public Action? OnAddLane { get; set; }
+    public Action? OnRemoveLane { get; set; }
+    public Action<int>? OnMoveLane { get; set; }
+    public Action<object>? OnLaneLayoutMenu { get; set; }
+    public Action? OnSplitRoad { get; set; }
+    public Action? OnToggleEmergencyLanes { get; set; }
+    public Action<int?>? OnTakeLane { get; set; }
+    public Action<Func<LevelJunction, LevelJunction>>? OnEditJunction { get; set; }
+    public Action<int, RoadTurns>? OnToggleTurn { get; set; }
+    public Action<int>? OnToggleCrosswalk { get; set; }
+    public Action<int, RoadTurns>? OnToggleTurnLane { get; set; }
+    public Action? OnResetJunction { get; set; }
+    public Action<int>? OnDisconnectLane { get; set; }
+    public Action? OnLeaveLaneToRoads { get; set; }
+    public Action? OnCloseLane { get; set; }
     public Action? OnUnstampSpline { get; set; }
     public Action? OnScatterSpline { get; set; }
     public Action? OnScatterAddActiveMesh { get; set; }
@@ -669,6 +763,8 @@ public sealed class EditorState
 
     /// <summary>The Object inspector's component list, set by the markup each time that part of the inspector is built.</summary>
     public Panel? ComponentsHost { get; set; }
+
+    public GraphPanelState Graphs { get; } = new();
 
     /// <summary>Opens the view-mode menu under the viewport header's button.</summary>
     public Action<object>? OnViewModeMenu { get; set; }
@@ -891,6 +987,7 @@ public sealed class EditorState
             };
             MatGrass.Value = mat.Grass;
             MatTrees.Value = mat.Trees;
+            MatGrassHeight.Value = mat.GrassHeight;
             MatSnow.Value = mat.Snow;
             MatRoughness.Value = mat.Roughness;
             MatRoughnessHigh.Value = mat.RoughnessHigh;
@@ -904,6 +1001,7 @@ public sealed class EditorState
             MatAlbedoTex.Value = mat.AlbedoTexture;
             MatNormalTex.Value = mat.NormalTexture;
             MatOrmTex.Value = mat.OrmTexture;
+            MatHeightTex.Value = mat.HeightTexture;
             MatTileMeters.Value = mat.TileMeters;
         }
         finally

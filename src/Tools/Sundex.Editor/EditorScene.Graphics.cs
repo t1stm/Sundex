@@ -28,14 +28,15 @@ public sealed partial class EditorScene
         float Horizon,
         float NearTrees = 475f,
         float SunShadows = 130f,
-        bool LeafEffects = true);
+        bool LeafEffects = true,
+        bool Relief = true);
 
     private static readonly (string Name, GraphicsQualityPreset Value)[] QualityPresets =
     [
         ("Potato", new GraphicsQualityPreset(1, RtGiQuality.Off, 4, VistaFeatures.None, 32f, 180f, true,
-            0, 110f, TreeDetail.Lowest, 1000f, 200f, 0f, false)),
+            0, 110f, TreeDetail.Lowest, 1000f, 200f, 0f, false, false)),
         ("Low", new GraphicsQualityPreset(1, RtGiQuality.Off, 2, VistaFeatures.None, 32f, 180f, true,
-            4, 180f, TreeDetail.Low, 2400f)),
+            4, 180f, TreeDetail.Low, 2400f, Relief: false)),
         ("Medium", new GraphicsQualityPreset(2, RtGiQuality.CacheOnly, 2, TerrainDetailBits | VistaFeatures.ValleyHaze, 32f, 180f, true,
             8, 220f, TreeDetail.Medium, 3000f)),
         ("High", new GraphicsQualityPreset(4, RtGiQuality.FinalGatherHalfRes, 2, VistaFeatures.All, 32f, 180f, true,
@@ -91,6 +92,7 @@ public sealed partial class EditorScene
                 () => (_runtime.VistaFeatures & VistaFeatures.ValleyHaze) == VistaFeatures.ValleyHaze,
                 on => _runtime.VistaFeatures = on ? _runtime.VistaFeatures | VistaFeatures.ValleyHaze : _runtime.VistaFeatures & ~VistaFeatures.ValleyHaze,
                 ("Off", false), ("On", true)),
+            GraphicsOption.Create("surfaceRelief", "Surface relief", () => world.SurfaceRelief, on => world.SurfaceRelief = on, ("Off", false), ("On", true)),
             GraphicsOption.Create("treeDetail", "Tree detail", () => world.TreeDetail, detail => world.TreeDetail = detail,
                 ("Lowest", TreeDetail.Lowest), ("Low", TreeDetail.Low), ("Medium", TreeDetail.Medium), ("High", TreeDetail.High), ("Ultra", TreeDetail.Ultra)),
             GraphicsOption.Create("nearTrees", "Full tree distance", () => world.NearTreeDistance,
@@ -130,7 +132,9 @@ public sealed partial class EditorScene
                 on => _renderer.RtLightShadows = on, ("Off", false), ("On", true)));
             options.Insert(10, GraphicsOption.Create("rtCacheDirectLight", "Cached light in bounces", () => _renderer.RtCacheDirectLight,
                 on => _renderer.RtCacheDirectLight = on, ("Off", false), ("On", true)));
-            options.Insert(11, GraphicsOption.Create("rtTreeDetail", "Detailed trees in bounces", () => world.RtTreeDetailDistance,
+            options.Insert(10, GraphicsOption.Create("rtReflections", "Ray-traced reflections", () => _renderer.RtReflections,
+                on => _renderer.RtReflections = on, ("Off", false), ("On", true)));
+            options.Insert(12, GraphicsOption.Create("rtTreeDetail", "Detailed trees in bounces", () => world.RtTreeDetailDistance,
                 metres => world.RtTreeDetailDistance = metres, ("24 m", 24f), ("48 m", 48f), ("80 m", 80f), ("120 m", 120f)));
             options.Add(GraphicsOption.Create("rtDebugMode", "Ray tracing view", () => _renderer.RtDebugMode,
                 mode => _renderer.RtDebugMode = mode,
@@ -163,6 +167,7 @@ public sealed partial class EditorScene
                 world.GrassDetailRanks = preset.GrassDensity;
                 GpuGrass.Lod2Cutoff = preset.GrassDistance;
                 world.TreeDetail = preset.Trees;
+                world.SurfaceRelief = preset.Relief;
                 world.ForestHorizon = preset.Horizon;
                 world.NearTreeDistance = preset.NearTrees;
                 _renderer.SunShadowDistance = preset.SunShadows;
@@ -218,7 +223,8 @@ public sealed partial class EditorScene
         _runtime.World.ForestHorizon,
         _runtime.World.NearTreeDistance,
         _renderer.SunShadowDistance,
-        (_runtime.World.Vegetation & LeafEffectBits) == LeafEffectBits);
+        (_runtime.World.Vegetation & LeafEffectBits) == LeafEffectBits,
+        _runtime.World.SurfaceRelief);
 
     private GraphicsQualityPreset ForThisGpu(GraphicsQualityPreset preset) =>
         _renderer.SupportsRayTracing ? preset : preset with { Gi = RtGiQuality.Off };
@@ -269,7 +275,8 @@ public sealed partial class EditorScene
                 "antiAliasing" when _renderer.Upscaler != Upscaler.Off => "Not used while the upscaler is on.",
                 "ambientOcclusion" when gi != RtGiQuality.Off => "Not used while ray-traced lighting is on.",
                 "lightShadowMaps" when gi != RtGiQuality.Off => "Not used while ray-traced lighting is on.",
-                "rtLightShadows" when gi == RtGiQuality.Off => "Turn on ray-traced lighting first.",
+                "rtLightShadows" or "rtReflections" when gi == RtGiQuality.Off => "Turn on ray-traced lighting first.",
+                "rtReflections" when !finalGather => "Only on water and see-through glass below Medium ray-traced lighting.",
                 "rtReach" or "rtRayRange" when !finalGather => "Needs Medium or High ray-traced lighting.",
                 "rtBounceSun" when gi == RtGiQuality.Off => "Turn on ray-traced lighting first.",
                 _ => ""

@@ -529,6 +529,13 @@ SUNDEX_API int sundex_device_suspended(sundex_device* device)
 #endif
 }
 
+/* Stops the output, such as while the app is in the background, or starts it again where it was. */
+SUNDEX_API void sundex_device_set_paused(sundex_device* device, int paused)
+{
+    if (paused) ma_engine_stop(&device->engine);
+    else ma_engine_start(&device->engine);
+}
+
 SUNDEX_API void sundex_device_set_volume(sundex_device* device, float volume)
 {
     ma_engine_set_volume(&device->engine, volume);

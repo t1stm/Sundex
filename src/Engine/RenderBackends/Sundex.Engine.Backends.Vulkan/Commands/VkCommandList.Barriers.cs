@@ -64,8 +64,9 @@ internal unsafe partial class VkCommandList
             sType = VkStructureType.StructureTypeBufferMemoryBarrier2,
             srcStageMask = res.LastWriteStage,
             srcAccessMask = res.LastWriteAccess,
-            dstStageMask = dstStage,
-            dstAccessMask = dstAccess,
+            // A copy often reads the buffer after its first reader, such as counts that are read back, and gets no barrier of its own.
+            dstStageMask = dstStage | VkPipelineStageFlagBits2.PipelineStage2CopyBit,
+            dstAccessMask = dstAccess | VkAccessFlagBits2.Access2TransferReadBit,
             buffer = res.ActiveBuffer,
             offset = 0,
             size = ulong.MaxValue
@@ -113,6 +114,7 @@ internal unsafe partial class VkCommandList
 
     private void FlushPendingBufferBarriersForPass()
     {
+        EmitAsToComputeBarrierIfNeeded();
         if (_writtenStorageImages.Count > 0)
         {
             var dstStage = VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit

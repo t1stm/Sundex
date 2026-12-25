@@ -37,7 +37,7 @@ Debug builds reload edited shaders automatically.
 - `TreeBark.cs` bakes the bark of oak and spruce.
 - `GroundMaps.cs` bakes bare soil and rock.
 - `Water/` holds the lakes, rivers and oceans: their rendering, buoyancy and `WaterGenerator.cs`, which lays out natural lakes and streams.
-- `Roads/` holds the paved roads: their shape, the junctions where they meet, bridges, mesh, height queries and rendering.
+- `Roads/` holds the paved roads: their shape, the junctions where they meet and how lanes lead through them, how lanes line up from road to road, painted markings, bridges, mesh, height queries and rendering.
 - `Buildings/` holds the plain blocks on house plots: their shape and rendering.
 - `GpuDistantTrees.cs` draws the far trees.
 - `GpuGrass.cs` draws the nearby grass.
@@ -51,6 +51,7 @@ Debug builds reload edited shaders automatically.
 - `Ephemeris.cs` places the sun, moon, stars and planets.
 - `VistaFeatures.cs`, `VegetationFeatures.cs` and `SurfaceMaterialSettings.cs` hold rendering settings.
 - `Levels/LevelRuntime.cs` runs a level: its world, scene, placed objects, lights, volumes, spawns, prefabs, environment and live hot-reload.
+- `Levels/LevelView.cs` draws a running level from a second camera.
 - `Levels/LevelAssetResolver.cs` resolves a level's asset paths through its folder, `.snx.lvl` archive and imported folders or `.snx.lib` libraries.
 - `Levels/LevelChunkStore.cs` reads and streams `chunks.snx.bin` v2 indexed chunks.
 - `Levels/LevelValidator.cs` and `Levels/LevelExporter.cs` validate levels and export Thin or Standalone `.snx.lvl` bundles.
@@ -62,6 +63,6 @@ Debug builds reload edited shaders automatically.
 - `Levels/LevelPlots.cs` holds the outlines and heights of buildings, with a bare floor around each.
 - `Levels/SampledStamp.cs` converts levels that were saved with that ground in their chunks.
 - `Levels/WaterSpatialIndex.cs` finds the water at a place.
-- `Levels/` also holds the level format (`Level.cs`, `LevelLight.cs`, `LevelVolume.cs`, `LevelSpline.cs`, `LevelRoad.cs`, `LevelBookmark.cs`, `LevelPrefab.cs`), immutable edited chunks, 256-entry material table, file I/O and GPU sync.
+- `Levels/` also holds the level format (`Level.cs`, `LevelLight.cs`, `LevelVolume.cs`, `LevelSpline.cs`, `LevelRoad.cs`, `RoadLane.cs`, `LevelJunction.cs`, `LevelBookmark.cs`, `LevelPrefab.cs`), immutable edited chunks, 256-entry material table, file I/O and GPU sync.
 - `Assets/Shaders/` holds the Slang shaders.
 - `Assets/Textures/Roads/` holds the paving textures, credited in its `CREDITS.md`.

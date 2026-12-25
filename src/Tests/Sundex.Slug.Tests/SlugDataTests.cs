@@ -223,6 +223,41 @@ public class SlugDataTests(ITestOutputHelper output)
         Assert.Equal(data.NotDef.Index, data.GetGlyph("\uE123").Index);
     }
 
+    [Fact]
+    public void ZeroWidthCharactersAreEmptyAndParseNoSystemFont()
+    {
+        using var lucideStream = TestFonts.Open(TestFonts.Lucide);
+        var primary = SlugFont.Load(lucideStream);
+        var fallback = new SlugFontFallback();
+        primary.Fallback = fallback;
+
+        var data = primary.SlugData;
+        foreach (var text in new[] { "\u200B", "\u2060", "\uFE0F" })
+        {
+            var glyph = data.GetGlyph(text);
+            Assert.NotEqual(data.NotDef.Index, glyph.Index);
+            Assert.Equal(0, glyph.Advance);
+            Assert.Equal(0, Decode(data, glyph).CurveCount);
+        }
+
+        Assert.Equal(0, fallback.SystemFontCount);
+    }
+
+    /// <summary>A codepoint no font draws once parsed every installed font and kept them all: gigabytes.</summary>
+    [Fact]
+    public void AMissParsesOnlyAHandfulOfSystemFonts()
+    {
+        using var latoStream = TestFonts.Open(TestFonts.LatoRegular);
+        var primary = SlugFont.Load(latoStream);
+        var fallback = new SlugFontFallback();
+        primary.Fallback = fallback;
+
+        // Unassigned, so nothing should have an outline for it.
+        primary.SlugData.GetGlyph("\u0378");
+        output.WriteLine($"{fallback.SystemFontCount} system fonts parsed");
+        Assert.InRange(fallback.SystemFontCount, 0, 5);
+    }
+
     private static IEnumerable<(string Label, SlugGlyph Glyph, SlugFontData Data)> AllGlyphs(string fontName)
     {
         var font = TestFonts.Shared(fontName);

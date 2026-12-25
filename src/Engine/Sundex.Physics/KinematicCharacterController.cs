@@ -220,6 +220,41 @@ public sealed unsafe class KinematicCharacterController(PhysicsWorld world, Vect
     }
 
     /// <summary>
+    ///     Moves the character out of the bodies on <see cref="CollisionLayers.Moving" /> that are in it, sideways and along
+    ///     everything else. Returns false and leaves it where it is when there's no room to get out of their way.
+    /// </summary>
+    public bool StepAside()
+    {
+        const int attempts = 4;
+        const float touching = 0.005f;
+        var capsule = MakeCapsule(Height);
+        var feet = Position;
+        for (var i = 0; i < attempts; i++)
+        {
+            var clear = feet;
+            Slide(&clear, Vector3.Zero, &capsule, CollisionLayers.Moving);
+            var way = (Vector3)(clear - feet);
+            if (way.LengthSquared < touching * touching)
+            {
+                if (i == 0) return true;
+                Position = feet;
+                SyncBodies();
+                return true;
+            }
+            if (MathF.Abs(way.Y) > way.Xz.Length) return false; // It comes from above or below.
+            Slide(&feet, way with { Y = 0f }, &capsule, Mask & ~CollisionLayers.Moving);
+        }
+        return false;
+    }
+
+    private void Slide(Vector3d* feet, Vector3 way, Native.Capsule* capsule, ulong mask)
+    {
+        var velocity = Vector3.Zero;
+        Native.MoverMove(World.Id, feet, &velocity, way, capsule, MathF.Cos(MathHelper.DegreesToRadians(SlopeLimit)), 0f, 0,
+            CollisionLayers.Character, mask);
+    }
+
+    /// <summary>
     ///     Advances the character by <paramref name="dt" /> seconds, walking at <paramref name="walkVelocity" /> (its Y is
     ///     used as vertical swim velocity only while swimming, or pass <paramref name="swimVerticalInput" /> in [-1, 1])
     ///     and falling under <see cref="Gravity" /> when off the ground.

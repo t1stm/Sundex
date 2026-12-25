@@ -20,6 +20,7 @@ struct TerrainRtEmitPush
     int    Seed;
     uint   Features;
     float  Season;
+    float  ReliefDepth; // the drawn ground's relief lies this far below it at most
 };
 [[vk::push_constant]] ConstantBuffer<TerrainRtEmitPush> Push;
 
@@ -142,7 +143,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     roughness = lerp(roughness, 0.65, snowCover);
 
     RtVertex v;
-    v.Position = float3(localXZ.x, h, localXZ.y);
+    v.Position = float3(localXZ.x, h - Push.ReliefDepth, localXZ.y);
     v.PackedOctNormal = PackRtOctNormal(n);
     v.PackedHalfUV = PackRtHalfUV(localXZ * (1.0 / 32.0));
     v.PackedTintAo = PackRtTintAo(float4(sqrt(saturate(linearAlbedo)), roughness));

@@ -1,5 +1,6 @@
 // GPU procedural distant tree scatter & compaction compute pass (440 m .. 3,800 m).
-// Evaluates scatterTree once per candidate cell (64 candidates/tile), compacts alive billboards
+// Finds which trees grow in the tiles that came into view and keeps that in Placed. Then, each time the camera moves,
+// evaluates scatterTree once per candidate cell (64 candidates/tile), compacts alive billboards
 // into a dense survivor buffer, and populates indirect mesh draw arguments for both Depth and Forward.
 import distant_tree_scatter;
 import level_data;
@@ -13,6 +14,13 @@ import level_data;
 [[vk::binding(21, 0)]] StructuredBuffer<uint> LevelData;
 [[vk::binding(22, 0)]] StructuredBuffer<SurfaceMaterialGpu> SurfaceMaterials;
 
+[[vk::binding(14, 0)]] RWStructuredBuffer<uint> Placed; // placeTree's results, 64 per tile
+[[vk::push_constant]] ConstantBuffer<uint> FirstTile;
+
+// The pipeline for tiles whose trees are in Placed.
+[SpecializationConstant] const bool ReadPlaced = false;
+static const int PlacedTiles = 64; // per side, as in GpuDistantTrees
+
 groupshared DistantTreeSurvivorGpu sSurvivors[64];
 groupshared uint sAliveCount;
 groupshared uint sBaseSlot;
@@ -21,7 +29,7 @@ groupshared uint sBaseSlot;
 [numthreads(64, 1, 1)]
 void computeMain(uint3 groupId : SV_GroupID, uint gtid : SV_GroupIndex)
 {
-    uint tileIdx = groupId.x;
+    uint tileIdx = FirstTile + groupId.x;
     if (tileIdx >= DrawInfo.TileCount) return;
 
     if (gtid == 0u) sAliveCount = 0u;
@@ -33,7 +41,16 @@ void computeMain(uint3 groupId : SV_GroupID, uint gtid : SV_GroupIndex)
     uint ring = uint(tile.originCellRing.w + 0.5);
     float3 camPos = DrawInfo.CameraPos.xyz;
 
-    ScatteredTree tree = scatterTree(gtid, tileOrigin, cellSize, ring, camPos, DrawInfo, HeightAtlas, SplatAtlas, LevelData, SurfaceMaterials);
+    int2 at = int2(round(tileOrigin / (cellSize * 8.0))) & (PlacedTiles - 1);
+    uint slot = ((ring * PlacedTiles + at.y) * PlacedTiles + at.x) * 64u + gtid;
+    uint placed;
+    if (ReadPlaced) placed = Placed[slot];
+    else
+    {
+        placed = placeTree(gtid, tileOrigin, cellSize, ring, camPos, DrawInfo, HeightAtlas, SplatAtlas, LevelData, SurfaceMaterials);
+        Placed[slot] = placed;
+    }
+    ScatteredTree tree = scatterTree(placed, gtid, tileOrigin, cellSize, ring, camPos, DrawInfo, HeightAtlas);
     if (tree.Alive)
     {
         float2 toCamXZ = camPos.xz - tree.Base.xz;

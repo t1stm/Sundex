@@ -31,6 +31,15 @@ public sealed class DayNight
     /// <summary>The share of a brightness change auto exposure cancels, so a full-moon night sits about 2.5 EV under day.</summary>
     public const float ExposureStrength = 0.45f;
 
+    /// <summary>The same share by day for what lies in deep shade, such as a room, where eyes adapt fully.</summary>
+    public const float DeepShadeExposureStrength = 0.9f;
+
+    /// <summary>The highest EV auto exposure applies by day, which a room with small windows needs.</summary>
+    public const float MaxDayExposureEv = 9.5f;
+
+    /// <summary>The highest EV auto exposure applies at night.</summary>
+    public const float MaxNightExposureEv = 6f;
+
     /// <summary>Apparent solar time in hours, in [0, 24).</summary>
     public float TimeOfDay { get; set; } = 16f + 50f / 60f;
 

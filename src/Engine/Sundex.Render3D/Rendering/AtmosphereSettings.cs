@@ -23,6 +23,9 @@ public sealed class AtmosphereSettings
     /// <summary>Vertical thickness of the volumetric cloud layer in metres.</summary>
     public float CloudThickness { get; set; } = 2200f;
 
+    /// <summary>How many samples a pixel's view through the clouds takes, 30 or fewer. Fewer are faster and grainier.</summary>
+    public int CloudSteps { get; set; } = 30;
+
     /// <summary>Strength of cloud shadows cast onto the scene [0, 1].</summary>
     public float CloudShadowStrength { get; set; } = 0.55f;
 

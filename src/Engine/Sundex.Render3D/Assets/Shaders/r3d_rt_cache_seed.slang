@@ -121,9 +121,14 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
             bool thinTrans = RtRecordHasFlag(rec, RT_FLAG_THIN_TRANSMISSIVE);
             uint cellFlags = RtCacheFlags(thinTrans, RtIsTree(RtRecordKind(rec)));
 
-            RtCacheInsertOrTouch(
-                HashKeyLo, HashKeyHi, CellData, CellMeta, CellLastUsed,
-                worldPos, frontN, camPos, Push.FrameIndex, cellFlags);
+            // A cell is lit at one point, and in time at points all over what the camera sees of it. One point alone could
+            // be under the eaves, or on a wall inside that shares the cell, and darken a whole front.
+            bool moveAnchor = RtCacheHashMix(tid.x + tid.y * 4099u + RtCacheHashMix(Push.FrameIndex)) % RT_CACHE_ANCHOR_CHANCE == 0u;
+            uint lodSteps = RtCacheNextLodWeight(hit.T, RtCacheComputeLod(hit.T)) > 0.0 ? 2u : 1u;
+            for (uint step = 0u; step < lodSteps; step++)
+                RtCacheInsertOrTouch(
+                    HashKeyLo, HashKeyHi, CellData, CellMeta, CellLastUsed,
+                    worldPos, frontN, camPos, Push.FrameIndex, cellFlags, step, moveAnchor);
 
             // Seed opposite side of thin-transmissive foliage so backlit leaves always have a valid cell.
             if (thinTrans)
@@ -136,7 +141,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     }
 
     // 2. Seed resolved depth buffer surfaces that diverge from the TLAS hit (grass, shrubs, swayed/archetype stems).
-    // Existing TLAS-seeded slots keep their locked creation anchor (RtCacheInsertOrTouch only refreshes CellLastUsed).
+    // Existing TLAS-seeded slots keep their anchor (RtCacheInsertOrTouch only refreshes CellLastUsed).
     if (hasDepth && depthDist <= RT_CACHE_FADE_END + 4.0 && (!tlasHit || abs(depthDist - tlasT) > 0.12))
     {
         float3 depthN = EstimateDepthNormal(px, depthPos, rayDir);

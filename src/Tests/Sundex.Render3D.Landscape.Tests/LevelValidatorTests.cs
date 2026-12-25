@@ -14,6 +14,7 @@ public sealed class LevelValidatorTests
         {
             // Orphaned file in Assets/
             File.WriteAllBytes(Path.Combine(tempDir, LevelFile.AssetsDirName, "unused.snx.mesh"), [1, 2, 3]);
+            File.WriteAllBytes(Path.Combine(tempDir, LevelFile.AssetsDirName, "leaves.ktx2"), [1, 2, 3]);
 
             var level = new Level
             {
@@ -24,6 +25,7 @@ public sealed class LevelValidatorTests
             };
             level.Imports.Add(new LevelImport("../missing.snx.lib", "missing"));
             level.Objects.Add(new LevelObject { Name = "Ghost", Mesh = "Assets/does_not_exist.snx.mesh" });
+            level.Decals.Add(new LevelDecal { Name = "Leaves", AlbedoTexture = "Assets/leaves.ktx2" });
 
             var report = LevelValidator.Validate(level, tempDir);
             Assert.True(report.HasErrors);

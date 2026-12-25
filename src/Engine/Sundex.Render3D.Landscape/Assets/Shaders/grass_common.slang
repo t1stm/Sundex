@@ -18,7 +18,7 @@ public static const float GrassTwoPi = 6.28318530718;
 public struct GrassPatch
 {
     public float4 centerAndRadius; // xyz = patch center, w = patch radius
-    public float4 normalAndSeed;   // xyz = terrain normal, w = packed (rank << 28) | (seed & 0x0FFFFFFF)
+    public float4 normalAndSeed;   // xyz = terrain normal, as long as the grass is tall compared to a meadow's, w = packed (rank << 28) | (seed & 0x0FFFFFFF)
 };
 
 // 16-byte aligned draw uniforms (80 bytes).
@@ -62,6 +62,80 @@ public struct GrassBlade
     public float  camDist;
     public bool   alive;
 };
+
+// A blade as grass_blades stores it (64 bytes).
+public struct PackedGrassBlade
+{
+    public float3 P0;
+    public uint Side;
+    public uint4 Bend;     // half floats: P1 and P2 from P0, base width, height
+    public uint4 PrevBend; // half floats: last frame's P1 and P2 from P0, and the patch's budget and the blade's slot in it
+    public uint Normal;
+    public uint Look;      // lushness, hash, trample, dryness
+    public uint Look2;     // clump occlusion and biome in 8 bits each, height ratio as a half float
+    public uint Pad;
+};
+
+uint4 packHalves(float3 a, float3 b, float c, float d)
+{
+    return f32tof16(float4(a, b.x)) | (f32tof16(float4(b.yz, c, d)) << 16u);
+}
+
+void unpackHalves(uint4 packed, out float3 a, out float3 b, out float c, out float d)
+{
+    float4 low = f16tof32(packed & 0xFFFFu), high = f16tof32(packed >> 16u);
+    a = low.xyz;
+    b = float3(low.w, high.xy);
+    c = high.z;
+    d = high.w;
+}
+
+uint packBytes(float4 v)
+{
+    uint4 u = uint4(saturate(v) * 255.0 + 0.5);
+    return u.x | (u.y << 8u) | (u.z << 16u) | (u.w << 24u);
+}
+
+public PackedGrassBlade PackGrassBlade(GrassBlade b, float budget, uint slot)
+{
+    PackedGrassBlade p;
+    p.P0 = b.P0;
+    p.Side = EncodeOctahedral(b.side);
+    p.Bend = packHalves(b.P1 - b.P0, b.P2 - b.P0, b.baseWidth, b.height);
+    p.PrevBend = packHalves(b.prevP1 - b.P0, b.prevP2 - b.P0, budget, float(slot));
+    p.Normal = EncodeOctahedral(b.groundNormal);
+    p.Look = packBytes(float4(b.lushness, b.bladeHash, b.trample, b.dryness));
+    p.Look2 = (packBytes(float4(b.clumpAo, b.biome, 0.0, 0.0)) & 0xFFFFu) | (f32tof16(b.heightRatio) << 16u);
+    p.Pad = 0u;
+    return p;
+}
+
+public GrassBlade UnpackGrassBlade(PackedGrassBlade p, float3 camPos, out float budget, out uint slot)
+{
+    GrassBlade b;
+    float3 toP1, toP2;
+    float slotValue;
+    b.alive = true;
+    b.P0 = p.P0;
+    b.side = DecodeOctahedral(p.Side);
+    unpackHalves(p.Bend, toP1, toP2, b.baseWidth, b.height);
+    b.P1 = b.P0 + toP1;
+    b.P2 = b.P0 + toP2;
+    unpackHalves(p.PrevBend, toP1, toP2, budget, slotValue);
+    b.prevP1 = b.P0 + toP1;
+    b.prevP2 = b.P0 + toP2;
+    slot = uint(slotValue);
+    b.groundNormal = DecodeOctahedral(p.Normal);
+    b.lushness = float(p.Look & 255u) / 255.0;
+    b.bladeHash = float((p.Look >> 8u) & 255u) / 255.0;
+    b.trample = float((p.Look >> 16u) & 255u) / 255.0;
+    b.dryness = float(p.Look >> 24u) / 255.0;
+    b.clumpAo = float(p.Look2 & 255u) / 255.0;
+    b.biome = float((p.Look2 >> 8u) & 255u) / 255.0;
+    b.heightRatio = f16tof32(p.Look2 >> 16u);
+    b.camDist = length(b.P0 - camPos);
+    return b;
+}
 
 public uint grassHashU32(uint v)
 {
@@ -116,14 +190,17 @@ void bendGrassBlade(WindSample w, float windTime, float3 P0, float3 groundNormal
     float lean, float flex, float flutterPhase, float flutterScale, out float3 P1_corr, out float3 P2_corr)
 {
     float h = baseH * lerp(1.0, 0.22, w.trample);
-    float3 P1 = P0 + groundNormal * h;
-    float3 P2 = P1 + bladeDir * (h * lean);
 
     // 2. Apply wind + high-frequency tip flutter + trample flattening push (stiffer/flatter in winter).
     // Incoherent per-blade flutter fades out once blades shrink to sub-pixel widths, keeping coherent wind waves.
     float flutter = sin(windTime * 6.5 + flutterPhase) * w.gust * 0.18 * flutterScale;
     float3 windForce = float3(w.velocity.x, 0.0, w.velocity.y) * (1.0 + flutter);
-    P2 += windForce * flex;
+    // The tip leans over in an arc and comes down as it does. It can't get further than the blade is long.
+    float3 bend = bladeDir * (h * lean) + windForce * flex;
+    float reach = max(0.88 * h, 1e-4);
+    bend /= sqrt(1.0 + dot(bend, bend) / (reach * reach));
+    float3 P1 = P0 + groundNormal * (h * 0.52) + bend * 0.26;
+    float3 P2 = P0 + groundNormal * sqrt(max(h * h - dot(bend, bend), 0.0)) + bend;
 
     if (w.trample > 0.01)
     {
@@ -375,7 +452,7 @@ public GrassBlade evaluateGrassBlade(
     float seasonH = lerp(1.0, 0.82, springW * 0.55) * lerp(1.0, 0.88, autumnW * 0.5)
                   * lerp(1.0, 0.52, snowW) * lerp(1.0, 0.68, snowCover);
     float baseH = draw.bladeParams.x * archetypeH * macroH * edgeScale * lodFade * seasonH * (1.0 - 0.25 * sparseClump);
-    baseH *= lerp(1.0, 0.52, stand);
+    baseH *= lerp(1.0, 0.52, stand) * length(patch.normalAndSeed.xyz);
     float h = baseH * lerp(1.0, 0.22, w.trample);
 
     float3 P0 = bladePos;
@@ -401,7 +478,8 @@ public GrassBlade evaluateGrassBlade(
     b.P2 = P2_corr;
     b.side = sideVec;
     b.groundNormal = groundNormal;
-    b.baseWidth = baseWidth;
+    // Short grass has thin blades too. At full width they look like cut off stubs.
+    b.baseWidth = baseWidth * lerp(0.22, 1.0, smoothstep(0.04, 0.55, h));
     b.height = h;
     b.lushness = splat.b;
     b.bladeHash = h2;
@@ -434,11 +512,17 @@ public float grassBladeHalfWidth(GrassBlade b, float t)
 {
     float pxPerMeter = grassPixelsPerMeter(b.camDist);
     float subpixel = 1.0 - smoothstep(0.75, 2.2, b.baseWidth * pxPerMeter);
-    float taper = lerp(pow(max(1.0 - t, 0.0), 1.35), max(0.32, 1.0 - 0.68 * t), subpixel * 0.85);
+    float taper = lerp(0.74 * (1.0 - t * t), max(0.32, 1.0 - 0.68 * t), subpixel * 0.85);
     float halfW = b.baseWidth * 0.5 * taper;
     float minHalfW = (0.55 / max(pxPerMeter, 1e-3)) * subpixel * saturate(b.height * 6.0);
     float tipKeep = lerp(1.0 - step(0.99, t), 1.0, subpixel);
     return max(halfW, minHalfW * tipKeep);
+}
+
+// Where along a blade its colour is taken from. Light reaches the foot of short grass, so that isn't as dark.
+public float grassShadeAlong(GrassBlade b, float t)
+{
+    return lerp(0.42 + 0.58 * t, t, smoothstep(0.10, 0.50, b.height));
 }
 
 public float3 lod2BladeVertex(GrassBlade blade, uint corner, float budget, uint slot)

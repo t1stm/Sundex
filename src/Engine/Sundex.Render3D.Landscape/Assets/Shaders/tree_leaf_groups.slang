@@ -5,6 +5,18 @@
 [[vk::binding(12, 0)]] StructuredBuffer<uint> Counters;
 [[vk::binding(13, 0)]] ConstantBuffer<TreeDrawUniforms> TreeDraw;
 
+[[vk::binding(14, 0)]] StructuredBuffer<uint> Drawn;     // of tree_draw_lists
+[[vk::binding(15, 0)]] StructuredBuffer<uint> DrawnArgs;
+
+// The card at a place in the current view's list, for GPUs without mesh shaders.
+bool DrawnLeaf(uint place, out uint idx)
+{
+    uint view = Push.Cascade == NoCascade ? 0u : Push.Cascade + 1u;
+    bool drawn = place < DrawnArgs[DrawnCounts + view * 2u + 1u];
+    idx = drawn ? Drawn[DrawnBase(view, 1u, TreeDraw.MaxSegments, TreeDraw.MaxLeaves) + place] : 0u;
+    return drawn;
+}
+
 groupshared uint sLeafCount;
 
 #ifdef NO_TASK

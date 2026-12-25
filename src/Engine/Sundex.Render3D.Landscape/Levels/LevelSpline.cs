@@ -228,7 +228,16 @@ public static class LevelSplineMath
         return Direction(p0, c1, c2, p3, Math.Clamp(t, 0f, 1f));
     }
 
-    private static Vector3 Direction(in Vector3 p0, in Vector3 c1, in Vector3 c2, in Vector3 p3, float t)
+    /// <summary>The way to a place that far right of a spline.</summary>
+    internal static Vector3 Aside(in Vector3 tangent, float offset)
+    {
+        var along = tangent.Xz;
+        if (offset == 0f || along.LengthSquared < 1e-10f) return Vector3.Zero;
+        along = along.Normalized() * offset;
+        return new Vector3(-along.Y, 0f, along.X);
+    }
+
+    internal static Vector3 Direction(in Vector3 p0, in Vector3 c1, in Vector3 c2, in Vector3 p3, float t)
     {
         var u = 1f - t;
         var d = 3f * u * u * (c1 - p0) + 6f * u * t * (c2 - c1) + 3f * t * t * (p3 - c2);
@@ -255,15 +264,21 @@ public static class LevelSplineMath
     }
 
     /// <summary>Subdivides the spline into a dense polyline with cumulative arc lengths.</summary>
-    public static List<SplineSample> SamplePolyline(LevelSpline spline, int stepsPerSegment = 24)
+    /// <param name="throughPoints">
+    ///     Whether the line runs through the spline's points. That of a road with an <see cref="RoadProfile.Offset" /> runs
+    ///     along the middle of its roadway otherwise.
+    /// </param>
+    public static List<SplineSample> SamplePolyline(LevelSpline spline, int stepsPerSegment = 24, bool throughPoints = false)
     {
+        var offset = throughPoints ? 0f : spline.Road?.Offset ?? 0f;
         var segs = SegmentCount(spline);
         if (segs == 0) return [];
         stepsPerSegment = Math.Max(2, stepsPerSegment);
         var samples = new List<SplineSample>(segs * stepsPerSegment + 1);
         var dist = 0f;
-        var prev = EvaluatePosition(spline, 0, 0f);
-        samples.Add(new SplineSample(prev, EvaluateTangent(spline, 0, 0f), 0f, 0, 0f));
+        var start = EvaluateTangent(spline, 0, 0f);
+        var prev = EvaluatePosition(spline, 0, 0f) + Aside(start, offset);
+        samples.Add(new SplineSample(prev, start, 0f, 0, 0f));
 
         for (var seg = 0; seg < segs; seg++)
         {
@@ -271,9 +286,10 @@ public static class LevelSplineMath
             for (var s = 1; s <= stepsPerSegment; s++)
             {
                 var t = (float)s / stepsPerSegment;
-                var pos = Position(p0, c1, c2, p3, t);
+                var tangent = Direction(p0, c1, c2, p3, t);
+                var pos = Position(p0, c1, c2, p3, t) + Aside(tangent, offset);
                 dist += (pos - prev).Length;
-                samples.Add(new SplineSample(pos, Direction(p0, c1, c2, p3, t), dist, seg, t));
+                samples.Add(new SplineSample(pos, tangent, dist, seg, t));
                 prev = pos;
             }
         }
@@ -328,23 +344,24 @@ public static class LevelSplineMath
         var bestIdx = 0;
         var bestAlpha = 0f;
 
-        for (var i = 0; i < polyline.Count - 1; i++)
-        {
-            var a = polyline[i].Position.Xz;
-            var b = polyline[i + 1].Position.Xz;
-            var ab = b - a;
-            var lenSq = ab.LengthSquared;
-            var alpha = lenSq > 1e-10f ? Math.Clamp(Vector2.Dot(pointXZ - a, ab) / lenSq, 0f, 1f) : 0f;
-            var proj = a + ab * alpha;
-            var dSq = (pointXZ - proj).LengthSquared;
-            if (dSq < bestSq)
-            {
-                bestSq = dSq;
-                bestIdx = i;
-                bestAlpha = alpha;
-            }
-        }
+        for (var i = 0; i < polyline.Count - 1; i++) Nearer(polyline[i].Position.Xz, polyline[i + 1].Position.Xz, i, pointXZ, ref bestSq, ref bestIdx, ref bestAlpha);
+        Finish(polyline, spline, bestSq, bestIdx, bestAlpha, out distanceXZ, out gradedHeight, out closestPos, out bestSegment, out bestSegmentT);
+        return true;
+    }
 
+    // Of two that are equally near, the first one counts.
+    internal static void Nearer(Vector2 a, Vector2 b, int index, Vector2 point, ref float bestSq, ref int bestIdx, ref float bestAlpha)
+    {
+        var ab = b - a;
+        var lenSq = ab.LengthSquared;
+        var alpha = lenSq > 1e-10f ? Math.Clamp(Vector2.Dot(point - a, ab) / lenSq, 0f, 1f) : 0f;
+        var dSq = (point - (a + ab * alpha)).LengthSquared;
+        if (dSq < bestSq || dSq == bestSq && index < bestIdx) (bestSq, bestIdx, bestAlpha) = (dSq, index, alpha);
+    }
+
+    internal static void Finish(IReadOnlyList<SplineSample> polyline, LevelSpline spline, float bestSq, int bestIdx, float bestAlpha,
+        out float distanceXZ, out float gradedHeight, out Vector3 closestPos, out int bestSegment, out float bestSegmentT)
+    {
         var sa = polyline[bestIdx];
         var sb = polyline[bestIdx + 1];
         distanceXZ = MathF.Sqrt(bestSq);
@@ -353,6 +370,53 @@ public static class LevelSplineMath
         var ta = sa.SegmentIndex == sb.SegmentIndex ? sa.SegmentT : 0f;
         bestSegmentT = float.Lerp(ta, sb.SegmentT, bestAlpha);
         gradedHeight = EvaluateGradedHeight(spline, bestSegment, bestSegmentT);
+    }
+}
+
+/// <summary>
+///     The line along a spline, for finding the nearest place on it many times over. Quick for long ones, most of which are
+///     passed over. For one thread.
+/// </summary>
+public sealed class SplineLine
+{
+    private const int PerBlock = 16;
+    private readonly LevelSpline _spline;
+    private readonly List<SplineSample> _samples;
+    private readonly (Vector2 Min, Vector2 Max)[] _blocks;
+    private int _last;
+
+    public SplineLine(LevelSpline spline, int stepsPerSegment)
+    {
+        (_spline, _samples) = (spline, LevelSplineMath.SamplePolyline(spline, stepsPerSegment));
+        _blocks = new (Vector2 Min, Vector2 Max)[(Math.Max(0, _samples.Count - 1) + PerBlock - 1) / PerBlock];
+        for (var block = 0; block < _blocks.Length; block++)
+        {
+            var (min, max) = (new Vector2(float.MaxValue), new Vector2(float.MinValue));
+            for (var i = block * PerBlock; i <= Math.Min(_samples.Count - 1, (block + 1) * PerBlock); i++)
+                (min, max) = (Vector2.ComponentMin(min, _samples[i].Position.Xz), Vector2.ComponentMax(max, _samples[i].Position.Xz));
+            _blocks[block] = (min, max);
+        }
+    }
+
+    /// <summary>The same as <see cref="LevelSplineMath.ClosestPointXZ" />.</summary>
+    public bool Closest(Vector2 at, out float distance, out float gradedHeight, out int segment, out float segmentT)
+    {
+        (distance, gradedHeight, segment, segmentT) = (float.MaxValue, 0f, 0, 0f);
+        if (_blocks.Length == 0) return false;
+        var (bestSq, best, alpha) = (float.MaxValue, 0, 0f);
+        // One place after another is asked for, so the nearest is likely where it was.
+        Search(_last, ref bestSq, ref best, ref alpha);
+        for (var block = 0; block < _blocks.Length; block++)
+            if (block != _last && (Vector2.Clamp(at, _blocks[block].Min, _blocks[block].Max) - at).LengthSquared * 0.999f <= bestSq)
+                Search(block, ref bestSq, ref best, ref alpha);
+        _last = best / PerBlock;
+        LevelSplineMath.Finish(_samples, _spline, bestSq, best, alpha, out distance, out gradedHeight, out _, out segment, out segmentT);
         return true;
+
+        void Search(int block, ref float nearest, ref int index, ref float part)
+        {
+            for (var i = block * PerBlock; i < Math.Min(_samples.Count - 1, (block + 1) * PerBlock); i++)
+                LevelSplineMath.Nearer(_samples[i].Position.Xz, _samples[i + 1].Position.Xz, i, at, ref nearest, ref index, ref part);
+        }
     }
 }

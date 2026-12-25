@@ -117,6 +117,7 @@ internal sealed class LightShadowCubes(Shader shader) : IDisposable
     private SlotsToDraw _toDraw;
     private int _drawCount;
     private int _nextCheck;
+    private float _meshDetail = 1f;
     private Scene3DData? _scene;
     private float[] _distances = [];
     private int[] _nearest = [];
@@ -146,7 +147,7 @@ internal sealed class LightShadowCubes(Shader shader) : IDisposable
     ///     Gives the lights nearest the camera their maps and picks the ones to draw this frame. Returns how far from the camera
     ///     every light has one, in meters.
     /// </summary>
-    public float Prepare(Scene3DData scene, Vector3 cameraPosition, float maxDistance, float nearPlane)
+    public float Prepare(Scene3DData scene, Vector3 cameraPosition, float maxDistance, float nearPlane, float meshDetail, int maxDraws)
     {
         nearPlane = MathF.Max(nearPlane, 0.02f);
         if (!ReferenceEquals(scene, _scene) || nearPlane != NearPlane)
@@ -160,7 +161,8 @@ internal sealed class LightShadowCubes(Shader shader) : IDisposable
         var lights = scene.Lights.Bounds;
         var (wanted, reach) = FindNearest(lights, cameraPosition, maxDistance);
         AssignSlots(lights, _nearest.AsSpan(0, wanted));
-        PickDraws(scene, lights, _nearest.AsSpan(0, wanted));
+        _meshDetail = meshDetail;
+        PickDraws(scene, lights, _nearest.AsSpan(0, wanted), maxDraws);
 
         if (_mapOfLight.Length < lights.Length) _mapOfLight = new uint[lights.Length];
         var maps = _mapOfLight.AsSpan(0, lights.Length);
@@ -212,7 +214,7 @@ internal sealed class LightShadowCubes(Shader shader) : IDisposable
         }
     }
 
-    private void PickDraws(Scene3DData scene, ReadOnlySpan<Vector4> lights, ReadOnlySpan<int> wanted)
+    private void PickDraws(Scene3DData scene, ReadOnlySpan<Vector4> lights, ReadOnlySpan<int> wanted, int maxDraws)
     {
         _drawCount = 0;
         var version = scene.OpaqueScene.ChangeVersion;
@@ -222,14 +224,14 @@ internal sealed class LightShadowCubes(Shader shader) : IDisposable
         // something moving around them don't hold up the others.
         foreach (var light in wanted)
         {
-            if (_drawCount == RenderRates.LightShadowMapDraws) return;
+            if (_drawCount == maxDraws) return;
             var slot = _slotOfLight[lights[light]];
             if (!_slots[slot].Drawn) Check(scene, slot, version);
         }
         var checks = 0;
         for (var i = 0; i < MaxLights && checks < RenderRates.LightShadowMapChecks; i++)
         {
-            if (_drawCount == RenderRates.LightShadowMapDraws) return;
+            if (_drawCount == maxDraws) return;
             var slot = _nextCheck;
             _nextCheck = (_nextCheck + 1) % MaxLights;
             if (!_slots[slot].Used || _slots[slot].CheckedVersion == version) continue;
@@ -252,7 +254,7 @@ internal sealed class LightShadowCubes(Shader shader) : IDisposable
         _toDraw[_drawCount++] = index;
     }
 
-    private static void CollectMeshes(Scene3DData scene, LightShadowCasters casters)
+    private void CollectMeshes(Scene3DData scene, LightShadowCasters casters)
     {
         var pool = scene.MeshPool;
         var positions = pool.PositionBuffer.DeviceAddress;
@@ -269,15 +271,23 @@ internal sealed class LightShadowCubes(Shader shader) : IDisposable
             ref readonly var transform = ref transforms[i];
             var scale = MathF.Sqrt(MathF.Max(transform.Row0.Xyz.LengthSquared,
                 MathF.Max(transform.Row1.Xyz.LengthSquared, transform.Row2.Xyz.LengthSquared)));
+            var bounds = new Vector4(Vector3.TransformPosition(mesh.BoundsCenter, transform), mesh.BoundsRadius * scale);
+            var away = (bounds.Xyz - casters.Light.Xyz).Length;
+            if (away >= casters.Light.W + bounds.W) continue;
+            // A coarser level where that is off by a texel or less, or with less detail by as much more. An error is about
+            // 0.0025 of the size that its link has, see MeshLods.ScreenSize.
+            var size = bounds.W / MathF.Max(away - bounds.W, 0.35f * bounds.W) * _meshDetail * (0.0025f * Resolution);
+            for (var id = (int)meshIndices[i]; scene.Lods.TryGetNext(id, out var next, out var minSize) && size < minSize; id = next)
+                mesh = pool.Meshes[next];
             casters.Add(new LightShadowCaster
             {
                 Row0 = transform.Column0,
                 Row1 = transform.Column1,
                 Row2 = transform.Column2,
-                Bounds = new Vector4(Vector3.TransformPosition(mesh.BoundsCenter, transform), mesh.BoundsRadius * scale),
+                Bounds = bounds,
                 Positions = positions + mesh.FirstVertex * (ulong)stride,
                 VertexStride = stride,
-                Indices = pool.IndexBuffer,
+                Indices = pool.DepthIndexBuffer,
                 FirstIndex = (int)mesh.FirstIndex,
                 IndexCount = (int)mesh.IndexCount
             });

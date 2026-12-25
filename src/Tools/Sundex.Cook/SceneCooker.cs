@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Sundex.Engine.Renderer.Assets;
@@ -15,6 +16,9 @@ public static class SceneCooker
 
     private static readonly Lock ManifestLock = new();
 
+    // The file each source image was cooked to, for as long as the program runs.
+    private static readonly ConcurrentDictionary<string, string> CookedTextures = new(StringComparer.Ordinal);
+
     /// <summary>
     ///     Cooks one <c>.gltf</c> or <c>.glb</c> model and all of its referenced textures (external, GLB-packed, or
     ///     <c>data:</c> URI) into <paramref name="outputAssetsDir" />, returning the written <c>.snx.mesh</c> full path.
@@ -31,9 +35,16 @@ public static class SceneCooker
         var textures = new List<string>(model.Textures.Count);
         foreach (var tex in model.Textures)
         {
-            var bytes = Serialize(TextureCooker.Cook(tex.EncodedBytes, tex.Srgb, isNormalMap: tex.IsNormalMap).Write);
-            var name = $"{Slug(Path.GetFileNameWithoutExtension(tex.OutputFileName))}_{Hash8(bytes)}.ktx2";
-            WriteNew(Path.Combine(outputAssetsDir, name), bytes);
+            // Models often share textures, which are what takes the time.
+            var stem = Slug(Path.GetFileNameWithoutExtension(tex.OutputFileName));
+            var key = $"{outputAssetsDir}|{stem}|{Convert.ToHexString(SHA256.HashData(tex.EncodedBytes))}|{tex.Srgb}|{tex.IsNormalMap}";
+            if (!CookedTextures.TryGetValue(key, out var name) || !File.Exists(Path.Combine(outputAssetsDir, name)))
+            {
+                var bytes = Serialize(TextureCooker.Cook(tex.EncodedBytes, tex.Srgb, isNormalMap: tex.IsNormalMap).Write);
+                name = $"{stem}_{Hash8(bytes)}.ktx2";
+                WriteNew(Path.Combine(outputAssetsDir, name), bytes);
+                CookedTextures[key] = name;
+            }
             renamed[tex.OutputFileName] = name;
             textures.Add(name);
         }
@@ -44,6 +55,7 @@ public static class SceneCooker
             m.NormalTexture = Renamed(m.NormalTexture);
             m.MetallicRoughnessTexture = Renamed(m.MetallicRoughnessTexture);
             m.EmissiveTexture = Renamed(m.EmissiveTexture);
+            m.HeightTexture = Renamed(m.HeightTexture);
         }
 
         var meshBytes = Serialize(model.Mesh.Write);

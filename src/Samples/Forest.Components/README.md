@@ -11,3 +11,4 @@ dotnet run --project src/Tools/Sundex.Editor -- --game-assembly src/Samples/Fore
 ## Files
 
 - `ForestComponents.cs` declares sample gameplay components (`Campfire`, `LootChest`, `NpcSpawner`).
+- `ForestNodes.cs` declares a sample node for graphs.

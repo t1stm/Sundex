@@ -13,6 +13,12 @@ public static const uint StemTaskGroupSize = 32u;
 public static const uint LeafTaskGroupSize = 128u;
 public static const uint LeavesPerMeshGroup = 16u;
 
+// Without mesh shaders, tree_draw_lists lists what each view draws: view 0 is the camera and the others are the shadow
+// cascades. Each view has stems and then leaves, first in the arguments of its draws, then in their counts.
+public static const uint DrawnViews = 5u;
+public static const uint DrawnArgsWords = 5u;
+public static const uint DrawnCounts = DrawnViews * 2u * DrawnArgsWords;
+
 // Counter buffer indices.
 public static const uint CntLevel1 = 0u;
 public static const uint CntLevel2 = 1u;
@@ -173,6 +179,12 @@ public struct TreeDrawUniforms
     public float4x4 OcclusionViewProj; // the view OcclusionHiZ is tested from
     public float4 OcclusionInfo;       // OcclusionHiZ's mip 0 width, height and mip count
 };
+
+// Where the drawn stems (kind 0) or leaves (kind 1) of a view start in the lists of tree_draw_lists.
+public uint DrawnBase(uint view, uint kind, uint maxSegments, uint maxLeaves)
+{
+    return view * (maxSegments + maxLeaves) + kind * maxSegments;
+}
 
 // ---- Bit packing ----
 
@@ -504,4 +516,40 @@ public void EvalHermite(float3 p0, float3 t0, float3 p1, float3 t1, float u, out
     float dh11 = 3.0 * u2 - 2.0 * u;
     float3 d = dh00 * p0 + dh10 * m0 + dh01 * p1 + dh11 * m1;
     tangent = length(d) > 1e-5 ? normalize(d) : normalize(p1 - p0);
+}
+
+// The cards overlap so much that half of them block the sun as well, for much less overdraw.
+static const float ShadowLeafKeep = 0.5;
+
+// Area-preserving leaf thinning for far shadow cascades (C2: 5.37 cm/texel, C3: 12.7 cm/texel).
+// Matches the camera-pass ContinuousLeafScale curve (startDist=18m, exp=1.15, minKeep=0.05) so
+// near trees inside C0/C1 do not flood C2/C3 with excessive overlapping cards, while trees at
+// >= 42m (C2) or >= 85m (C3) keep 100% of their leaves untouched.
+public float CascadeLeafKeepRatio(float3 worldPos, uint cascade, float3 camera)
+{
+    if (cascade < 2u) return 1.0;
+    float targetDist = cascade == 2u ? 42.0 : 85.0;
+    float camDist = length(worldPos - camera);
+    if (camDist >= targetDist) return 1.0;
+    float keepCam = camDist <= 18.0 ? 1.0 : clamp(pow(18.0 / camDist, 1.15), 0.08, 1.0);
+    float keepTarget = cascade == 2u ? 0.3776 : 0.1675; // pow(18/42, 1.15), pow(18/85, 1.15)
+    return saturate(keepTarget / max(keepCam, 0.08));
+}
+
+// Whether a sun shadow cascade draws a leaf card.
+public bool ShadowDrawsLeaf(LeafRecord leaf, uint cascade, float3 camera)
+{
+    if ((UnpackVisMask(leaf.Meta) & (1u << (cascade + 1u))) == 0u) return false;
+    float ratio = ShadowLeafKeep * CascadeLeafKeepRatio(leaf.Pos, cascade, camera);
+    uint h = HashU32(asuint(leaf.Pos.x) ^ (asuint(leaf.Pos.z) * 0x85EBCA6Bu)
+        ^ leaf.PackedDir ^ (leaf.PackedSide * 0x9E3779B1u));
+    return float(h & 0xFFFFu) * (1.0 / 65536.0) < ratio;
+}
+
+// Whether a sun shadow cascade draws a stem segment.
+public bool ShadowDrawsStem(StemSegmentRecord seg, uint cascade)
+{
+    if ((UnpackVisMask(seg.Meta) & (1u << (cascade + 1u))) == 0u) return false;
+    // Cull sub-texel twigs in far shadow cascades (C2: 5.37 cm/texel, C3: 12.7 cm/texel).
+    return cascade < 2u || max(seg.R0, seg.R1) >= (cascade == 2u ? 0.022 : 0.055);
 }

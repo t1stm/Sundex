@@ -29,6 +29,15 @@ public sealed partial class ReferenceRenderer3D
     /// <summary>The share of a change in scene brightness that auto exposure cancels.</summary>
     public float AutoExposureStrength { get; set; } = 1f;
 
+    /// <summary>
+    ///     The share that auto exposure cancels of what is darker than <see cref="DeepShadeEv" />, such as a room seen from
+    ///     inside by day. Below <see cref="AutoExposureStrength" /> it has no effect.
+    /// </summary>
+    public float DeepShadeExposureStrength { get; set; }
+
+    /// <summary>How far under a meadow at noon deep shade starts.</summary>
+    private const float DeepShadeEv = -2.5f;
+
     /// <summary>The lowest and highest EV auto exposure applies.</summary>
     public Vector2 AutoExposureRangeEv { get; set; } = new(-4f, 6f);
 
@@ -47,6 +56,9 @@ public sealed partial class ReferenceRenderer3D
     /// <summary>The exposure the tonemapper and the upscalers apply.</summary>
     private float AppliedExposure => Exposure * MathF.Pow(2f, AutoExposureEv);
 
+    // 0 to 1: how much exposure lifts a dark scene. It lifts the noise of indirect light with it, so the gather works harder.
+    private float GatherDarkness => Math.Clamp((MathF.Log2(AppliedExposure) - 3f) / 3f, 0f, 1f);
+
     /// <summary>Moves <see cref="AutoExposureEv" /> toward the target from the histogram of a few frames ago.</summary>
     private void UpdateAutoExposure(float dt)
     {
@@ -64,7 +76,8 @@ public sealed partial class ReferenceRenderer3D
         Span<uint> bins = stackalloc uint[HistogramBins];
         if (!_exposureSlotValid[slot] || !_exposureReadback[slot].TryRead(MemoryMarshal.AsBytes(bins), out _)) return;
 
-        var target = Math.Clamp(-AutoExposureStrength * (MeanEv(bins) - MathF.Log2(KeyLuminance)),
+        var target = Math.Clamp(
+            ExposureTarget(MeanEv(bins) - MathF.Log2(KeyLuminance), AutoExposureStrength, DeepShadeExposureStrength),
             AutoExposureRangeEv.X, AutoExposureRangeEv.Y);
         if (_snapExposure)
         {
@@ -75,6 +88,10 @@ public sealed partial class ReferenceRenderer3D
         var speed = target < AutoExposureEv ? AdaptationSpeed.X : AdaptationSpeed.Y;
         AutoExposureEv += (target - AutoExposureEv) * (1f - MathF.Exp(-dt * speed));
     }
+
+    /// <summary>The EV that answers a scene <paramref name="sceneEv" /> brighter than the key luminance.</summary>
+    internal static float ExposureTarget(float sceneEv, float strength, float deepShadeStrength) =>
+        -strength * sceneEv + MathF.Max(deepShadeStrength - strength, 0f) * MathF.Max(DeepShadeEv - sceneEv, 0f);
 
     /// <summary>The weighted mean log₂ luminance of the 10th to 90th percentile, so the sun and deep shadow don't pump it.</summary>
     private static float MeanEv(ReadOnlySpan<uint> bins)
@@ -98,6 +115,8 @@ public sealed partial class ReferenceRenderer3D
     private void AddExposurePass(PassState state)
     {
         if (!AutoExposure || RtDebugActive || ShadingView != ShadingView.Lit) return;
+        // Four is no multiple of the ring's size, so every slot still gets its turn.
+        if (SimpleShading && _frameIndex % 4 != 0 && !_snapExposure) return;
         _hExposureHistogram = _graph.Import(_exposureHistogram);
         _graph.AddPass("ExposureHistogram", state,
             static (ref b, in s) =>

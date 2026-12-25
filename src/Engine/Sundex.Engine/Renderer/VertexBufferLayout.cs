@@ -50,6 +50,7 @@ public readonly record struct VertexBufferElement(
 public sealed class VertexBufferLayout(VertexStepRate stepRate = VertexStepRate.Vertex)
 {
     private readonly List<VertexBufferElement> _elements = [];
+    private IReadOnlyList<VertexBufferElement>? _view;
     private int _stride;
 
     public VertexStepRate StepRate { get; } = stepRate;
@@ -111,7 +112,7 @@ public sealed class VertexBufferLayout(VertexStepRate stepRate = VertexStepRate.
         return layout;
     }
 
-    public IReadOnlyList<VertexBufferElement> GetElements() => _elements.AsReadOnly();
+    public IReadOnlyList<VertexBufferElement> GetElements() => _view ??= _elements.AsReadOnly();
     public int GetStride() => _stride;
 
     internal int RecordSize

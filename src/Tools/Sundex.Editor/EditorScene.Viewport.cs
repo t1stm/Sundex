@@ -6,11 +6,13 @@ using OpenTK.Windowing.GraphicsLibraryFramework;
 using Sundex.Components.Abstractions;
 using Sundex.Components.Panels;
 using Sundex.Editor.Gizmos;
+using Sundex.Editor.Graphs;
 using Sundex.Editor.Terrain;
 using Sundex.Engine.Input;
 using Sundex.Engine.Scenes.Arguments;
 using Sundex.Render3D;
 using Sundex.Render3D.Landscape.Levels;
+using Sundex.Scripting;
 using TextInputElement = Sundex.Components.Inputs.TextInput;
 
 namespace Sundex.Editor;
@@ -82,6 +84,7 @@ public sealed partial class EditorScene
     public override void Update(UpdateArguments updateArgs)
     {
         _objects.DrainMainThreadQueue();
+        UpdateMcp((float)updateArgs.Delta);
         DrainPendingThumbnails();
         _componentPlugins.PollPendingReloads();
         var dt = (float)updateArgs.Delta;
@@ -98,7 +101,12 @@ public sealed partial class EditorScene
                 var volName = ActiveLevel.FindVolume(last.VolumeId)?.Name ?? "Trigger";
                 _state.StatusMessage.Value = $"{(last.Entered ? "Entered" : "Exited")} trigger '{volName}'";
             }
-            _state.HudText.Value = string.Create(CultureInfo.InvariantCulture,
+            _scripts?.Update(dt);
+            _canUse = _scripts?.FindInteractable(walk.Eyes, walk.Front, out _usable, out _useHint) == true;
+            _shownTextSeconds -= dt;
+            _state.HudText.Value = _canUse ? $"{EditorKeys.Interact.Label}  {_useHint}"
+                : _shownTextSeconds > 0f ? _shownText
+                : string.Create(CultureInfo.InvariantCulture,
                 $"Walking  {walk.Speed:F1} m/s{(walk.Grounded ? "" : "  in the air")}   {EditorKeys.Flashlight.Label} for the flashlight   Tab or Esc to stop");
         }
         else
@@ -108,7 +116,11 @@ public sealed partial class EditorScene
             _editorCamera.ApplyTo(_camera);
             // Orbiting, bookmarks and going to a spawn change it too, not only the button and key.
             _state.TopDownView.Value = _editorCamera.TopDown;
-            if (_simulating) _runtime.Physics!.Update(dt, []);
+            if (_simulating)
+            {
+                _runtime.Physics!.Update(dt, []);
+                _scripts?.Update(dt);
+            }
         }
 
         // Apply active terrain brush or prop scatter stroke on LMB hold.
@@ -159,7 +171,8 @@ public sealed partial class EditorScene
 
         _runtime.Update(dt);
         UpdateEditorAudio(dt);
-        if (_state.DayPlaying.Peek)
+        // A time that a graph set isn't the level's.
+        if (_state.DayPlaying.Peek && !_runtime.EnvironmentOverridden)
             _state.SetLiveTimeOfDay(_runtime.DayNight.TimeOfDay);
         BroadcastLiveCameraIfActive();
         _keys = default;
@@ -211,6 +224,7 @@ public sealed partial class EditorScene
         }
         SyncComponentsHost();
         _overlay.Layout();
+        UpdateGraphPanel();
         UpdateHostCursor();
     }
 
@@ -273,9 +287,9 @@ public sealed partial class EditorScene
     // Sets the fly speed, or the height in the top-down view.
     private void ScrollCamera(float notches)
     {
-        _editorCamera.Scroll(notches);
+        _editorCamera.Scroll(notches, _runtime.World);
         ShowHud(_editorCamera.TopDown
-            ? string.Create(CultureInfo.InvariantCulture, $"Height {_editorCamera.Position.Y:F0} m")
+            ? string.Create(CultureInfo.InvariantCulture, $"{_editorCamera.TopDownHeight:F0} m over the ground")
             : string.Create(CultureInfo.InvariantCulture, $"Speed {_editorCamera.Speed:F1} m/s"));
     }
 
@@ -366,8 +380,9 @@ public sealed partial class EditorScene
         // turns Space into another click. Only a text field keeps it: the keys belong to the
         // viewport unless someone is typing.
         if (mouseState.IsButtonPressed(MouseButton.Left) && !modal &&
-            _ui.FocusedElement is not (null or TextInputElement))
+            _ui.FocusedElement is not (null or TextInputElement or GraphCanvas))
             _ui.Blur();
+        if (_state.Graphs.Open.Peek && !modal) _state.Graphs.Canvas?.Track(mouseState, keyboardState);
         // Releasing the button ends a slider drag, so the next drag is its own undo step.
         if (mouseState.IsButtonReleased(MouseButton.Left))
         {
@@ -382,6 +397,8 @@ public sealed partial class EditorScene
         {
             if (mouseState.IsButtonPressed(MouseButton.Right))
             {
+                // The keys fly the camera again, not the graph.
+                _ui.Blur();
                 _rmbCaptured = true;
                 _skipFirstDelta = true;
                 host.CursorCaptured = true;
@@ -407,8 +424,16 @@ public sealed partial class EditorScene
         var (rayOrigin, rayDir) = EditorCamera.BuildPickRay(pointer, Runtime.ClientSize, _camera);
         if (!overUi && !modal)
         {
-            _hasCursorHit = EditorCamera.RayMarchTerrain(_runtime.World, rayOrigin, rayDir, out _cursorHit);
-            if (_hasCursorHit)
+            var ray = (_runtime.World, rayOrigin, rayDir, ActiveLevel.Revision);
+            var isSame = ray == _cursorRay && _cursorIsExact;
+            if (!isSame)
+            {
+                // While the camera flies, the ground under the pointer may not be there yet.
+                _cursorIsExact = rayOrigin == _cursorRay.Origin;
+                _hasCursorHit = EditorCamera.RayMarchTerrain(_runtime.World, rayOrigin, rayDir, out _cursorHit, waits: _cursorIsExact);
+                _cursorRay = ray;
+            }
+            if (_hasCursorHit && !isSame)
             {
                 var surf = _runtime.QuerySurface(_cursorHit.X, _cursorHit.Z);
                 var name = ActiveLevel.Materials[surf.MaterialId]?.Name ?? surf.FootstepTag;
@@ -419,6 +444,7 @@ public sealed partial class EditorScene
         else if (_dragStart is null)
         {
             _hasCursorHit = false;
+            _cursorRay = default;
         }
 
         var view = CurrentView();
@@ -514,7 +540,7 @@ public sealed partial class EditorScene
                 {
                     _selectPressed = true;
                     _pressPosition = pointer;
-                    _pressedObject = PickObject(rayOrigin, rayDir, out var hit) || PickLightEmitter(rayOrigin, rayDir, out hit)
+                    _pressedObject = PickObject(rayOrigin, rayDir, out var hit) || PickLightEmitter(rayOrigin, rayDir, out hit) || PickGrownTree(rayOrigin, rayDir, out hit)
                         ? hit
                         : null;
                     if (_pressedObject is { } id)
@@ -593,6 +619,7 @@ public sealed partial class EditorScene
         {
             _draggingSpline = false;
             _draggingRoadDetail = false;
+            ReleaseLane();
             if (_volumeResize.IsDragging)
             {
                 var before = _volumeResize.End();
@@ -791,6 +818,38 @@ public sealed partial class EditorScene
         return null;
     }
 
+    // The graphs of the level's objects, which run while walking or simulating.
+    private ScriptHost? _scripts;
+    private Guid _usable;
+    private string _useHint = "";
+    private bool _canUse;
+    private string _shownText = "";
+    private float _shownTextSeconds;
+
+    /// <summary>The running graphs, or null while the level is only edited.</summary>
+    internal ScriptHost? Scripts => _scripts;
+
+    // Call it after a change of whether the level runs.
+    private void SyncScripts()
+    {
+        var run = _walk is not null || _simulating;
+        if (run == _scripts is not null) return;
+        if (!run)
+        {
+            _scripts!.Dispose();
+            _scripts = null;
+            _shownTextSeconds = 0f;
+            return;
+        }
+        _scripts = new ScriptHost(_runtime, Nodes, Logger);
+        _scripts.Failed += error => ShowToast($"Graph stopped on {error}", ToastSeverity.Error);
+        _scripts.TextShown += (text, seconds) =>
+        {
+            (_shownText, _shownTextSeconds) = (text, seconds);
+            if (_walk is null) ShowHud(text, seconds);
+        };
+    }
+
     private void StartWalking()
     {
         if (_walk is not null || _runtime.Physics is not { } physics) return;
@@ -799,12 +858,13 @@ public sealed partial class EditorScene
         var ground = _runtime.World.HeightAt(position.X, position.Z, position.Y);
         _runtime.MoveObjects = true;
         _walk = new WalkPreview(physics, new Vector3(position.X, ground, position.Z), _editorCamera.Yaw, _editorCamera.Pitch);
+        SyncScripts();
         _skipFirstDelta = true;
         Runtime.Host.CursorCaptured = true;
         // The overlay gets no pointer while walking. Take it off whatever it was on, or a hover and its hint stay.
         _ui.UpdatePointer(_overlay, -1, -1, false, false, false, Vector2.Zero, false);
         _state.Walking.Value = true;
-        _state.StatusMessage.Value = "Walking: WASD, Shift to run, Space to jump, Ctrl to crouch, F for the flashlight";
+        _state.StatusMessage.Value = "Walking: WASD, Shift to run, Space to jump, Ctrl to crouch, E to use, F for the flashlight";
     }
 
     private void StopWalking()
@@ -816,6 +876,7 @@ public sealed partial class EditorScene
         _editorCamera.Pitch = walk.Pitch;
         walk.Dispose();
         if (walk.FlashlightOn) _runtime.SyncLights();
+        SyncScripts();
         _runtime.MoveObjects = _simulating;
         Runtime.Host.CursorCaptured = false;
         _state.Walking.Value = false;
@@ -831,9 +892,11 @@ public sealed partial class EditorScene
         if (_simulating == on || _runtime.Physics is null) return;
         _simulating = on;
         _state.Simulating.Value = on;
+        if (!on) SyncScripts();
         if (_walk is null) _runtime.MoveObjects = on;
+        if (on) SyncScripts();
         _state.StatusMessage.Value = !on ? "Stopped simulating: objects are back in their places"
-            : ActiveLevel.Objects.Exists(obj => !obj.Static && obj.Collider != ColliderMode.None)
+            : ActiveLevel.Objects.Exists(obj => !obj.Static && obj.Collider != ColliderMode.None || obj.Graphs.Count > 0)
                 ? "Simulating: objects go back to their places when you stop"
                 : "Nothing to simulate: turn off Static on an object and pick a collider";
     }
@@ -890,6 +953,7 @@ public sealed partial class EditorScene
                 _walk.ToggleFlashlight();
                 _runtime.SyncLights();
             }
+            else if (EditorKeys.Interact.Matches(args) && !args.IsRepeat && _canUse) _scripts?.Interact(_usable, _walk.Feet);
             return;
         }
 
@@ -927,7 +991,12 @@ public sealed partial class EditorScene
     /// <summary>Deletes the selected road detail or spline point, else the selected light, volume, emitter or water body, else the selected objects.</summary>
     private void DeleteSelected()
     {
-        if (!DeleteSelectedRoadDetail() && !DeleteSelectedSplinePoint() && !DeleteSelectedMarker()) DeleteSelection();
+        if (_state.Tool.Peek == EditorTool.Spline && _state.EditsJunctions.Peek)
+        {
+            LeaveToRoads();
+            return;
+        }
+        if (!DeleteSelectedRoadDetail() && !DeleteSelectedSplinePoint() && !RemoveSelectedLane() && !DeleteSelectedMarker()) DeleteSelection();
     }
 
     private bool HandleCtrlKey(KeyboardKeyEventArgs args)
@@ -960,7 +1029,9 @@ public sealed partial class EditorScene
                 _state.BrushRadius.Value = Math.Clamp(_state.BrushRadius.Peek + 1.0, 1.0, 40.0);
                 return;
             case Keys.Escape when _dragStart is null && !IsMarkerGizmoDragging && !_volumeResize.IsDragging:
+                if (_state.Tool.Peek == EditorTool.Spline && LeaveJunction()) return;
                 _state.PlacingRoadDetail.Value = null;
+                _state.SelectedLane.Value = -1;
                 _selectedSplinePoint = -1;
                 SelectRoadDetail(null);
                 SetSelection([]);

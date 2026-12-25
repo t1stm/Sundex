@@ -37,6 +37,7 @@ public sealed partial class EditorScene
         {
             RefreshOutliner();
             SyncSplineRows();
+            if (ActiveLevel.WaterBodies.Count > MaxSplineRows) SyncWaterBodiesUi();
         };
         _state.OnFrameSelection = FrameSelection;
         _state.OnDropToGround = DropSelectionToGround;
@@ -94,6 +95,7 @@ public sealed partial class EditorScene
         _state.SyncSelectedObject(ActiveObject);
         _state.ObjSplineName.Value = ActiveObject?.SplineLink is { } link ? ActiveLevel.FindSpline(link.SplineId)?.Name ?? "" : "";
         RebuildComponentsInspector();
+        RebuildObjectGraphs();
         _state.SelectionText.Value = _selection.Count > 1
             ? string.Create(CultureInfo.InvariantCulture, $"{_selection.Count} selected, editing all")
             : "";
@@ -519,6 +521,9 @@ public sealed partial class EditorScene
         _state.Tool.Value = EditorTool.Select;
     }
 
+    // As many as the outliner lists, and as many more that are selected. Search and the view still reach the others.
+    private const int MaxObjectRows = 300;
+
     private void RefreshOutliner()
     {
         var objects = ActiveLevel.Objects;
@@ -537,16 +542,22 @@ public sealed partial class EditorScene
         }
 
         var filter = _state.OutlinerFilter.Peek.Trim();
-        var rows = new List<OutlinerRow>(objects.Count);
+        var rows = new List<OutlinerRow>(Math.Min(objects.Count, MaxObjectRows));
+        var count = 0;
         var active = ActiveId;
         foreach (var root in roots) Add(root, 0);
         _state.OutlinerRows.Value = rows;
+        _state.OutlinerCount.Value = count;
 
         void Add(LevelObject obj, int depth)
         {
             if (filter.Length == 0 || obj.Name.Contains(filter, StringComparison.OrdinalIgnoreCase))
-                rows.Add(new OutlinerRow(obj.Id, obj.Name, filter.Length == 0 ? depth : 0, _selection.Contains(obj.Id),
-                    obj.Id == active, _hidden.Contains(obj.Id), _locked.Contains(obj.Id), obj.Mesh.Length == 0, IsLightOnly(obj)));
+            {
+                count++;
+                if (rows.Count < MaxObjectRows || rows.Count < MaxObjectRows * 2 && _selection.Contains(obj.Id) || obj.Id == active)
+                    rows.Add(new OutlinerRow(obj.Id, obj.Name, filter.Length == 0 ? depth : 0, _selection.Contains(obj.Id),
+                        obj.Id == active, _hidden.Contains(obj.Id), _locked.Contains(obj.Id), obj.Mesh.Length == 0, IsLightOnly(obj)));
+            }
             if (depth > objects.Count || !children.TryGetValue(obj.Id, out var list)) return;
             foreach (var child in list) Add(child, depth + 1);
         }

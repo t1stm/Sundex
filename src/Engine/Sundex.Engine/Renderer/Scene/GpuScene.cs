@@ -155,6 +155,16 @@ public sealed class GpuScene : IDisposable
         ChangeVersion++;
     }
 
+    /// <summary>Gives the instance at <paramref name="instanceIndex" /> another material.</summary>
+    public void UpdateMaterial(int instanceIndex, uint materialIndex)
+    {
+        if (_materialIndices[instanceIndex] == materialIndex) return;
+        _materialIndices[instanceIndex] = materialIndex;
+        _dirty = true;
+        ChangeVersion++;
+        StructureVersion++;
+    }
+
     /// <summary>Updates whether the instance at <paramref name="instanceIndex" /> casts shadows.</summary>
     public void UpdateCastShadows(int instanceIndex, bool castShadows)
     {

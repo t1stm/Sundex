@@ -154,6 +154,9 @@ public sealed record LevelObject
     /// <summary>Typed ECS components attached to this object, serialized as <c>components[]</c> in <c>level.snx.json</c>.</summary>
     public IReadOnlyList<LevelComponentData> Components { get; init; } = [];
 
+    /// <summary>Node graphs that run on this object, serialized as <c>graphs[]</c>.</summary>
+    public IReadOnlyList<LevelGraphRef> Graphs { get; init; } = [];
+
     private static readonly Dictionary<string, JsonElement> EmptyProperties = [];
 
     public Matrix4 BuildWorldMatrix() =>
@@ -211,9 +214,8 @@ public sealed class Level
     private World? _bare;
     private readonly ConcurrentDictionary<Vector2i, long> _chunkRevisions = new();
     private readonly object _dirtyLock = new();
-    private readonly List<LevelDirtyRect> _dirtyRects = [];
-    private readonly HashSet<Vector2i> _gpuDirtyChunks = [];
-    private bool _gpuNeedsFullRebuild = true;
+    // The first is the view the level is played or edited in. A second one is there while a LevelView draws it too.
+    private volatile GpuReader[] _gpuReaders = [new()];
     private int _chunkCount;
     private int _hasChunkRevisions;
     private EditedChunkBounds? _editedBounds;
@@ -229,8 +231,16 @@ public sealed class Level
 
     private WaterSpatialIndex? _waterIndex;
     private WaterSpatialIndex? _notifiedWater;
-    private WaterGpuGrid? _waterGpu;
-    private Vector2 _waterAround;
+
+    /// <summary>What a view of the level hasn't taken to the GPU yet, and the water around its camera.</summary>
+    private sealed class GpuReader
+    {
+        public readonly List<LevelDirtyRect> Rects = [];
+        public readonly HashSet<Vector2i> Chunks = [];
+        public bool NeedsFullRebuild = true;
+        public WaterGpuGrid? Water;
+        public Vector2 WaterAround;
+    }
 
     private sealed record ExclusionSnapshot(VegetationExclusion[] Boxes, Vector2 MinXZ, Vector2 MaxXZ);
     private ExclusionSnapshot? _exclusionSnapshot;
@@ -400,7 +410,19 @@ public sealed class Level
     public List<LevelProbe> Probes { get; } = [];
     public List<LevelOffMeshLink> OffMeshLinks { get; } = [];
     public List<LevelBookmark> Bookmarks { get; } = [];
+
+    /// <summary>What was chosen for the places where paved roads meet. Replace one to change it.</summary>
+    public List<LevelJunction> Junctions { get; } = [];
     public List<LevelPrefabInstance> PrefabInstances { get; } = [];
+
+    /// <summary>
+    ///     The level's node graphs as JSON text, by their path in the level such as <c>Graphs/door.snx.graph</c>. They're
+    ///     loaded and saved with the level, and <see cref="LevelObject.Graphs" /> refers to them.
+    /// </summary>
+    public SortedDictionary<string, string> Graphs { get; } = new(StringComparer.Ordinal);
+
+    // The graphs this level has had in its folder, so that saving removes the files of deleted ones and nothing else.
+    internal HashSet<string> SavedGraphs { get; } = new(StringComparer.Ordinal);
     public List<VegetationExclusion> VegetationExclusions { get; } = [];
 
     /// <summary>Current folder path if loaded from or saved to disk.</summary>
@@ -433,22 +455,23 @@ public sealed class Level
     ///     The water near the camera for <see cref="LevelGpu" />, for wet shores and to keep plants out of it. For the thread
     ///     that edits the level.
     /// </summary>
-    internal WaterGpuGrid WaterForGpu()
+    internal WaterGpuGrid WaterForGpu(int view = 0)
     {
+        var reader = ReaderOf(view);
         var index = GetWaterIndex(everyBody: true);
-        if (_waterGpu is { } last && last.Suits(index, _waterAround)) return last;
-        var next = index.GridAround(_waterAround);
+        if (reader.Water is { } last && last.Suits(index, reader.WaterAround)) return last;
+        var next = index.GridAround(reader.WaterAround);
         // What came into range is on the ground already as far as anything but the GPU knows.
         if (next.Around is not null)
         {
-            var before = new HashSet<WaterGpuBox>(_waterGpu?.Boxes ?? []);
+            var before = new HashSet<WaterGpuBox>(reader.Water?.Boxes ?? []);
             lock (_dirtyLock)
                 foreach (var box in next.Boxes)
                     if (!before.Contains(box) && box.WorldAabb() is var (min, max))
-                        _dirtyRects.Add(new LevelDirtyRect(min, max, HeightChanged: false, SurfaceChanged: true, Revision) { Arrived = true });
+                        reader.Rects.Add(new LevelDirtyRect(min, max, HeightChanged: false, SurfaceChanged: true, Revision) { Arrived = true });
         }
         Interlocked.Increment(ref _waterBoxRevision);
-        return _waterGpu = next;
+        return reader.Water = next;
     }
 
     /// <summary>Rebuilds the spatial water index and marks GPU water/clipmap data dirty after editing <see cref="WaterBodies" /> or river splines.</summary>
@@ -464,7 +487,8 @@ public sealed class Level
         if (!built.GroundChanged(before, was, now))
         {
             // Only water-rendering properties changed (color, clarity, waves, flow, name, etc.) — ground/clipmaps unaffected.
-            if (_waterGpu is { } grid && ReferenceEquals(grid.Index, before)) _waterGpu = grid.For(built);
+            foreach (var reader in _gpuReaders)
+                if (reader.Water is { } grid && ReferenceEquals(grid.Index, before)) reader.Water = grid.For(built);
             return;
         }
         Interlocked.Increment(ref _waterBoxRevision);
@@ -481,10 +505,7 @@ public sealed class Level
         var built = WaterSpatialIndex.Build(this, wRev, snap);
         Volatile.Write(ref _waterIndex, built);
         Interlocked.Increment(ref _waterBoxRevision);
-        lock (_dirtyLock)
-        {
-            _gpuNeedsFullRebuild = true;
-        }
+        lock (_dirtyLock) RebuildOnGpu(dropChanges: false);
         return built;
     }
 
@@ -538,6 +559,23 @@ public sealed class Level
         _volumeExclusions = arr;
         RebuildExclusionSnapshot();
     }
+
+    private LevelGrownTree[] _grownTrees = [];
+    private Dictionary<Vector2i, LevelGrownTree[]>? _grownTreesByChunk;
+
+    /// <summary>Plants the trees that objects stand for, in place of those from before.</summary>
+    internal void SetGrownTrees(LevelGrownTree[] trees)
+    {
+        var before = _grownTrees;
+        if (before.AsSpan().SequenceEqual(trees)) return;
+        _grownTrees = trees;
+        Volatile.Write(ref _grownTreesByChunk, trees.GroupBy(tree => ChunkAt(tree.Position)).ToDictionary(group => group.Key, group => group.ToArray()));
+        MarkChangedGround(before, trees, tree => (tree.Position.Xz, tree.Position.Xz), Interlocked.Increment(ref _revision));
+
+        static Vector2i ChunkAt(Vector3 at) => new((int)MathF.Floor(at.X / LevelChunk.Side), (int)MathF.Floor(at.Z / LevelChunk.Side));
+    }
+
+    internal ReadOnlySpan<LevelGrownTree> GrownTreesIn(Vector2i chunk) => Volatile.Read(ref _grownTreesByChunk)?.GetValueOrDefault(chunk);
 
     /// <summary>Rebuilds the lock-free exclusion snapshot after editing <see cref="VegetationExclusions" />.</summary>
     public void NotifyExclusionsChanged() => RebuildExclusionSnapshot();
@@ -599,7 +637,7 @@ public sealed class Level
                 for (var x = x0; x <= x1; x++)
                     _chunkRevisions[new Vector2i(x, z)] = rev;
                 Volatile.Write(ref _hasChunkRevisions, 1);
-                _dirtyRects.Add(new LevelDirtyRect(min, max, HeightChanged: false, SurfaceChanged: true, rev));
+                MarkDirty(new LevelDirtyRect(min, max, HeightChanged: false, SurfaceChanged: true, rev));
             }
         }
     }
@@ -711,8 +749,7 @@ public sealed class Level
                 if (!ReferenceEquals(pieces, Stamps.At(coord)) || !ReferenceEquals(under, _under.GetValueOrDefault(coord)) ||
                     !ReferenceEquals(over, _over.GetValueOrDefault(coord)) || range != HeightRange) continue;
                 _chunks[coord] = chunk = composed;
-                _gpuDirtyChunks.Add(coord);
-                _dirtyRects.Add(ChunkDirtyRect(coord, true, true, composed.Revision) with { Arrived = true });
+                MarkDirty(ChunkDirtyRect(coord, true, true, composed.Revision) with { Arrived = true }, coord);
                 return true;
             }
         }
@@ -733,20 +770,20 @@ public sealed class Level
         {
             foreach (var chunk in _chunks.Values)
                 if (chunk.Sources is not null) _chunks.TryRemove(chunk.Coord, out _);
-            if (Stamps.Count > 0 || !_over.IsEmpty) _gpuNeedsFullRebuild = true;
+            if (Stamps.Count > 0 || !_over.IsEmpty) RebuildOnGpu(dropChanges: false);
             foreach (var over in _over.Values)
                 _chunks[over.Coord] = ChunkOf(over.Coord, _under.GetValueOrDefault(over.Coord), over, Revision)!;
         }
     }
 
     /// <summary>
-    ///     Brings the ground in step with <see cref="Splines" />. Call it after changing any that's stamped; cheap when none
+    ///     Brings the ground in step with <see cref="Splines" /> and <see cref="Junctions" />. Call it after changing any that's stamped; cheap when none
     ///     changed.
     /// </summary>
     public void SyncSplines()
     {
         _touched.Clear();
-        if (!Stamps.Sync(Splines, _touched) || _touched.Count == 0) return;
+        if (!Stamps.Sync(Splines, Junctions, _touched) || _touched.Count == 0) return;
         var rev = Interlocked.Increment(ref _revision);
         var again = new List<LevelChunk>();
         lock (_dirtyLock)
@@ -785,8 +822,44 @@ public sealed class Level
         if (!heightChanged && !surfaceChanged) return;
         _chunkRevisions[coord] = rev;
         Volatile.Write(ref _hasChunkRevisions, 1);
-        _gpuDirtyChunks.Add(coord);
-        _dirtyRects.Add(ChunkDirtyRect(coord, heightChanged, surfaceChanged, rev));
+        MarkDirty(ChunkDirtyRect(coord, heightChanged, surfaceChanged, rev), coord);
+    }
+
+    // Under the lock, as the next one.
+    private void MarkDirty(in LevelDirtyRect rect, Vector2i? chunk = null)
+    {
+        foreach (var reader in _gpuReaders)
+        {
+            reader.Rects.Add(rect);
+            if (chunk is { } coord) reader.Chunks.Add(coord);
+        }
+    }
+
+    private void RebuildOnGpu(bool dropChanges)
+    {
+        foreach (var reader in _gpuReaders)
+        {
+            reader.NeedsFullRebuild = true;
+            if (!dropChanges) continue;
+            reader.Chunks.Clear();
+            reader.Rects.Clear();
+        }
+    }
+
+    private GpuReader ReaderOf(int view)
+    {
+        if (view < _gpuReaders.Length) return _gpuReaders[view];
+        lock (_dirtyLock)
+        {
+            while (view >= _gpuReaders.Length) _gpuReaders = [.. _gpuReaders, new GpuReader()];
+            return _gpuReaders[view];
+        }
+    }
+
+    /// <summary>Stops keeping changes for a second view.</summary>
+    internal void ForgetSecondView()
+    {
+        lock (_dirtyLock) _gpuReaders = [_gpuReaders[0]];
     }
 
     private const int SplineTileShift = 5;
@@ -808,9 +881,17 @@ public sealed class Level
     private Vector2 _composedAround = new(float.NaN);
     private long _composedRevision = -1;
     private Task _composing = Task.CompletedTask;
+    private readonly List<(float Distance, Vector2i Coord)> _composeWanted = []; // of the pass that's running
+    private int _composeNext;
+    private volatile bool _composeIsStale;
+    private volatile float _composedReach;
 
     /// <summary>The place whose surroundings are all composed, or no number while they aren't.</summary>
-    internal Vector2 ComposedAround => _composing.IsCompleted ? _composedAround : new Vector2(float.NaN);
+    internal Vector2 ComposedAround => _composing.IsCompleted && !_composeIsStale ? _composedAround : new Vector2(float.NaN);
+
+    /// <summary>How far around a place the ground that splines pass is there.</summary>
+    internal float ComposedReach(Vector2 at) => Stamps.Count == 0 || IsCutEverywhere && _composing.IsCompleted ? float.MaxValue
+        : float.IsNaN(_composedAround.X) ? 0f : _composedReach - (at - _composedAround).Length;
 
     /// <summary>Whether the ground along the splines is there however far away, and not only around the camera.</summary>
     internal bool IsCutEverywhere => Stamps.Count <= MaxFarComposed;
@@ -825,15 +906,68 @@ public sealed class Level
     public void ComposeAround(Vector2 at)
     {
         SyncSplines();
-        _waterAround = at;
-        if (Stamps.Count == 0 || !_composing.IsCompleted) return;
+        _gpuReaders[0].WaterAround = at;
+        if (Stamps.Count == 0) return;
+        if (!_composing.IsCompleted)
+        {
+            // What's near by now comes first, so a pass for a place left behind stops.
+            if ((at - _composedAround).LengthSquared > StaleRange * StaleRange) _composeIsStale = true;
+            return;
+        }
         var revision = Revision;
-        if (revision == _composedRevision && (at - _composedAround).LengthSquared < LevelChunk.Side * LevelChunk.Side) return;
+        if (!_composeIsStale && revision == _composedRevision && (at - _composedAround).LengthSquared < LevelChunk.Side * LevelChunk.Side) return;
         var isFirst = _composedRevision < 0;
-        (_composedAround, _composedRevision) = (at, revision);
+        (_composedAround, _composedRevision, _composeIsStale, _composedReach) = (at, revision, false, 0f);
 
+        if (isFirst)
+        {
+            FindWanted(at);
+            var near = _composeWanted.FindIndex(w => w.Distance > FirstRange) is >= 0 and var i ? i : _composeWanted.Count;
+            Parallel.For(0, near, n => TryGetChunk(_composeWanted[n].Coord));
+        }
+        _composing = Streaming.Run(() =>
+        {
+            FindWanted(at);
+            _composeNext = -1;
+            // Not on every thread there is, since roads and trees are built at the same time.
+            Parallel.For(0, Math.Max(1, Machine.ProcessorCount / 4), Streaming.Parallel, _ =>
+            {
+                while (!_composeIsStale && Interlocked.Increment(ref _composeNext) is var next && next < _composeWanted.Count)
+                {
+                    _composedReach = _composeWanted[next].Distance - LevelChunk.Side;
+                    TryGetChunk(_composeWanted[next].Coord);
+                }
+            });
+            if (!_composeIsStale) _composedReach = IsCutEverywhere ? float.MaxValue : ComposeRange - LevelChunk.Side;
+        });
+    }
+
+    /// <summary>
+    ///     Gets the ground that splines pass ready around a second view's camera at once. <see cref="ComposeAround" /> lets go
+    ///     of it again when the first view's camera is far from it.
+    /// </summary>
+    internal void ComposeForSecondView(Vector2 at)
+    {
+        SyncSplines();
+        ReaderOf(1).WaterAround = at;
+        if (Stamps.Count == 0) return;
+        const int reach = (int)(ComposeRange / LevelChunk.Side) + 1;
+        var center = new Vector2i(LevelChunk.FloorDiv32((int)MathF.Floor(at.X)), LevelChunk.FloorDiv32((int)MathF.Floor(at.Y)));
+        var missing = new List<Vector2i>();
+        for (var z = -reach; z <= reach; z++)
+        for (var x = -reach; x <= reach; x++)
+            if (center + new Vector2i(x, z) is var coord && !_chunks.ContainsKey(coord) && Stamps.At(coord) is not null) missing.Add(coord);
+        Parallel.ForEach(missing, coord => TryGetChunk(coord));
+    }
+
+    // How far the camera gets from the place that a pass is for before the next one starts.
+    private const float StaleRange = 128f;
+
+    // Lists the chunks around a place that aren't composed, nearest first, and lets go of those far from it.
+    private void FindWanted(Vector2 at)
+    {
+        _composeWanted.Clear();
         var all = IsCutEverywhere;
-        var wanted = new List<(float Distance, Vector2i Coord)>();
         if (all) foreach (var coord in Stamps.Coords) Want(coord);
         else
         {
@@ -842,24 +976,20 @@ public sealed class Level
             for (var z = cz - reach; z <= cz + reach; z++)
             for (var x = cx - reach; x <= cx + reach; x++)
                 if (Stamps.At(new Vector2i(x, z)) is not null) Want(new Vector2i(x, z));
-            foreach (var (_, chunk) in _chunks)
-                if (chunk.Sources is { Over: null } && DistanceTo(chunk.Coord) > KeepRange)
+            foreach (var entry in _chunks)
+                if (entry.Value.Sources is { Over: null } && DistanceTo(entry.Key) > KeepRange)
                     lock (_dirtyLock)
-                        if (_chunks.TryRemove(chunk.Coord, out _)) _gpuDirtyChunks.Add(chunk.Coord);
+                        // Not one that was edited since.
+                        if (_chunks.TryRemove(entry))
+                            foreach (var reader in _gpuReaders) reader.Chunks.Add(entry.Key);
         }
-        if (wanted.Count == 0) return;
-        wanted.Sort(static (a, b) => a.Distance.CompareTo(b.Distance));
-        var near = isFirst ? wanted.FindIndex(w => w.Distance > FirstRange) is >= 0 and var i ? i : wanted.Count : 0;
-        Parallel.For(0, near, i => TryGetChunk(wanted[i].Coord));
-        // Not on every core, so that frames stay even.
-        var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Machine.ProcessorCount / 2) };
-        _composing = Task.Run(() => Parallel.For(near, wanted.Count, options, i => TryGetChunk(wanted[i].Coord)));
+        _composeWanted.Sort(static (a, b) => a.Distance.CompareTo(b.Distance));
 
         void Want(Vector2i coord)
         {
             if (_chunks.ContainsKey(coord) || !CanEditChunk(coord)) return;
             var distance = DistanceTo(coord);
-            if (all || distance <= ComposeRange) wanted.Add((distance, coord));
+            if (all || distance <= ComposeRange) _composeWanted.Add((distance, coord));
         }
 
         float DistanceTo(Vector2i coord) => (new Vector2(coord.X + 0.5f, coord.Y + 0.5f) * LevelChunk.Side - at).Length;
@@ -1029,9 +1159,7 @@ public sealed class Level
             Volatile.Write(ref _hasChunkRevisions, eb is not null ? 1 : 0);
             Volatile.Write(ref _globalRevision, rev);
             Interlocked.Increment(ref _structureRevision);
-            _gpuDirtyChunks.Clear();
-            _dirtyRects.Clear();
-            _gpuNeedsFullRebuild = true;
+            RebuildOnGpu(dropChanges: true);
 
             void Load(IEnumerable<LevelChunk> from, ConcurrentDictionary<Vector2i, LevelChunk> into)
             {
@@ -1081,35 +1209,31 @@ public sealed class Level
         DropComposed();
         lock (_dirtyLock)
         {
-            _gpuDirtyChunks.Clear();
-            _dirtyRects.Clear();
-            _gpuNeedsFullRebuild = true;
+            RebuildOnGpu(dropChanges: true);
         }
     }
 
-    internal void DrainDirtyRects(List<LevelDirtyRect> target)
+    internal void DrainDirtyRects(List<LevelDirtyRect> target, int view = 0)
     {
+        var reader = ReaderOf(view);
         lock (_dirtyLock)
         {
-            if (_dirtyRects.Count == 0) return;
-            target.AddRange(_dirtyRects);
-            _dirtyRects.Clear();
+            if (reader.Rects.Count == 0) return;
+            target.AddRange(reader.Rects);
+            reader.Rects.Clear();
         }
     }
 
-    internal bool DrainGpuDirty(HashSet<Vector2i> dirtyChunks)
+    internal bool DrainGpuDirty(HashSet<Vector2i> dirtyChunks, int view = 0)
     {
+        var reader = ReaderOf(view);
         lock (_dirtyLock)
         {
-            var full = _gpuNeedsFullRebuild;
-            _gpuNeedsFullRebuild = false;
+            var full = reader.NeedsFullRebuild;
+            reader.NeedsFullRebuild = false;
             dirtyChunks.Clear();
-            if (!full && _gpuDirtyChunks.Count > 0)
-            {
-                foreach (var c in _gpuDirtyChunks)
-                    dirtyChunks.Add(c);
-            }
-            _gpuDirtyChunks.Clear();
+            if (!full) dirtyChunks.UnionWith(reader.Chunks);
+            reader.Chunks.Clear();
             return full;
         }
     }
@@ -1314,8 +1438,10 @@ public sealed class Level
         target.Probes.AddRange(Probes);
         target.OffMeshLinks.AddRange(OffMeshLinks);
         target.Bookmarks.AddRange(Bookmarks);
+        target.Junctions.AddRange(Junctions);
         target.PrefabInstances.AddRange(PrefabInstances);
         target.VegetationExclusions.AddRange(VegetationExclusions);
+        foreach (var (path, json) in Graphs) target.Graphs[path] = json;
         target.SyncSplines();
         target.NotifyExclusionsChanged();
         target.NotifyWaterBodiesChanged();

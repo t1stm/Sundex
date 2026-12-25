@@ -113,13 +113,15 @@ public float3 ShadeGrass(float3 normal, float2 uv, float4 meta, float4 meta2, fl
         roughness = lerp(roughness, 0.68, frostMask);
     }
 
+    if (!SimpleShading)
     {
         float footprint = max(length(ddx(worldPos.xz)), length(ddy(worldPos.xz)));
-        float weight = smoothstep(110.0, 164.0, camDist) * (1.0 - snowW * 0.85);
+        float weight = distantMeadowWeight(camDist) * (1.0 - snowW * 0.85);
         if (weight > 0.0)
         {
             float stand = saturate((1.0 - meta2.z) / (1.0 - SurfaceTagTree));
-            baseCol *= lerp(float3(1.0), botanicalTint(worldPos.xz, footprint, meta.x, stand), weight);
+            float3 tint = botanicalTint(worldPos.xz, footprint, meta.x, stand) * sampleMeadowDetail(worldPos.xz, footprint).Tint;
+            baseCol *= lerp(float3(1.0), tint, weight);
         }
     }
 
@@ -137,6 +139,8 @@ public float3 ShadeGrass(float3 normal, float2 uv, float4 meta, float4 meta2, fl
     float t = saturate(uv.y);
     float tFilt = lerp(t, 0.35, subpixel * 0.80);
     DirectSurfaceLighting direct = (DirectSurfaceLighting)0;
+    // Blades stand in each other's shade and are ribbed. As flat strips they'd turn white against the sun.
+    direct.SpecularDim = 0.82;
     if ((features & FoliageCuticleSpecular) != 0u)
     {
         float detail = (1.0 - smoothstep(13.0, 55.0, camDist)) * (1.0 - subpixel * 0.60);

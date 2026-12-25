@@ -60,6 +60,9 @@ public sealed class GpuDistantTrees : ICustomGeometry3D, IDisposable
         public uint Cascade;
     }
 
+    // What decides where trees grow.
+    private readonly record struct PlacementKey(int Seed, VistaFeatures Features, long LevelRevision, long LevelGeneration);
+
     private readonly record struct ScatterKey(
         Matrix4 ViewProjection,
         Vector3 CameraPos,
@@ -75,16 +78,24 @@ public sealed class GpuDistantTrees : ICustomGeometry3D, IDisposable
     private readonly World _world;
     private readonly GpuTerrain _terrain;
     private readonly GpuTrees _nearTrees;
+    private readonly ComputePipeline _placePipeline;
     private readonly ComputePipeline _scatterPipeline;
     private readonly Pipeline _depthPipeline;
     private readonly Pipeline _depthOnlyPipeline;
-    private readonly Pipeline _forwardPipeline;
+    private readonly LitPipeline _forwardPipeline;
 
     private readonly GpuBuffer<DistantTreeTileGpu> _tileBuffer = new(BufferUsage.Storage) { Placement = MemoryPlacement.DeviceMapped };
     private readonly GpuOnlyBuffer _survivorBuffer = new(BufferUsage.Storage, MaxSurvivors * SurvivorBytes);
     private readonly GpuOnlyBuffer _indirectBuffer = new(BufferUsage.Storage | BufferUsage.Indirect, IndirectBytes);
     private DistantTreeTileGpu[] _tileStaging = new DistantTreeTileGpu[2048];
     private int _tileCount;
+    // The tiles whose trees were looked up, by their position modulo PlacedTiles in each ring.
+    private const int PlacedTiles = 64;
+    private readonly GpuOnlyBuffer _placedBuffer = new(BufferUsage.Storage, 2 * PlacedTiles * PlacedTiles * 64 * sizeof(uint));
+    private readonly (Vector2i Tile, bool Valid)[] _placed = new (Vector2i, bool)[2 * PlacedTiles * PlacedTiles];
+    private readonly List<DistantTreeTileGpu> _unplaced = [];
+    private PlacementKey _placedKey;
+    private bool _keepsPlaced;
     private GpuTrees.TreeHandoffUniforms _handoff;
     private Vector3 _lastCamPos;
     private bool _hasScattered;
@@ -96,7 +107,9 @@ public sealed class GpuDistantTrees : ICustomGeometry3D, IDisposable
         _terrain = terrain;
         _nearTrees = nearTrees;
 
-        _scatterPipeline = new ComputePipeline(shaders.GetOrLoad("Assets/Shaders/distant_trees_scatter_cs"));
+        var scatter = shaders.GetOrLoad("Assets/Shaders/distant_trees_scatter_cs");
+        _placePipeline = new ComputePipeline(scatter);
+        _scatterPipeline = new ComputePipeline(scatter, default(ShaderConstants).With("ReadPlaced", true));
         _depthPipeline = new Pipeline(new PipelineDescription(shaders.GetOrLoad("Assets/Shaders/distant_trees_depth"), [], BlendMode.Opaque)
         {
             Depth = new DepthState(Test: true, Write: true, Compare: CompareOp.GreaterOrEqual),
@@ -107,7 +120,7 @@ public sealed class GpuDistantTrees : ICustomGeometry3D, IDisposable
             Depth = new DepthState(Test: true, Write: true, Compare: CompareOp.GreaterOrEqual),
             Raster = new RasterState(CullMode.None)
         });
-        _forwardPipeline = new Pipeline(new PipelineDescription(shaders.GetOrLoad("Assets/Shaders/distant_trees_forward"), [], BlendMode.Opaque)
+        _forwardPipeline = new LitPipeline(new PipelineDescription(shaders.GetOrLoad("Assets/Shaders/distant_trees_forward"), [], BlendMode.Opaque)
         {
             Depth = new DepthState(Test: true, Write: false, Compare: CompareOp.Equal),
             Raster = new RasterState(CullMode.None)
@@ -120,6 +133,7 @@ public sealed class GpuDistantTrees : ICustomGeometry3D, IDisposable
 
     public void WarmPipelines(in PipelineWarmer3D warmer)
     {
+        warmer.Compute(_placePipeline);
         warmer.Compute(_scatterPipeline);
         warmer.Forward(_forwardPipeline);
     }
@@ -153,12 +167,17 @@ public sealed class GpuDistantTrees : ICustomGeometry3D, IDisposable
 
         var camXZ = camPos.Xz;
         _tileCount = 0;
+        _unplaced.Clear();
+        var placement = new PlacementKey(key.Seed, key.Features, key.LevelRevision, key.LevelGeneration);
+        _keepsPlaced = (key.Features & VistaFeatures.ForestEdges) != 0;
+        if (placement != _placedKey) Array.Clear(_placed);
+        _placedKey = placement;
 
-        CollectRing(camXZ, RingACellSize, GpuTrees.FullDetailRadius, RingAOuterRadius, 0u, planes);
-        var ringACount = _tileCount;
-
-        CollectRing(camXZ, RingBCellSize, RingBInnerRadius, _world.ForestHorizon + RingBOuterJitter, 1u, planes);
-        var ringBCount = _tileCount - ringACount;
+        var ringACount = CollectRing(camXZ, RingACellSize, GpuTrees.FullDetailRadius,
+            MathF.Min(RingAOuterRadius, _world.ForestHorizon + 60f), 0u, planes);
+        var ringBCount = CollectRing(camXZ, RingBCellSize, RingBInnerRadius, _world.ForestHorizon + RingBOuterJitter, 1u, planes);
+        var placedCount = _tileCount;
+        foreach (var tile in _unplaced) AddTile(tile);
 
         LastStats = new GpuDistantTreeStats(_tileCount, ringACount, ringBCount);
         if (_tileCount <= 0) return;
@@ -181,16 +200,25 @@ public sealed class GpuDistantTrees : ICustomGeometry3D, IDisposable
         // shader's survivor check leaves the spare group empty.
         cmd.FillBuffer(_indirectBuffer, 0, 3 * sizeof(uint), 1);
         cmd.FillBuffer(_indirectBuffer, 3 * sizeof(uint), sizeof(uint), 0);
-        cmd.SetComputePipeline(_scatterPipeline);
+        if (_unplaced.Count > 0) Scatter(cmd, _placePipeline, in uniforms, placedCount, _unplaced.Count);
+        if (placedCount > 0) Scatter(cmd, _scatterPipeline, in uniforms, 0, placedCount);
+        _terrain.Groups.DistantTrees.PrepareIndirect(cmd, _indirectBuffer, 0);
+    }
+
+    private void Scatter(ICommandList cmd, ComputePipeline pipeline, in DistantTreeUniforms uniforms, int first, int count)
+    {
+        cmd.SetComputePipeline(pipeline);
         _terrain.LevelGpu.Bind(cmd);
         cmd.SetStorageBuffer(10, _tileBuffer, writable: false);
         cmd.PushUniforms(11, in uniforms);
         cmd.SetStorageBuffer(12, _survivorBuffer, writable: true);
         cmd.SetStorageBuffer(13, _indirectBuffer, writable: true);
+        cmd.SetStorageBuffer(14, _placedBuffer, writable: true);
         cmd.SetTexture(16, _terrain.HeightAtlas, Sampler.LinearMipmapRepeat);
         cmd.SetTexture(17, _terrain.SplatAtlas, Sampler.LinearMipmapRepeat);
         cmd.SetStorageBuffer(18, _nearTrees.TreeArrivals, writable: false);
-        cmd.Dispatch(_tileCount, 1, 1);
+        cmd.PushConstants((uint)first);
+        cmd.Dispatch(count, 1, 1);
     }
 
     public void DrawDepth(ICommandList cmd, in Render3DContext ctx)
@@ -202,7 +230,7 @@ public sealed class GpuDistantTrees : ICustomGeometry3D, IDisposable
     public void DrawForward(ICommandList cmd, in Render3DContext ctx)
     {
         if (_tileCount <= 0) return;
-        BindAndDraw(cmd, _forwardPipeline, (uint)ctx.Samples, bindHeightAtlas: true);
+        BindAndDraw(cmd, _forwardPipeline.For(ctx), (uint)ctx.Samples, bindHeightAtlas: true);
     }
 
     private void BindAndDraw(ICommandList cmd, Pipeline pipeline, uint samples, bool bindHeightAtlas)
@@ -233,10 +261,10 @@ public sealed class GpuDistantTrees : ICustomGeometry3D, IDisposable
         if (bindHeightAtlas)
             cmd.SetTexture(16, _terrain.HeightAtlas, Sampler.LinearMipmapRepeat);
         cmd.PushConstants(in push);
-        cmd.DrawMeshTasksIndirect(_indirectBuffer, 0);
+        _terrain.Groups.DistantTrees.DrawIndirect(cmd, _indirectBuffer, 0);
     }
 
-    private void CollectRing(
+    private int CollectRing(
         Vector2 camXZ,
         float cellSize,
         float innerRadius,
@@ -244,11 +272,14 @@ public sealed class GpuDistantTrees : ICustomGeometry3D, IDisposable
         uint ring,
         ReadOnlySpan<Vector4> planes)
     {
+        var found = _tileCount + _unplaced.Count;
         var tileSize = CellsPerTileSide * cellSize;
         var halfTile = tileSize * 0.5f;
         var outerHalf = (int)MathF.Ceiling(outerRadius / tileSize) + 1;
-        var originX = MathF.Floor(camXZ.X / tileSize) * tileSize;
-        var originZ = MathF.Floor(camXZ.Y / tileSize) * tileSize;
+        var keepsPlaced = _keepsPlaced && outerHalf * 2 <= PlacedTiles;
+        var center = new Vector2i((int)MathF.Floor(camXZ.X / tileSize), (int)MathF.Floor(camXZ.Y / tileSize));
+        var originX = center.X * tileSize;
+        var originZ = center.Y * tileSize;
 
         // Sculpted ground can rise up to Level.HeightRange.Max + ~30 m crown height.
         var heightRange = _world.TerrainHeightRange;
@@ -292,12 +323,24 @@ public sealed class GpuDistantTrees : ICustomGeometry3D, IDisposable
 
             if (!AabbInFrustum(new Vector3(cx, midY, cz), ext, planes)) continue;
 
-            if (_tileCount >= _tileStaging.Length) Array.Resize(ref _tileStaging, _tileStaging.Length * 2);
-            _tileStaging[_tileCount++] = new DistantTreeTileGpu
+            var gpuTile = new DistantTreeTileGpu { OriginCellRing = new Vector4(ox, oz, cellSize, ring) };
+            var tile = center + new Vector2i(tx, tz);
+            ref var placed = ref _placed[((int)ring * PlacedTiles + (tile.Y & (PlacedTiles - 1))) * PlacedTiles + (tile.X & (PlacedTiles - 1))];
+            if (keepsPlaced && placed == (tile, true))
             {
-                OriginCellRing = new Vector4(ox, oz, cellSize, ring)
-            };
+                AddTile(gpuTile);
+                continue;
+            }
+            placed = (tile, keepsPlaced);
+            _unplaced.Add(gpuTile);
         }
+        return _tileCount + _unplaced.Count - found;
+    }
+
+    private void AddTile(DistantTreeTileGpu tile)
+    {
+        if (_tileCount >= _tileStaging.Length) Array.Resize(ref _tileStaging, _tileStaging.Length * 2);
+        _tileStaging[_tileCount++] = tile;
     }
 
     private static float FarthestCornerSquared(float dx, float dz, float halfTile)
@@ -342,6 +385,7 @@ public sealed class GpuDistantTrees : ICustomGeometry3D, IDisposable
     {
         _tileBuffer.Dispose();
         _survivorBuffer.Dispose();
+        _placedBuffer.Dispose();
         _indirectBuffer.Dispose();
     }
 }

@@ -61,6 +61,23 @@ public sealed class Ktx2Image
         return tex;
     }
 
+    /// <summary>The image without the mip levels larger than <paramref name="maxSize" />, or itself when it fits already.</summary>
+    public Ktx2Image Shrink(int maxSize)
+    {
+        var skip = 0;
+        while (skip < MipLevels.Length - 1 && Math.Max(Width, Height) >> skip > maxSize) skip++;
+        return skip == 0 ? this : new Ktx2Image
+        {
+            Format = Format,
+            Width = Math.Max(1, Width >> skip),
+            Height = Math.Max(1, Height >> skip),
+            Depth = Math.Max(1, Depth >> skip),
+            LayerCount = LayerCount,
+            FaceCount = FaceCount,
+            MipLevels = MipLevels[skip..]
+        };
+    }
+
     public static Ktx2Image Load(string path)
     {
         using var fs = File.OpenRead(path);

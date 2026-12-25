@@ -255,4 +255,73 @@ public class VkCore3DGpuTests
             try { tempDir.Delete(recursive: true); } catch { }
         }
     }
+
+    [Fact]
+    public void MeshStage_TakesThePipelinesConstants()
+    {
+        var hasDisplay = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) ||
+                         !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
+        Assert.SkipUnless(hasDisplay, "No display server available for Vulkan GPU test.");
+
+        GLFWProvider.CheckForMainThread = false;
+        var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
+        Assert.SkipUnless(backend.Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
+
+        var directory = Directory.CreateTempSubdirectory("sundex-mesh-constants-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "constants.slang");
+            File.WriteAllText(path, """
+                [vk::constant_id(0)] const float Shade = 0.0;
+
+                struct VertexOut { float4 Position : SV_Position; [[vk::location(0)]] float Shade : TEXCOORD0; };
+
+                [shader("mesh")]
+                [outputtopology("triangle")]
+                [numthreads(3, 1, 1)]
+                void meshMain(uint lane : SV_GroupIndex, OutputVertices<VertexOut, 3> verts, OutputIndices<uint3, 1> tris)
+                {
+                    SetMeshOutputCounts(3u, 1u);
+                    float2 uv = float2((lane << 1) & 2, lane & 2);
+                    VertexOut o;
+                    o.Position = float4(uv * 2.0 - 1.0, 0.0, 1.0);
+                    o.Shade = Shade;
+                    verts[lane] = o;
+                    if (lane == 0u) tris[0] = uint3(0u, 1u, 2u);
+                }
+
+                [shader("fragment")]
+                float4 fragmentMain(VertexOut input) : SV_Target0
+                {
+                    return float4(input.Shade.xxx, 1.0);
+                }
+                """);
+            var bundle = ShaderBundleCompiler.Compile(path);
+            var settings = new NativeWindowSettings { ClientSize = new Vector2i(32, 32), Title = "Mesh constants", StartVisible = false };
+            backend.ConfigureWindow(settings);
+            using var window = new NativeWindow(settings);
+            using var device = backend.CreateDevice(window, new LoggerConfiguration().CreateLogger());
+            Assert.SkipUnless(device.Capabilities.SupportsMeshShaders, "No mesh shaders.");
+            using var shader = new Shader(null, "constants", bundle);
+            var pipeline = new Pipeline(new PipelineDescription(shader, [], BlendMode.Opaque)
+            {
+                Raster = new RasterState(CullMode.None),
+                Constants = default(ShaderConstants).With("Shade", 1.0f)
+            });
+
+            var pixels = new byte[32 * 32 * 4];
+            var commands = device.BeginFrame();
+            commands.BeginPass(new PassDescription(ClearColor: new Vector4(0, 0, 0, 1)));
+            commands.SetPipeline(pipeline);
+            commands.DrawMeshTasks(1);
+            commands.EndPass();
+            device.ReadPixels(new Box2i(0, 0, 32, 32), pixels);
+            device.EndFrame();
+            Assert.Equal(255, pixels[(16 * 32 + 16) * 4]);
+        }
+        finally
+        {
+            directory.Delete(recursive: true);
+        }
+    }
 }

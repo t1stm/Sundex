@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using Sundex.Engine.Renderer.Assets;
 
@@ -21,6 +22,9 @@ public sealed class LevelExportOptions
     public bool PruneOrphanedAssets { get; init; } = true;
     public IReadOnlyList<string> AssetSearchPaths { get; init; } = [];
     public byte[]? PreviewPngBytes { get; init; }
+
+    /// <summary>The longest side a texture keeps, for a smaller bundle on phones. 0 keeps every texture as it is.</summary>
+    public int MaxTextureSize { get; init; }
 }
 
 /// <summary>Summary returned after exporting a level folder or <c>.snx.lvl</c> shipping archive.</summary>
@@ -99,7 +103,7 @@ public static class LevelExporter
                     var targetDir = Path.GetDirectoryName(targetRel)?.Replace('\\', '/') ?? "";
                     foreach (var mat in mesh.Materials)
                     {
-                        foreach (var uri in (ReadOnlySpan<string?>)[mat.BaseColorTexture, mat.NormalTexture, mat.MetallicRoughnessTexture, mat.EmissiveTexture])
+                        foreach (var uri in mat.Textures)
                         {
                             if (string.IsNullOrEmpty(uri)) continue;
                             var ktxName = Path.ChangeExtension(Uri.UnescapeDataString(uri), ".ktx2");
@@ -131,8 +135,9 @@ public static class LevelExporter
             var albedo = mat.AlbedoTexture.Length > 0 ? ProcessAsset(mat.AlbedoTexture, isMesh: false) : "";
             var normal = mat.NormalTexture.Length > 0 ? ProcessAsset(mat.NormalTexture, isMesh: false) : "";
             var orm = mat.OrmTexture.Length > 0 ? ProcessAsset(mat.OrmTexture, isMesh: false) : "";
-            if (albedo != mat.AlbedoTexture || normal != mat.NormalTexture || orm != mat.OrmTexture)
-                exportLevel.Materials.Set(mat with { AlbedoTexture = albedo, NormalTexture = normal, OrmTexture = orm });
+            var height = mat.HeightTexture.Length > 0 ? ProcessAsset(mat.HeightTexture, isMesh: false) : "";
+            if (albedo != mat.AlbedoTexture || normal != mat.NormalTexture || orm != mat.OrmTexture || height != mat.HeightTexture)
+                exportLevel.Materials.Set(mat with { AlbedoTexture = albedo, NormalTexture = normal, OrmTexture = orm, HeightTexture = height });
         }
 
         // Rewrite and gather spline scatter meshes
@@ -286,6 +291,9 @@ public static class LevelExporter
             }
         }
 
+        foreach (var (path, json) in exportLevel.Graphs)
+            bundleFiles[path] = Encoding.UTF8.GetBytes(json);
+
         // Include preview.png (either captured bytes or existing preview.png from source folder).
         if (options.PreviewPngBytes is { Length: > 0 } preview)
             bundleFiles[PreviewFileName] = preview;
@@ -296,6 +304,17 @@ public static class LevelExporter
             bundleFiles[LevelFile.GroundFileName] = ground.Encode();
         if (exportLevel.Plots is { } plots)
             bundleFiles[LevelFile.PlotsFileName] = plots.Encode();
+
+        if (options.MaxTextureSize > 0)
+            foreach (var path in bundleFiles.Keys.Where(p => p.EndsWith(".ktx2", StringComparison.OrdinalIgnoreCase)).ToArray())
+            {
+                var image = Ktx2Image.Read(new MemoryStream(bundleFiles[path]));
+                var smaller = image.Shrink(options.MaxTextureSize);
+                if (ReferenceEquals(smaller, image)) continue;
+                using var shrunk = new MemoryStream();
+                smaller.Write(shrunk);
+                bundleFiles[path] = shrunk.ToArray();
+            }
 
         // Capture manifest JSON + chunks.snx.bin v2 bytes.
         var snapshot = LevelFile.Capture(exportLevel);

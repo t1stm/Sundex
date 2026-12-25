@@ -44,6 +44,7 @@ public static class EditorKeys
     public static readonly KeyBind DeleteAlt = new(Keys.Backspace);
     public static readonly KeyBind Walk = new(Keys.Tab);
     public static readonly KeyBind Flashlight = new(Keys.F); // in Walk mode
+    public static readonly KeyBind Interact = new(Keys.E); // in Walk mode
     public static readonly KeyBind Simulate = new(Keys.P);
     public static readonly KeyBind Move = new(Keys.T);
     public static readonly KeyBind Rotate = new(Keys.R);

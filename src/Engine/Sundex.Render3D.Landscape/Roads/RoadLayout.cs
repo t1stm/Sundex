@@ -9,36 +9,55 @@ internal sealed class RoadLinks
 {
     private const float LongestMerge = 40f;
 
-    /// <summary>What becomes of a road's end.</summary>
-    /// <param name="Joined">Whether it lies on another road.</param>
-    /// <param name="Goes">Whether another road goes on from it.</param>
-    /// <param name="Extension">How much longer the roadway is there, to fill the corner between the two.</param>
-    /// <param name="Wider">How much wider half of the roadway gets towards the end, to be as wide there as the road that goes on.</param>
-    internal readonly record struct End(bool Joined, bool Goes, float Extension, float Wider = 0f)
-    {
-        /// <summary>How far past the end there may be something to build, with a sidewalk around the corner.</summary>
-        public float Reach(float beside) => Goes ? Extension + beside : Extension;
-    }
-
     /// <summary>A stretch where another road meets this one.</summary>
     internal readonly record struct Link(
-        RoadPath Other, float From, float To, float OtherFrom, float OtherTo, int OtherFirstRow, int OtherLastRow, float Radius, bool StopsLines)
+        RoadPath Other, float From, float To, float OtherFrom, float OtherTo, int OtherFirstRow, int OtherLastRow, float Radius, bool StopsLines, bool Touches, bool OtherFirst)
     {
         public float Margin => Radius + 1f;
     }
 
     private readonly Link[] _links;
 
-    private RoadLinks(RoadPath path, Link[] links, End start, End finish, (float From, float To)[] under) =>
-        (Path, _links, Start, Finish, Under) = (path, links, start, finish, under);
+    private RoadLinks(RoadPath path, Link[] links, RoadEnd start, RoadEnd finish, (float From, float To)[] under) =>
+        (Path, _links, _start, _finish, Under) = (path, links, start, finish, under);
+
+    private readonly RoadEnd _start, _finish;
 
     public RoadPath Path { get; }
-    public End Start { get; }
-    public End Finish { get; }
+    public RoadEnd Start => _start;
+    public RoadEnd Finish => _finish;
     public ReadOnlySpan<Link> All => _links;
 
     /// <summary>Where other roads run under this one's bridges, with room for a pier beside them.</summary>
     public (float From, float To)[] Under { get; }
+
+    /// <summary>Where the edges of the roadway are there, right of the road's middle.</summary>
+    public (float Left, float Right) EdgesAt(float along) => (EdgeAt(0, along), EdgeAt(Path.LaneEdges.Length - 1, along));
+
+    /// <summary>Where the left edge of a lane is there, or the right one of the last lane.</summary>
+    public float EdgeAt(int edge, float along)
+    {
+        ref readonly var end = ref along < Path.Length * 0.5f ? ref _start : ref _finish;
+        var own = Path.LaneEdges[edge];
+        return end.Edges is { } to ? float.Lerp(own, to[edge], RoadProfile.Smooth(1f - MathF.Max(0f, MathF.Min(along, Path.Length - along)) / end.Taper)) : own;
+    }
+
+    /// <summary>Where a place across the roadway goes when the roadway isn't as wide as along the rest of the road.</summary>
+    public float Across(float along, float side)
+    {
+        if (!IsLed(along, along)) return side;
+        var half = Path.HalfWidth;
+        var (left, right) = EdgesAt(along);
+        return side <= -half ? left + side + half : side >= half ? right + side - half : float.Lerp(left, right, (side + half) / (2f * half));
+    }
+
+    /// <summary>Whether the lanes are led over to those of another road anywhere between two places.</summary>
+    public bool IsLed(float from, float to) => _start.Edges is not null && from < _start.Taper || _finish.Edges is not null && to > Path.Length - _finish.Taper;
+
+    /// <summary>How much further from the road's middle an edge is at an end than along the rest of the road.</summary>
+    public float Widest => MathF.Max(WidestAt(_start), WidestAt(_finish));
+
+    private float WidestAt(in RoadEnd end) => end.Edges is { } to ? MathF.Max(0f, MathF.Max(-to[0], to[^1]) - Path.HalfWidth) : 0f;
 
     public static RoadLinks None(RoadPath path) => new(path, [], default, default, []);
 
@@ -53,7 +72,7 @@ internal sealed class RoadLinks
         all.AddRange(later);
         var links = new List<Link>();
         var runs = new List<Run>();
-        var (start, end) = path.Closed ? (default, default) : (EndOf(all, first.Count, atStart: true), EndOf(all, first.Count, atStart: false));
+        var (start, end) = path.Closed ? (default, default) : (RoadEnd.Of(all, first.Count, atStart: true), RoadEnd.Of(all, first.Count, atStart: false));
         for (var i = 0; i < all.Count; i++)
         {
             var other = all[i];
@@ -69,12 +88,12 @@ internal sealed class RoadLinks
                 var radius = RadiusOf(path, other);
                 var around = radius + 1f + RoadLayout.Fade + 4f;
                 var (firstRow, lastRow) = ((int)MathF.Floor(otherFrom - around), (int)MathF.Ceiling(otherTo + around));
-                var otherStart = !other.Closed && firstRow <= 0 ? EndOf(all, i, atStart: true) : default;
-                var otherEnd = !other.Closed && lastRow >= other.Rows.Length - 1 ? EndOf(all, i, atStart: false) : default;
+                var otherStart = !other.Closed && firstRow <= 0 ? RoadEnd.Of(all, i, atStart: true) : default;
+                var otherEnd = !other.Closed && lastRow >= other.Rows.Length - 1 ? RoadEnd.Of(all, i, atStart: false) : default;
                 // Neither a road beside this one, the one that it goes on as nor one that only ends on it interrupts its lines.
                 var stops = run.Touches && path.Profile.HasRails == other.Profile.HasRails && (!Passes(path, from, to, start, end) || Passes(other, otherFrom, otherTo, otherStart, otherEnd) &&
-                    (other.Profile.Lanes > 1 || path.Profile.Lanes < 2) && !GoOn(path, other));
-                links.Add(new Link(other, from, to, otherFrom, otherTo, firstRow, lastRow, radius, stops));
+                    (other.Profile.Lanes.Count > 1 || path.Profile.Lanes.Count < 2) && !GoOn(path, other));
+                links.Add(new Link(other, from, to, otherFrom, otherTo, firstRow, lastRow, radius, stops, run.Touches, otherFirst));
             }
         }
         var under = new List<(float From, float To)>();
@@ -90,7 +109,7 @@ internal sealed class RoadLinks
     internal static bool AreApart(RoadPath a, float along, float height, RoadPath b, float otherAlong, float otherHeight) =>
         MathF.Abs(height - otherHeight) > ApartBy && (a.IsNearBridge(along) || b.IsNearBridge(otherAlong));
 
-    private static bool AreApart(RoadPath a, int row, RoadPath b, int otherRow)
+    internal static bool AreApart(RoadPath a, int row, RoadPath b, int otherRow)
     {
         if (a.Profile.Bridges.Count + b.Profile.Bridges.Count == 0) return false;
         ref readonly var here = ref a.Rows[row];
@@ -124,7 +143,7 @@ internal sealed class RoadLinks
     }
 
     // Whether a road goes on past a meeting, if only as another one.
-    private static bool Passes(RoadPath path, float from, float to, in End start, in End end) =>
+    private static bool Passes(RoadPath path, float from, float to, in RoadEnd start, in RoadEnd end) =>
         path.Closed || (from > 0.5f || !start.Joined || start.Goes) && (to < path.Length - 0.5f || !end.Joined || end.Goes);
 
     // Whether the two only touch with their ends and run the same way there.
@@ -134,9 +153,12 @@ internal sealed class RoadLinks
         foreach (var atStart in (ReadOnlySpan<bool>)[true, false])
         foreach (var otherAtStart in (ReadOnlySpan<bool>)[true, false])
         {
-            var (at, out1) = path.EndAt(atStart);
-            var (otherAt, out2) = other.EndAt(otherAtStart);
-            if ((at - otherAt).LengthSquared < 1f && Vector2.Dot(out1, out2) < -0.6f) return true;
+            var ((at1, out1), (at2, out2)) = (path.EndAt(atStart), other.EndAt(otherAtStart));
+            if (Vector2.Dot(out1, out2) >= -0.6f) continue;
+            if ((path.PointAtEnd(atStart) - other.PointAtEnd(otherAtStart)).LengthSquared < 1f) return true;
+            // One of the two carriageways that a road parts into lies on one side of its end.
+            var (away, wide) = (at2 - at1, path.HalfWidth > other.HalfWidth ? out1 : out2);
+            if (MathF.Abs(Vector2.Dot(away, wide)) < RoadEnd.Abreast && MathF.Abs(Vector2.PerpDot(away, wide)) < MathF.Max(path.HalfWidth, other.HalfWidth)) return true;
         }
         return false;
     }
@@ -144,45 +166,6 @@ internal sealed class RoadLinks
     // A track has no corners with the streets that it runs through.
     internal static float RadiusOf(RoadPath a, RoadPath b) =>
         a.Profile.HasRails != b.Profile.HasRails ? 0f : Math.Clamp(1f + 1.6f * MathF.Min(a.HalfWidth, b.HalfWidth), 3f, 9f);
-
-    // What the end of a road lies on. The end that runs on straightest from it is taken for its continuation.
-    private static End EndOf(List<RoadPath> all, int index, bool atStart)
-    {
-        var path = all[index];
-        var (at, outward) = path.EndAt(atStart);
-        if (Partner(index, atStart) is { } partner && Partner(partner.Index, partner.AtStart) is { } back && back.Index == index && back.AtStart == atStart)
-        {
-            var half = (path.HalfWidth + all[partner.Index].HalfWidth) * 0.5f;
-            return new End(true, true, half * MathF.Min(1.2f, MathF.Tan(partner.Turn * 0.5f)), half - path.HalfWidth);
-        }
-        for (var i = 0; i < all.Count; i++)
-        {
-            if (i == index || all[i].Profile.HasRails != path.Profile.HasRails || all[i].NearestRow(at, all[i].HalfWidth + 0.75f, out _) is not (>= 0 and var row) ||
-                AreApart(path, atStart ? 0 : path.Rows.Length - 1, all[i], row)) continue;
-            var outside = MathF.Abs(all[i].Locate(at, row - 2, row + 2).Side) - all[i].HalfWidth;
-            return new End(true, false, MathF.Max(0f, outside + 0.3f));
-        }
-        return default;
-
-        (int Index, bool AtStart, float Turn)? Partner(int of, bool ofStart)
-        {
-            var (from, direction) = all[of].EndAt(ofStart);
-            (int, bool, float)? best = null;
-            var least = MathHelper.DegreesToRadians(100f);
-            for (var i = 0; i < all.Count; i++)
-            {
-                if (i == of || all[i].Closed || all[i].Profile.HasRails != path.Profile.HasRails) continue;
-                foreach (var start in (ReadOnlySpan<bool>)[true, false])
-                {
-                    var (there, back) = all[i].EndAt(start);
-                    if ((there - from).LengthSquared > 1f) continue;
-                    var turn = MathF.Acos(Math.Clamp(-Vector2.Dot(direction, back), -1f, 1f));
-                    if (turn < least - 1e-3f) (best, least) = ((i, start, turn), turn);
-                }
-            }
-            return best;
-        }
-    }
 
     private readonly record struct Run(float From, float To, bool Touches, float OtherFrom = 0f, float OtherTo = 0f);
 
@@ -285,8 +268,9 @@ internal sealed class RoadLayout
     private const float SidewalkReach = 8f;
     // Past the corners of a meeting, the other road is gone after this many metres.
     public const float Fade = 8f;
-    private const float Taper = 6f;
     private const float FarAway = 50f;
+    // ponytail: a way that leads further than this from all roads keeps grass in its middle. Give it a mesh of its own then.
+    private const float Furthest = 14f;
     // ponytail: where more roads than this meet at one place, those found last are left out there.
     private const int MostAtOnce = 16;
 
@@ -310,10 +294,12 @@ internal sealed class RoadLayout
     private readonly RoadLinks[] _roads; // those that go first come first
     private readonly int[][] _others; // which road each link of each road goes to, or -1
     private readonly int _self;
+    private readonly RoadFill[] _fills;
+    private readonly Vector2[] _joints; // where three roads or more meet with their ends or beside one
 
-    private RoadLayout(RoadLinks[] roads, int self)
+    private RoadLayout(RoadLinks[] roads, int self, RoadFill[] fills)
     {
-        (_roads, _self) = (roads, self);
+        (_roads, _self, _fills) = (roads, self, fills);
         var places = new Dictionary<Guid, int>(roads.Length);
         for (var i = 0; i < roads.Length; i++) places[roads[i].Path.SplineId] = i;
         _others = Array.ConvertAll(roads, r =>
@@ -322,6 +308,13 @@ internal sealed class RoadLayout
             for (var i = 0; i < others.Length; i++) others[i] = places.GetValueOrDefault(r.All[i].Other.SplineId, -1);
             return others;
         });
+        var ends = new List<Vector2>();
+        foreach (var road in roads)
+        {
+            if (road.Start.Joined) ends.Add(road.Path.PointAtEnd(true));
+            if (road.Finish.Joined) ends.Add(road.Path.PointAtEnd(false));
+        }
+        _joints = [.. ends.Where(e => ends.Count(o => (o - e).LengthSquared < 25f) > 1)];
         Reach = Path.Profile.WidestSide;
         foreach (var road in roads)
         {
@@ -331,12 +324,13 @@ internal sealed class RoadLayout
             // How far the tip of a rounded corner is from both roads.
             Reach = MathF.Max(Reach, MathF.Max(cover, radius - (radius - cover) / MathF.Sqrt(2f)) + 0.1f);
         }
+        foreach (var fill in fills) Reach = MathF.Max(Reach, MathF.Min(Furthest, fill.Depth + Path.Profile.WidestSide + 0.1f));
     }
 
     private RoadLinks Own => _roads[_self];
     public RoadPath Path => Own.Path;
-    public RoadLinks.End Start => Own.Start;
-    public RoadLinks.End Finish => Own.Finish;
+    public RoadEnd Start => Own.Start;
+    public RoadEnd Finish => Own.Finish;
 
     /// <inheritdoc cref="RoadLinks.Under" />
     public (float From, float To)[] Under => Own.Under;
@@ -344,14 +338,50 @@ internal sealed class RoadLayout
     /// <summary>How far from the roadway's edge this road may have to build.</summary>
     public float Reach { get; }
 
+    /// <summary>Whether a place is where the ends of roads lie beside each other.</summary>
+    public bool IsNearEnds(Vector2 at)
+    {
+        foreach (var joint in _joints)
+            if ((joint - at).LengthSquared < 36f) return true;
+        return false;
+    }
+
+    /// <summary>How far past an end this road may have to build.</summary>
+    public float ReachPast(bool atStart)
+    {
+        var reach = (atStart ? Start : Finish).Reach(Reach);
+        var (end, outward) = Path.EndAt(atStart);
+        foreach (var fill in _fills)
+        {
+            if (fill.DistanceTo(end, FarAway) >= Path.HalfWidth + Reach) continue;
+            var side = 0f;
+            foreach (var road in _roads) side = MathF.Max(side, road.Path.Profile.WidestSide);
+            // As far as what's paved goes, with a sidewalk around it.
+            var furthest = Vector2.Dot(new Vector2(outward.X > 0f ? fill.Max.X : fill.Min.X, outward.Y > 0f ? fill.Max.Y : fill.Min.Y) - end, outward);
+            reach = MathF.Max(reach, MathF.Min(Furthest, MathF.Max(Reach, furthest + side)));
+        }
+        return reach;
+    }
+
     /// <summary>Where others meet this road.</summary>
     public ReadOnlySpan<RoadLinks.Link> Meets => Own.All;
 
-    public static RoadLayout Alone(RoadPath path) => new([RoadLinks.None(path)], 0);
+    public static RoadLayout Alone(RoadPath path) => new([RoadLinks.None(path)], 0, []);
+
+    /// <summary>Some roads that meet each other, as each of them sees that, without any others.</summary>
+    /// <param name="roads">The one that goes first comes first.</param>
+    public static RoadLayout[] Among(List<RoadLinks> roads)
+    {
+        RoadLinks[] all = [.. roads];
+        var layouts = new RoadLayout[all.Length];
+        for (var i = 0; i < layouts.Length; i++) layouts[i] = new RoadLayout(all, i, []);
+        return layouts;
+    }
 
     /// <param name="linksOf">Gives the links of the other roads.</param>
     /// <param name="inOrder">Compares two roads by which one goes first.</param>
-    public static RoadLayout Create(RoadLinks own, Func<RoadPath, RoadLinks?> linksOf, Comparison<RoadPath> inOrder)
+    /// <param name="junctions">Those along the road.</param>
+    public static RoadLayout Create(RoadLinks own, Func<RoadPath, RoadLinks?> linksOf, Comparison<RoadPath> inOrder, List<RoadJunction> junctions)
     {
         // A road that only meets one that this one meets still bends the surface where those two do.
         const float around = 30f;
@@ -365,7 +395,10 @@ internal sealed class RoadLayout
                 roads.Add(links);
             }
         roads.Sort((a, b) => inOrder(a.Path, b.Path));
-        return new RoadLayout([.. roads], roads.IndexOf(own));
+        var fills = new List<RoadFill>();
+        foreach (var junction in junctions)
+            if (RoadFill.Of(junction) is { } fill) fills.Add(fill);
+        return new RoadLayout([.. roads], roads.IndexOf(own), [.. fills]);
 
         static bool IsNear(RoadPath own, RoadPath path, in RoadLinks.Link link)
         {
@@ -378,6 +411,7 @@ internal sealed class RoadLayout
     /// <summary>Whether another road has a say anywhere between two places along this one.</summary>
     public bool IsMeeting(float from, float to)
     {
+        if (Own.IsLed(from, to)) return true;
         foreach (ref readonly var meet in Meets)
         {
             var reach = meet.Margin + Fade;
@@ -412,19 +446,24 @@ internal sealed class RoadLayout
         public readonly bool Faces(in Near other) => Body == Vector2.Zero || Vector2.Dot(other.Away, Body) > 0f;
     }
 
-    private static float WiderAt(RoadPath path, in RoadLinks.End start, in RoadLinks.End finish, float along)
-    {
-        var wider = along < path.Length * 0.5f ? start.Wider : finish.Wider;
-        return wider == 0f ? 0f : wider * RoadProfile.Smooth(1f - MathF.Max(0f, MathF.Min(along, path.Length - along)) / Taper);
-    }
+    /// <summary>Where the edges of the roadway are there, right of the road's middle.</summary>
+    public (float Left, float Right) EdgesAt(float along) => Own.EdgesAt(along);
 
-    /// <summary>How much wider half of the roadway is there than along the rest of the road.</summary>
-    public float WiderAt(float along) => WiderAt(Path, Start, Finish, along);
+    /// <inheritdoc cref="RoadLinks.Widest" />
+    public float Widest => Own.Widest;
 
-    private static Near Measure(RoadPath path, in RoadPath.Place at, in RoadLinks.End start, in RoadLinks.End finish, float further)
+    /// <summary>Where a place across the roadway is when it's as wide as along the rest of the road.</summary>
+    public float Across(float along, float side) => Own.Across(along, side);
+
+    private static Near Measure(RoadLinks road, in RoadPath.Place at, float further)
     {
-        var end = at.Along < path.Length * 0.5f ? start : finish;
-        var lateral = MathF.Abs(at.Side) - path.HalfWidth - WiderAt(path, start, finish, at.Along);
+        var path = road.Path;
+        var end = at.Along < path.Length * 0.5f ? road.Start : road.Finish;
+        var (left, rightEdge) = road.EdgesAt(at.Along);
+        // From the crown, which stays in the middle of the roadway.
+        var across = at.Side - (left + rightEdge) * 0.5f;
+        var half = (rightEdge - left) * 0.5f;
+        var lateral = MathF.Abs(across) - half;
         var past = at.Beyond - end.Extension;
         var right = new Vector2(-at.Direction.Y, at.Direction.X);
         return new Near
@@ -434,13 +473,13 @@ internal sealed class RoadLayout
             Lateral = further + lateral,
             IsBeyond = at.Beyond > 0f,
             Goes = end.Goes,
-            End = path.EndAt(at.Along < path.Length * 0.5f).At,
-            Away = at.Side > 0f ? right : -right,
+            End = path.PointAtEnd(at.Along < path.Length * 0.5f),
+            Away = across > 0f ? right : -right,
             Body = !end.Joined ? Vector2.Zero : at.Along < path.Length * 0.5f ? at.Direction : -at.Direction,
             Height = at.Height + RoadProfile.Lift + RoadPath.Camber * MathF.Max(0f, -lateral),
-            Slope = at.Direction * at.Grade - right * (RoadPath.Camber * Math.Clamp(at.Side / path.HalfWidth, -1f, 1f)),
+            Slope = at.Direction * at.Grade - right * (RoadPath.Camber * Math.Clamp(across / MathF.Max(half, 0.1f), -1f, 1f)),
             Along = at.Direction,
-            Side = RoadSide.Of(path.Profile, at.Side > 0f, at.Along)
+            Side = RoadSide.Of(path.Profile, across > 0f, at.Along)
         };
     }
 
@@ -453,7 +492,7 @@ internal sealed class RoadLayout
         Span<float> strengths = stackalloc float[MostAtOnce];
         Span<float> alongs = stackalloc float[MostAtOnce];
         (ids[0], strengths[0], alongs[0]) = (_self, 1f, own.Along);
-        near[0] = Measure(Path, own, Start, Finish, 0f);
+        near[0] = Measure(Own, own, 0f);
         var count = 1;
         var (stops, yields) = (LinesGoOn, false);
         if (Meets.Length > 0)
@@ -481,7 +520,7 @@ internal sealed class RoadLayout
                     if (strength <= (to < 0 ? 0f : strengths[to]) + 1e-4f) continue;
                     if (to < 0) to = count++;
                     (ids[to], strengths[to], alongs[to]) = (id, strength, at.Along);
-                    near[to] = Measure(other.Path, at, other.Start, other.Finish, (1f - strength) * 14f);
+                    near[to] = Measure(other, at, (1f - strength) * 14f);
                     if (from == 0 && link.StopsLines && near[to].Outside < stops) (stops, yields) = (near[to].Outside, id < _self);
                     if (end < queue.Length) queue[end++] = (byte)to;
                 }
@@ -542,9 +581,11 @@ internal sealed class RoadLayout
                     (u, v) = (radius - road.Lateral, radius - near[j].Lateral);
                     if (u <= 0f || v <= 0f) continue;
                 }
-                outside = MathF.Min(outside, radius - MathF.Sqrt(u * u + v * v));
+                // Deeper than the roads by no more than a round corner makes it, since those that lie on each other share an edge.
+                outside = MathF.Min(outside, MathF.Max(radius - MathF.Sqrt(u * u + v * v), MathF.Min(road.Outside, near[j].Outside) - radius * 0.4143f));
             }
         }
+        foreach (var fill in _fills) outside = MathF.Min(outside, fill.DistanceTo(point, FarAway));
         if (left > 0.999f) (height, slope, left) = (near[0].Height, near[0].Slope, 0f);
         return new Spot(outside, belongs, height / (1f - left), slope / (1f - left), weights > 1e-4f ? side * (1f / weights) : near[0].Side, stops, yields);
     }
@@ -575,7 +616,7 @@ internal sealed class RoadLayout
     public bool TrySurface(Vector2 point, out float height, out bool isBridge)
     {
         (height, isBridge) = (0f, false);
-        if (Meets.Length > 0 && Path.NearestRow(point, Path.HalfWidth + Reach + 2f, out _) is >= 0 and var row &&
+        if (Meets.Length > 0 && Path.NearestRow(point, Path.HalfWidth + Own.Widest + Reach + 2f, out _) is >= 0 and var row &&
             Path.Locate(point, row - 2, row + 3) is var place && IsMeeting(place.Along, place.Along))
         {
             var spot = At(point, place);
@@ -593,12 +634,14 @@ internal sealed class RoadLayout
     /// <summary>Whether the road meets the same others in the same way as in <paramref name="other" />.</summary>
     public bool IsSame(RoadLayout other)
     {
-        if (_roads.Length != other._roads.Length || _self != other._self || !Under.AsSpan().SequenceEqual(other.Under)) return false;
+        if (_roads.Length != other._roads.Length || _self != other._self || !Under.AsSpan().SequenceEqual(other.Under) || _fills.Length != other._fills.Length) return false;
+        for (var i = 0; i < _fills.Length; i++)
+            if (!_fills[i].IsSame(other._fills[i])) return false;
         for (var i = 0; i < _roads.Length; i++)
         {
             var (a, b) = (_roads[i], other._roads[i]);
             if (ReferenceEquals(a, b)) continue;
-            if (a.Path.SplineId != b.Path.SplineId || !AreEnds(a.Start, b.Start) || !AreEnds(a.Finish, b.Finish)) return false;
+            if (a.Path.SplineId != b.Path.SplineId || !RoadEnd.AreSame(a.Start, b.Start) || !RoadEnd.AreSame(a.Finish, b.Finish)) return false;
             // Only the links to roads around here count, in whatever place they are.
             for (var n = 0; n < a.All.Length; n++)
                 if (_others[i][n] >= 0 && !b.All.ToArray().Any(l => AreSame(a.Path, a.All[n], b.Path, l))) return false;
@@ -611,21 +654,27 @@ internal sealed class RoadLayout
     /// <summary>Adds boxes around the places where others meet the road to <paramref name="found" />.</summary>
     public void AddAreas(List<(Vector2 Min, Vector2 Max)> found)
     {
+        if (Start.Edges is not null) Add(0f, Start.Taper);
+        if (Finish.Edges is not null) Add(Path.Length - Finish.Taper, Path.Length);
         foreach (ref readonly var meet in Meets)
         {
-            var (min, max) = (new Vector2(float.MaxValue), new Vector2(float.MinValue));
             var reach = meet.Margin + Fade;
-            for (var along = meet.From - reach; along <= meet.To + reach + 1f; along += 1f)
+            Add(meet.From - reach, meet.To + reach);
+        }
+        foreach (var fill in _fills) found.Add((fill.Min, fill.Max));
+
+        void Add(float from, float to)
+        {
+            var (min, max) = (new Vector2(float.MaxValue), new Vector2(float.MinValue));
+            for (var along = from; along <= to + 1f; along += 1f)
             {
                 var at = Path.At(Path.Wrap(along)).Position.Xz;
                 (min, max) = (Vector2.ComponentMin(min, at), Vector2.ComponentMax(max, at));
             }
-            found.Add((min, max));
+            var wider = new Vector2(Own.Widest);
+            found.Add((min - wider, max + wider));
         }
     }
-
-    private static bool AreEnds(in RoadLinks.End a, in RoadLinks.End b) =>
-        a.Joined == b.Joined && a.Goes == b.Goes && MathF.Abs(a.Extension - b.Extension) < 0.01f && a.Wider == b.Wider;
 
     private static bool AreSame(RoadPath path, RoadLinks.Link a, RoadPath otherPath, RoadLinks.Link b)
     {

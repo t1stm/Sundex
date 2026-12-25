@@ -36,8 +36,12 @@ public unsafe partial class VkGraphicsDevice
 
         if (!Swapchain.IsValid) return false;
 
+        // Android's drivers hold back all of a submission until the display gives the image back, whatever stage waits for it.
+        // Everything before the first pass that draws on it goes ahead.
+        if (OperatingSystem.IsAndroid()) FlushGraphicsMidFrame();
+
         var res = Swapchain.AcquireNextImage(CurrentFrame.AcquireSemaphore, out var idx);
-        if (res is VkResult.ErrorOutOfDateKhr or VkResult.SuboptimalKhr)
+        if (res == VkResult.ErrorOutOfDateKhr || (res == VkResult.SuboptimalKhr && !Swapchain.IsRotated))
         {
             Vk.DeviceWaitIdle(_device);
             Swapchain.Recreate(Width, Height, _vsync);

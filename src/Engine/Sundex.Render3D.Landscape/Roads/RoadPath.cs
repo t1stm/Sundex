@@ -32,6 +32,11 @@ public sealed class RoadPath
         SplineId = spline.Id;
         Closed = spline.Closed;
         HalfWidth = MathF.Max(0.5f, spline.Width * 0.5f);
+        LaneEdges = new float[profile.Lanes.Count + 1];
+        LaneEdges[0] = -HalfWidth;
+        var scale = 2f * HalfWidth / MathF.Max(0.01f, RoadLanes.WidthOf(profile.Lanes));
+        for (var i = 0; i < profile.Lanes.Count; i++) LaneEdges[i + 1] = LaneEdges[i] + profile.Lanes[i].Width * scale;
+        LaneEdges[^1] = HalfWidth;
         _rows = rows;
         _blocks = new (Vector2, Vector2)[(rows.Length - 2) / RowsPerBlock + 1];
         for (var block = 0; block < _blocks.Length; block++)
@@ -52,6 +57,9 @@ public sealed class RoadPath
     internal Guid SplineId { get; }
     public bool Closed { get; }
     public float HalfWidth { get; }
+
+    /// <summary>How far right of the road's middle each lane starts, and where the last one ends.</summary>
+    internal float[] LaneEdges { get; }
 
     /// <summary>How far along the road each of the spline's points is; the first again at the end of a closed one.</summary>
     public IReadOnlyList<float> PointDistances { get; }
@@ -96,8 +104,8 @@ public sealed class RoadPath
     {
         if (Paths.TryGetValue(spline, out var known)) return known;
         if (Build(spline) is not { } path) return null;
-        Paths.AddOrUpdate(spline, path);
-        return path;
+        // Another thread may have been first, and roads are told apart by their paths.
+        return Paths.GetValue(spline, _ => path);
     }
 
     private static RoadPath? Build(LevelSpline spline)
@@ -274,6 +282,13 @@ public sealed class RoadPath
     /// <summary>One of the road's ends, and the way out of it.</summary>
     internal (Vector2 At, Vector2 Outward) EndAt(bool start) => start ? (_rows[0].Centre, -_rows[0].Along) : (_rows[^1].Centre, _rows[^1].Along);
 
+    /// <summary>The spline's own point at one of the road's ends, which roads that go on as one another share.</summary>
+    internal Vector2 PointAtEnd(bool start)
+    {
+        ref readonly var row = ref _rows[start ? 0 : ^1];
+        return row.Centre - row.Right * Profile.Offset;
+    }
+
     /// <summary>A distance along a closed road, brought back between its ends.</summary>
     internal float Wrap(float along) => !Closed ? along : along < 0f ? along + Length : along > Length ? along - Length : along;
 
@@ -321,10 +336,24 @@ public sealed class RoadPath
         var pieces = _rows.Length - 1;
         if (!Closed) (firstRow, lastRow) = (Math.Clamp(firstRow, 0, pieces - 1), Math.Clamp(lastRow, 1, pieces));
         lastRow = Math.Clamp(lastRow, firstRow + 1, firstRow + pieces);
+        // No further than one of the rows, so that most blocks can be skipped.
         var (best, found) = (float.MaxValue, firstRow);
+        for (var i = firstRow; i < lastRow; i += RowsPerBlock) best = MathF.Min(best, (point - _rows[Row(i)].Centre).LengthSquared);
+        best = best * 1.001f + 1e-4f;
         for (var i = firstRow; i < lastRow; i++)
         {
-            var squared = SquaredDistance(Row(i), point);
+            var at = Row(i);
+            if (i == firstRow || at % RowsPerBlock == 0)
+            {
+                var (min, max) = _blocks[at / RowsPerBlock];
+                if ((Vector2.Clamp(point, min, max) - point).LengthSquared >= best * 1.001f)
+                {
+                    // To the next block, or to the start of a closed road.
+                    i += Math.Min(RowsPerBlock - at % RowsPerBlock, pieces - at) - 1;
+                    continue;
+                }
+            }
+            var squared = SquaredDistance(at, point);
             if (squared < best) (best, found) = (squared, i);
         }
 

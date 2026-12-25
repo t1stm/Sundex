@@ -1,0 +1,35 @@
+<Project>
+  <!-- The settings of every Sundex app for Android. An app's project imports this file. -->
+  <PropertyGroup>
+    <TargetFramework>net11.0-android</TargetFramework>
+    <SupportedOSPlatformVersion>24.0</SupportedOSPlatformVersion>
+    <!-- Phones have arm64, the emulator x64. One of them builds faster. -->
+    <SundexAndroidRuntimes Condition="'$(SundexAndroidRuntimes)' == ''">android-arm64;android-x64</SundexAndroidRuntimes>
+    <RuntimeIdentifiers Condition="'$(RuntimeIdentifier)' == ''">$(SundexAndroidRuntimes)</RuntimeIdentifiers>
+    <OutputType>Exe</OutputType>
+    <AndroidPackageFormat>apk</AndroidPackageFormat>
+    <EmbedAssembliesIntoApk>true</EmbedAssembliesIntoApk>
+    <!-- Code compiled ahead of time starts much faster, and it needs trimming. Only the framework is trimmed: the engine
+         finds assets, components and scripts by reflection. -->
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>partial</TrimMode>
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
+    <!-- Trimming would replace the text of exceptions with keys. -->
+    <UseSystemResourceKeys>false</UseSystemResourceKeys>
+    <!-- Levels are read from inside the APK. -->
+    <AndroidStoreUncompressedFileExtensions>.lvl;.lib</AndroidStoreUncompressedFileExtensions>
+    <!-- The project's folder is part of the namespace of the Android libraries. -->
+    <NoWarn>$(NoWarn);XA4218</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(MSBuildThisFileDirectory)Sundex.Engine.Android.csproj"/>
+  </ItemGroup>
+  <ItemGroup>
+    <AndroidNativeLibrary Include="$(MSBuildThisFileDirectory)../Sundex.*/Native/runtimes/android-arm64/native/*.so" Abi="arm64-v8a"/>
+    <AndroidNativeLibrary Include="$(MSBuildThisFileDirectory)../Sundex.*/Native/runtimes/android-x64/native/*.so" Abi="x86_64"/>
+  </ItemGroup>
+  <Target Name="CheckNativeLibraries" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('$(MSBuildThisFileDirectory)../Sundex.Audio/Native/runtimes/android-arm64') or !Exists('$(MSBuildThisFileDirectory)../Sundex.Physics/Native/runtimes/android-arm64')"
+           Text="The native libraries for Android are missing. Run build/android-native.sh."/>
+  </Target>
+</Project>

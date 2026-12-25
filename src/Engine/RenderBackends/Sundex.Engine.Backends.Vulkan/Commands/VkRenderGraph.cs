@@ -1,6 +1,7 @@
 using OpenTK.Graphics.Vulkan;
 using Serilog;
 using Sundex.Engine.Renderer.Graph;
+using Sundex.Reactive;
 
 namespace Sundex.Engine.Backends.Vulkan;
 
@@ -93,10 +94,15 @@ internal sealed unsafe class VkRenderGraph : IDisposable
         }
 
         var i = 0;
+        var steps = _vk.FrameCounter < SundexEnvironment.GpuSteps;
+        _vk.PassMarks?.BeginFrame(slot, _vk.FrameCounter);
+        if (steps) _vk.FinishStep("Before the graph");
         while (i < live.Count)
         {
             var passIdx = live[i];
             var pass = passes[passIdx];
+            if (steps && i > 0) _vk.FinishStep(passes[live[i - 1]].Name);
+            if (steps) _logger.Information("[GPU] {Pass}", pass.Name);
 
             if (pass.Queue == PassQueue.AsyncCompute && _vk.HasAsyncComputeQueue)
             {
@@ -134,7 +140,10 @@ internal sealed unsafe class VkRenderGraph : IDisposable
             }
 
             mainCommands.PushLabel(pass.Name);
+            mainCommands.ForgetComputePipeline();
+            _vk.PassMarks?.BeginPass(mainCommands.MainCommandBuffer, pass.Name);
             pass.Invoke?.Invoke(mainCommands, res);
+            _vk.PassMarks?.EndPass(mainCommands.MainCommandBuffer);
             mainCommands.PopLabel();
 
             if (qSlot >= 0)
@@ -144,6 +153,7 @@ internal sealed unsafe class VkRenderGraph : IDisposable
             i++;
         }
 
+        if (steps && live.Count > 0) _vk.FinishStep(passes[live[^1]].Name);
         if (live.Count > 0)
         {
             Vk.CmdWriteTimestamp2(mainCommands.MainCommandBuffer,
@@ -246,15 +256,18 @@ internal sealed unsafe class VkRenderGraph : IDisposable
         VkQueryPool qPool,
         int order)
     {
+        var batchName = FormatParallelBatchName(batch, passes);
         var qSlot = _timedCounts[slot] < MaxTimedPasses ? _timedCounts[slot]++ : -1;
         if (qSlot >= 0)
         {
-            _timedNames[slot, qSlot] = FormatParallelBatchName(batch, passes);
+            _timedNames[slot, qSlot] = batchName;
             _timedQueues[slot, qSlot] = GpuPassQueue.ParallelBatch;
             _timedOrders[slot, qSlot] = order;
             Vk.CmdWriteTimestamp2(mainCommands.MainCommandBuffer,
                 VkPipelineStageFlagBits2.PipelineStage2BottomOfPipeBit, qPool, (uint)(qSlot * 2));
         }
+
+        _vk.PassMarks?.BeginPass(mainCommands.MainCommandBuffer, batchName);
 
         // Close the current main command buffer segment so prior passes (uploads, culling, prepasses) execute
         // strictly before the parallel batch in the frame's single ordered graphics submission.
@@ -287,6 +300,7 @@ internal sealed unsafe class VkRenderGraph : IDisposable
 
         // Start a fresh main command buffer segment with a full barrier so subsequent passes see the parallel batch's writes.
         mainCommands.BeginNextMainSegment(resetUpload: false);
+        _vk.PassMarks?.EndPass(mainCommands.MainCommandBuffer);
 
         if (qSlot >= 0)
         {

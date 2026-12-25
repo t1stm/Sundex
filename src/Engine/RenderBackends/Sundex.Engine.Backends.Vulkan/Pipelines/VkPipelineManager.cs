@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using OpenTK.Graphics.Vulkan;
 using Sundex.Engine.Renderer.Shaders;
@@ -56,7 +57,32 @@ internal sealed unsafe partial class VkPipelineManager(VkGraphicsDevice vk, VkPi
         // Its own function, as the lambda's captures are allocated on every call.
         static Lazy<VkPipeline> Add(VkPipelineManager manager, ConcurrentDictionary<int, Lazy<VkPipeline>> map,
             ComputePipeline pipeline, VkShaderResource shader) =>
-            map.GetOrAdd(shader.Version, new Lazy<VkPipeline>(() => manager.Track(manager.CreateComputePipeline(pipeline, shader))));
+            map.GetOrAdd(shader.Version, new Lazy<VkPipeline>(() => manager.Compile(() => manager.CreateComputePipeline(pipeline, shader))));
+    }
+
+    // The shader compilers of phones need more stack than a thread of the pool has. Overflowing it ends the app.
+    private const int CompileStack = 16 * 1024 * 1024;
+
+    private VkPipeline Compile(Func<VkPipeline> create)
+    {
+        if (!Thread.CurrentThread.IsThreadPoolThread) return Track(create());
+        VkPipeline created = default;
+        ExceptionDispatchInfo? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                created = create();
+            }
+            catch (Exception exception)
+            {
+                failure = ExceptionDispatchInfo.Capture(exception);
+            }
+        }, CompileStack) { IsBackground = true, Name = "Pipeline" };
+        thread.Start();
+        thread.Join();
+        failure?.Throw();
+        return Track(created);
     }
 
     private VkPipeline Track(VkPipeline created)
@@ -96,6 +122,7 @@ internal sealed unsafe partial class VkPipelineManager(VkGraphicsDevice vk, VkPi
                 var info = new VkComputePipelineCreateInfo
                 {
                     sType = VkStructureType.StructureTypeComputePipelineCreateInfo,
+                    flags = pipeline.Sliced ? VkPipelineCreateFlagBits.PipelineCreateDispatchBaseBit : 0,
                     stage = new VkPipelineShaderStageCreateInfo
                     {
                         sType = VkStructureType.StructureTypePipelineShaderStageCreateInfo,
@@ -140,7 +167,7 @@ internal sealed unsafe partial class VkPipelineManager(VkGraphicsDevice vk, VkPi
         static Lazy<VkPipeline> Add(VkPipelineManager manager, ConcurrentDictionary<VkPipelineKey, Lazy<VkPipeline>> map,
             VkPipelineKey key, Pipeline pipeline, VkShaderResource shader) =>
             map.GetOrAdd(key, new Lazy<VkPipeline>(() =>
-                manager.Track(manager.CreateGraphicsPipeline(pipeline, shader, key.Attachments, key.Pulled))));
+                manager.Compile(() => manager.CreateGraphicsPipeline(pipeline, shader, key.Attachments, key.Pulled))));
     }
 
     private static void AppendUserConstants(

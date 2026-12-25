@@ -1,7 +1,5 @@
 using System.Runtime.InteropServices;
 using OpenTK.Graphics.Vulkan;
-using OpenTK.Windowing.GraphicsLibraryFramework;
-
 using Sundex.Reactive;
 
 namespace Sundex.Engine.Backends.Vulkan;
@@ -67,7 +65,7 @@ internal static unsafe class VkPhysicalDeviceSelector
 
         foreach (var (gpu, props, _) in candidates)
         {
-            if (EvaluateDevice(instance, gpu, props, surface, reqs, disabled, out selected, out var failReason))
+            if (EvaluateDevice(gpu, props, surface, reqs, disabled, out selected, out var failReason))
             {
                 reason = string.Empty;
                 return true;
@@ -79,7 +77,6 @@ internal static unsafe class VkPhysicalDeviceSelector
     }
 
     private static bool EvaluateDevice(
-        VkInstance instance,
         VkPhysicalDevice gpu,
         VkPhysicalDeviceProperties props,
         VkSurfaceKHR? surface,
@@ -105,13 +102,10 @@ internal static unsafe class VkPhysicalDeviceSelector
         }
 
         var is14 = props.apiVersion >= Vk.MAKE_API_VERSION(0, 1, 4, 0);
-        if (!is14 && !extensions.Contains("VK_KHR_push_descriptor"))
-        {
-            reason = $"{name} lacks push descriptors (Vulkan 1.4 or VK_KHR_push_descriptor)";
-            return false;
-        }
+        var supportsPushDescriptors = !disabled.Contains("push-descriptor") &&
+                                      (is14 || extensions.Contains("VK_KHR_push_descriptor"));
 
-        FindQueueFamilies(instance, gpu, surface, out var graphicsFamily, out var computeFamily, out var transferFamily,
+        FindQueueFamilies(gpu, surface, out var graphicsFamily, out var computeFamily, out var transferFamily,
             out var graphicsTimestamps, out var computeTimestamps);
 
         if (graphicsFamily is null)
@@ -146,6 +140,16 @@ internal static unsafe class VkPhysicalDeviceSelector
             sType = VkStructureType.StructureTypePhysicalDeviceFragmentShadingRateFeaturesKhr
         };
         void* extFeatTail = hasRateExt ? &rateFeatures : null;
+        var hasMeshExt = extensions.Contains("VK_EXT_mesh_shader");
+        var meshFeatures = new VkPhysicalDeviceMeshShaderFeaturesEXT
+        {
+            sType = VkStructureType.StructureTypePhysicalDeviceMeshShaderFeaturesExt
+        };
+        if (hasMeshExt)
+        {
+            meshFeatures.pNext = extFeatTail;
+            extFeatTail = &meshFeatures;
+        }
         if (hasOmmExt)
         {
             ommFeatures.pNext = extFeatTail;
@@ -214,7 +218,6 @@ internal static unsafe class VkPhysicalDeviceSelector
             if (features2.features.multiDrawIndirect == 0) { reason = $"{name} lacks multiDrawIndirect"; return false; }
             if (features2.features.drawIndirectFirstInstance == 0) { reason = $"{name} lacks drawIndirectFirstInstance"; return false; }
             if (features2.features.depthClamp == 0) { reason = $"{name} lacks depthClamp"; return false; }
-            if (features2.features.textureCompressionBC == 0) { reason = $"{name} lacks textureCompressionBC"; return false; }
             if (features2.features.imageCubeArray == 0) { reason = $"{name} lacks imageCubeArray"; return false; }
             if (features2.features.independentBlend == 0) { reason = $"{name} lacks independentBlend"; return false; }
 
@@ -227,7 +230,10 @@ internal static unsafe class VkPhysicalDeviceSelector
             }
         }
 
-        var supportsMeshShaders = !disabled.Contains("mesh-shader") && extensions.Contains("VK_EXT_mesh_shader");
+        // On phones they are either too small for the renderer, or a driver imitates them with compute shaders.
+        var supportsMeshShaders = !disabled.Contains("mesh-shader") && hasMeshExt && !OperatingSystem.IsAndroid() &&
+                                  meshFeatures.meshShader != 0 && meshFeatures.taskShader != 0 &&
+                                  HoldsLargestMeshGroup(gpu);
         if (reqs.HasFlag(DeviceRequirements.MeshShaders) && !supportsMeshShaders)
         {
             reason = $"{name} lacks VK_EXT_mesh_shader";
@@ -292,9 +298,31 @@ internal static unsafe class VkPhysicalDeviceSelector
             supportsAccelerationStructure,
             supportsRayQuery,
             supportsOpacityMicromap,
-            supportsShadingRate);
+            supportsShadingRate,
+            supportsPushDescriptors,
+            !disabled.Contains("block-compression") && features2.features.textureCompressionBC != 0);
         reason = string.Empty;
         return true;
+    }
+
+    // The 3D renderer's largest mesh group. A GPU counts its vertices in steps of its own: Adreno's is 256, which makes
+    // pipelines fail to link that fit everywhere else.
+    private static bool HoldsLargestMeshGroup(VkPhysicalDevice gpu)
+    {
+        const uint vertices = 128;
+        const uint vertexBytes = 11 * 16;
+        var mesh = new VkPhysicalDeviceMeshShaderPropertiesEXT
+        {
+            sType = VkStructureType.StructureTypePhysicalDeviceMeshShaderPropertiesExt
+        };
+        var props = new VkPhysicalDeviceProperties2
+        {
+            sType = VkStructureType.StructureTypePhysicalDeviceProperties2,
+            pNext = &mesh
+        };
+        Vk.GetPhysicalDeviceProperties2(gpu, &props);
+        var step = Math.Max(1, mesh.meshOutputPerVertexGranularity);
+        return (vertices + step - 1) / step * step * vertexBytes <= mesh.maxMeshOutputMemorySize;
     }
 
     private static HashSet<string> ReadDeviceExtensions(VkPhysicalDevice gpu)
@@ -316,7 +344,6 @@ internal static unsafe class VkPhysicalDeviceSelector
     }
 
     private static void FindQueueFamilies(
-        VkInstance instance,
         VkPhysicalDevice gpu,
         VkSurfaceKHR? surface,
         out uint? graphicsFamily,
@@ -342,9 +369,8 @@ internal static unsafe class VkPhysicalDeviceSelector
             var flags = qProps[i].queueFlags;
             if (flags.HasFlag(VkQueueFlagBits.QueueGraphicsBit) && graphicsFamily is null)
             {
-                var presentOk = GLFW.GetPhysicalDevicePresentationSupport(
-                    new VkHandle((ulong)instance.Handle), new VkHandle((ulong)gpu.Handle), (int)i);
-                if (presentOk && surface is { } surf)
+                var presentOk = true;
+                if (surface is { } surf)
                 {
                     var surfSupport = 0;
                     Vk.GetPhysicalDeviceSurfaceSupportKHR(gpu, i, surf, &surfSupport);

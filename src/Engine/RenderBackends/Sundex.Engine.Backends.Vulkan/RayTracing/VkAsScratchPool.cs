@@ -4,48 +4,49 @@ using Sundex.Engine.Renderer.Buffers;
 namespace Sundex.Engine.Backends.Vulkan.RayTracing;
 
 /// <summary>
-///     Device-local bump allocator for acceleration structure build/update scratch memory.
-///     Resets at BeginFrame and emits an AS_BUILD -> AS_BUILD barrier if a single frame wraps around.
+///     Per-frame-slot device-local bump allocator for acceleration structure build/update scratch memory.
+///     Lazily allocates each slot on first RT use and emits an AS_BUILD -> AS_BUILD barrier if a single frame wraps around.
 /// </summary>
 internal sealed unsafe class VkAsScratchPool : IDisposable
 {
     private const ulong InitialChunkSize = 16UL * 1024 * 1024;
     private readonly VkGraphicsDevice _vk;
     private readonly ulong _alignment;
-    private VkBuffer _buffer;
-    private VkMemoryAllocation? _allocation;
-    private ulong _capacity;
-    private ulong _baseDeviceAddress;
-    private ulong _offset;
+    private readonly ScratchSlot[] _slots = new ScratchSlot[VkGraphicsDevice.FramesInFlight];
+    private int _activeSlot;
     private bool _disposed;
 
     public VkAsScratchPool(VkGraphicsDevice vk)
     {
         _vk = vk;
         _alignment = Math.Max(256UL, Math.Max(1UL, vk.MinAsScratchOffsetAlignment));
-        AllocateBacking(InitialChunkSize, retireOld: false);
     }
 
-    public void BeginFrame() => _offset = 0;
+    public void BeginFrame(int frameSlot)
+    {
+        _activeSlot = frameSlot;
+        _slots[frameSlot].Offset = 0;
+    }
 
     public ulong Allocate(VkCommandBuffer cmd, ulong requiredSize)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var size = Math.Max(256UL, requiredSize);
+        ref var slot = ref _slots[_activeSlot];
 
         // Grow backing buffer if a single build exceeds current capacity (including base alignment slack).
-        var baseSlack = AlignUp(_baseDeviceAddress, _alignment) - _baseDeviceAddress;
-        if (_buffer == VkBuffer.Zero || baseSlack + size > _capacity)
+        var baseSlack = AlignUp(slot.BaseDeviceAddress, _alignment) - slot.BaseDeviceAddress;
+        if (slot.Buffer == VkBuffer.Zero || baseSlack + size > slot.Capacity)
         {
-            var newSize = AlignUp(Math.Max(size + _alignment, Math.Max(InitialChunkSize, _capacity + InitialChunkSize)),
+            var newSize = AlignUp(Math.Max(size + _alignment, Math.Max(InitialChunkSize, slot.Capacity + InitialChunkSize)),
                 InitialChunkSize);
-            AllocateBacking(newSize, retireOld: true);
-            _offset = 0;
+            AllocateBacking(ref slot, newSize, retireOld: slot.Buffer != VkBuffer.Zero);
+            slot.Offset = 0;
         }
 
-        var alignedAddr = AlignUp(_baseDeviceAddress + _offset, _alignment);
-        var endOffset = (alignedAddr - _baseDeviceAddress) + size;
-        if (endOffset > _capacity)
+        var alignedAddr = AlignUp(slot.BaseDeviceAddress + slot.Offset, _alignment);
+        var endOffset = (alignedAddr - slot.BaseDeviceAddress) + size;
+        if (endOffset > slot.Capacity)
         {
             // Wait for prior AS builds using the earlier scratch region before wrapping back to offset 0.
             var barrier = new VkMemoryBarrier2
@@ -66,19 +67,19 @@ internal sealed unsafe class VkAsScratchPool : IDisposable
             };
             Vk.CmdPipelineBarrier2(cmd, &dep);
 
-            _offset = 0;
-            alignedAddr = AlignUp(_baseDeviceAddress, _alignment);
-            endOffset = (alignedAddr - _baseDeviceAddress) + size;
+            slot.Offset = 0;
+            alignedAddr = AlignUp(slot.BaseDeviceAddress, _alignment);
+            endOffset = (alignedAddr - slot.BaseDeviceAddress) + size;
         }
 
-        _offset = endOffset;
+        slot.Offset = endOffset;
         return alignedAddr;
     }
 
-    private void AllocateBacking(ulong size, bool retireOld)
+    private void AllocateBacking(ref ScratchSlot slot, ulong size, bool retireOld)
     {
-        var oldBuf = _buffer;
-        var oldAlloc = _allocation;
+        var oldBuf = slot.Buffer;
+        var oldAlloc = slot.Allocation;
 
         var info = new VkBufferCreateInfo
         {
@@ -100,10 +101,10 @@ internal sealed unsafe class VkAsScratchPool : IDisposable
             sType = VkStructureType.StructureTypeBufferDeviceAddressInfo,
             buffer = buf
         };
-        _baseDeviceAddress = Vk.GetBufferDeviceAddress(_vk.Device, &addrInfo);
-        _buffer = buf;
-        _allocation = alloc;
-        _capacity = size;
+        slot.BaseDeviceAddress = Vk.GetBufferDeviceAddress(_vk.Device, &addrInfo);
+        slot.Buffer = buf;
+        slot.Allocation = alloc;
+        slot.Capacity = size;
 
         if (retireOld && oldBuf != VkBuffer.Zero)
         {
@@ -122,13 +123,22 @@ internal sealed unsafe class VkAsScratchPool : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        var buf = _buffer;
-        var alloc = _allocation;
-        _buffer = VkBuffer.Zero;
-        _allocation = null;
-        _capacity = 0;
-        _baseDeviceAddress = 0;
-        if (buf != VkBuffer.Zero) Vk.DestroyBuffer(_vk.Device, buf, null);
-        if (alloc is not null) _vk.Allocator?.Free(alloc);
+        for (var i = 0; i < _slots.Length; i++)
+        {
+            var buf = _slots[i].Buffer;
+            var alloc = _slots[i].Allocation;
+            _slots[i] = default;
+            if (buf != VkBuffer.Zero) Vk.DestroyBuffer(_vk.Device, buf, null);
+            if (alloc is not null) _vk.Allocator?.Free(alloc);
+        }
+    }
+
+    private struct ScratchSlot
+    {
+        public VkBuffer Buffer;
+        public VkMemoryAllocation? Allocation;
+        public ulong Capacity;
+        public ulong BaseDeviceAddress;
+        public ulong Offset;
     }
 }

@@ -5,22 +5,38 @@ namespace Sundex.Cook;
 
 /// <summary>
 ///     Mesh cooking optimizer: Forsyth post-transform vertex cache optimization, vertex fetch reordering,
-///     adjacency-aware meshlet packing, LOD0–LOD3 simplification, and pre-cooked static collider extraction.
+///     adjacency-aware meshlet packing, LOD0–LOD5 simplification, and pre-cooked static collider extraction.
 /// </summary>
 public static class MeshOptimizer
 {
     private const int VertexCacheSize = 32;
     private const int MinTrianglesForLods = 120;
+
+    // Levels of detail switch where their stated error is 2.7 pixels high at 1080p. Window bars are still seen at that size, so
+    // they're held to about one.
+    private const float ShownError = 0.4f;
     private const int MaxColliderTriangles = 2048;
 
+    // Of the surface of each connected part, how much a level keeps from the one before. Planes alone let bars that are thinner
+    // than the error shrink to nothing, such as the legs of a bench. Only for materials with at least MainShare of the mesh's
+    // surface: what else is that thin lies on something bigger, such as the trims of a house. And only for solid shapes, since
+    // leaves and blades of grass are too many to keep.
+    private const float KeptArea = 0.8f;
+    private const float MainShare = 0.15f;
+
+    // From this error on, a level is for something so small that its bars don't show.
+    private const float FarError = 0.2f;
+
     /// <summary>
-    ///     Runs vertex-cache optimization, vertex-fetch compaction, multi-LOD generation (LOD0–LOD3), and
+    ///     Runs vertex-cache optimization, vertex-fetch compaction, multi-LOD generation (LOD0–LOD5), and
     ///     adjacency-aware meshlet packing on <paramref name="mesh" /> in-place.
     /// </summary>
     public static void Optimize(CookedMesh mesh)
     {
         if (mesh.VertexCount == 0 || mesh.Indices.Length < 3 || mesh.Submeshes.Length == 0)
             return;
+
+        JoinVertices(mesh);
 
         // 1. Optimize vertex cache per LOD0 submesh.
         var baseSubCount = mesh.Lods.Length > 0 ? (int)mesh.Lods[0].SubmeshCount : mesh.Submeshes.Length;
@@ -49,7 +65,7 @@ public static class MeshOptimizer
         var positions = new Vector3[mesh.VertexCount];
         for (var i = 0; i < positions.Length; i++) positions[i] = mesh.DequantizePosition(i);
 
-        // 4. Generate LOD0..LOD3 when the mesh is complex enough to benefit.
+        // 4. Generate LOD0..LOD5 when the mesh is complex enough to benefit.
         var allIndices = new List<uint>(mesh.Indices);
         var allSubmeshes = new List<SubmeshDescriptor>(mesh.Submeshes);
         var lods = new List<LodDescriptor>
@@ -57,32 +73,54 @@ public static class MeshOptimizer
             new() { SubmeshOffset = 0, SubmeshCount = (uint)baseSubmeshes.Length, ScreenError = 0f }
         };
 
+        // What the vertices of each submesh become in the next level, for every submesh of all levels but the last.
+        var submeshMorphs = new List<Dictionary<uint, uint>>();
         var totalTris = mesh.Indices.Length / 3;
         if (totalTris >= MinTrianglesForLods)
         {
-            ReadOnlySpan<(float Ratio, float ScreenError)> lodTargets =
+            // The most triangles are about one for each pixel that the level covers at 1080p.
+            ReadOnlySpan<(float Ratio, float ScreenError, int MaxTriangles)> lodTargets =
             [
-                (0.50f, 0.015f),
-                (0.25f, 0.040f),
-                (0.12f, 0.095f)
+                (0.50f, 0.015f, int.MaxValue),
+                (0.25f, 0.040f, 4000),
+                (0.12f, 0.095f, 1000),
+                // For what is only 12 and 6 thousandths of the screen high.
+                (0.03f, 0.210f, 250),
+                (0.008f, 0.420f, 60)
             ];
             var diag = (mesh.BoundsMax - mesh.BoundsMin).Length;
             if (diag > 1e-5f)
             {
                 var prevLodTris = totalTris;
-                foreach (var (ratio, error) in lodTargets)
+                var areas = baseSubmeshes.Select(s => SurfaceArea(positions, mesh.Indices.AsSpan((int)s.IndexOffset, (int)s.IndexCount))).ToArray();
+                var mainArea = areas.Sum() * MainShare;
+                var kept = baseSubmeshes.Select((s, i) => areas[i] >= mainArea
+                    && IsSolid(positions, mesh.Indices.AsSpan((int)s.IndexOffset, (int)s.IndexCount)) ? KeptArea : 0f).ToArray();
+                // Each level is made from the one before it, whose vertices then know what they become.
+                var previous = baseSubmeshes.Select(s => mesh.Indices.AsSpan((int)s.IndexOffset, (int)s.IndexCount).ToArray()).ToArray();
+                foreach (var (ratio, error, maxTriangles) in lodTargets)
                 {
+                    var share = MathF.Min(ratio, (float)maxTriangles / totalTris);
                     var lodIndices = new List<uint>();
                     var lodSubmeshes = new List<SubmeshDescriptor>(baseSubmeshes.Length);
                     var lodTris = 0;
+                    var level = new uint[baseSubmeshes.Length][];
+                    var levelMorphs = new Dictionary<uint, uint>[baseSubmeshes.Length];
                     for (var s = 0; s < baseSubmeshes.Length; s++)
                     {
                         var src = baseSubmeshes[s];
-                        var srcIdx = mesh.Indices.AsSpan((int)src.IndexOffset, (int)src.IndexCount);
-                        var targetTris = Math.Max(4, (int)MathF.Round((srcIdx.Length / 3) * ratio));
-                        var simplified = SimplifySubmesh(positions, srcIdx, src.BoundsMin, src.BoundsMax, targetTris);
+                        var srcIdx = previous[s];
+                        var targetTris = Math.Max(4, (int)MathF.Round(src.IndexCount / 3 * share));
+                        var morphs = levelMorphs[s] = [];
+                        var simplified = SimplifySubmesh(positions, srcIdx, src.BoundsMin, src.BoundsMax, targetTris,
+                            error * ShownError * (src.BoundsMax - src.BoundsMin).Length, morphs, error < FarError ? kept[s] : 0f);
                         // Keep a 1:1 submesh mapping across LODs so CookedSceneLoader links lodHandles[s] accurately.
-                        if (simplified.Length < 3) simplified = srcIdx.ToArray();
+                        if (simplified.Length < 3)
+                        {
+                            simplified = srcIdx;
+                            morphs.Clear();
+                        }
+                        level[s] = simplified;
                         var cached = OptimizeVertexCache(simplified, mesh.VertexCount);
                         var subOffset = (uint)(allIndices.Count + lodIndices.Count);
                         lodIndices.AddRange(cached);
@@ -96,13 +134,15 @@ public static class MeshOptimizer
                         });
                         lodTris += cached.Length / 3;
                     }
-                    if (lodSubmeshes.Count == baseSubmeshes.Length && lodTris < prevLodTris)
+                    if (lodSubmeshes.Count == baseSubmeshes.Length && lodTris < prevLodTris * 0.95f)
                     {
                         var lodSubStart = (uint)allSubmeshes.Count;
                         allIndices.AddRange(lodIndices);
                         allSubmeshes.AddRange(lodSubmeshes);
                         lods.Add(new LodDescriptor { SubmeshOffset = lodSubStart, SubmeshCount = (uint)lodSubmeshes.Count, ScreenError = error });
                         prevLodTris = lodTris;
+                        previous = level;
+                        submeshMorphs.AddRange(levelMorphs);
                     }
                 }
             }
@@ -113,7 +153,95 @@ public static class MeshOptimizer
         mesh.Lods = [.. lods];
 
         // 5. Build adjacency-aware spatial meshlets for every submesh across all LODs.
-        BuildOptimizedMeshlets(mesh, positions);
+        BuildOptimizedMeshlets(mesh, positions, submeshMorphs);
+    }
+
+    /// <summary>
+    ///     Makes one vertex of those in a submesh that are at the same place and look the same, and drops the unused ones.
+    ///     Exporters often give every face its own, which the GPU then runs the vertex shader for, and which simplifying can't join.
+    /// </summary>
+    public static void JoinVertices(CookedMesh mesh)
+    {
+        var count = mesh.VertexCount;
+        if (mesh.Joints.Length > 0 || mesh.Normals.Length != count || mesh.Tangents.Length != count || mesh.UVs.Length != count) return;
+
+        var material = new int[count];
+        foreach (var sub in mesh.Submeshes)
+            foreach (var v in mesh.Indices.AsSpan((int)sub.IndexOffset, (int)sub.IndexCount)) material[v] = sub.MaterialIndex;
+
+        var joined = new Dictionary<(Vector3, (int, int), (int, int), int, (int, int), int), uint>(count);
+        var kept = new List<int>(count);
+        var remap = new int[count];
+        Array.Fill(remap, -1);
+        for (var i = 0; i < mesh.Indices.Length; i++)
+        {
+            var v = (int)mesh.Indices[i];
+            if (remap[v] < 0)
+            {
+                var (uvX, uvY) = ((float)mesh.UVs[v].U, (float)mesh.UVs[v].V);
+                var sign = mesh.TangentSigns.Length == count ? mesh.TangentSigns[v] : 0;
+                var key = (mesh.DequantizePosition(v), Direction(mesh.Normals[v]), Direction(mesh.Tangents[v]), sign,
+                    ((int)MathF.Round(uvX * 2048f), (int)MathF.Round(uvY * 2048f)), material[v]);
+                if (!joined.TryGetValue(key, out var to))
+                {
+                    joined[key] = to = (uint)kept.Count;
+                    kept.Add(v);
+                }
+                remap[v] = (int)to;
+            }
+            mesh.Indices[i] = (uint)remap[v];
+        }
+
+        if (mesh.FloatPositions.Length == count) mesh.FloatPositions = Kept(mesh.FloatPositions);
+        if (mesh.QuantizedPositions.Length == count) mesh.QuantizedPositions = Kept(mesh.QuantizedPositions);
+        mesh.Normals = Kept(mesh.Normals);
+        mesh.Tangents = Kept(mesh.Tangents);
+        if (mesh.TangentSigns.Length == count) mesh.TangentSigns = Kept(mesh.TangentSigns);
+        mesh.UVs = Kept(mesh.UVs);
+
+        T[] Kept<T>(T[] all) => [.. kept.Select(v => all[v])];
+
+        // To about half a degree.
+        static (int, int) Direction(CookedOctahedral16x2 d) => ((d.X + 32768 + 128) >> 8, (d.Y + 32768 + 128) >> 8);
+    }
+
+    // Whether most edges have a triangle on both sides, by where their ends are: faces with hard edges don't share vertices. A
+    // leaf with a back side has that too, but nothing in between.
+    private static bool IsSolid(Vector3[] positions, ReadOnlySpan<uint> indices)
+    {
+        var at = new Dictionary<Vector3, int>();
+        var edges = new Dictionary<(int, int), int>();
+        var volume = 0f;
+        for (var t = 0; t + 2 < indices.Length; t += 3)
+        {
+            volume += Vector3.Dot(positions[indices[t]], Vector3.Cross(positions[indices[t + 1]], positions[indices[t + 2]])) / 6f;
+            for (var i = 0; i < 3; i++)
+            {
+                var (a, b) = (At(positions[indices[t + i]]), At(positions[indices[t + (i + 1) % 3]]));
+                var edge = a < b ? (a, b) : (b, a);
+                edges[edge] = edges.GetValueOrDefault(edge) + 1;
+            }
+        }
+        const float thinnest = 0.001f;
+        return edges.Values.Count(n => n == 1) < edges.Count * 0.2f
+            && MathF.Abs(volume) > SurfaceArea(positions, indices) * thinnest;
+
+        int At(Vector3 p)
+        {
+            if (!at.TryGetValue(p, out var id)) at[p] = id = at.Count;
+            return id;
+        }
+    }
+
+    private static float SurfaceArea(Vector3[] positions, ReadOnlySpan<uint> indices)
+    {
+        var area = 0f;
+        for (var t = 0; t + 2 < indices.Length; t += 3)
+        {
+            var a = positions[indices[t]];
+            area += Vector3.Cross(positions[indices[t + 1]] - a, positions[indices[t + 2]] - a).Length * 0.5f;
+        }
+        return area;
     }
 
     /// <summary>Populates <see cref="CookedMesh.ColliderHullVertices" />, <see cref="CookedMesh.ColliderVertices" /> and <see cref="CookedMesh.ColliderIndices" />.</summary>
@@ -363,22 +491,29 @@ public static class MeshOptimizer
     /// <summary>
     ///     Simplifies a submesh index list toward <paramref name="targetTriangles" /> using Garland-Heckbert QEM
     ///     edge-collapse decimation (selecting the lower-error existing endpoint vertex to preserve UV/normal streams),
-    ///     with a spatial grid-cluster fallback for huge submeshes.
+    ///     with a spatial grid-cluster fallback for huge submeshes. Keeps more triangles than the target when fewer would
+    ///     move the surface by more than <paramref name="maxError" />. Fills <paramref name="morphs" /> with the vertices that
+    ///     others were merged into. Each connected part that is bigger than the error keeps <paramref name="keptArea" /> of
+    ///     its surface.
     /// </summary>
     public static uint[] SimplifySubmesh(
         ReadOnlySpan<Vector3> positions,
         ReadOnlySpan<uint> indices,
         Vector3 boundsMin,
         Vector3 boundsMax,
-        int targetTriangles)
+        int targetTriangles,
+        float maxError = float.PositiveInfinity,
+        Dictionary<uint, uint>? morphs = null,
+        float keptArea = 0f)
     {
         var triCount = indices.Length / 3;
         if (triCount <= targetTriangles) return indices.ToArray();
         if (triCount <= 60_000)
         {
-            var qem = SimplifySubmeshQem(positions, indices, targetTriangles);
-            if (qem.Length >= 3 && qem.Length / 3 < triCount)
+            var qem = SimplifySubmeshQem(positions, indices, targetTriangles, maxError, morphs, keptArea);
+            if (qem.Length >= 3 && (qem.Length / 3 < triCount || float.IsFinite(maxError)))
                 return qem;
+            morphs?.Clear();
         }
 
         // Spatial vertex-cluster fallback for very large submeshes or disconnected clouds.
@@ -407,7 +542,11 @@ public static class MeshOptimizer
         {
             var p = pos - boundsMin;
             var key = ((int)MathF.Floor(p.X * invCell.X), (int)MathF.Floor(p.Y * invCell.Y), (int)MathF.Floor(p.Z * invCell.Z));
-            if (cellRep.TryGetValue(key, out var rep)) return rep;
+            if (cellRep.TryGetValue(key, out var rep))
+            {
+                if (rep != v) morphs?.TryAdd(v, rep);
+                return rep;
+            }
             cellRep[key] = v;
             return v;
         }
@@ -442,7 +581,7 @@ public static class MeshOptimizer
         }
     }
 
-    private static uint[] SimplifySubmeshQem(ReadOnlySpan<Vector3> positions, ReadOnlySpan<uint> indices, int targetTriangles)
+    private static uint[] SimplifySubmeshQem(ReadOnlySpan<Vector3> positions, ReadOnlySpan<uint> indices, int targetTriangles, float maxError, Dictionary<uint, uint>? morphs, float keptArea)
     {
         var triCount = indices.Length / 3;
         // Compact referenced vertices to local 0..n-1 indices.
@@ -468,11 +607,14 @@ public static class MeshOptimizer
         }
 
         var vCount = localToGlobal.Count;
+        var vertices = new Vector3[vCount];
+        for (var i = 0; i < vCount; i++) vertices[i] = positions[(int)localToGlobal[i]];
         var quadrics = new Quadric[vCount];
         var vertTris = new List<int>[vCount];
         for (var i = 0; i < vCount; i++) vertTris[i] = [];
 
-        var edgeCounts = new Dictionary<long, int>(triCount * 3 / 2);
+        // Not packed into a long: its hash is the same for every edge of loose triangles, which have vertices of their own.
+        var edgeCounts = new Dictionary<(int A, int B), int>(triCount * 3 / 2);
         var aliveTris = 0;
 
         for (var t = 0; t < triCount; t++)
@@ -508,10 +650,35 @@ public static class MeshOptimizer
         {
             if (count == 1)
             {
-                isBoundary[(int)(edge >> 32)] = true;
-                isBoundary[(int)(edge & 0xFFFFFFFF)] = true;
+                isBoundary[edge.A] = true;
+                isBoundary[edge.B] = true;
             }
         }
+
+        // A flat face has no error along itself, so without planes that stand on its open edges, whole quads would go for free.
+        foreach (var (a, b, c, alive) in tris)
+        {
+            if (!alive) continue;
+            HoldEdge(a, b, c);
+            HoldEdge(b, c, a);
+            HoldEdge(c, a, b);
+        }
+
+        void HoldEdge(int from, int to, int opposite)
+        {
+            if (edgeCounts[EdgeKey(from, to)] != 1) return;
+            var (p, along) = (At(from), At(to) - At(from));
+            var n = At(opposite) - p;
+            n -= along * (Vector3.Dot(n, along) / MathF.Max(along.LengthSquared, 1e-12f));
+            var len = n.Length;
+            if (len <= 1e-8f) return;
+            n /= len;
+            var d = -Vector3.Dot(n, p);
+            quadrics[from].AddPlane(n.X, n.Y, n.Z, d);
+            quadrics[to].AddPlane(n.X, n.Y, n.Z, d);
+        }
+
+        Vector3 At(int local) => vertices[local];
 
         // Union-find for collapsed vertex redirection.
         var parent = new int[vCount];
@@ -528,12 +695,8 @@ public static class MeshOptimizer
         }
 
         var heap = new PriorityQueue<(int U, int V, int Keep), double>(edgeCounts.Count);
-        foreach (var edge in edgeCounts.Keys)
-        {
-            var u = (int)(edge >> 32);
-            var v = (int)(edge & 0xFFFFFFFF);
+        foreach (var (u, v) in edgeCounts.Keys)
             EnqueueEdge(u, v, positions);
-        }
 
         void EnqueueEdge(int u, int v, ReadOnlySpan<Vector3> pos)
         {
@@ -555,6 +718,36 @@ public static class MeshOptimizer
             heap.Enqueue((u, v, keep), cost);
         }
 
+        // The connected parts, by one of their vertices.
+        var part = new int[vCount];
+        for (var i = 0; i < vCount; i++) part[i] = i;
+        foreach (var (a, b) in edgeCounts.Keys) part[Part(a)] = Part(b);
+        var areas = new float[vCount];
+        foreach (var (a, b, c, alive) in tris)
+            if (alive) areas[Part(a)] += Area(a, b, c);
+        var (low, high) = (new Vector3[vCount], new Vector3[vCount]);
+        Array.Fill(low, new Vector3(float.PositiveInfinity));
+        Array.Fill(high, new Vector3(float.NegativeInfinity));
+        for (var i = 0; i < vCount; i++)
+        {
+            var p = Part(i);
+            low[p] = Vector3.ComponentMin(low[p], vertices[i]);
+            high[p] = Vector3.ComponentMax(high[p], vertices[i]);
+        }
+        // What is smaller than the error may go.
+        var leastAreas = new float[vCount];
+        for (var i = 0; i < vCount; i++)
+            leastAreas[i] = (high[i] - low[i]).Length > maxError ? areas[i] * keptArea : float.NegativeInfinity;
+
+        int Part(int x)
+        {
+            while (part[x] != x) x = part[x] = part[part[x]];
+            return x;
+        }
+
+        float Area(int a, int b, int c) => Vector3.Cross(vertices[b] - vertices[a], vertices[c] - vertices[a]).Length * 0.5f;
+
+        var maxCost = (double)maxError * maxError;
         while (aliveTris > targetTriangles && heap.TryDequeue(out var cand, out _))
         {
             var u = Find(cand.U);
@@ -563,6 +756,18 @@ public static class MeshOptimizer
             var keep = Find(cand.Keep);
             if (keep != u && keep != v) keep = u;
             var drop = keep == u ? v : u;
+            if ((quadrics[u] + quadrics[v]).Evaluate(vertices[keep]) > maxCost) continue;
+
+            var ofPart = Part(drop);
+            var area = areas[ofPart];
+            foreach (var t in vertTris[drop])
+            {
+                if (!tris[t].Alive) continue;
+                var (a, b, c) = (Find(tris[t].A), Find(tris[t].B), Find(tris[t].C));
+                area += Area(a == drop ? keep : a, b == drop ? keep : b, c == drop ? keep : c) - Area(a, b, c);
+            }
+            if (area < leastAreas[ofPart]) continue;
+            areas[ofPart] = area;
 
             parent[drop] = keep;
             quadrics[keep] = quadrics[keep] + quadrics[drop];
@@ -606,19 +811,23 @@ public static class MeshOptimizer
             outIdx.Add(localToGlobal[b]);
             outIdx.Add(localToGlobal[c]);
         }
+        if (morphs is not null)
+            for (var i = 0; i < vCount; i++)
+                if (Find(i) is var kept && kept != i) morphs[localToGlobal[i]] = localToGlobal[kept];
         return [.. outIdx];
 
         void CountEdge(int a, int b)
         {
-            if (a > b) (a, b) = (b, a);
-            var key = ((long)a << 32) | (uint)b;
+            var key = EdgeKey(a, b);
             edgeCounts.TryGetValue(key, out var c);
             edgeCounts[key] = c + 1;
         }
+
+        static (int A, int B) EdgeKey(int a, int b) => a < b ? (a, b) : (b, a);
     }
 
     /// <summary>Builds adjacency-aware meshlets prioritizing shared vertices and tight spatial/normal bounds.</summary>
-    private static void BuildOptimizedMeshlets(CookedMesh mesh, ReadOnlySpan<Vector3> positions)
+    private static void BuildOptimizedMeshlets(CookedMesh mesh, ReadOnlySpan<Vector3> positions, List<Dictionary<uint, uint>> submeshMorphs)
     {
         var meshlets = new List<MeshletDescriptor>();
         var vertices = new List<uint>();
@@ -636,6 +845,27 @@ public static class MeshOptimizer
         mesh.Meshlets = [.. meshlets];
         mesh.MeshletVertices = [.. vertices];
         mesh.MeshletTriangles = [.. triangles];
+        mesh.MeshletMorphs = [];
+        if (submeshMorphs.Count == 0) return;
+
+        var targets = new uint[mesh.MeshletVertices.Length];
+        mesh.MeshletVertices.CopyTo(targets, 0);
+        for (var s = 0; s < submeshMorphs.Count; s++)
+        {
+            var sub = mesh.Submeshes[s];
+            for (var m = sub.MeshletOffset; m < sub.MeshletOffset + sub.MeshletCount; m++)
+            {
+                ref var meshlet = ref mesh.Meshlets[m];
+                for (var v = meshlet.VertexOffset; v < meshlet.VertexOffset + meshlet.VertexCount; v++)
+                {
+                    if (!submeshMorphs[s].TryGetValue(targets[v], out var target)) continue;
+                    targets[v] = target;
+                    // It's culled by its bounds on the way there too.
+                    meshlet.BoundsRadius = MathF.Max(meshlet.BoundsRadius, (positions[(int)target] - meshlet.BoundsCenter).Length);
+                }
+            }
+        }
+        mesh.MeshletMorphs = targets;
     }
 
     private static void BuildSubmeshMeshletsAdjacency(
@@ -666,6 +896,7 @@ public static class MeshOptimizer
             triNormals[t] = n.LengthSquared > 1e-20f ? Vector3.Normalize(n) : Vector3.UnitY;
         }
 
+        var order = SpatialOrder(triCentroids);
         var used = new bool[triCount];
         var localMap = new Dictionary<uint, byte>(CookedMesh.MaxMeshletVertices);
         var curVerts = new List<uint>(CookedMesh.MaxMeshletVertices);
@@ -677,7 +908,7 @@ public static class MeshOptimizer
 
         while (remaining > 0)
         {
-            while (seedCursor < triCount && used[seedCursor]) seedCursor++;
+            while (seedCursor < triCount && used[order[seedCursor]]) seedCursor++;
             if (seedCursor >= triCount) break;
 
             localMap.Clear();
@@ -688,7 +919,8 @@ public static class MeshOptimizer
 
             var centroidSum = Vector3.Zero;
             var normalSum = Vector3.Zero;
-            var currentTri = seedCursor;
+            var reach = 0f;
+            var currentTri = order[seedCursor];
 
             while (currentTri >= 0)
             {
@@ -711,6 +943,7 @@ public static class MeshOptimizer
                 curNormals.Add(triNormals[currentTri]);
                 centroidSum += triCentroids[currentTri];
                 normalSum += triNormals[currentTri];
+                reach = MathF.Max(reach, MathF.Max((positions[(int)i0] - triCentroids[currentTri]).Length, (triCentroids[currentTri] - centroidSum / curNormals.Count).Length));
 
                 AddFrontier(i0); AddFrontier(i1); AddFrontier(i2);
 
@@ -738,10 +971,27 @@ public static class MeshOptimizer
                         nextTri = cand;
                     }
                 }
-                currentTri = nextTri;
+                currentTri = nextTri >= 0 ? nextTri : NearbyLoose(center, reach);
             }
 
             FlushMeshlet(positions, curVerts, curTris, curNormals, meshlets, meshletVertices, meshletTriangles);
+        }
+
+        // Leaves, and the faces of boxes, share no vertices. Without the ones beside them each would be a meshlet of its own.
+        int NearbyLoose(Vector3 center, float reach)
+        {
+            const int looksAt = 12;
+            var (best, nearest) = (-1, reach * 5f);
+            var seen = 0;
+            for (var i = seedCursor; i < triCount && i < seedCursor + 512 && seen < looksAt; i++)
+            {
+                var t = order[i];
+                if (used[t]) continue;
+                seen++;
+                var away = (triCentroids[t] - center).Length;
+                if (away < nearest) (best, nearest) = (t, away);
+            }
+            return best;
         }
 
         void AddAdj(uint v, int t)
@@ -764,6 +1014,32 @@ public static class MeshOptimizer
             localMap[v] = idx;
             curVerts.Add(v);
             return idx;
+        }
+    }
+
+    // The points along a Morton curve, so that those next to each other are close.
+    private static int[] SpatialOrder(Vector3[] points)
+    {
+        var (min, max) = (new Vector3(float.MaxValue), new Vector3(float.MinValue));
+        foreach (var p in points) (min, max) = (Vector3.ComponentMin(min, p), Vector3.ComponentMax(max, p));
+        var size = max - min;
+        var perCell = 1023f / MathF.Max(1e-6f, MathF.Max(size.X, MathF.Max(size.Y, size.Z)));
+        var keys = Array.ConvertAll(points, p =>
+        {
+            var at = (p - min) * perCell;
+            return Spread((uint)at.X) | Spread((uint)at.Y) << 1 | Spread((uint)at.Z) << 2;
+        });
+        var order = new int[points.Length];
+        for (var i = 0; i < order.Length; i++) order[i] = i;
+        Array.Sort(order, (a, b) => keys[a] != keys[b] ? keys[a].CompareTo(keys[b]) : a.CompareTo(b));
+        return order;
+
+        static uint Spread(uint v)
+        {
+            v = (v | v << 16) & 0x030000FF;
+            v = (v | v << 8) & 0x0300F00F;
+            v = (v | v << 4) & 0x030C30C3;
+            return (v | v << 2) & 0x09249249;
         }
     }
 

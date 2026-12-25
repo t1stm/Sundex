@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
 using OpenTK.Mathematics;
 using OpenTK.Windowing.Desktop;
 using Serilog;
@@ -6,7 +7,9 @@ using Serilog.Core;
 using Serilog.Events;
 using Sundex.Engine.Backends.Vulkan;
 using Sundex.Engine.Renderer;
+using Sundex.Engine.Renderer.Buffers;
 using Sundex.Engine.Renderer.Cameras;
+using Sundex.Engine.Renderer.Scene;
 using Sundex.Render3D;
 using Sundex.Reactive;
 
@@ -165,6 +168,81 @@ public class Render3DCullingMeshletTests
         finally
         {
             SundexEnvironment.DisabledFeatures = prevDisable;
+        }
+    }
+
+    /// <summary>
+    ///     Only batches with something in view get a dispatch, in batch order within each bucket, and a bucket with
+    ///     nothing in view keeps one. The opaque bucket ends in the middle of a compute group.
+    /// </summary>
+    [Theory]
+    [InlineData(100, 200, 3)]
+    [InlineData(100, 200, 0)]
+    [InlineData(70, 0, 5)]
+    [InlineData(0, 64, 1)]
+    public void Culling_DispatchesOnlyBatchesInView(int opaque, int masked, int visibleEvery)
+    {
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
+        GLFWProvider.CheckForMainThread = false;
+        var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
+        Assert.SkipUnless(backend.Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
+        var nws = new NativeWindowSettings { ClientSize = new Vector2i(32, 32), Title = "Render3DBatches", StartVisible = false };
+        backend.ConfigureWindow(nws);
+        using var window = new NativeWindow(nws);
+        using var device = backend.CreateDevice(window, new LoggerConfiguration().CreateLogger());
+        Assert.SkipUnless(device.Capabilities.SupportsMeshShaders, "Mesh shaders unavailable.");
+
+        using var scene = new Scene3DData
+        {
+            MeshPool = new MeshPool(), OpaqueScene = new GpuScene(16), TransparentScene = new GpuScene(16),
+            Materials = new MaterialTable(), Lights = new LightTable(), Textures = []
+        };
+        var plain = scene.Materials.Add(new MaterialRecord());
+        var cutout = scene.Materials.Add(new MaterialRecord { AlphaMode = MaterialAlphaMode.Mask });
+        var batchCount = opaque + masked;
+        var expected = new List<uint>[] { [], [] };
+        for (var i = 0; i < batchCount; i++)
+        {
+            var visible = visibleEvery > 0 && i % visibleEvery == 0;
+            if (visible) expected[i < opaque ? 0 : 1].Add((uint)i);
+            scene.OpaqueScene.AddInstance(Matrix4.CreateTranslation(visible ? 0f : 100f, 0f, -10f),
+                scene.MeshPool.Add(ProceduralSceneBuilder.CreateBoxMesh(1f, 1f, 1f)), i < opaque ? plain : cutout);
+        }
+        if (opaque > 0 && expected[0].Count == 0) expected[0].Add(0);
+        if (masked > 0 && expected[1].Count == 0) expected[1].Add((uint)opaque);
+
+        using var shaders = new Render3DShaders(device.Capabilities.SupportsTaskShaders);
+        using var culling = new CullingPipeline3D(shaders, true, device.Capabilities.SupportsTaskShaders);
+        var data = new CullingPipeline3D.CullData();
+        CullingPipeline3D.ExtractPlanes(Matrix4.CreateOrthographicOffCenter(-5f, 5f, -5f, 5f, 20f, 0f), ref data);
+        using var counters = new ReadbackBuffer((batchCount * 2 + 2) * sizeof(uint));
+        using var commands = new ReadbackBuffer(batchCount * SceneBatches.MeshCommandWords * sizeof(uint));
+        for (var f = 0; f < 5; f++)
+        {
+            var cmd = device.BeginFrame();
+            if (f == 0)
+            {
+                scene.OpaqueScene.SyncToGpu(cmd);
+                culling.Prepare(cmd, scene, 32, 32);
+                culling.ResetLists(cmd);
+                culling.Cull(cmd, CullingPipeline3D.CullFrustum, scene.OpaqueScene, culling.Opaque, culling.Cascades[0], data);
+                cmd.CopyToReadback(culling.Cascades[0].Counters!, 0, counters, counters.ByteSize);
+                cmd.CopyToReadback(culling.Cascades[0].Commands!, 0, commands, commands.ByteSize);
+            }
+            device.EndFrame();
+        }
+
+        var counterWords = new uint[batchCount * 2 + 2];
+        var commandWords = new uint[batchCount * SceneBatches.MeshCommandWords];
+        Assert.True(counters.TryRead(MemoryMarshal.AsBytes(counterWords.AsSpan()), out _));
+        Assert.True(commands.TryRead(MemoryMarshal.AsBytes(commandWords.AsSpan()), out _));
+        for (var bucket = 0; bucket < 2; bucket++)
+        {
+            var (first, _) = culling.Opaque.Buckets[bucket];
+            var count = (int)counterWords[batchCount * 2 + bucket];
+            Assert.Equal(expected[bucket], counterWords.AsSpan(batchCount + first, count).ToArray());
+            for (var i = 0; i < count; i++)
+                Assert.Equal([1u, 1u, 1u], commandWords.AsSpan((first + i) * SceneBatches.MeshCommandWords, SceneBatches.MeshCommandWords).ToArray());
         }
     }
 

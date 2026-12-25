@@ -1,6 +1,6 @@
 # Sundex.Render3D
 
-A GPU-driven clustered forward renderer on `Sundex.Engine`'s Vulkan 3D tier: two-phase Hi-Z occlusion culling, metallic-roughness shading, cascaded shadows, ray-traced or shadow-mapped shadows for point and spot lights, variable rate shading, particles, dual Kawase bloom, MSAA, and ACES, AgX or Tony McMapface tonemapping. Geometry draws through task and mesh shaders when the device has them, and through indirect-count draws otherwise.
+A GPU-driven clustered forward renderer on `Sundex.Engine`'s Vulkan 3D tier: two-phase Hi-Z occlusion culling, metallic-roughness shading, cascaded shadows, ray-traced or shadow-mapped shadows for point and spot lights, ray-traced reflections, variable rate shading, particles, dual Kawase bloom, MSAA, and ACES, AgX or Tony McMapface tonemapping. Geometry draws through task and mesh shaders when the device has them, and through indirect-count draws otherwise.
 
 ## Build
 

@@ -17,6 +17,7 @@
     <ProjectReference Include="../../Engine/Sundex.Navigation/Sundex.Navigation.csproj"/>
     <ProjectReference Include="../../Engine/Sundex.Render3D.Landscape/Sundex.Render3D.Landscape.csproj"/>
     <ProjectReference Include="../../Engine/Sundex.Render3D/Sundex.Render3D.csproj"/>
+    <ProjectReference Include="../../Engine/Sundex.Scripting/Sundex.Scripting.csproj"/>
     <ProjectReference Include="../../Engine/Sundex.Engine/Sundex.Engine.csproj"/>
     <ProjectReference Include="../../Engine/Sundex.Core/Sundex.Core.csproj"/>
     <ProjectReference Include="../../Engine/RenderBackends/Sundex.Engine.Backends.Vulkan/Sundex.Engine.Backends.Vulkan.csproj"/>
@@ -27,6 +28,11 @@
     <ProjectReference Include="../../UI/Sundex.Style.DSL/Sundex.Style.DSL.csproj"/>
     <ProjectReference Include="../../UI/Sundex.Reactive/Sundex.Reactive.csproj"/>
     <ProjectReference Include="../Sundex.Cook/Sundex.Cook.csproj"/>
+  </ItemGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App"/>
+    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.5.0"/>
   </ItemGroup>
 
   <ItemGroup>

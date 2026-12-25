@@ -17,6 +17,7 @@ public sealed class PrefabChanges
     private readonly Dictionary<Guid, int> _at = [];
 
     public int Count => _entries.Count;
+    public IEnumerable<object> Ids => _at.Keys.Select(id => (object)id);
 
     public Entry this[int index]
     {

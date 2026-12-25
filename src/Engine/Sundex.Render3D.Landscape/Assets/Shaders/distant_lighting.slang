@@ -135,6 +135,7 @@ float canopySunVisibility(Sampler2DArray vistaAtlas, float3 worldPos, float3 toS
 public float distantTerrainSun(Sampler2DArray heightAtlas, float3 worldPos, int seed,
     uint levelFlags = 0u, float4 levelBounds = UnboundedLevel, float maxTerrainHeight = 332.0)
 {
+    if (SimpleShading) return 1.0;
     float fallback = 1.0 - MacroSunCoverage(worldPos);
     if (fallback <= 0.0 || DistantSunWeight(worldPos) <= 0.0)
         return 1.0;
@@ -144,6 +145,7 @@ public float distantTerrainSun(Sampler2DArray heightAtlas, float3 worldPos, int 
 public float distantGroundSun(Sampler2DArray heightAtlas, Sampler2DArray vistaAtlas, float3 worldPos, int seed, uint vistaFeatures,
     uint levelFlags = 0u, float4 levelBounds = UnboundedLevel, float maxTerrainHeight = 332.0)
 {
+    if (SimpleShading) return 1.0;
     float fallback = 1.0 - MacroSunCoverage(worldPos);
     if (fallback <= 0.0 || DistantSunWeight(worldPos) <= 0.0)
         return 1.0;
@@ -157,6 +159,7 @@ public float distantGroundSun(Sampler2DArray heightAtlas, Sampler2DArray vistaAt
 public float terrainSkyVisibility(Sampler2DArray heightAtlas, float3 worldPos, float3 terrainNormal, int seed,
     uint levelFlags = 0u, float4 levelBounds = UnboundedLevel)
 {
+    if (SimpleShading) return 1.0;
     float distance = length(worldPos.xz - Frame.CameraPosNear.xz);
     float amount = smoothstep(75.0, 150.0, distance);
     if (amount <= 0.0) return 1.0;

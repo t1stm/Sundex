@@ -73,6 +73,10 @@ internal unsafe partial class VkCommandList
         _computeDescriptorsDirty = true;
     }
 
+    // What a sliced dispatch pushes again for each slice.
+    private readonly byte[] _computeConstants = new byte[128];
+    private int _computeConstantsLength;
+
     public void PushConstants(ReadOnlySpan<byte> data)
     {
         ArgumentOutOfRangeException.ThrowIfGreaterThan(data.Length, 128);
@@ -94,6 +98,11 @@ internal unsafe partial class VkCommandList
         }
         else if (_computeShaderRes is { } compShaderRes)
         {
+            if (_computePipeline is { Sliced: true })
+            {
+                data.CopyTo(_computeConstants);
+                _computeConstantsLength = data.Length;
+            }
             fixed (byte* pData = data)
                 Vk.CmdPushConstants(MainCommandBuffer, compShaderRes.ComputePipelineLayout,
                     VkShaderStageFlagBits.ShaderStageComputeBit, 0, (uint)data.Length, pData);
@@ -171,11 +180,7 @@ internal unsafe partial class VkCommandList
             texRes = texture.Backing.Get<VkTextureResource>(device)
                      ?? texture.Backing.Set(device, new VkTextureResource(device));
             texRes.Prepare(texture, this);
-            texRes.Transition(MainCommandBuffer,
-                VkImageLayout.ImageLayoutGeneral,
-                VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit |
-                VkPipelineStageFlagBits2.PipelineStage2FragmentShaderBit,
-                VkAccessFlagBits2.Access2ShaderStorageReadBit | VkAccessFlagBits2.Access2ShaderStorageWriteBit);
+            MakeStorageWritable(texture, texRes);
         }
 
         var storageView = mip == 0 && texture.Dimension is TextureDimension.Texture2DArray
@@ -185,10 +190,19 @@ internal unsafe partial class VkCommandList
             ? texRes.View
             : texRes.GetAttachmentView(mip, 0);
         _storageImages[binding] = (storageView, texture);
-        if (texture.Usage.HasFlag(TextureUsage.Sampled))
-            _writtenStorageImages.Add(texture);
         _descriptorsDirty = true;
         _computeDescriptorsDirty = true;
+    }
+
+    private void MakeStorageWritable(GPUTexture texture, VkTextureResource resource)
+    {
+        resource.Transition(MainCommandBuffer,
+            VkImageLayout.ImageLayoutGeneral,
+            VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit |
+            VkPipelineStageFlagBits2.PipelineStage2FragmentShaderBit,
+            VkAccessFlagBits2.Access2ShaderStorageReadBit | VkAccessFlagBits2.Access2ShaderStorageWriteBit);
+        if (texture.Usage.HasFlag(TextureUsage.Sampled))
+            _writtenStorageImages.Add(texture);
     }
 
     public void SetVertexBuffer(int slot, GpuBuffer buffer, int byteOffset = 0)

@@ -53,6 +53,37 @@ uint StemPatches(uint idx)
     return CameraStemPatches(seg, Species[UnpackSpecies(seg.Meta)], TreeDraw);
 }
 
+StemForwardVertex tubeVertex(StemSegmentRecord seg, StemTube tube, uint lane, bool relief, TreeSpeciesGpu species)
+{
+    // Last frame's sway at the segment ends, for motion vectors.
+    // ponytail: the shift is blended linearly along the segment rather than re-solving the Hermite curve.
+    float3 unusedDeriv;
+    float3 prevShift0 = TreeWindSway(seg.P0, seg.V0, TreeDraw.WindAxisAmp, TreeDraw.WindPhaseTime.zwzw, unusedDeriv)
+        - tube.Sway0;
+    float3 prevShift1 = TreeWindSway(seg.P1, seg.V1, TreeDraw.WindAxisAmp, TreeDraw.WindPhaseTime.zwzw, unusedDeriv)
+        - tube.Sway1;
+
+    StemPoint p = StemTubePoint(seg, tube, lane);
+    float3 snow = StemSnowOffset(p, TreeDraw.Season);
+    // Lit as if it had no relief, which the shadow maps don't have either.
+    float3 lit = p.Position + snow;
+    if (relief) p.Position += StemRelief(seg, tube, p, species);
+    p.Position += snow;
+
+    StemForwardVertex o;
+    o.Pos = ViewClip(p.Position);
+    o.WorldPos = lit;
+    o.Normal = p.Normal - p.Along * p.RootSlope;
+    o.Tangent = cross(p.Along, p.Normal);
+    o.BarkCoord = float3(p.Angle / TwoPi, lerp(seg.V0, seg.V1, p.V), TwoPi * p.Radius);
+    o.CurrClip = ViewClipNoJitter(p.Position);
+    o.PrevClip = PrevViewClip(p.Position + lerp(prevShift0, prevShift1, p.V));
+    o.Meta = seg.Meta;
+    o.SeedHash = seg.SeedHash;
+    o.RestPos = lit - lerp(tube.Sway0, tube.Sway1, p.V);
+    return o;
+}
+
 [shader("mesh")]
 [outputtopology("triangle")]
 [numthreads(64, 1, 1)]
@@ -78,39 +109,20 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, STEM_PAYLOA
     }
     SetMeshOutputCounts(tube.VertexCount, tube.TriangleCount);
 
-    // Last frame's sway at the segment ends, for motion vectors.
-    // ponytail: the shift is blended linearly along the segment rather than re-solving the Hermite curve.
-    float3 unusedDeriv;
-    float3 prevShift0 = TreeWindSway(seg.P0, seg.V0, TreeDraw.WindAxisAmp, TreeDraw.WindPhaseTime.zwzw, unusedDeriv)
-        - tube.Sway0;
-    float3 prevShift1 = TreeWindSway(seg.P1, seg.V1, TreeDraw.WindAxisAmp, TreeDraw.WindPhaseTime.zwzw, unusedDeriv)
-        - tube.Sway1;
-
-    if (lane < tube.VertexCount)
-    {
-        StemPoint p = StemTubePoint(seg, tube, lane);
-        float3 snow = StemSnowOffset(p, TreeDraw.Season);
-        // Lit as if it had no relief, which the shadow maps don't have either.
-        float3 lit = p.Position + snow;
-        if (relief) p.Position += StemRelief(seg, tube, p, species);
-        p.Position += snow;
-
-        StemForwardVertex o;
-        o.Pos = ViewClip(p.Position);
-        o.WorldPos = lit;
-        o.Normal = p.Normal - p.Along * p.RootSlope;
-        o.Tangent = cross(p.Along, p.Normal);
-        o.BarkCoord = float3(p.Angle / TwoPi, lerp(seg.V0, seg.V1, p.V), TwoPi * p.Radius);
-        o.CurrClip = ViewClipNoJitter(p.Position);
-        o.PrevClip = PrevViewClip(p.Position + lerp(prevShift0, prevShift1, p.V));
-        o.Meta = seg.Meta;
-        o.SeedHash = seg.SeedHash;
-        o.RestPos = lit - lerp(tube.Sway0, tube.Sway1, p.V);
-        verts[lane] = o;
-    }
+    if (lane < tube.VertexCount) verts[lane] = tubeVertex(seg, tube, lane, relief, species);
 
     for (uint t = lane; t < tube.TriangleCount; t += 64u)
         tris[t] = StemTubeTriangle(tube, t);
+}
+
+// The same group as one instance, for GPUs without mesh shaders.
+[shader("vertex")]
+StemForwardVertex vertexMain(uint vertex : SV_VertexID, uint group : SV_InstanceID)
+{
+    StemSegmentRecord seg = Segments[DrawnStem(group)];
+    StemTube tube = CameraStemTube(seg, false, TreeDraw);
+    tube.FitGrid();
+    return tubeVertex(seg, tube, tube.GridVertex(vertex, GridSides), false, Species[UnpackSpecies(seg.Meta)]);
 }
 
 [shader("fragment")]
@@ -138,7 +150,17 @@ TreeForwardOutput fragmentMain(StemForwardVertex i)
     float fade = 1.0 - smoothstep(40.0, 90.0, distance);
     float ao = 1.0;
     float sunVisibility = 1.0;
-    if (fade > 0.0)
+    if (SimpleShading)
+    {
+        if (HasBakedBark(sp.BarkVariant))
+        {
+            BakedBark baked = SampleBakedBark(sp.BarkVariant, barkUv, barkUvDx, barkUvDy, 1.0);
+            float3 weathered = s.BaseColor * lerp(0.95, 2.3, baked.Tone);
+            s.BaseColor = lerp(s.BaseColor, lerp(s.BaseColor * 0.45, weathered, smoothstep(0.22, 0.78, baked.Height)), fade);
+            ao = lerp(1.0, baked.Occlusion, fade);
+        }
+    }
+    else if (fade > 0.0)
     {
         float3 t = normalize(i.Tangent - s.Normal * dot(s.Normal, i.Tangent));
         BakedBark baked = (BakedBark)0;
@@ -163,7 +185,7 @@ TreeForwardOutput fragmentMain(StemForwardVertex i)
     float snowW = seasonSnowWeight(season);
     float autumnW = seasonAutumnWeight(season);
     float rtGiWeight = ((Frame.RtGiFlags & 1u) != 0u) ? (1.0 - smoothstep(95.0, 125.0, distance)) : 0.0;
-    if (trunk && i.BarkCoord.y < RootSoilHeight + 1.0 && distance < 52.0)
+    if (!SimpleShading && trunk && i.BarkCoord.y < RootSoilHeight + 1.0 && distance < 52.0)
     {
         float groundY = sampleClipmapHeight(HeightAtlas, i.WorldPos.xz, 0u);
         float aboveGround = max(0.0, i.WorldPos.y - groundY);
@@ -217,7 +239,7 @@ TreeForwardOutput fragmentMain(StemForwardVertex i)
     TreeForwardOutput o;
     float distantSun = distantTerrainSun(HeightAtlas, i.WorldPos, TreeDraw.TerrainSeed);
     // Subtle seasonal indirect bounce inside sunlit stands (fallback only; RTGI computes real bounce).
-    if (rtGiWeight < 0.999)
+    if (!SimpleShading && rtGiWeight < 0.999)
     {
         float3 sunL = -normalize(Frame.SunDirIntensity.xyz);
         float sunUp = smoothstep(0.0, 0.35, sunL.y);

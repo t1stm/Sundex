@@ -33,6 +33,8 @@ internal sealed class MiniaudioDevice : AudioDevice
     public override double LatencySeconds => Native.DeviceLatency(_handle);
     public override bool Suspended => Native.DeviceSuspended(_handle) != 0;
 
+    public override void SetPaused(bool paused) => Native.DeviceSetPaused(_handle, paused ? 1 : 0);
+
     public override float Volume
     {
         get => Volatile.Read(ref field);

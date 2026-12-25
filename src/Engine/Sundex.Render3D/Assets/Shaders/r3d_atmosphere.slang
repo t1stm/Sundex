@@ -42,7 +42,7 @@ public struct AtmosphereUniforms
     public float4 SunDirIntensity;   // xyz = direction light travels (toward ground), w = sunIntensity
     public float4 SunColorCoverage;  // rgb = sunColor, w = cloudCoverage
     public float4 CloudLayer;        // x = altitude, y = thickness, z = density
-    public float4 CloudWindOffset;   // xy = accumulated wind offset XZ (m), z = 1 when clouds behind geometry are needed too
+    public float4 CloudWindOffset;   // xy = accumulated wind offset XZ (m), z = 1 when clouds behind geometry are needed too, w = samples per view ray
     public float4 ScreenAndFrame;    // xy = cloudTexSize, z = frameIndex, w = resetFlag
     public float4 PrevCameraPos;
     public float4 WindDelta;        // xy = current minus previous wind offset XZ (m)
@@ -293,7 +293,7 @@ public float3 ApplyAerialPerspective(
 
     float3 toPoint = worldPos - camPos;
     float dist = length(toPoint);
-    if (dist <= 0.5) return color;
+    if (dist <= 45.0) return color; // where nearMask starts
     float3 rayDir = toPoint / dist;
 
     // Analytic exponential height fog optical depth along the ray.

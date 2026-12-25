@@ -10,7 +10,9 @@ internal unsafe partial class VkTextureResource
     {
         Width = texture.Width;
         Height = texture.Height;
-        VkFormat = MapTextureFormat(texture.Format);
+        _unpacks = !vk.SamplesBlocks && BlockDecoder.Unpacked(texture.Format) != texture.Format;
+        _format = texture.Format;
+        VkFormat = MapTextureFormat(_unpacks ? BlockDecoder.Unpacked(texture.Format) : texture.Format);
         IsDepth = texture.Format is TextureFormat.Depth16Unorm or TextureFormat.Depth32Float or TextureFormat.Depth32FloatStencil8;
         Aspect = texture.Format switch
         {

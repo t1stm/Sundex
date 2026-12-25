@@ -101,6 +101,12 @@
                 <button id="add-component-btn" class="full-btn" on.click="{b => Context.OnAddComponentMenu?.Invoke(b)}">
                   <label class="btn-small" value="+ Add Component"/>
                 </button>
+                <label class="section-title" value="Graphs"/>
+                <label class="hint" value="Node graphs that run on the object while the level runs."/>
+                <flex id="object-graphs-host" class="list-col" ref="Context.Graphs.ObjectGraphs"/>
+                <button id="add-graph-btn" class="full-btn" on.click="{b => Context.Graphs.OnAddToObject?.Invoke(b)}">
+                  <label class="btn-small" value="+ Add Graph"/>
+                </button>
                 <label class="section-title" value="Properties"/>
                 <label class="hint" value="Data for game code, which reads it from the entity's EntityMeta.Properties. A value that is JSON stays JSON; anything else is text."/>
                 <each items="{Context.ObjProperties.Value}" as="prop" key="{prop.Key}">
@@ -489,6 +495,12 @@
                   </button>
                 </flex>
                 <flex class="prop-row">
+                  <label class="prop-label" value="Height"/>
+                  <button class="mode-btn" on.click="{() => Context.OnPickMaterialTexture?.Invoke(&quot;height&quot;)}">
+                    <label class="btn-small" value="{Context.MatHeightTex.Value.Length > 0 ? System.IO.Path.GetFileName(Context.MatHeightTex.Value) : &quot;Pick...&quot;}"/>
+                  </button>
+                </flex>
+                <flex class="prop-row">
                   <label class="prop-label" value="Tile (m)"/>
                   <scrub-field class="prop-num" min="0.25" max="20" step="0.1" value="{Context.MatTileMeters.Value}"
                                on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) { Context.MatTileMeters.Value = v; Context.NotifyMaterialSliderChanged(); } }}"/>
@@ -510,6 +522,11 @@
                 <label class="prop-label" value="Grass"/>
                 <scrub-field class="prop-num" min="0" max="1" step="0.01" value="{Context.MatGrass.Value}"
                              on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) { Context.MatGrass.Value = v; Context.NotifyMaterialSliderChanged(); } }}"/>
+              </flex>
+              <flex class="prop-row">
+                <label class="prop-label" value="Grass height"/>
+                <scrub-field class="prop-num" min="0.08" max="2" step="0.01" value="{Context.MatGrassHeight.Value}"
+                             on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) { Context.MatGrassHeight.Value = v; Context.NotifyMaterialSliderChanged(); } }}"/>
               </flex>
               <flex class="prop-row">
                 <label class="prop-label" value="Trees"/>
@@ -591,11 +608,111 @@
 
             <!-- SPLINE TAB -->
             <if condition="{Context.RightTab.Value == &quot;spline&quot;}">
-              <label class="section-title" value="Spline authoring"/>
-              <button class="full-btn" on.click="{() => Context.OnNewSpline?.Invoke()}">
-                <label class="btn-small" value="+ New spline"/>
-              </button>
-              <if condition="{Context.HasActiveSpline.Value}">
+              <flex class="mode-row">
+                <button class="mode-btn" class.active="{!Context.EditsJunctions.Value}" on.click="{() => Context.EditsJunctions.Value = false}"><label class="btn-small" value="Splines"/></button>
+                <button class="mode-btn" class.active="{Context.EditsJunctions.Value}" on.click="{() => { Context.EditsJunctions.Value = true; Context.SelectTool(EditorTool.Spline); }}"><label class="btn-small" value="Connect lanes"/></button>
+              </flex>
+              <if condition="{Context.EditsJunctions.Value &amp;&amp; !Context.HasLaneEnd.Value}">
+                <label class="hint" value="Click the end of a lane, then where it should lead."/>
+              </if>
+              <if condition="{Context.EditsJunctions.Value &amp;&amp; !Context.HasLaneEnd.Value &amp;&amp; !Context.HasJunction.Value}">
+                <flex class="prop-row">
+                  <flex class="mark mark-end"><label class="mark-number mark-number-dark" value="1"/></flex>
+                  <label class="arm-name-text" value="A lane ends here"/>
+                </flex>
+                <flex class="prop-row">
+                  <flex class="mark mark-start"><label class="mark-number" value="1"/></flex>
+                  <label class="arm-name-text" value="A lane starts here"/>
+                </flex>
+                <flex class="prop-row">
+                  <flex class="mark mark-open"><label class="mark-number mark-number-dark" value="1"/></flex>
+                  <label class="arm-name-text" value="Leads nowhere yet"/>
+                </flex>
+                <label class="hint" value="Click a ring to choose who goes first there, the turns and the crosswalks. A dashed ring makes a junction of the roads that end around it."/>
+              </if>
+              <if condition="{Context.EditsJunctions.Value &amp;&amp; Context.HasLaneEnd.Value}">
+                <flex class="prop-row">
+                  <flex class="arm-name"><clipped-label class="lane-end-name" value="{Context.LaneEndName.Value}"/></flex>
+                </flex>
+                <label class="hint" value="{Context.LaneEndHint.Value}"/>
+                <each items="{Context.LaneLinks.Value}" as="link" key="{link}">
+                  <flex class="prop-row">
+                    <flex class="arm-name"><clipped-label class="arm-name-text" value="{link.Name}"/></flex>
+                    <button class="tree-flag" on.click="{() => Context.OnDisconnectLane?.Invoke(link.Index)}"><label class="icon-ink lane-icon" value="{EditorIcons.Close}"/></button>
+                  </flex>
+                </each>
+                <if condition="{Context.LaneEndHasWays.Value}">
+                  <flex class="mode-row">
+                    <button class="mode-btn" class.active="{!Context.LaneEndIsChosen.Value}" on.click="{() => Context.OnLeaveLaneToRoads?.Invoke()}"><label class="btn-small" value="Automatic"/></button>
+                    <button class="mode-btn" on.click="{() => Context.OnCloseLane?.Invoke()}"><label class="btn-small" value="Close lane"/></button>
+                  </flex>
+                </if>
+                <label class="hint" value="Clicking a road connects the lane there. Esc lets go of the lane."/>
+              </if>
+              <if condition="{Context.EditsJunctions.Value &amp;&amp; Context.HasJunction.Value &amp;&amp; !Context.HasLaneEnd.Value}">
+                <label class="section-title" value="Junction"/>
+                <label class="hint" value="{Context.JunctionSummary.Value}"/>
+                <flex class="mode-row">
+                  <button class="mode-btn preset-btn" class.active="{Context.Junction.Value.Control == global::Sundex.Render3D.Landscape.Levels.JunctionControl.Auto}" on.click="{() => Context.OnEditJunction?.Invoke(j => j with { Control = global::Sundex.Render3D.Landscape.Levels.JunctionControl.Auto })}"><label class="btn-small" value="Auto"/></button>
+                  <button class="mode-btn preset-btn" class.active="{Context.Junction.Value.Control == global::Sundex.Render3D.Landscape.Levels.JunctionControl.None}" on.click="{() => Context.OnEditJunction?.Invoke(j => j with { Control = global::Sundex.Render3D.Landscape.Levels.JunctionControl.None })}"><label class="btn-small" value="None"/></button>
+                  <button class="mode-btn preset-btn" class.active="{Context.Junction.Value.Control == global::Sundex.Render3D.Landscape.Levels.JunctionControl.Yield}" on.click="{() => Context.OnEditJunction?.Invoke(j => j with { Control = global::Sundex.Render3D.Landscape.Levels.JunctionControl.Yield })}"><label class="btn-small" value="Yield"/></button>
+                  <button class="mode-btn preset-btn" class.active="{Context.Junction.Value.Control == global::Sundex.Render3D.Landscape.Levels.JunctionControl.Stop}" on.click="{() => Context.OnEditJunction?.Invoke(j => j with { Control = global::Sundex.Render3D.Landscape.Levels.JunctionControl.Stop })}"><label class="btn-small" value="Stop"/></button>
+                  <button class="mode-btn preset-btn" class.active="{Context.Junction.Value.Control == global::Sundex.Render3D.Landscape.Levels.JunctionControl.Signals}" on.click="{() => Context.OnEditJunction?.Invoke(j => j with { Control = global::Sundex.Render3D.Landscape.Levels.JunctionControl.Signals })}"><label class="btn-small" value="Signals"/></button>
+                </flex>
+                <flex class="mode-row">
+                  <button class="mode-btn" class.active="{Context.Junction.Value.StopLines}" on.click="{() => Context.OnEditJunction?.Invoke(j => j with { StopLines = !j.StopLines })}"><label class="btn-small" value="Stop lines"/></button>
+                  <button class="mode-btn" class.active="{Context.Junction.Value.GuideLines}" on.click="{() => Context.OnEditJunction?.Invoke(j => j with { GuideLines = !j.GuideLines })}"><label class="btn-small" value="Guide lines"/></button>
+                </flex>
+                <flex class="prop-row">
+                  <label class="prop-label" value="Arrows"/>
+                  <button class="mode-btn preset-btn" class.active="{Context.Junction.Value.Arrows is null}" on.click="{() => Context.OnEditJunction?.Invoke(j => j with { Arrows = null })}"><label class="btn-small" value="Auto"/></button>
+                  <button class="mode-btn preset-btn" class.active="{Context.Junction.Value.Arrows is true}" on.click="{() => Context.OnEditJunction?.Invoke(j => j with { Arrows = true })}"><label class="btn-small" value="On"/></button>
+                  <button class="mode-btn preset-btn" class.active="{Context.Junction.Value.Arrows is false}" on.click="{() => Context.OnEditJunction?.Invoke(j => j with { Arrows = false })}"><label class="btn-small" value="Off"/></button>
+                </flex>
+                <label class="section-title" value="Turns and crosswalks"/>
+                <each items="{Context.JunctionArms.Value}" as="arm" key="{arm}">
+                  <flex class="prop-row">
+                    <label class="arm-way" value="{arm.Direction}"/>
+                    <flex class="arm-name">
+                      <clipped-label class="arm-name-text" value="{arm.Name}"/>
+                    </flex>
+                    <if condition="{(arm.There &amp; global::Sundex.Render3D.Landscape.Levels.RoadTurns.Left) != 0}">
+                      <button class="tree-flag" class.turn-off="{(arm.Allowed &amp; global::Sundex.Render3D.Landscape.Levels.RoadTurns.Left) == 0}" on.click="{() => Context.OnToggleTurn?.Invoke(arm.Index, global::Sundex.Render3D.Landscape.Levels.RoadTurns.Left)}"><label class="icon-ink lane-icon" value="{EditorState.TurnIcon(global::Sundex.Render3D.Landscape.Levels.RoadTurns.Left)}"/></button>
+                    </if>
+                    <if condition="{(arm.There &amp; global::Sundex.Render3D.Landscape.Levels.RoadTurns.Through) != 0}">
+                      <button class="tree-flag" class.turn-off="{(arm.Allowed &amp; global::Sundex.Render3D.Landscape.Levels.RoadTurns.Through) == 0}" on.click="{() => Context.OnToggleTurn?.Invoke(arm.Index, global::Sundex.Render3D.Landscape.Levels.RoadTurns.Through)}"><label class="icon-ink lane-icon" value="{EditorState.TurnIcon(global::Sundex.Render3D.Landscape.Levels.RoadTurns.Through)}"/></button>
+                    </if>
+                    <if condition="{(arm.There &amp; global::Sundex.Render3D.Landscape.Levels.RoadTurns.Right) != 0}">
+                      <button class="tree-flag" class.turn-off="{(arm.Allowed &amp; global::Sundex.Render3D.Landscape.Levels.RoadTurns.Right) == 0}" on.click="{() => Context.OnToggleTurn?.Invoke(arm.Index, global::Sundex.Render3D.Landscape.Levels.RoadTurns.Right)}"><label class="icon-ink lane-icon" value="{EditorState.TurnIcon(global::Sundex.Render3D.Landscape.Levels.RoadTurns.Right)}"/></button>
+                    </if>
+                    <button class="tree-flag" class.turn-off="{!arm.HasCrosswalk}" on.click="{() => Context.OnToggleCrosswalk?.Invoke(arm.Index)}"><label class="icon-ink lane-icon" value="{EditorIcons.Crosswalk}"/></button>
+                  </flex>
+                </each>
+                <label class="section-title" value="Lanes only for turning"/>
+                <each items="{Context.JunctionArms.Value}" as="arm" key="{arm}">
+                  <flex class="prop-row">
+                    <label class="arm-way" value="{arm.Direction}"/>
+                    <flex class="arm-name">
+                      <clipped-label class="arm-name-text" value="{arm.Name}"/>
+                    </flex>
+                    <if condition="{(arm.There &amp; global::Sundex.Render3D.Landscape.Levels.RoadTurns.Left) != 0}">
+                      <button class="tree-flag" class.turn-off="{(arm.TurnLanes &amp; global::Sundex.Render3D.Landscape.Levels.RoadTurns.Left) == 0}" on.click="{() => Context.OnToggleTurnLane?.Invoke(arm.Index, global::Sundex.Render3D.Landscape.Levels.RoadTurns.Left)}"><label class="icon-ink lane-icon" value="{EditorState.TurnIcon(global::Sundex.Render3D.Landscape.Levels.RoadTurns.Left)}"/></button>
+                    </if>
+                    <if condition="{(arm.There &amp; global::Sundex.Render3D.Landscape.Levels.RoadTurns.Right) != 0}">
+                      <button class="tree-flag" class.turn-off="{(arm.TurnLanes &amp; global::Sundex.Render3D.Landscape.Levels.RoadTurns.Right) == 0}" on.click="{() => Context.OnToggleTurnLane?.Invoke(arm.Index, global::Sundex.Render3D.Landscape.Levels.RoadTurns.Right)}"><label class="icon-ink lane-icon" value="{EditorState.TurnIcon(global::Sundex.Render3D.Landscape.Levels.RoadTurns.Right)}"/></button>
+                    </if>
+                  </flex>
+                </each>
+                <button class="full-btn danger-btn" on.click="{() => Context.OnResetJunction?.Invoke()}">
+                  <label class="btn-small" value="Reset junction"/>
+                </button>
+              </if>
+              <if condition="{!Context.EditsJunctions.Value}">
+                <button class="full-btn" on.click="{() => Context.OnNewSpline?.Invoke()}">
+                  <label class="btn-small" value="+ New spline"/>
+                </button>
+              </if>
+              <if condition="{Context.HasActiveSpline.Value &amp;&amp; !Context.EditsJunctions.Value}">
                 <flex class="prop-row">
                   <label class="prop-label" value="Name"/>
                   <text-input class="prop-text" value="{Context.ActiveSplineName.Value}"
@@ -613,7 +730,7 @@
                 </flex>
                 <flex class="prop-row">
                   <label class="prop-label" value="Width (m)"/>
-                  <scrub-field class="prop-num" min="0.5" max="24" step="0.1" value="{Context.ActiveSplineWidth.Value}"
+                  <scrub-field class="prop-num" min="0.5" max="60" step="0.1" value="{Context.ActiveSplineWidth.Value}"
                                on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) { Context.ActiveSplineWidth.Value = v; Context.OnSplinePropertiesChanged?.Invoke(); } }}"/>
                 </flex>
                 <flex class="prop-row">
@@ -659,21 +776,99 @@
                       <label class="icon hud-chevron" value="{EditorIcons.ChevronDown}"/>
                     </button>
                   </flex>
-                  <flex class="prop-row">
-                    <label class="prop-label" value="Lanes"/>
-                    <scrub-field class="prop-num" min="1" max="8" step="1" value="{(double)Context.ActiveRoad.Value!.Lanes}"
-                                 on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) Context.OnEditRoad?.Invoke(r => r with { Lanes = (int)System.Math.Round(v) }); }}"/>
+                  <if condition="{Context.EndRoadLanes.Value.Count &gt; 0}">
+                    <label class="section-title" value="Lane at this end"/>
+                    <label class="hint" value="{$&quot;Of {Context.EndRoadName.Value}. Drag the end onto a lane, or click one here.&quot;}"/>
+                    <flex class="lane-strip">
+                      <each items="{System.Linq.Enumerable.Range(0, Context.EndRoadLanes.Value.Count)}" as="index" key="{index}">
+                        <button class="lane" class.lane-bus="{Context.EndLaneAt(index).Kind == global::Sundex.Render3D.Landscape.Levels.RoadLaneKind.Bus}" class.lane-bike="{Context.EndLaneAt(index).Kind == global::Sundex.Render3D.Landscape.Levels.RoadLaneKind.Bike}"
+                                class.lane-parking="{Context.EndLaneAt(index).Kind == global::Sundex.Render3D.Landscape.Levels.RoadLaneKind.Parking}" class.lane-median="{Context.EndLaneAt(index).Kind == global::Sundex.Render3D.Landscape.Levels.RoadLaneKind.Median}" class.lane-emergency="{Context.EndLaneAt(index).Kind == global::Sundex.Render3D.Landscape.Levels.RoadLaneKind.Emergency}"
+                                class.lane-on="{Context.EndLane.Value &gt;= 0 &amp;&amp; index &gt;= Context.EndLane.Value &amp;&amp; index &lt; Context.EndLane.Value + Context.EndLaneCount.Value}" grow="{System.Math.Max(2.2f, Context.EndLaneAt(index).Width)}"
+                                on.click="{() => Context.OnTakeLane?.Invoke(index)}">
+                          <label class="icon-ink lane-icon" value="{EditorState.LaneWay(Context.EndLaneAt(index))}"/>
+                          <label class="icon lane-icon" value="{EditorState.LaneIcon(Context.EndLaneAt(index).Kind)}"/>
+                        </button>
+                      </each>
+                    </flex>
+                    <button class="full-btn" class.active="{Context.EndLane.Value &lt; 0}" on.click="{() => Context.OnTakeLane?.Invoke(null)}">
+                      <label class="btn-small" value="Leave it to the roads"/>
+                    </button>
+                  </if>
+                  <label class="section-title" value="Lanes"/>
+                  <flex class="lane-strip">
+                    <each items="{System.Linq.Enumerable.Range(0, Context.Lanes.Value.Count)}" as="index" key="{index}">
+                      <button class="lane" class.lane-bus="{Context.LaneAt(index).Kind == global::Sundex.Render3D.Landscape.Levels.RoadLaneKind.Bus}" class.lane-bike="{Context.LaneAt(index).Kind == global::Sundex.Render3D.Landscape.Levels.RoadLaneKind.Bike}"
+                              class.lane-parking="{Context.LaneAt(index).Kind == global::Sundex.Render3D.Landscape.Levels.RoadLaneKind.Parking}" class.lane-median="{Context.LaneAt(index).Kind == global::Sundex.Render3D.Landscape.Levels.RoadLaneKind.Median}" class.lane-emergency="{Context.LaneAt(index).Kind == global::Sundex.Render3D.Landscape.Levels.RoadLaneKind.Emergency}"
+                              class.lane-on="{Context.SelectedLane.Value == index}" grow="{System.Math.Max(2.2f, Context.LaneAt(index).Width)}"
+                              on.click="{() => Context.SelectedLane.Value = Context.SelectedLane.Peek == index ? -1 : index}">
+                        <label class="icon-ink lane-icon" value="{EditorState.LaneWay(Context.LaneAt(index))}"/>
+                        <label class="icon lane-icon" value="{EditorState.LaneIcon(Context.LaneAt(index).Kind)}"/>
+                      </button>
+                    </each>
                   </flex>
-                  <label class="hint" value="Centre line"/>
                   <flex class="mode-row">
-                    <button class="mode-btn" class.active="{Context.ActiveRoad.Value!.CentreLine == global::Sundex.Render3D.Landscape.Levels.RoadCentreLine.None}" on.click="{() => Context.OnEditRoad?.Invoke(r => r with { CentreLine = global::Sundex.Render3D.Landscape.Levels.RoadCentreLine.None })}"><label class="btn-small" value="None"/></button>
-                    <button class="mode-btn" class.active="{Context.ActiveRoad.Value!.CentreLine == global::Sundex.Render3D.Landscape.Levels.RoadCentreLine.Dashed}" on.click="{() => Context.OnEditRoad?.Invoke(r => r with { CentreLine = global::Sundex.Render3D.Landscape.Levels.RoadCentreLine.Dashed })}"><label class="btn-small" value="Dashed"/></button>
-                    <button class="mode-btn" class.active="{Context.ActiveRoad.Value!.CentreLine == global::Sundex.Render3D.Landscape.Levels.RoadCentreLine.Solid}" on.click="{() => Context.OnEditRoad?.Invoke(r => r with { CentreLine = global::Sundex.Render3D.Landscape.Levels.RoadCentreLine.Solid })}"><label class="btn-small" value="Solid"/></button>
-                    <button class="mode-btn" class.active="{Context.ActiveRoad.Value!.CentreLine == global::Sundex.Render3D.Landscape.Levels.RoadCentreLine.Double}" on.click="{() => Context.OnEditRoad?.Invoke(r => r with { CentreLine = global::Sundex.Render3D.Landscape.Levels.RoadCentreLine.Double })}"><label class="btn-small" value="Double"/></button>
+                    <button class="mode-btn" on.click="{b => Context.OnLaneLayoutMenu?.Invoke(b)}">
+                      <label class="btn-small" value="Layout"/>
+                      <label class="icon hud-chevron" value="{EditorIcons.ChevronDown}"/>
+                    </button>
+                    <button class="mode-btn" on.click="{() => Context.OnAddLane?.Invoke()}"><label class="btn-small" value="+ Lane"/></button>
                   </flex>
+                  <button class="full-btn" class.active="{Context.HasEmergencyLane()}" on.click="{() => Context.OnToggleEmergencyLanes?.Invoke()}">
+                    <label class="btn-small" value="Emergency lane, whole road"/>
+                  </button>
+                  <if condition="{Context.SelectedLane.Value &gt;= 0 &amp;&amp; Context.SelectedLane.Value &lt; Context.Lanes.Value.Count}">
+                    <flex class="mode-row">
+                      <button class="mode-btn preset-btn" class.active="{Context.LaneAt(Context.SelectedLane.Value).Kind == global::Sundex.Render3D.Landscape.Levels.RoadLaneKind.Car}" on.click="{() => Context.OnEditLane?.Invoke(l => global::Sundex.Editor.Terrain.LaneTool.As(l, global::Sundex.Render3D.Landscape.Levels.RoadLaneKind.Car))}"><label class="icon-ink lane-icon" value="{EditorIcons.Car}"/></button>
+                      <button class="mode-btn preset-btn" class.active="{Context.LaneAt(Context.SelectedLane.Value).Kind == global::Sundex.Render3D.Landscape.Levels.RoadLaneKind.Bus}" on.click="{() => Context.OnEditLane?.Invoke(l => global::Sundex.Editor.Terrain.LaneTool.As(l, global::Sundex.Render3D.Landscape.Levels.RoadLaneKind.Bus))}"><label class="icon-ink lane-icon" value="{EditorIcons.Bus}"/></button>
+                      <button class="mode-btn preset-btn" class.active="{Context.LaneAt(Context.SelectedLane.Value).Kind == global::Sundex.Render3D.Landscape.Levels.RoadLaneKind.Bike}" on.click="{() => Context.OnEditLane?.Invoke(l => global::Sundex.Editor.Terrain.LaneTool.As(l, global::Sundex.Render3D.Landscape.Levels.RoadLaneKind.Bike))}"><label class="icon-ink lane-icon" value="{EditorIcons.Bike}"/></button>
+                      <button class="mode-btn preset-btn" class.active="{Context.LaneAt(Context.SelectedLane.Value).Kind == global::Sundex.Render3D.Landscape.Levels.RoadLaneKind.Parking}" on.click="{() => Context.OnEditLane?.Invoke(l => global::Sundex.Editor.Terrain.LaneTool.As(l, global::Sundex.Render3D.Landscape.Levels.RoadLaneKind.Parking))}"><label class="icon-ink lane-icon" value="{EditorIcons.Parking}"/></button>
+                      <button class="mode-btn preset-btn" class.active="{Context.LaneAt(Context.SelectedLane.Value).Kind == global::Sundex.Render3D.Landscape.Levels.RoadLaneKind.Median}" on.click="{() => Context.OnEditLane?.Invoke(l => global::Sundex.Editor.Terrain.LaneTool.As(l, global::Sundex.Render3D.Landscape.Levels.RoadLaneKind.Median))}"><label class="icon-ink lane-icon" value="{EditorIcons.Median}"/></button>
+                      <button class="mode-btn preset-btn" class.active="{Context.LaneAt(Context.SelectedLane.Value).Kind == global::Sundex.Render3D.Landscape.Levels.RoadLaneKind.Emergency}" on.click="{() => Context.OnEditLane?.Invoke(l => global::Sundex.Editor.Terrain.LaneTool.As(l, global::Sundex.Render3D.Landscape.Levels.RoadLaneKind.Emergency))}"><label class="icon-ink lane-icon" value="{EditorIcons.Emergency}"/></button>
+                    </flex>
+                    <flex class="prop-row">
+                      <label class="prop-label" value="Width (m)"/>
+                      <scrub-field class="prop-num" min="0.5" max="12" step="0.05" value="{System.Math.Round(Context.LaneAt(Context.SelectedLane.Value).Width, 3)}"
+                                   on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) Context.OnEditLane?.Invoke(l => System.Math.Abs(l.Width - v) &lt; 0.0006 ? l : l with { Width = (float)v }); }}"/>
+                    </flex>
+                    <if condition="{Context.LaneAt(Context.SelectedLane.Value).IsDriven}">
+                      <flex class="prop-row">
+                        <label class="prop-label" value="Way"/>
+                        <button class="mode-btn preset-btn" class.active="{Context.LaneAt(Context.SelectedLane.Value).Direction == global::Sundex.Render3D.Landscape.Levels.RoadLaneDirection.Forward}" on.click="{() => Context.OnEditLane?.Invoke(l => l with { Direction = global::Sundex.Render3D.Landscape.Levels.RoadLaneDirection.Forward })}"><label class="icon-ink lane-icon" value="{EditorIcons.Forward}"/></button>
+                        <button class="mode-btn preset-btn" class.active="{Context.LaneAt(Context.SelectedLane.Value).Direction == global::Sundex.Render3D.Landscape.Levels.RoadLaneDirection.Backward}" on.click="{() => Context.OnEditLane?.Invoke(l => l with { Direction = global::Sundex.Render3D.Landscape.Levels.RoadLaneDirection.Backward })}"><label class="icon-ink lane-icon" value="{EditorIcons.Backward}"/></button>
+                        <button class="mode-btn preset-btn" class.active="{Context.LaneAt(Context.SelectedLane.Value).Direction == global::Sundex.Render3D.Landscape.Levels.RoadLaneDirection.Both}" on.click="{() => Context.OnEditLane?.Invoke(l => l with { Direction = global::Sundex.Render3D.Landscape.Levels.RoadLaneDirection.Both })}"><label class="icon-ink lane-icon" value="{EditorIcons.BothWays}"/></button>
+                      </flex>
+                      <flex class="prop-row">
+                        <label class="prop-label" value="Turns"/>
+                        <button class="mode-btn preset-btn" class.active="{(Context.LaneAt(Context.SelectedLane.Value).Turns &amp; global::Sundex.Render3D.Landscape.Levels.RoadTurns.Left) != 0}" on.click="{() => Context.OnEditLane?.Invoke(l => l with { Turns = l.Turns ^ global::Sundex.Render3D.Landscape.Levels.RoadTurns.Left })}"><label class="icon-ink lane-icon" value="{EditorIcons.TurnLeft}"/></button>
+                        <button class="mode-btn preset-btn" class.active="{(Context.LaneAt(Context.SelectedLane.Value).Turns &amp; global::Sundex.Render3D.Landscape.Levels.RoadTurns.Through) != 0}" on.click="{() => Context.OnEditLane?.Invoke(l => l with { Turns = l.Turns ^ global::Sundex.Render3D.Landscape.Levels.RoadTurns.Through })}"><label class="icon-ink lane-icon" value="{EditorIcons.Forward}"/></button>
+                        <button class="mode-btn preset-btn" class.active="{(Context.LaneAt(Context.SelectedLane.Value).Turns &amp; global::Sundex.Render3D.Landscape.Levels.RoadTurns.Right) != 0}" on.click="{() => Context.OnEditLane?.Invoke(l => l with { Turns = l.Turns ^ global::Sundex.Render3D.Landscape.Levels.RoadTurns.Right })}"><label class="icon-ink lane-icon" value="{EditorIcons.TurnRight}"/></button>
+                        <button class="mode-btn preset-btn" class.active="{(Context.LaneAt(Context.SelectedLane.Value).Turns &amp; global::Sundex.Render3D.Landscape.Levels.RoadTurns.UTurn) != 0}" on.click="{() => Context.OnEditLane?.Invoke(l => l with { Turns = l.Turns ^ global::Sundex.Render3D.Landscape.Levels.RoadTurns.UTurn })}"><label class="icon-ink lane-icon" value="{EditorIcons.TurnBack}"/></button>
+                      </flex>
+                    </if>
+                    <if condition="{Context.SelectedLane.Value &lt; Context.Lanes.Value.Count - 1}">
+                      <label class="hint" value="Line to its right"/>
+                      <flex class="mode-row">
+                        <button class="mode-btn preset-btn" class.active="{Context.LaneAt(Context.SelectedLane.Value).Line == global::Sundex.Render3D.Landscape.Levels.RoadLine.Auto}" on.click="{() => Context.OnEditLane?.Invoke(l => l with { Line = global::Sundex.Render3D.Landscape.Levels.RoadLine.Auto })}"><label class="btn-small" value="Auto"/></button>
+                        <button class="mode-btn preset-btn" class.active="{Context.LaneAt(Context.SelectedLane.Value).Line == global::Sundex.Render3D.Landscape.Levels.RoadLine.None}" on.click="{() => Context.OnEditLane?.Invoke(l => l with { Line = global::Sundex.Render3D.Landscape.Levels.RoadLine.None })}"><label class="btn-small" value="None"/></button>
+                        <button class="mode-btn preset-btn" class.active="{Context.LaneAt(Context.SelectedLane.Value).Line == global::Sundex.Render3D.Landscape.Levels.RoadLine.Dashed}" on.click="{() => Context.OnEditLane?.Invoke(l => l with { Line = global::Sundex.Render3D.Landscape.Levels.RoadLine.Dashed })}"><label class="btn-small" value="Dashed"/></button>
+                        <button class="mode-btn preset-btn" class.active="{Context.LaneAt(Context.SelectedLane.Value).Line == global::Sundex.Render3D.Landscape.Levels.RoadLine.Solid}" on.click="{() => Context.OnEditLane?.Invoke(l => l with { Line = global::Sundex.Render3D.Landscape.Levels.RoadLine.Solid })}"><label class="btn-small" value="Solid"/></button>
+                        <button class="mode-btn preset-btn" class.active="{Context.LaneAt(Context.SelectedLane.Value).Line == global::Sundex.Render3D.Landscape.Levels.RoadLine.Double}" on.click="{() => Context.OnEditLane?.Invoke(l => l with { Line = global::Sundex.Render3D.Landscape.Levels.RoadLine.Double })}"><label class="btn-small" value="Double"/></button>
+                      </flex>
+                    </if>
+                    <flex class="mode-row">
+                      <button class="mode-btn preset-btn" on.click="{() => Context.OnMoveLane?.Invoke(-1)}"><label class="icon-ink lane-icon" value="{EditorIcons.MoveLeft}"/></button>
+                      <button class="mode-btn preset-btn" on.click="{() => Context.OnMoveLane?.Invoke(1)}"><label class="icon-ink lane-icon" value="{EditorIcons.MoveRight}"/></button>
+                      <button class="mode-btn preset-btn" on.click="{() => Context.OnAddLane?.Invoke()}"><label class="icon-ink lane-icon" value="{EditorIcons.Duplicate}"/></button>
+                      <button class="mode-btn preset-btn" on.click="{() => Context.OnRemoveLane?.Invoke()}"><label class="icon-ink lane-icon" value="{EditorIcons.Remove}"/></button>
+                    </flex>
+                  </if>
+                  <else>
+                    <label class="hint" value="Seen the way the road was drawn. Click a lane here or on the road to change it. Without turns of its own, a lane follows the junction."/>
+                  </else>
                   <flex class="mode-row">
-                    <button class="mode-btn" class.active="{Context.ActiveRoad.Value!.EdgeLines}" on.click="{() => Context.OnEditRoad?.Invoke(r => r with { EdgeLines = !r.EdgeLines })}"><label class="btn-small" value="Edge lines"/></button>
-                    <button class="mode-btn" class.active="{Context.ActiveRoad.Value!.YellowCentreLine}" on.click="{() => Context.OnEditRoad?.Invoke(r => r with { YellowCentreLine = !r.YellowCentreLine })}"><label class="btn-small" value="Yellow centre"/></button>
+                    <button class="mode-btn preset-btn" class.active="{Context.ActiveRoad.Value!.LaneLines}" on.click="{() => Context.OnEditRoad?.Invoke(r => r with { LaneLines = !r.LaneLines })}"><label class="btn-small" value="Lane lines"/></button>
+                    <button class="mode-btn preset-btn" class.active="{Context.ActiveRoad.Value!.EdgeLines}" on.click="{() => Context.OnEditRoad?.Invoke(r => r with { EdgeLines = !r.EdgeLines })}"><label class="btn-small" value="Edges"/></button>
+                    <button class="mode-btn preset-btn" class.active="{Context.ActiveRoad.Value!.YellowCentreLine}" on.click="{() => Context.OnEditRoad?.Invoke(r => r with { YellowCentreLine = !r.YellowCentreLine })}"><label class="btn-small" value="Yellow"/></button>
                   </flex>
                   <flex class="prop-row">
                     <label class="prop-label" value="Left walk (m)"/>
@@ -788,6 +983,9 @@
                         <scrub-field class="axis-x" min="-100" max="100000" step="0.5" value="{System.Math.Round(Context.BridgeAt(index).To, 3)}"
                                      on.value-changed="{n => { if (n is Sundex.Components.Inputs.NumericInput { Value: { } v }) Context.EditBridge(index, b => b with { To = (float)v }); }}"/>
                       </flex>
+                      <button class="mode-btn" on.click="{() => Context.EditBridge(index, b => b with { Style = (global::Sundex.Render3D.Landscape.Levels.BridgeStyle)(((int)b.Style + 1) % 3) })}">
+                        <label class="btn-small" value="{Context.BridgeAt(index).Style.ToString()}"/>
+                      </button>
                       <button class="tree-flag" on.click="{() => Context.EditBridge(index, null)}">
                         <label class="btn-small" value="x"/>
                       </button>
@@ -812,6 +1010,12 @@
                   <button class="full-btn" on.click="{() => Context.OnSplinePointToGround?.Invoke()}">
                     <label class="btn-small" value="Point to ground"/>
                   </button>
+                  <if condition="{Context.ActiveRoad.Value is not null}">
+                    <button class="full-btn" on.click="{() => Context.OnSplitRoad?.Invoke()}">
+                      <label class="btn-small" value="Split road here"/>
+                    </button>
+                    <label class="hint" value="Gives each part lanes of its own."/>
+                  </if>
                 </if>
                 <flex class="prop-row">
                   <label class="prop-label" value="Road mat"/>
@@ -884,9 +1088,9 @@
                   <label class="btn-small" value="Delete spline"/>
                 </button>
               </if>
-              <else>
+              <if condition="{!Context.HasActiveSpline.Value &amp;&amp; !Context.EditsJunctions.Value}">
                 <label class="hint" value="Click the ground with the Spline tool to start one."/>
-              </else>
+              </if>
             </if>
 
             <!-- PROP SCATTER TAB -->

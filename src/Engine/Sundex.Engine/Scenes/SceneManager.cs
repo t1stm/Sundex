@@ -206,7 +206,16 @@ public class SceneManager(ILogger logger)
     ///     Hands the update's input to the active scenes: the keys while any is down, pressed, or
     ///     released (a browser can see a tap start and end between updates), the pointer, and gamepads.
     /// </summary>
-    public void Input(PointerInput pointer, KeyboardInput keyboard, GamepadInput gamepad = default)
+    /// <summary>Tells the active scenes that the app left the screen or came back.</summary>
+    public void Suspended(bool suspended)
+    {
+        lock (ActiveScenes)
+        {
+            foreach (var scene in ActiveScenes) scene.Suspended(suspended);
+        }
+    }
+
+    public void Input(PointerInput pointer, KeyboardInput keyboard, GamepadInput gamepad = default, TouchInput touch = default)
     {
         lock (ActiveScenes)
         {
@@ -215,6 +224,7 @@ public class SceneManager(ILogger logger)
 
             foreach (var scene in ActiveScenes) scene.Mouse(pointer, keyboard);
             foreach (var scene in ActiveScenes) scene.Gamepad(gamepad);
+            foreach (var scene in ActiveScenes) scene.Touch(touch);
         }
     }
 
