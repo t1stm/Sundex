@@ -4,6 +4,7 @@
 import sundex;
 import r3d_common;
 import r3d_atmosphere;
+import r3d_fog;
 import world_terrain;
 import seasons;
 
@@ -238,10 +239,7 @@ PrecipQuad particleQuad(uint idx)
                     alpha = baseFade * coverage * lerp(0.66, 0.90, frac(seed * 6.1));
                 }
 
-                litColor = ApplyAerialPerspective(
-                    litColor, p.Pos, camPos, sunL,
-                    Frame.SunColor.rgb * Frame.SunColor.w, Frame.HorizonColor.rgb, Frame.ZenithColor.rgb,
-                    Frame.AtmosphereFog, Frame.ValleyHaze);
+                litColor = ApplyHaze(litColor, p.Pos);
 
                 center = p.Pos;
                 halfU = axisU * halfW;
@@ -323,8 +321,8 @@ float4 fragmentMain(PrecipVertex i) : SV_Target0
         // Rain streak: crisp glossy core across width, smooth taper at head and tail.
         float across = exp(-i.LocalUv.x * i.LocalUv.x * 4.8);
         float along  = saturate(1.0 - i.LocalUv.y * i.LocalUv.y);
-        // Slightly brighter leading drop tip toward the bottom (-y along downward velocity).
-        float headBoost = lerp(0.75, 1.15, saturate(0.5 - i.LocalUv.y * 0.5));
+        // Slightly brighter leading drop tip toward the bottom (+y along downward velocity).
+        float headBoost = lerp(0.75, 1.15, saturate(0.5 + i.LocalUv.y * 0.5));
         mask = across * sqrt(along) * headBoost;
     }
     else
@@ -333,8 +331,12 @@ float4 fragmentMain(PrecipVertex i) : SV_Target0
         float r2 = dot(i.LocalUv, i.LocalUv);
         if (r2 >= 1.0) discard;
         float r = sqrt(r2);
-        float angle = atan2(i.LocalUv.y, i.LocalUv.x);
-        float crystal = 1.0 + 0.06 * cos(angle * 6.0 + i.Meta.x * 12.566) * smoothstep(0.25, 0.85, r);
+        float crystal = 1.0;
+        if (r > 0.25) // the core is round, and the middle has no angle
+        {
+            float angle = atan2(i.LocalUv.y, i.LocalUv.x);
+            crystal += 0.06 * cos(angle * 6.0 + i.Meta.x * 12.566) * smoothstep(0.25, 0.85, r);
+        }
         float radial = saturate(r / crystal);
         float soft = 1.0 - smoothstep(0.08, 0.98, radial);
         mask = soft * soft;

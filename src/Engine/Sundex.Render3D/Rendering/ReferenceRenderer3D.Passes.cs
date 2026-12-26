@@ -126,11 +126,13 @@ public sealed partial class ReferenceRenderer3D
     }
 
     private void DispatchRtCacheEvict(ICommandList cmd) =>
-        _rtCache!.DispatchEvictAndCompact(cmd, (uint)_frameIndex, _frameData.CameraPosNear.Xyz);
+        _rtCache!.DispatchEvictAndCompact(cmd, (uint)_frameIndex, _frameData.CameraPosNear.Xyz,
+            flushAllStride: _scene.Lights.Changes.HasDiscreteToggle || (_scene.Lights.Changes.HasFreshJump && _rtDt > 1f / 35f));
 
     private void DispatchRtCacheUpdate(ICommandList cmd, in PassResources res)
     {
-        _rtCache!.DispatchTraceUpdate(
+        _rtCache!.Guiding = PathGuideChance > 0f;
+        _rtCache.DispatchTraceUpdate(
             cmd,
             res.GetAccelerationStructure(_hRtTlas),
             res.GetBuffer(_hRtRecords),
@@ -140,16 +142,24 @@ public sealed partial class ReferenceRenderer3D
             _scene.Lights.GridBuffer,
             _atmosphere.SkyLut,
             res.GetTexture(_hShadow),
+            _scene.Lights.Changes,
             in _frameData,
+            _rtDt,
             (uint)_frameIndex,
             (uint)_rtScene!.RecordCount,
             Atmosphere.Enabled,
             RtUseShadowMapForBounceSun,
-            RtCacheDirectLight);
+            RtCacheDirectLight,
+            RtGiQuality == RtGiQuality.CacheOnly);
     }
 
     private void DispatchRtFinalGather(ICommandList cmd, in PassResources res)
     {
+        if (RtPathsActive)
+        {
+            TracePaths(cmd, res);
+            return;
+        }
         _rtFinalGather!.DispatchFinalGather(
             cmd,
             res.GetAccelerationStructure(_hRtTlas),
@@ -161,8 +171,11 @@ public sealed partial class ReferenceRenderer3D
             _atmosphere.SkyLut,
             res.GetTexture(_hHiZDepth),
             res.GetTexture(_hShadow),
+            _scene.Lights.Changes,
             in _frameData,
             in _invViewProj,
+            in _prevViewProj,
+            _rtDt,
             (uint)_frameIndex,
             (uint)_rtScene!.RecordCount,
             Atmosphere.Enabled,
@@ -172,13 +185,30 @@ public sealed partial class ReferenceRenderer3D
             Math.Clamp(RtFinalGatherRayMaxDistance, 8f, 300f));
     }
 
+    private void DispatchRtGatherReuse(ICommandList cmd, in PassResources res)
+    {
+        _rtFinalGather!.DispatchReuse(
+            cmd,
+            res.GetAccelerationStructure(_hRtTlas),
+            res.GetBuffer(_hRtRecords),
+            _scene.Materials.Buffer,
+            res.GetTexture(_hHiZDepth),
+            in _invViewProj,
+            _frameData.CameraPosNear,
+            (uint)_frameIndex,
+            (uint)_rtScene!.RecordCount);
+    }
+
     private void DispatchRtDenoiseTemporal(ICommandList cmd, in PassResources res)
     {
         _rtFinalGather!.DispatchTemporal(
             cmd,
-            res.GetTexture(_hHiZDepth),
+            res.GetTexture(_hGatherDepth),
+            _scene.Lights.Changes,
+            _rtDt,
+            AppliedExposure,
             in _invViewProj,
-            in _prevUnjitteredVP,
+            in _prevViewProj,
             _frameData.CameraPosNear,
             (uint)_frameIndex,
             _frameData.RtFgFadeEnd + 3f,
@@ -189,21 +219,27 @@ public sealed partial class ReferenceRenderer3D
     {
         _rtFinalGather!.DispatchAtrous(
             cmd,
+            _scene.Lights.Changes,
+            _rtDt,
             in _invViewProj,
+            in _prevViewProj,
             _frameData.CameraPosNear,
             (uint)_frameIndex,
-            GatherDarkness);
+            GatherDarkness,
+            AppliedExposure,
+            _scene.Lights.Changes.HasDiscreteToggle);
     }
 
     private void DispatchRtBilateralUpsample(ICommandList cmd, in PassResources res)
     {
         _rtFinalGather!.DispatchBilateralUpsample(
             cmd,
-            res.GetTexture(_hHiZDepth),
+            res.GetTexture(_hGatherDepth),
             in _invViewProj,
             _frameData.CameraPosNear,
             (uint)_frameIndex,
-            _frameData.RtFgFadeEnd + 3f);
+            _frameData.RtFgFadeEnd + 3f,
+            RtCacheActive);
     }
 
     private void DispatchRtDebug(ICommandList cmd, in PassResources res)
@@ -225,9 +261,9 @@ public sealed partial class ReferenceRenderer3D
         cmd.Dispatch((dst.Width + 7) / 8, (dst.Height + 7) / 8);
     }
 
-    private void DispatchRtPathTracer(ICommandList cmd, in PassResources res)
+    // Counts the frames that show the same, for an average over them. 1 starts a new one.
+    private void CountStillFrame()
     {
-        var dst = res.GetTexture(_hHdrResolved);
         var recordCount = _rtScene!.RecordCount;
         var lightCount = _scene.Lights.Count;
         var sunDir = _scene.Lights.SunDirection;
@@ -257,6 +293,12 @@ public sealed partial class ReferenceRenderer3D
         {
             _rtPathFrameCount++;
         }
+    }
+
+    private void DispatchRtPathTracer(ICommandList cmd, in PassResources res)
+    {
+        var dst = res.GetTexture(_hHdrResolved);
+        CountStillFrame();
 
         cmd.SetComputePipeline(_rtPathTracer!);
         cmd.SetAccelerationStructure(0, res.GetAccelerationStructure(_hRtTlas));
@@ -275,7 +317,7 @@ public sealed partial class ReferenceRenderer3D
             Width = (uint)dst.Width,
             Height = (uint)dst.Height,
             FrameCount = _rtPathFrameCount,
-            RecordCount = (uint)recordCount,
+            RecordCount = (uint)_rtScene!.RecordCount,
             AtmosphereEnabled = Atmosphere.Enabled ? 1u : 0u,
             MaxBounces = 4u
         });
@@ -573,9 +615,10 @@ public sealed partial class ReferenceRenderer3D
             // Transparents sample the Phase 5 world-space cache rather than opaque screen-space final gather,
             // and aren't in the depth prepass that contact shadows and ambient occlusion were built from.
             var transparentFrame = _frameData;
-            transparentFrame.RtGiFlags &= ~2u;
+            transparentFrame.RtGiFlags &= ~30u;
             transparentFrame.ContactShadowTexture = 0u;
             transparentFrame.AmbientOcclusionTexture = 0u;
+            transparentFrame.BentNormalTexture = 0u;
             transparentFrame.RtReflectionTex = 0u;
             cmd.PushUniforms(8, transparentFrame);
 
@@ -627,7 +670,8 @@ public sealed partial class ReferenceRenderer3D
         {
             ClipToWorldDirection = _clipToWorldDirection,
             SunDirEnabled = new Vector4(lights.SunDirection, Atmosphere.Enabled ? 1f : 0f),
-            SunColorInt = new Vector4(lights.SunColor, lights.SunIntensity)
+            SunColorInt = new Vector4(lights.SunColor, lights.SunIntensity),
+            Screen = new Vector4(0f, 0f, 0f, FogTexture)
         };
         if (Atmosphere.Celestial is not { } celestial || _nightSky is not { } night) return u;
 
@@ -643,7 +687,7 @@ public sealed partial class ReferenceRenderer3D
         u.StarRow0 = new Vector4(rotation.Row0, celestial.NightSkyBrightness);
         u.StarRow1 = new Vector4(rotation.Row1, MathF.Max(Luminance(AtmosphereSystem.NightSkyFloor) * Atmosphere.SkyIntensity, 1e-6f));
         u.StarRow2 = new Vector4(rotation.Row2, _time);
-        u.Screen = new Vector4(RenderSize.X, RenderSize.Y, 2f / (_proj.Y * RenderSize.Y), 0f);
+        u.Screen = new Vector4(RenderSize.X, RenderSize.Y, 2f / (_proj.Y * RenderSize.Y), FogTexture);
         return u;
     }
 

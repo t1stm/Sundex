@@ -99,13 +99,27 @@ StemTube SwayedTube(StemSegmentRecord seg, TreeDrawUniforms draw)
     return tube;
 }
 
+public static const float ReliefEnd = 9.0; // metres from the camera to where trunks have no relief left
+static const float RoundEnd = 18.0; // metres to where trunks that have relief nearby keep more sides than the others
+
+// The half metre covers the trunk's own radius and what a segment's middle is nearer than its ends.
+bool InRelief(float3 pos)
+{
+    return length(pos - Frame.CameraPosNear.xyz) < ReliefEnd + 0.5;
+}
+
 // Depends on nothing but the ring itself, so the segments on both of its sides agree. Where the bark has relief, the count
-// goes up in doubling steps from 14 to 224, all of them whole patches.
+// goes up in doubling steps from 14 to 224, all of them whole patches. Past the relief it stays at 14 for a while, or large
+// trunks would visibly lose their round outline at once.
 uint CameraRingSides(float3 pos, float radius, uint maxSides, bool relief, TreeDrawUniforms draw)
 {
     float circumPx = TwoPi * ProjectRadiusPx(pos, radius, Frame.CameraPosNear.xyz, Frame.ScreenProj);
     float f = circumPx / max(draw.PixelsPerTri, 1.0);
-    if (relief && f >= 14.0) return 14u << min(uint(log2(f / 14.0) + 0.5), 4u);
+    if (relief && f >= 14.0)
+    {
+        if (InRelief(pos)) return 14u << min(uint(log2(f / 14.0) + 0.5), 4u);
+        if (length(pos - Frame.CameraPosNear.xyz) < RoundEnd) return 14u;
+    }
     return clamp(uint(ceil(f)), 3u, min(maxSides, 10u));
 }
 
@@ -120,7 +134,7 @@ public StemTube CameraStemTube(StemSegmentRecord seg, bool relief, TreeDrawUnifo
     float lenPx = ProjectRadiusPx(0.5 * (tube.P0 + tube.P1), length(tube.P1 - tube.P0),
         Frame.CameraPosNear.xyz, Frame.ScreenProj);
     tube.Rows = clamp(uint(ceil(lenPx / max(draw.PixelsPerTri * 3.0, 4.0))), 1u, 4u);
-    if (relief && tube.Sides > 10u)
+    if (relief && tube.Sides > 10u && (InRelief(tube.P0) || InRelief(tube.P1)))
         tube.Rows = clamp(uint(ceil(lenPx / max(draw.PixelsPerTri * 1.5, 4.0))), 4u, 112u);
     tube.SelectPatch(0u);
     return tube;

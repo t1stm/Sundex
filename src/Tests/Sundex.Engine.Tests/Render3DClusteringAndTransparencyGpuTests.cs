@@ -84,6 +84,42 @@ public class Render3DClusteringAndTransparencyGpuTests
         }
     }
 
+    // The fog volume ends at 160 m, but water and glass in front of the sky can be farther away.
+    [Fact]
+    public void DepthBoundedClustering_KeepsLightsBeyondTheFogVolumeAgainstTheSky()
+    {
+        var hasDisplay = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) ||
+                         !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
+        Assert.SkipUnless(hasDisplay, "No display server available for Vulkan GPU test.");
+
+        GLFWProvider.CheckForMainThread = false;
+        var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
+        Assert.SkipUnless(backend.Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
+
+        var logger = new LoggerConfiguration().MinimumLevel.Warning().CreateLogger();
+        var nws = new NativeWindowSettings { ClientSize = new Vector2i(256, 256), Title = "SkyClusterTest", StartVisible = false };
+        backend.ConfigureWindow(nws);
+        using var window = new NativeWindow(nws);
+        using var device = backend.CreateDevice(window, logger);
+        var lights = new LightTable();
+        lights.AddPointLight(new Vector3(0f, 0f, -300f), 20f, Vector3.One, 500f);
+        using var scene = new Scene3DData
+        {
+            MeshPool = new MeshPool(), OpaqueScene = new GpuScene(1), TransparentScene = new GpuScene(1),
+            Materials = new MaterialTable(), Lights = lights, Textures = []
+        };
+        using var renderer = new ReferenceRenderer3D(device);
+        renderer.Atmosphere.HazeDensity = 0.002f;
+        renderer.Atmosphere.VolumetricFog = FogVolume.Fine;
+        var camera = new PerspectiveCamera(Vector3.Zero, new Vector2i(256, 256)) { NearPlane = 0.1f };
+        camera.LookAt(-Vector3.UnitZ);
+
+        var unbounded = MeasureNonZeroClusters(device, renderer, scene, camera, useDepthBounds: false);
+        var bounded = MeasureNonZeroClusters(device, renderer, scene, camera, useDepthBounds: true);
+        Assert.True(unbounded > 0, "The light is in no cluster at all.");
+        Assert.Equal(unbounded, bounded);
+    }
+
     // Transparents aren't in the depth prepass that bounds the clusters; water above a lake bed lost its local light
     // in tile-sized blocks when the near bound culled clusters in front of the opaque depth.
     [Fact]

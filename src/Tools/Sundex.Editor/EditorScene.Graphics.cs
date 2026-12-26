@@ -35,9 +35,9 @@ public sealed partial class EditorScene
     [
         ("Potato", new GraphicsQualityPreset(1, RtGiQuality.Off, 4, VistaFeatures.None, 32f, 180f, true,
             0, 110f, TreeDetail.Lowest, 1000f, 200f, 0f, false, false)),
-        ("Low", new GraphicsQualityPreset(1, RtGiQuality.Off, 2, VistaFeatures.None, 32f, 180f, true,
+        ("Low", new GraphicsQualityPreset(1, RtGiQuality.Off, 2, VistaFeatures.All, 32f, 180f, true,
             4, 180f, TreeDetail.Low, 2400f, Relief: false)),
-        ("Medium", new GraphicsQualityPreset(2, RtGiQuality.CacheOnly, 2, TerrainDetailBits | VistaFeatures.ValleyHaze, 32f, 180f, true,
+        ("Medium", new GraphicsQualityPreset(2, RtGiQuality.CacheOnly, 2, VistaFeatures.All, 32f, 180f, true,
             8, 220f, TreeDetail.Medium, 3000f)),
         ("High", new GraphicsQualityPreset(4, RtGiQuality.FinalGatherHalfRes, 2, VistaFeatures.All, 32f, 180f, true,
             16, GpuGrass.MaxLod2Cutoff, TreeDetail.High, 3820f)),
@@ -71,6 +71,14 @@ public sealed partial class EditorScene
                 samples => _renderer.Samples = samples, ("Off", 1), ("2x", 2), ("4x", 4), ("8x", 8)),
             GraphicsOption.Create("ambientOcclusion", "Ambient occlusion", () => _renderer.AmbientOcclusion,
                 on => _renderer.AmbientOcclusion = on, ("Off", false), ("On", true)),
+            GraphicsOption.Create("bentNormals", "Directional occlusion", () => _renderer.BentNormals,
+                on => _renderer.BentNormals = on, ("Off", false), ("On", true)),
+            GraphicsOption.Create("screenSpaceGi", "Screen-space bounced light", () => _renderer.ScreenSpaceGi,
+                on => _renderer.ScreenSpaceGi = on, ("Off", false), ("On", true)),
+            GraphicsOption.Create("screenSpaceReflections", "Screen-space reflections", () => _renderer.ScreenSpaceReflections,
+                on => _renderer.ScreenSpaceReflections = on, ("Off", false), ("On", true)),
+            GraphicsOption.Create("skyReflections", "Sky reflections", () => _renderer.SkyReflections,
+                on => _renderer.SkyReflections = on, ("Off", false), ("On", true)),
             GraphicsOption.Create("lightShadowMaps", "Lamp shadows", () => _renderer.LightShadowMaps,
                 on => _renderer.LightShadowMaps = on, ("Off", false), ("On", true)),
             GraphicsOption.Create("bloom", "Bloom", () => _renderer.BloomIntensity > 0f,
@@ -78,6 +86,8 @@ public sealed partial class EditorScene
                 ("Off", false), ("On", true)),
             GraphicsOption.Create("sunShadows", "Sun shadow distance", () => _renderer.SunShadowDistance,
                 metres => _renderer.SunShadowDistance = metres, ("Off", 0f), ("40 m", 40f), ("80 m", 80f), ("130 m", 130f)),
+            GraphicsOption.Create("sunShadowSoftness", "Soft sun shadows", () => _renderer.SunShadowSoftness,
+                softness => _renderer.SunShadowSoftness = softness, ("Off", 0f), ("Sun", 1f), ("Softer", 2f)),
             GraphicsOption.Create("farShadowUpdates", "Far shadow updates", () => _renderer.LastCascadeUpdateInterval,
                 interval => _renderer.LastCascadeUpdateInterval = interval, ("Every frame", 1), ("Every 2nd", 2), ("Every 4th", 4)),
             GraphicsOption.Create("terrainDetail", "Terrain detail",
@@ -92,6 +102,12 @@ public sealed partial class EditorScene
                 () => (_runtime.VistaFeatures & VistaFeatures.ValleyHaze) == VistaFeatures.ValleyHaze,
                 on => _runtime.VistaFeatures = on ? _runtime.VistaFeatures | VistaFeatures.ValleyHaze : _runtime.VistaFeatures & ~VistaFeatures.ValleyHaze,
                 ("Off", false), ("On", true)),
+            GraphicsOption.Create("cloudQuarterRate", "Cloud updates", () => _renderer.Atmosphere.CloudQuarterRate,
+                quarter => _renderer.Atmosphere.CloudQuarterRate = quarter, ("Every frame", false), ("Every 4th", true)),
+            GraphicsOption.Create("volumetricFog", "Volumetric fog", () => _renderer.Atmosphere.VolumetricFog,
+                fog => _renderer.Atmosphere.VolumetricFog = fog, ("Off", FogVolume.Off), ("Coarse", FogVolume.Coarse), ("Fine", FogVolume.Fine)),
+            GraphicsOption.Create("fogLampStrength", "Lamp beams in fog", () => _renderer.Atmosphere.FogLampStrength,
+                strength => _renderer.Atmosphere.FogLampStrength = strength, ("Off", 0f), ("Real", 1f), ("Strong", 10f)),
             GraphicsOption.Create("surfaceRelief", "Surface relief", () => world.SurfaceRelief, on => world.SurfaceRelief = on, ("Off", false), ("On", true)),
             GraphicsOption.Create("treeDetail", "Tree detail", () => world.TreeDetail, detail => world.TreeDetail = detail,
                 ("Lowest", TreeDetail.Lowest), ("Low", TreeDetail.Low), ("Medium", TreeDetail.Medium), ("High", TreeDetail.High), ("Ultra", TreeDetail.Ultra)),
@@ -121,7 +137,8 @@ public sealed partial class EditorScene
         {
             options.Insert(5, GraphicsOption.Create("rayTracedLighting", "Ray-traced lighting", () => _renderer.RtGiQuality,
                 quality => _renderer.RtGiQuality = quality, ("Off", RtGiQuality.Off), ("Low", RtGiQuality.CacheOnly),
-                ("Medium", RtGiQuality.FinalGatherHalfRes), ("High", RtGiQuality.FinalGatherFullRes)));
+                ("Medium", RtGiQuality.FinalGatherHalfRes), ("High", RtGiQuality.FinalGatherFullRes),
+                ("Path traced", RtGiQuality.PathTraced)));
             options.Insert(6, GraphicsOption.Create("rtReach", "Detailed lighting reach", () => _renderer.RtFinalGatherMaxDistance,
                 dist => _renderer.RtFinalGatherMaxDistance = dist, ("16 m", 16f), ("32 m", 32f), ("64 m", 64f)));
             options.Insert(7, GraphicsOption.Create("rtRayRange", "Bounce ray range", () => _renderer.RtFinalGatherRayMaxDistance,
@@ -130,16 +147,25 @@ public sealed partial class EditorScene
                 sm => _renderer.RtUseShadowMapForBounceSun = sm, ("Shadow map", true), ("Ray traced", false)));
             options.Insert(9, GraphicsOption.Create("rtLightShadows", "Ray-traced lamp shadows", () => _renderer.RtLightShadows,
                 on => _renderer.RtLightShadows = on, ("Off", false), ("On", true)));
+            options.Insert(10, GraphicsOption.Create("rtLightShadowSoftness", "Soft lamp shadows", () => _renderer.RtLightShadowSoftness,
+                softness => _renderer.RtLightShadowSoftness = softness, ("Off", 0f), ("Real", 1f), ("Soft", 2f)));
             options.Insert(10, GraphicsOption.Create("rtCacheDirectLight", "Cached light in bounces", () => _renderer.RtCacheDirectLight,
                 on => _renderer.RtCacheDirectLight = on, ("Off", false), ("On", true)));
+            options.Insert(11, GraphicsOption.Create("rtCacheGradients", "Curved surfaces in bounces", () => _renderer.RtCacheGradients,
+                on => _renderer.RtCacheGradients = on, ("Off", false), ("On", true)));
             options.Insert(10, GraphicsOption.Create("rtReflections", "Ray-traced reflections", () => _renderer.RtReflections,
                 on => _renderer.RtReflections = on, ("Off", false), ("On", true)));
+            options.Insert(11, GraphicsOption.Create("rtGlossyReflections", "Blurred reflections", () => _renderer.RtGlossyReflections,
+                on => _renderer.RtGlossyReflections = on, ("Off", false), ("On", true)));
             options.Insert(12, GraphicsOption.Create("rtTreeDetail", "Detailed trees in bounces", () => world.RtTreeDetailDistance,
                 metres => world.RtTreeDetailDistance = metres, ("24 m", 24f), ("48 m", 48f), ("80 m", 80f), ("120 m", 120f)));
+            options.Insert(8, GraphicsOption.Create("rtGatherMode", "Bounce rays per pixel", () => _renderer.RtGatherMode,
+                mode => _renderer.RtGatherMode = mode, ("Up to 4", RtGatherMode.Rays4), ("Up to 2", RtGatherMode.Rays2), ("1, shared", RtGatherMode.Reuse)));
             options.Add(GraphicsOption.Create("rtDebugMode", "Ray tracing view", () => _renderer.RtDebugMode,
                 mode => _renderer.RtDebugMode = mode,
                 ("Off", RtDebugMode.Off), ("Normals", RtDebugMode.PrimaryNormals),
-                ("Geometry", RtDebugMode.GeometryKind), ("Path traced", RtDebugMode.ReferencePathTracer)));
+                ("Geometry", RtDebugMode.GeometryKind), ("Reference", RtDebugMode.ReferencePathTracer),
+                ("Averaged paths", RtDebugMode.AveragedPaths)));
         }
 
         _graphicsPicks = EditorSession.LoadGraphics();
@@ -263,7 +289,7 @@ public sealed partial class EditorScene
         _state.GraphicsPreset.Value = presetIdx >= 0 ? QualityPresets[presetIdx].Name : "Custom";
 
         var gi = _renderer.RtGiQuality;
-        var finalGather = gi is RtGiQuality.FinalGatherHalfRes or RtGiQuality.FinalGatherFullRes;
+        var finalGather = gi >= RtGiQuality.FinalGatherHalfRes;
         foreach (var option in _state.GraphicsOptions.Peek)
         {
             option.Refresh();
@@ -274,10 +300,27 @@ public sealed partial class EditorScene
                 "farShadowUpdates" when _renderer.SunShadowDistance <= 0f => "Turn on sun shadows first.",
                 "antiAliasing" when _renderer.Upscaler != Upscaler.Off => "Not used while the upscaler is on.",
                 "ambientOcclusion" when gi != RtGiQuality.Off => "Not used while ray-traced lighting is on.",
+                "bentNormals" when gi != RtGiQuality.Off => "Not used while ray-traced lighting is on.",
+                "screenSpaceGi" or "screenSpaceReflections" or "skyReflections" when gi != RtGiQuality.Off => "Not used while ray-traced lighting is on.",
+                "bentNormals" or "screenSpaceGi" when !_renderer.AmbientOcclusion => "Turn on ambient occlusion first.",
+                "screenSpaceReflections" when !_renderer.ScreenSpaceGi => "Turn on screen-space bounced light first.",
+                "bentNormals" when _renderer.ScreenSpaceGi => "Screen-space bounced light always uses it.",
+                "fogLampStrength" when _renderer.Atmosphere.VolumetricFog == FogVolume.Off => "Turn on volumetric fog first.",
+                "fogLampStrength" when gi != RtGiQuality.Off && !_renderer.RtLightShadows => "Turn on ray-traced lamp shadows first.",
+                "fogLampStrength" when gi == RtGiQuality.Off && !_renderer.LightShadowMaps => "Turn on lamp shadows first.",
                 "lightShadowMaps" when gi != RtGiQuality.Off => "Not used while ray-traced lighting is on.",
-                "rtLightShadows" or "rtReflections" when gi == RtGiQuality.Off => "Turn on ray-traced lighting first.",
+                "rtLightShadows" or "rtReflections" or "rtCacheGradients" when gi == RtGiQuality.Off => "Turn on ray-traced lighting first.",
                 "rtReflections" when !finalGather => "Only on water and see-through glass below Medium ray-traced lighting.",
-                "rtReach" or "rtRayRange" when !finalGather => "Needs Medium or High ray-traced lighting.",
+                "rtGlossyReflections" when gi == RtGiQuality.Off => "Turn on ray-traced lighting first.",
+                "rtGlossyReflections" when !_renderer.RtReflections => "Turn on ray-traced reflections first.",
+                "rtGlossyReflections" when !finalGather => "Needs Medium ray-traced lighting or better.",
+                "rtLightShadowSoftness" when gi == RtGiQuality.Off => "Turn on ray-traced lighting first.",
+                "rtLightShadowSoftness" when !_renderer.RtLightShadows => "Turn on ray-traced lamp shadows first.",
+                "rtLightShadowSoftness" when !finalGather => "Needs Medium ray-traced lighting or better.",
+                "rtReach" or "rtRayRange" or "rtGatherMode" when !finalGather => "Needs Medium ray-traced lighting or better.",
+                "rtGatherMode" when gi == RtGiQuality.PathTraced => "Not used by path-traced lighting.",
+                "rtDebugMode" when _renderer.RtDebugMode == RtDebugMode.AveragedPaths && gi != RtGiQuality.PathTraced =>
+                    "Averaged paths needs path-traced lighting.",
                 "rtBounceSun" when gi == RtGiQuality.Off => "Turn on ray-traced lighting first.",
                 _ => ""
             };

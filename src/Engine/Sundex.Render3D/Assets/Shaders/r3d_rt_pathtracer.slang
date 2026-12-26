@@ -65,19 +65,6 @@ float3 RtSampleCosineHemisphere(float3 n, float u1, float u2)
     return normalize(t * x + b * y + n * z);
 }
 
-// Samples a GGX half-vector around N for metallic specular bounces.
-float3 RtSampleGgxHalfVector(float3 n, float roughness, float u1, float u2)
-{
-    float a = max(roughness * roughness, 0.01);
-    float a2 = a * a;
-    float phi = 2.0 * RtPi * u1;
-    float cosTheta = sqrt(saturate((1.0 - u2) / max(1.0 + (a2 - 1.0) * u2, 1e-6)));
-    float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
-    float3 t, b;
-    RtBuildOrthonormalBasis(n, t, b);
-    return normalize(t * (sinTheta * cos(phi)) + b * (sinTheta * sin(phi)) + n * cosTheta);
-}
-
 [shader("compute")]
 [numthreads(8, 8, 1)]
 void computeMain(uint3 tid : SV_DispatchThreadID)
@@ -104,9 +91,10 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     float3 primaryWorldPos = float3(0.0);
 
     uint maxBounces = min(Push.MaxBounces, 8u);
+    uint glassPasses = 0u;
     for (uint bounce = 0u; bounce <= maxBounces; bounce++)
     {
-        float tMin = bounce == 0u ? max(Frame.CameraPosNear.w, 0.001) : 0.005;
+        float tMin = bounce == 0u && glassPasses == 0u ? max(Frame.CameraPosNear.w, 0.001) : 0.005;
         float tMax = bounce == 0u ? 10000.0 : 250.0;
 
         RtClosestHit hitInfo;
@@ -122,15 +110,35 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
         RtGeometryRecord rec = RtRecords[hitInfo.RecordIndex];
         RtHitSurface hit = FetchHitSurface(rec, hitInfo, Materials);
 
+        float3 V = -rayDir;
+        float3 geoN = dot(hit.GeoNormal, V) < 0.0 ? -hit.GeoNormal : hit.GeoNormal;
+        float3 N = dot(hit.Normal, geoN) < 0.0 ? -hit.Normal : hit.Normal;
+
+        if ((hit.Flags & RT_FLAG_THIN_DIELECTRIC) != 0u && glassPasses < 4u)
+        {
+            // Thin glass pane: double-interface Fresnel reflects or transmits without consuming a diffuse bounce.
+            float f = 0.04 + 0.96 * pow(1.0 - saturate(dot(V, N)), 5.0);
+            float fThin = (2.0 * f) / (1.0 + f);
+            if (RtRand(rng) < fThin)
+            {
+                rayDir = reflect(rayDir, N);
+                rayOrigin = hit.WorldPos + geoN * 0.01;
+            }
+            else
+            {
+                throughput *= hit.TransmissionAlbedo;
+                rayOrigin = hit.WorldPos - geoN * 0.01;
+            }
+            glassPasses++;
+            bounce--; // the loop's step takes it back, also from below 0
+            continue;
+        }
+
         if (bounce == 0u)
         {
             hitPrimary = true;
             primaryWorldPos = hit.WorldPos;
         }
-
-        float3 V = -rayDir;
-        float3 geoN = dot(hit.GeoNormal, V) < 0.0 ? -hit.GeoNormal : hit.GeoNormal;
-        float3 N = dot(hit.Normal, geoN) < 0.0 ? -hit.Normal : hit.Normal;
 
         float3 direct = EvaluateDirectHitRadiance(
             hit, rayDir, Frame, SceneTlas, RtRecords, Push.RecordCount,
@@ -147,6 +155,15 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
 
         bool thinTransmissive = (hit.Flags & RT_FLAG_THIN_TRANSMISSIVE) != 0u && any(hit.TransmissionAlbedo > 0.0);
         float3 diffuseRefl = hit.Albedo * (1.0 - hit.Metallic);
+        float metalChance = 0.0;
+        if (hit.Metallic > 0.25 && !thinTransmissive)
+        {
+            float3 mirrored = RtMetalFresnel(hit, N, V);
+            diffuseRefl *= 1.0 - mirrored;
+            float metalLuma = RtLuminance(mirrored);
+            float totalLuma = metalLuma + RtLuminance(diffuseRefl);
+            metalChance = totalLuma > 1e-6 ? metalLuma / totalLuma : 0.0;
+        }
 
         if (thinTransmissive)
         {
@@ -179,33 +196,25 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
                 rayDir = nextDir;
             }
         }
-        else if (hit.Metallic > 0.25 && RtRand(rng) < clamp(hit.Metallic, 0.0, 0.95))
+        else if (metalChance > 0.0 && RtRand(rng) < metalChance)
         {
             // Glossy metallic bounce (e.g. gold blocks in LanternGrove).
-            float metalProb = clamp(hit.Metallic, 0.0, 0.95);
-            float3 H = RtSampleGgxHalfVector(N, hit.Roughness, RtRand(rng), RtRand(rng));
-            float3 nextDir = reflect(-V, H);
-            if (dot(nextDir, geoN) <= 0.0)
-            {
-                nextDir = RtSampleCosineHemisphere(geoN, RtRand(rng), RtRand(rng));
-            }
-            float vh = saturate(dot(V, H));
-            float3 f0 = lerp(float3(0.04), hit.Albedo, hit.Metallic);
-            float3 F = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
-            throughput *= min(F / metalProb, float3(RtMaxEnergySum));
+            float3 nextDir, weight;
+            if (!SampleRtMetal(hit, N, geoN, V, float2(RtRand(rng), RtRand(rng)), nextDir, weight)) break;
+            throughput *= weight / metalChance;
             rayOrigin = hit.WorldPos + geoN * 0.025;
             rayDir = nextDir;
         }
         else
         {
             // Opaque diffuse bounce.
-            float diffuseProb = hit.Metallic > 0.25 ? max(1.0 - clamp(hit.Metallic, 0.0, 0.95), 0.05) : 1.0;
+            if (all(diffuseRefl <= 1e-6)) break;
             float u1 = RtRand(rng);
             float u2 = RtRand(rng);
             float3 nextDir = RtSampleCosineHemisphere(N, u1, u2);
             if (dot(nextDir, geoN) <= 0.0)
                 nextDir = RtSampleCosineHemisphere(geoN, u1, u2);
-            throughput *= diffuseRefl / diffuseProb;
+            throughput *= diffuseRefl / (1.0 - metalChance);
             rayOrigin = hit.WorldPos + geoN * 0.025;
             rayDir = nextDir;
         }

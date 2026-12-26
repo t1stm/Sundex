@@ -14,15 +14,16 @@ public static const float RT_CACHE_NEXT_LOD_START = 0.8;   // how far through a 
 public static const uint  RT_CACHE_ANCHOR_CHANCE  = 64u;   // one in this many camera rays moves the point its cell is lit at
 public static const float RT_CACHE_FADE_START     = 95.0;  // meters
 public static const float RT_CACHE_FADE_END       = 125.0; // meters
-public static const float RT_CACHE_MAX_SAMPLES    = 80.0;
+public static const float RT_CACHE_MAX_SAMPLES    = 132.0;
 public static const uint  RT_CACHE_EVICT_AGE      = 160u;
 public static const float RT_CACHE_EVICT_MAX_DIST = 145.0; // outside RT_CACHE_FADE_END + 8.0 (133 m)
 
-// CellData holds the light that has bounced per slot, then, from this slot on, the light that comes straight from the sun
-// and the lamps, in the same units and with its own sample count. Only the CacheDirectLight pipelines fill and read it.
-public static const uint  RT_CACHE_DIRECT             = RT_CACHE_TABLE_SIZE;
+// CellData holds two float4 per slot for the light that has bounced: its colour for the normal it was gathered at, with the
+// sample count, and how its luminance changes with the normal (RtCacheEvaluate). They lie side by side, as they are read
+// together. After them, from here on, comes one float4 per slot for the light that comes straight from the sun and the
+// lamps, in the same units and with its own sample count. Only the CacheDirectLight pipelines fill and read it.
+public static const uint  RT_CACHE_DIRECT             = RT_CACHE_TABLE_SIZE * 2u;
 public static const float RT_CACHE_DIRECT_MIN_SAMPLES = 4.0;  // before that a cell's direct light is too noisy to use
-public static const float RT_CACHE_DIRECT_ALPHA       = 0.04; // how much of it each update replaces
 
 // Cell flags.
 public static const uint  RT_CACHE_FLAG_THIN = 1u;
@@ -33,9 +34,15 @@ public uint RtCacheFlags(bool thin, bool tree)
     return (thin ? RT_CACHE_FLAG_THIN : 0u) | (tree ? RT_CACHE_FLAG_TREE : 0u);
 }
 
+// Settled cells are updated once in this many frames, by LOD.
+public uint RtCacheUpdateStride(uint lod)
+{
+    return lod <= 1u ? 1u : (lod <= 3u ? 2u : 4u);
+}
+
 // Metadata per hash table slot (exact 16 bytes, std430 stride 16).
-// Kept separate from CellData (float4 radiance + sampleCount) so forward shaders only touch
-// HashKeyLo (4 MB) + HashKeyHi (4 MB) + CellData (16 MB).
+// Kept separate from CellData so forward shaders only touch HashKeyLo (4 MB) + HashKeyHi (4 MB) + the bounced light in
+// CellData (32 MB).
 public struct RtCacheMeta
 {
     public float PosX;
@@ -49,6 +56,23 @@ public struct RtCacheMeta
         set { PosX = newValue.x; PosY = newValue.y; PosZ = newValue.z; }
     }
 };
+
+// 16 x 16 x 16 cells of a LOD, whose light is compared together (r3d_rt_cache_blocks.slang). Blocks that share a slot count
+// as one.
+public static const uint RT_CACHE_BLOCKS = 4096u;
+
+public struct RtCacheBlock
+{
+    public int   ChangeSum; // of this frame's cells, in sixteenths of RtCacheBlockScale: new minus held light
+    public uint  LightSum;  // the larger of the two
+    public uint  Cells;
+    public float Change, Light, Noise; // averages per cell over some frames, and of the square of a frame's change
+    public float Refresh; // 0 to 1, how fast the cells should take in new light
+    public uint  Pad;
+};
+
+// Before a block has any light the scale only has to hold a ray's brightest, 64: a sum takes up to 4096 times the scale.
+public float RtCacheBlockScale(float light) { return light > 0.0 ? max(light, 1e-6) : 0.02; }
 
 public uint RtCacheHashMix(uint x)
 {
@@ -92,6 +116,13 @@ public int3 RtCacheCellCoord(float3 worldPos, uint lod)
 {
     float invSize = rcp(RtCacheCellSize(lod));
     return int3(floor(worldPos * invSize));
+}
+
+public uint RtCacheBlockIndex(float3 worldPos, uint lod)
+{
+    int3 b = RtCacheCellCoord(worldPos, lod) >> 4;
+    uint h = RtCacheHashMix(uint(b.x) * 73856093u ^ uint(b.y) * 19349663u ^ uint(b.z) * 83492791u ^ lod * 2654435761u);
+    return h & (RT_CACHE_BLOCKS - 1u);
 }
 
 // Maximum distance from the camera at which a cached cell of `lod` can still be queried
@@ -170,6 +201,21 @@ public void RtCacheBuildOrthonormalBasis(float3 n, out float3 b1, out float3 b2)
     b2 = float3(b, s + n.y * n.y * a, -n.y);
 }
 
+// Where a slot's bounced light starts in CellData.
+public uint RtCacheCell(uint slot) { return slot * 2u; }
+
+// A cell's light on a surface that is tilted away from the normal it was gathered at. cell and gradient are its two values.
+public float3 RtCacheEvaluate(float4 cell, float3 gradient, float3 normal)
+{
+    float3 radiance = max(cell.xyz, float3(0.0));
+    float luma = dot(radiance, float3(0.2126, 0.7152, 0.0722));
+    float change = dot(gradient, normal);
+    float steepest = length(gradient);
+    // No more than all of its light, so that no normal gets less than none.
+    if (steepest > luma) change *= luma / steepest;
+    return radiance * (1.0 + change / max(luma, 1e-6));
+}
+
 // Read-only BDA probe for an explicit integer (cell, faceId, lod) key.
 // Returns true if a valid populated cell (sampleCount > 0) was found.
 public bool RtCacheProbeCellBda(
@@ -179,11 +225,12 @@ public bool RtCacheProbeCellBda(
     int3 cell,
     uint faceId,
     uint lod,
+    float3 normal,
     out float3 radiance,
     out float sampleCount)
 {
     uint slot;
-    return RtCacheProbeCellBda(keyLoAddr, keyHiAddr, cellAddr, cell, faceId, lod, radiance, sampleCount, slot);
+    return RtCacheProbeCellBda(keyLoAddr, keyHiAddr, cellAddr, cell, faceId, lod, normal, radiance, sampleCount, slot);
 }
 
 public bool RtCacheProbeCellBda(
@@ -193,6 +240,7 @@ public bool RtCacheProbeCellBda(
     int3 cell,
     uint faceId,
     uint lod,
+    float3 normal,
     out float3 radiance,
     out float sampleCount,
     out uint foundSlot)
@@ -213,10 +261,10 @@ public bool RtCacheProbeCellBda(
         // Continues past RT_CACHE_TOMBSTONE since keyLo can never equal RT_CACHE_TOMBSTONE.
         if (existingLo == keyLo && keyHiPtr[slot] == keyHi)
         {
-            float4 data = cellPtr[slot];
+            float4 data = cellPtr[RtCacheCell(slot)];
             if (data.w > 0.0 && !any(isnan(data.xyz)) && !any(isinf(data.xyz)))
             {
-                radiance = max(data.xyz, float3(0.0));
+                radiance = RtCacheEvaluate(data, cellPtr[RtCacheCell(slot) + 1u].xyz, normal);
                 sampleCount = data.w;
                 foundSlot = slot;
                 return true;
@@ -245,7 +293,37 @@ public bool RtCacheProbeBda(
     float sampleCount;
     uint faceId = RtCacheNormalFace(normal);
     int3 cell = RtCacheCellCoord(worldPos, lod);
-    return RtCacheProbeCellBda(keyLoAddr, keyHiAddr, cellAddr, cell, faceId, lod, radiance, sampleCount, foundSlot);
+    return RtCacheProbeCellBda(keyLoAddr, keyHiAddr, cellAddr, cell, faceId, lod, normal, radiance, sampleCount, foundSlot);
+}
+
+// The cell that holds the light at a point on a surface, or the next larger or smaller one where that is missing.
+public bool RtCacheLookupBda(
+    uint64_t keyLoAddr,
+    uint64_t keyHiAddr,
+    uint64_t cellAddr,
+    float3 worldPos,
+    float3 normal,
+    float3 camPos,
+    out float3 radiance,
+    out float sampleCount,
+    out uint foundSlot)
+{
+    radiance = float3(0.0);
+    sampleCount = 0.0;
+    foundSlot = 0xFFFFFFFFu;
+    float dist = length(worldPos - camPos);
+    if (cellAddr == 0ull || dist > RT_CACHE_FADE_END + 8.0) return false;
+
+    int lod = int(RtCacheComputeLod(dist));
+    for (uint i = 0u; i < 3u; i++)
+    {
+        int l = i == 0u ? lod : (i == 1u ? lod + 1 : lod - 1);
+        if (l < 0 || l > int(RT_CACHE_MAX_LOD)) continue;
+        if (RtCacheProbeCellBda(keyLoAddr, keyHiAddr, cellAddr, RtCacheCellCoord(worldPos, uint(l)),
+                RtCacheNormalFace(normal), uint(l), normal, radiance, sampleCount, foundSlot))
+            return true;
+    }
+    return false;
 }
 
 // Smooth 4-tap bilinear lookup in the 2D tangent plane of the quantized normal face.
@@ -322,22 +400,22 @@ public bool RtCacheSampleTangentBilinearBda(
     float3 r;
     float sc;
 
-    if (RtCacheProbeCellBda(keyLoAddr, keyHiAddr, cellAddr, baseCell, faceId, lod, r, sc))
+    if (RtCacheProbeCellBda(keyLoAddr, keyHiAddr, cellAddr, baseCell, faceId, lod, normal, r, sc))
     {
         sumRad += r * w00;
         sumW += w00;
     }
-    if (RtCacheProbeCellBda(keyLoAddr, keyHiAddr, cellAddr, baseCell + du, faceId, lod, r, sc))
+    if (RtCacheProbeCellBda(keyLoAddr, keyHiAddr, cellAddr, baseCell + du, faceId, lod, normal, r, sc))
     {
         sumRad += r * w10;
         sumW += w10;
     }
-    if (RtCacheProbeCellBda(keyLoAddr, keyHiAddr, cellAddr, baseCell + dv, faceId, lod, r, sc))
+    if (RtCacheProbeCellBda(keyLoAddr, keyHiAddr, cellAddr, baseCell + dv, faceId, lod, normal, r, sc))
     {
         sumRad += r * w01;
         sumW += w01;
     }
-    if (RtCacheProbeCellBda(keyLoAddr, keyHiAddr, cellAddr, baseCell + du + dv, faceId, lod, r, sc))
+    if (RtCacheProbeCellBda(keyLoAddr, keyHiAddr, cellAddr, baseCell + du + dv, faceId, lod, normal, r, sc))
     {
         sumRad += r * w11;
         sumW += w11;
@@ -379,10 +457,10 @@ public bool RtCacheProbeBuffers(
         if (existingLo == keyLo && keyHiBuf[slot] == keyHi)
         {
             outSlot = slot;
-            float4 data = cellBuf[slot];
+            float4 data = cellBuf[RtCacheCell(slot)];
             if (data.w > 0.0 && !any(isnan(data.xyz)) && !any(isinf(data.xyz)))
             {
-                radiance = max(data.xyz, float3(0.0));
+                radiance = RtCacheEvaluate(data, cellBuf[RtCacheCell(slot) + 1u].xyz, normal);
                 return true;
             }
             radiance = float3(0.0);
@@ -482,7 +560,8 @@ public uint RtCacheInsertOrTouch(
             InterlockedCompareExchange(keyLoBuf[slot], curLo, keyLo, prev);
             if (prev == curLo)
             {
-                cellBuf[slot] = float4(0.0, 0.0, 0.0, 0.0);
+                cellBuf[RtCacheCell(slot)] = float4(0.0, 0.0, 0.0, 0.0);
+                cellBuf[RtCacheCell(slot) + 1u] = float4(0.0, 0.0, 0.0, 0.0);
                 cellBuf[slot + RT_CACHE_DIRECT] = float4(0.0, 0.0, 0.0, 0.0);
                 RtCacheMeta m;
                 m.Position = worldPos;

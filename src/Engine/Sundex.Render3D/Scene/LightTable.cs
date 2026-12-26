@@ -81,8 +81,27 @@ public sealed class LightTable : IDisposable
 
     public int Count => _bounds.Count;
 
+    /// <summary>Where lights changed a moment ago, as of the last <see cref="TrackChanges" />.</summary>
+    internal LightChanges Changes { get; } = new();
+
+    /// <summary>
+    ///     Looks for lights that changed since the last call. Returns whether so many did that everything should take in new
+    ///     light faster.
+    /// </summary>
+    internal bool TrackChanges(Vector3 camera, float dt) => Changes.Update(Bounds, CollectionsMarshal.AsSpan(_shades), camera, dt);
+
+    /// <summary>
+    ///     Tells that something other than these lights, such as an object that glows, lights up or darkens what's within
+    ///     <paramref name="radius" /> meters, for ray traced light to forget what it was there.
+    /// </summary>
+    /// <param name="amount">How much of it changed since the last frame, from 0 to 1.</param>
+    public void NoteChange(Vector3 center, float radius, float amount = 1f) => Changes.Note(center, radius, amount);
+
     /// <summary>The point and spot lights' positions, with their radius in W.</summary>
     public ReadOnlySpan<Vector4> Bounds => CollectionsMarshal.AsSpan(_bounds);
+
+    /// <summary>The point and spot lights' colours, intensities, and spotlight cone parameters.</summary>
+    public ReadOnlySpan<LightShade> Shades => CollectionsMarshal.AsSpan(_shades);
 
     public void Clear()
     {

@@ -4,7 +4,7 @@ import r3d_common;
 import r3d_lighting;
 import r3d_forward;
 #ifdef RT_REFLECTIONS
-import r3d_atmosphere;
+import r3d_fog;
 import r3d_rt_gather_common;
 import r3d_rt_reflection;
 #endif
@@ -32,8 +32,7 @@ float4 fragmentMain(ForwardVertex i) : SV_Target0
     float3 n = dot(s.Normal, toSurface) > 0.0 ? -s.Normal : s.Normal;
     float3 reflected;
     TraceReflection(i.WorldPos + n * 0.02, reflect(toSurface, n), dist, 0.0, reflected);
-    reflected = ApplyAerialPerspective(reflected, i.WorldPos, Frame.CameraPosNear.xyz, -normalize(Frame.SunDirIntensity.xyz),
-        Frame.SunColor.rgb * Frame.SunColor.w, Frame.HorizonColor.rgb, Frame.ZenithColor.rgb, Frame.AtmosphereFog, Frame.ValleyHaze);
+    reflected = ApplyHaze(reflected, i.WorldPos);
 
     // However little the surface covers what is behind it, the reflection lies over all of it.
     float3 f0 = lerp(float3(0.04), s.BaseColor, s.Metallic);

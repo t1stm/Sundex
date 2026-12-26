@@ -129,14 +129,14 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
 
     private readonly record struct RtBuildWorkItem(int ArchetypeIndex, bool Coarse);
 
-    private sealed class RtTreeArchetype(uint species, uint seed, bool isSnag, float trunkLength, float trunkRadius) : IDisposable
+    private sealed class RtTreeArchetype(uint species, uint seed, bool isSnag, float trunkLength) : IDisposable
     {
         public readonly uint Species = species;
         public readonly uint Seed = seed;
         public readonly bool IsSnag = isSnag;
         public readonly float TrunkLength = trunkLength;
-        public readonly float TrunkRadius = trunkRadius;
 
+        public TreeDetail Detail; // of the full buffers
         public GpuOnlyBuffer? FullStemVerts;
         public GpuOnlyBuffer? FullStemIndices;
         public GpuOnlyBuffer? FullLeafVerts;
@@ -665,7 +665,8 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         var fullRadius = Math.Clamp(_world.RtTreeDetailDistance, 0f, RtMaxRadiusMeters);
         var fullRadiusSq = fullRadius * fullRadius;
         const float maxRadiusSq = RtMaxRadiusMeters * RtMaxRadiusMeters;
-        _rtLampReach.Build(context.Scene.Lights.Bounds, context.Camera.Position.Xz, context.LightShadowDistance, RtCrownReachMeters);
+        _rtLampReach.Build(context.Scene.Lights.Bounds, context.Camera.Position.Xz, context.LightShadowDistance,
+            RtCrownReachMeters, context.Scene.Lights.Shades);
 
         var opaqueFullLeaves = !_ommSupported;
         var fullLeafFlags = opaqueFullLeaves
@@ -891,7 +892,8 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         }
     }
 
-    // The archetype that stands in for a tree, its turned width and its height scale, and the tree's trunk length.
+    // The archetype that stands in for a tree, its turned uniform scale, and the tree's trunk length.
+    // Matches tree_level0.slang (TreeArchetypeSeed + uniform trunkScale) so RT trunks align with rasterized trunks.
     private static (RtTreeArchetype Archetype, float Cos, float Sin, float Height, float TrunkLength) FitArchetype(
         RtTreeArchetype[] archetypes, in TreeInstanceGpu tree, uint species, bool isSnag)
     {
@@ -901,17 +903,25 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         var arch = archetypes[(int)species * RtArchetypesPerSpecies + variant];
         var (sinYaw, cosYaw) = MathF.SinCos(tree.Yaw);
         var ageNorm = isSnag ? 0.75f : ((tree.SpeciesFlags >> 8) & 0xFFu) * (1f / 255f);
-        var (trunkLength, trunkRadius) = ComputeTrunkDimensions(TreeSpecies.All[(int)species], tree.Seed, tree.Scale, ageNorm);
-        var width = trunkRadius / MathF.Max(arch.TrunkRadius, 1e-4f);
-        return (arch, cosYaw * width, sinYaw * width, trunkLength / MathF.Max(arch.TrunkLength, 1e-4f), trunkLength);
+        var scale = tree.Scale * float.Lerp(0.88f, 1.08f, ageNorm);
+        return (arch, cosYaw * scale, sinYaw * scale, scale, arch.TrunkLength * scale);
     }
 
     public long LightShadowVersion =>
         HashCode.Combine(_streamGeneration, _casterGeneration, (int)(_world.Season * SeasonStepsForCasters));
 
     // False until the archetypes are there at the current detail. Then PrepareLightShadowCasters replaces their buffers.
-    private bool ShadowCastersReady => _rtArchetypes is not null && _rtDetail == _world.TreeDetail
-                                       && !Array.Exists(_rtArchetypes, static a => a.FullStemVerts is null);
+    private bool ShadowCastersReady
+    {
+        get
+        {
+            if (_rtArchetypes is null) return false;
+            var detail = _world.TreeDetail;
+            foreach (var arch in _rtArchetypes)
+                if (arch.FullStemVerts is null || arch.Detail != detail) return false;
+            return true;
+        }
+    }
 
     // The light shadow maps draw the archetypes that rays hit, so both kinds of shadow come from the same shapes.
     private void PrepareLightShadowCasters(ICommandList cmd)
@@ -1033,12 +1043,12 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             {
                 // Independent of World.Seed so switching levels doesn't rebuild all 21 archetype BLASes.
                 var seed = HashU32((sp + 1u) * 0x9E3779B9u ^ (uint)(v + 1) * 0x85EBCA6Bu ^ 1337u);
-                var (archLen, archRad) = ComputeArchetypeDimensions(spInfo, seed);
-                _rtArchetypes[sp * RtArchetypesPerSpecies + v] = new RtTreeArchetype(sp, seed, isSnag: false, archLen, archRad);
+                var archLen = ArchetypeTrunkLength(spInfo, seed);
+                _rtArchetypes[sp * RtArchetypesPerSpecies + v] = new RtTreeArchetype(sp, seed, isSnag: false, archLen);
             }
             var snagSeed = HashU32((sp + 1u) * 0xC2B2AE35u ^ 0x27D4EB2Fu ^ 1337u);
-            var (snagLen, snagRad) = ComputeArchetypeDimensions(spInfo, snagSeed);
-            _rtArchetypes[sp * RtArchetypesPerSpecies + RtLiveVariantsPerSpecies] = new RtTreeArchetype(sp, snagSeed, isSnag: true, snagLen, snagRad);
+            var snagLen = ArchetypeTrunkLength(spInfo, snagSeed);
+            _rtArchetypes[sp * RtArchetypesPerSpecies + RtLiveVariantsPerSpecies] = new RtTreeArchetype(sp, snagSeed, isSnag: true, snagLen);
         }
 
         var queue = new List<RtBuildWorkItem>(RtSpeciesCount * (RtLiveVariantsPerSpecies * 2 + 1));
@@ -1217,6 +1227,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         const BufferUsage vertexUsage = BufferUsage.Storage | BufferUsage.AccelerationStructureBuildInput;
         const BufferUsage indexUsage = BufferUsage.Index | BufferUsage.Storage | BufferUsage.AccelerationStructureBuildInput;
         var (maxVerts, maxTris) = arch.IsSnag ? (RtMaxSnagStemVerts, RtMaxSnagStemTris) : (RtMaxFullStemVerts, RtMaxFullStemTris);
+        arch.Detail = _rtDetail;
         arch.FullStemVerts = new GpuOnlyBuffer(vertexUsage, maxVerts * RtVertexStride);
         arch.FullStemIndices = new GpuOnlyBuffer(indexUsage, maxTris * 3 * sizeof(uint));
         if (!arch.IsSnag)
@@ -1262,23 +1273,10 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         LeafKeep = RtLeafKeep * MathF.Min(1f, MathF.Pow(_rtDetail.LeafStartDist / TreeDetail.High.LeafStartDist, 1.15f))
     };
 
-    private static (float Length, float Radius) ComputeArchetypeDimensions(TreeSpecies sp, uint seed)
+    private static float ArchetypeTrunkLength(TreeSpecies sp, uint seed)
     {
         var rng = HashU32(seed ^ 0xA511E9B3u);
-        var formRng = HashU32(seed ^ 0x68E31DA4u);
-        var length = sp.Height + Vary(ref rng, sp.HeightV);
-        var radius = length * sp.Ratio * (1f + Vary(ref formRng, 0.16f));
-        return (length, radius);
-    }
-
-    private static (float Length, float Radius) ComputeTrunkDimensions(TreeSpecies sp, uint seed, float scale, float ageNorm)
-    {
-        var rng = HashU32(seed ^ 0xA511E9B3u);
-        var formRng = HashU32(seed ^ 0x68E31DA4u);
-        var ageHeightMul = float.Lerp(0.88f, 1.08f, ageNorm);
-        var length = (sp.Height + Vary(ref rng, sp.HeightV)) * scale * ageHeightMul;
-        var radius = length * sp.Ratio * float.Lerp(0.76f, 1.14f, ageNorm) * (1f + Vary(ref formRng, 0.16f));
-        return (length, radius);
+        return sp.Height + Vary(ref rng, sp.HeightV);
     }
 
     private static float Vary(ref uint rng, float spread)

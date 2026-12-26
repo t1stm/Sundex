@@ -33,6 +33,12 @@ internal sealed class Render3DShaders : IDisposable
     public Shader GtaoMain { get; }
     public Shader GtaoDenoise { get; }
     public Shader ScreenDepth { get; }
+    public Shader Ssgi { get; }
+    public Shader SceneColorHistory { get; }
+    public Shader SsrDepth { get; }
+    public Shader Ssr { get; }
+    public Shader SkyEnv { get; }
+    public Shader VolumetricFog { get; }
     public Shader DepthCopy { get; }
     public Shader MsaaResolve { get; }
     public Shader Cluster { get; }
@@ -49,15 +55,26 @@ internal sealed class Render3DShaders : IDisposable
     public Shader RtCacheSeed { get; }
     public Shader RtCacheEvict { get; }
     public Shader RtCacheUpdate { get; }
+    public Shader RtCacheBlocks { get; }
     public Shader RtFinalGather { get; }
+    public Shader RtRestirGi { get; }
+    public Shader RtPtRestir { get; }
     public Shader RtLightShadows { get; }
+    public Shader RtSoftLightShadows { get; }
+    public Shader RtFogLamps { get; }
+    public Shader RtFogSky { get; }
     public Shader RtReflections { get; }
+    public Shader PathGather { get; }
+    public Shader RtGlossy { get; }
+    public Shader RtGlossyTemporal { get; }
+    public Shader RtGlossyResolve { get; }
     public Shader LightShadowMap { get; }
     public Shader LightShadows { get; }
     public Shader ShadingError { get; }
     public Shader ShadingRate { get; }
     public Shader RtDenoiseTemporal { get; }
     public Shader RtDenoiseAtrous { get; }
+    public Shader RtDenoiseStabilize { get; }
     public Shader RtBilateralUpsample { get; }
     public Shader UpscaleInputs { get; }
     public Shader ProbeCaptureCopy { get; }
@@ -91,6 +108,12 @@ internal sealed class Render3DShaders : IDisposable
         GtaoMain = Load("gtao_main");
         GtaoDenoise = Load("gtao_denoise");
         ScreenDepth = Load("screen_depth");
+        Ssgi = Load("ssgi");
+        SceneColorHistory = Load("scene_color_history");
+        SsrDepth = Load("ssr_depth");
+        Ssr = Load("ssr");
+        SkyEnv = Load("sky_env");
+        VolumetricFog = Load("volumetric_fog");
         DepthCopy = Load("depth_copy");
         MsaaResolve = Load("msaa_resolve");
         Cluster = Load("cluster");
@@ -106,15 +129,26 @@ internal sealed class Render3DShaders : IDisposable
         RtCacheSeed = Load("r3d_rt_cache_seed");
         RtCacheEvict = Load("r3d_rt_cache_evict");
         RtCacheUpdate = Load("r3d_rt_cache_update");
+        RtCacheBlocks = Load("r3d_rt_cache_blocks");
         RtFinalGather = Load("r3d_rt_final_gather");
+        RtRestirGi = Load("r3d_rt_restir_gi");
+        RtPtRestir = Load("r3d_rt_pt_restir");
         RtLightShadows = Load("r3d_rt_light_shadows");
+        RtSoftLightShadows = Load("r3d_rt_soft_light_shadows");
+        RtFogLamps = Load("r3d_rt_fog_lamps");
+        RtFogSky = Load("r3d_rt_fog_sky");
         RtReflections = Load("r3d_rt_reflections");
+        PathGather = Load("path_gather");
+        RtGlossy = Load("r3d_rt_glossy");
+        RtGlossyTemporal = Load("r3d_rt_glossy_temporal");
+        RtGlossyResolve = Load("r3d_rt_glossy_resolve");
         LightShadowMap = Load("light_shadow_map");
         LightShadows = Load("light_shadows");
         ShadingError = Load("shading_error");
         ShadingRate = Load("shading_rate");
         RtDenoiseTemporal = Load("r3d_rt_denoise_temporal");
         RtDenoiseAtrous = Load("r3d_rt_denoise_atrous");
+        RtDenoiseStabilize = Load("r3d_rt_denoise_stabilize");
         RtBilateralUpsample = Load("r3d_rt_bilateral_upsample");
         UpscaleInputs = Load("upscale_inputs");
         ProbeCaptureCopy = Load("probe_capture_copy");

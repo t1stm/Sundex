@@ -181,8 +181,20 @@ public TreeBranch BranchTwig<let N : int>(TreeSpeciesGpu sp, uint level, float l
 
 public uint MinTwigCards(bool spruce) { return spruce ? 3u : 2u; }
 
-public uint TwigCardCount(TreeSpeciesGpu sp, bool spruce, float density)
+// How grown a tree is for its species, from 0 to 1. Young trees carry fewer twigs and leaves.
+public float TreeMaturity(TreeSpeciesGpu sp, float trunkLen)
 {
+    return saturate((trunkLen / max(sp.Height, 1.0) - 0.35) / 0.85);
+}
+
+public uint TwigCount(StemLevelGpu child, float fullness, float maturity)
+{
+    return max(1u, uint(round(float(child.Branches) * fullness * lerp(0.68, 1.05, maturity))));
+}
+
+public uint TwigCardCount(TreeSpeciesGpu sp, bool spruce, float fullness, float maturity)
+{
+    float density = fullness * lerp(0.76, 1.04, maturity);
     return max(MinTwigCards(spruce), uint(round(float(sp.Leaves) * density * (spruce ? SpruceCardCount : BroadleafCardCount))));
 }
 

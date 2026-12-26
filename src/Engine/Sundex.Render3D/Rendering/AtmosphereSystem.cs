@@ -47,6 +47,7 @@ internal sealed class AtmosphereSystem : IDisposable
 
     private readonly ComputePipeline _skyLutPipeline;
     private readonly ComputePipeline _cloudsPipeline;
+    private readonly ComputePipeline _cloudsQuarterPipeline;
     private readonly GPUTexture _skyLut;
     private readonly GPUTexture _cloudNoise3D;
     private readonly GPUTexture?[] _clouds = new GPUTexture?[2];
@@ -58,6 +59,7 @@ internal sealed class AtmosphereSystem : IDisposable
     private Vector2 _windOffset;
     private int _pingPong;
     private bool _cloudsInitialized;
+    private bool _lastCloudQuarterRate;
     private bool _skyLutValid;
     private LutUniforms _lastLut;
 
@@ -65,6 +67,7 @@ internal sealed class AtmosphereSystem : IDisposable
     {
         _skyLutPipeline = new ComputePipeline(shaders.SkyLut);
         _cloudsPipeline = new ComputePipeline(shaders.Clouds);
+        _cloudsQuarterPipeline = new ComputePipeline(shaders.Clouds, default(ShaderConstants).With("QuarterRate", true));
 
         _skyLut = new GPUTexture
         {
@@ -126,6 +129,9 @@ internal sealed class AtmosphereSystem : IDisposable
         }
         _cloudsInitialized = false;
     }
+
+    /// <summary>Forgets the last frame's clouds, as a camera cut needs.</summary>
+    public void ResetClouds() => _cloudsInitialized = false;
 
     /// <summary>Marks the cached sky LUT stale so it is rebaked on the next frame.</summary>
     public void InvalidateSkyLut() => _skyLutValid = false;
@@ -196,8 +202,10 @@ internal sealed class AtmosphereSystem : IDisposable
             sunDirIntensity = new Vector4(sunDir, 1f);
             sunColorCoverage = new Vector4(sky.SunRadiance * CelestialSky.Transmittance(-sunDir), settings.CloudCoverage);
         }
-        // A change of light converges through the history's neighbourhood clamp, so only new clouds reset.
-        var reset = !_cloudsInitialized || cloudLayer != _lastCloudUniforms.CloudLayer
+        // A change of light converges through the history's neighbourhood clamp, so only new clouds or another rate
+        // reset.
+        var quarterRate = settings.CloudQuarterRate;
+        var reset = !_cloudsInitialized || quarterRate != _lastCloudQuarterRate || cloudLayer != _lastCloudUniforms.CloudLayer
                                         || settings.CloudCoverage != _lastCloudUniforms.SunColorCoverage.W;
         var u = new AtmosphereUniforms
         {
@@ -214,7 +222,7 @@ internal sealed class AtmosphereSystem : IDisposable
                 _windOffset.Y - _lastCloudUniforms.CloudWindOffset.Y, 0f, 0f)
         };
 
-        cmd.SetComputePipeline(_cloudsPipeline);
+        cmd.SetComputePipeline(quarterRate ? _cloudsQuarterPipeline : _cloudsPipeline);
         cmd.PushUniforms(1, in u);
         cmd.SetTexture(2, _skyLut, Sampler.LinearMipmapRepeat);
         cmd.SetTexture(3, _cloudNoise3D, Sampler.LinearMipmapRepeat);
@@ -223,12 +231,23 @@ internal sealed class AtmosphereSystem : IDisposable
         cmd.SetTexture(6, _cloudDistances[prevIdx]!, Sampler.NearestClamp);
         cmd.SetStorageTexture(7, _cloudDistances[currIdx]!);
         cmd.SetTexture(8, depth, Sampler.NearestClamp);
-        cmd.Dispatch((dst.Width + 7) / 8, (dst.Height + 7) / 8);
+        cmd.Dispatch(CloudGroups(dst.Width, quarterRate), CloudGroups(dst.Height, quarterRate));
 
         _lastCloudViewProj = viewProj;
         _lastCloudUniforms = u;
         _pingPong = currIdx;
         _cloudsInitialized = true;
+        _lastCloudQuarterRate = quarterRate;
+    }
+
+    /// <summary>
+    ///     How many 8x8 groups of the cloud shader cover <paramref name="size" /> pixels along one side. At a quarter of the
+    ///     rate each thread has a 2x2 block.
+    /// </summary>
+    internal static int CloudGroups(int size, bool quarterRate)
+    {
+        var side = quarterRate ? 16 : 8;
+        return (size + side - 1) / side;
     }
 
     /// <summary>

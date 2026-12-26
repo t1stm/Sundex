@@ -20,22 +20,24 @@ public sealed partial class ReferenceRenderer3D
         public Matrix4 InvViewProj;
         public Vector4 CameraPos;
         public uint Width, Height;
+        public uint Glossy;
     }
 
     private Pipeline? _transparentRt;
     private ComputePipeline? _reflectionsPipeline;
-    private GPUTexture? _reflections; // on opaque surfaces (r3d_rt_reflections)
+    private GPUTexture? _reflections; // on opaque surfaces (r3d_rt_reflections or ssr)
     private TextureHandle _hReflections;
 
     private bool RtReflectionsActive => RtReflections && RtCacheActive;
 
     private void PrepareReflections(int width, int height)
     {
-        if (_reflections is not null && RtReflectionsActive && RtFinalGatherActive && _reflections.Width == width && _reflections.Height == height)
+        var active = RtReflectionsActive && RtFinalGatherActive || SsrActive;
+        if (_reflections is not null && active && _reflections.Width == width && _reflections.Height == height)
             return;
         _reflections?.Dispose();
         _reflections = null;
-        if (!RtReflectionsActive || !RtFinalGatherActive) return;
+        if (!active) return;
         _reflections = new GPUTexture
         {
             Width = width,
@@ -51,6 +53,11 @@ public sealed partial class ReferenceRenderer3D
     private void AddReflectionsPass(PassState state)
     {
         if (_reflections is null) return;
+        if (SsrActive)
+        {
+            AddScreenSpaceReflectionsPass(state);
+            return;
+        }
         _hReflections = _graph.Import(_reflections);
         _graph.AddPass("RT_Reflections", state,
             static (ref b, in s) =>
@@ -67,6 +74,7 @@ public sealed partial class ReferenceRenderer3D
                 b.Color(r._hReflections);
             },
             static (cmd, in res, in s) => s.Renderer.TraceReflections(cmd, res));
+        AddGlossyReflectionsPass(state);
     }
 
     private void ReadReflectedScene(ref PassBuilder b)
@@ -103,7 +111,8 @@ public sealed partial class ReferenceRenderer3D
             InvViewProj = _invViewProj,
             CameraPos = _frameData.CameraPosNear,
             Width = (uint)output.Width,
-            Height = (uint)output.Height
+            Height = (uint)output.Height,
+            Glossy = RtGlossyActive ? 1u : 0u
         });
         cmd.Dispatch((output.Width + 7) / 8, (output.Height + 7) / 8);
     }

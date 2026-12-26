@@ -57,6 +57,6 @@ dotnet add package Sundex.Engine --prerelease
 | `SUNDEX_CAPTURE` | `frame:path.png` | Saves that frame as a PNG, then closes unless `SUNDEX_EXIT_AFTER` is set. |
 | `SUNDEX_GPU_MARKS` | `0` or `1` | Logs the render pass that the GPU stopped in when it hangs. |
 | `SUNDEX_GPU_TIMINGS` | `path.csv` | Writes per-pass GPU times, and logs their percentiles on exit. |
-| `SUNDEX_RTGI`, `SUNDEX_RTGI_FG_DIST`, `SUNDEX_RTGI_FG_TMAX`, `SUNDEX_RTGI_SHADOWMAP`, `SUNDEX_RT_DEBUG` | see `ReferenceRenderer3D` | Ray-traced GI quality, distances and debug views. |
+| `SUNDEX_RTGI`, `SUNDEX_RTGI_FG_DIST`, `SUNDEX_RTGI_FG_TMAX`, `SUNDEX_RTGI_SHADOWMAP`, `SUNDEX_RT_PATH`, `SUNDEX_RT_DEBUG` | see `ReferenceRenderer3D` | Ray-traced GI quality, distances and debug views. |
 
 `SUNDEX_VULKAN_VALIDATION` and `SUNDEX_DISABLE_FEATURES` take several values, comma-separated. On-or-off variables also take `on`, `off`, `true`, `false`, `yes` and `no`.

@@ -33,4 +33,29 @@ public class LightReachGridTests
         grid.Build(lights, center, 0f, 10f);
         Assert.False(grid.Contains(lights[0].X, lights[0].Z));
     }
+
+    [Fact]
+    public void SpotLight_MarksFrontCone_AndCullsBehind()
+    {
+        var grid = new LightReachGrid();
+        var bounds = new[] { new Vector4(0f, 2f, 0f, 40f) };
+        var cosInner = MathF.Cos(MathHelper.DegreesToRadians(12f));
+        var cosOuter = MathF.Cos(MathHelper.DegreesToRadians(24f));
+        var invRange = 1f / (cosInner - cosOuter);
+        var shades = new[]
+        {
+            new LightShade
+            {
+                ColorIntensity = new Vector4(1f, 1f, 1f, 100f),
+                SpotDirScale = new Vector4(0f, 0f, -invRange, -cosOuter * invRange)
+            }
+        };
+        grid.Build(bounds, Vector2.Zero, 100f, 10f, shades);
+
+        Assert.True(grid.Contains(0f, -30f));   // straight ahead in cone
+        Assert.True(grid.Contains(8f, -25f));   // inside cone + crown margin
+        Assert.True(grid.Contains(0f, 5f));     // right next to lamp origin (within crown margin)
+        Assert.False(grid.Contains(0f, 30f));   // far behind flashlight
+        Assert.False(grid.Contains(35f, 10f));  // far to the side behind cone
+    }
 }

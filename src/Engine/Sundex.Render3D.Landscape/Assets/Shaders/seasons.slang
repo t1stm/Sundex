@@ -54,13 +54,13 @@ public float seasonLeafFallWeight(float season)
     return smoothstep(2.45, 2.95, s) * (1.0 - smoothstep(3.35, 3.65, s));
 }
 
-// Coherent deterministic [-1, 1] per-tree phase offset derived from a tree-constant point (e.g. CrownCenter).
-public float seasonTreePhase(float3 anchor)
+// Deterministic [-1, 1] per-tree phase offset from the tree's seed. Matches Seasons.TreePhaseFromSeed, which gives
+// ray-traced trees and lamp shadows theirs.
+public float seasonTreePhase(uint seed)
 {
-    int3 q = int3(round(anchor * 4.0));
-    uint h = uint(q.x) * 374761393u + uint(q.y) * 668265263u + uint(q.z) * 1442695041u + 0x9E3779B9u;
-    h = (h ^ (h >> 13u)) * 1274126177u;
-    h ^= (h >> 16u);
+    uint h = seed * 747796405u + 2891336453u;
+    h = ((h >> ((h >> 28u) + 4u)) ^ h) * 277803737u;
+    h ^= h >> 16u;
     return float(h & 0xFFFFu) * (2.0 / 65535.0) - 1.0;
 }
 

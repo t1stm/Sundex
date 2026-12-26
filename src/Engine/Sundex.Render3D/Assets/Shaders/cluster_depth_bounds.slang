@@ -1,5 +1,6 @@
 // Reduces single-sample reversed-Z depth into per-tile (minLinearDepth, maxLinearDepth) bounds for the
-// 16x9 cluster screen grid. Sky pixels (depth == 0.0) are ignored; all-sky tiles write (1e30, 0.0).
+// 16x9 cluster screen grid. Sky pixels (depth == 0.0) are ignored. Tiles with any sky write 0 as the far bound, which is
+// none: water, glass and lit fog in front of the sky can lie beyond the farthest opaque surface.
 static const uint ClusterX = 16u;
 static const uint ClusterY = 9u;
 
@@ -15,6 +16,7 @@ struct DepthBoundsPush
 
 groupshared uint gMinZ;
 groupshared uint gMaxZ;
+groupshared uint gSky;
 
 [shader("compute")]
 [numthreads(16, 16, 1)]
@@ -24,6 +26,7 @@ void computeMain(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID, u
     {
         gMinZ = 0x7F7FFFFFu;
         gMaxZ = 0u;
+        gSky = 0u;
     }
     GroupMemoryBarrierWithGroupSync();
 
@@ -36,13 +39,18 @@ void computeMain(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID, u
 
     float localMin = 1e30;
     float localMax = 0.0;
+    bool sky = false;
 
     for (uint y = y0 + localId.y; y < y1; y += 16u)
     {
         for (uint x = x0 + localId.x; x < x1; x += 16u)
         {
             float d = Depth.Load(int3(int(x), int(y), 0)).r;
-            if (d <= 0.0) continue;
+            if (d <= 0.0)
+            {
+                sky = true;
+                continue;
+            }
             float z = Push.NearPlane / d;
             localMin = min(localMin, z);
             localMax = max(localMax, z);
@@ -55,21 +63,15 @@ void computeMain(uint3 groupId : SV_GroupID, uint3 localId : SV_GroupThreadID, u
         InterlockedMin(gMinZ, asuint(localMin));
         InterlockedMax(gMaxZ, asuint(localMax));
     }
+    if (sky) InterlockedOr(gSky, 1u);
 
     GroupMemoryBarrierWithGroupSync();
 
     if (groupIndex == 0u)
     {
         uint tileIdx = cy * ClusterX + cx;
-        if (gMaxZ == 0u)
-        {
-            ClusterDepthBounds[tileIdx] = float2(1e30, 0.0);
-        }
-        else
-        {
-            float minZ = asfloat(gMinZ) * 0.999;
-            float maxZ = asfloat(gMaxZ) * 1.001;
-            ClusterDepthBounds[tileIdx] = float2(minZ, maxZ);
-        }
+        float minZ = gMaxZ == 0u ? 1e30 : asfloat(gMinZ) * 0.999;
+        float maxZ = gSky != 0u ? 0.0 : asfloat(gMaxZ) * 1.001;
+        ClusterDepthBounds[tileIdx] = float2(minZ, maxZ);
     }
 }

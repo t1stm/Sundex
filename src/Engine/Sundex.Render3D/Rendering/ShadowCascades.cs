@@ -8,8 +8,14 @@ public sealed class ShadowCascades : IDisposable
     public const int CascadeCount = 4;
     public const int Resolution = 2048;
 
+    /// <summary>The cascades move by multiples of this many texels.</summary>
+    public const int SnapTexels = 4;
+
     public readonly Matrix4[] LightViewProjections = new Matrix4[CascadeCount];
     public const float MaxDistance = 130f;
+
+    /// <summary>The sun's radius over its distance: how much wider a shadow's edge gets per meter below its caster.</summary>
+    public const float SunRadius = 0.004625f;
 
     private static readonly float[] FullSplits = [8f, 22f, 55f, MaxDistance];
     public readonly float[] SplitDistances = [.. FullSplits];
@@ -48,7 +54,6 @@ public sealed class ShadowCascades : IDisposable
         Vector3 cameraPosition,
         Vector3 cameraForward,
         Vector3 sunDirection,
-        bool stabilizeLastCascade,
         uint drawnCascades)
     {
         Span<float> bias = stackalloc float[CascadeCount];
@@ -66,22 +71,15 @@ public sealed class ShadowCascades : IDisposable
             // Far towards the sun, every receiver and caster is past the cascade's far plane.
             if (Distance <= 0f) center -= lightDir * 1e5f;
 
-            // Texel-snap center in light space to reduce shadow swimming
+            // The texels stay in place in the world while the camera moves, or shadows would swim. Four at a time, as thin
+            // leaves are dithered in a pattern of 4x4 texels (TwigCoverage in tree_twigs.slang).
             var lightView = Matrix4.LookAt(center - lightDir * (radius * 2f), center, up);
-            var texelSize = radius * 2f / Resolution;
+            var snapStep = radius * 2f / Resolution * SnapTexels;
             var snappedCenter = Vector3.TransformPosition(center, lightView);
-            if (i == CascadeCount - 1 && stabilizeLastCascade)
-            {
-                // Snap in the rotation-only light basis. The translated center is already at (0, 0).
-                var anchored = Vector3.TransformVector(center, lightView);
-                snappedCenter.X += MathF.Round(anchored.X / texelSize) * texelSize - anchored.X;
-                snappedCenter.Y += MathF.Round(anchored.Y / texelSize) * texelSize - anchored.Y;
-            }
-            else
-            {
-                snappedCenter.X = MathF.Floor(snappedCenter.X / texelSize) * texelSize;
-                snappedCenter.Y = MathF.Floor(snappedCenter.Y / texelSize) * texelSize;
-            }
+            // Snap in the rotation-only light basis. The translated center is already at (0, 0).
+            var anchored = Vector3.TransformVector(center, lightView);
+            snappedCenter.X += MathF.Round(anchored.X / snapStep) * snapStep - anchored.X;
+            snappedCenter.Y += MathF.Round(anchored.Y / snapStep) * snapStep - anchored.Y;
             var invView = lightView.Inverted();
             var worldSnapped = Vector3.TransformPosition(snappedCenter, invView);
 

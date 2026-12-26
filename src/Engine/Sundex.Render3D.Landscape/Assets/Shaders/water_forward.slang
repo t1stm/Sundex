@@ -6,6 +6,7 @@ import sundex;
 import r3d_common;
 import r3d_lighting;
 import r3d_atmosphere;
+import r3d_fog;
 import wind_field;
 import water_common;
 #ifdef RT_REFLECTIONS
@@ -105,8 +106,8 @@ float2 waterScreenUv(float4 clip)
 [SpecializationConstant] const bool AverageQuads = true;
 
 // The mean over the 2x2 pixels that are shaded together. Ripples scatter neighbouring reflected rays over leaves and the
-// gaps between them, which shows as dots.
-float3 quadAverage(float3 value, float2 pixel)
+// gaps between them, which shows as dots. Call it in uniform control flow, before any discard.
+float4 quadAverage(float4 value, float2 pixel)
 {
     float2 side = 0.5 - float2(uint2(pixel) & 1u); // to the other pixel's half way
     value += ddx_fine(value) * side.x;
@@ -181,6 +182,7 @@ float waterGgxSpecular(float3 N, float3 V, float3 L, float roughness)
 [shader("fragment")]
 float4 fragmentMain(WaterVertOut i, bool isFrontFace : SV_IsFrontFace) : SV_Target0
 {
+    float footprint = sqrt(max(length(ddx(i.WorldPos.xz)) * length(ddy(i.WorldPos.xz)), 1e-8));
     WaterBodyParamsGpu body = WaterBodies[i.BodyIndex];
     float3 shallowColor = body.ShallowColorAndClarity.rgb;
     float clarity = max(body.ShallowColorAndClarity.w, 0.25);
@@ -216,8 +218,7 @@ float4 fragmentMain(WaterVertOut i, bool isFrontFace : SV_IsFrontFace) : SV_Targ
 
     // Soft shoreline feathering (zero hard intersection edge).
     float edgeAlpha = smoothstep(0.0, 0.045, viewDepth) * i.EdgeFeather;
-    if (edgeAlpha <= 0.001)
-        discard;
+    bool alive = edgeAlpha > 0.001 && isFrontFace; // the others only run for their quad's sake
 
     float3 toCam = Frame.CameraPosNear.xyz - i.WorldPos;
     float camDist = length(toCam);
@@ -229,15 +230,58 @@ float4 fragmentMain(WaterVertOut i, bool isFrontFace : SV_IsFrontFace) : SV_Targ
     WindSample wind = sampleWindCascaded(WindTex0, WindTex1, Wind, i.WorldPos.xz);
     WaterWaveEval wave = evalGerstnerWaves(i.WorldPos.xz, time, waveScale, wind.velocity, wind.gust, distFade);
 
-    float footprint = sqrt(max(length(ddx(i.WorldPos.xz)) * length(ddy(i.WorldPos.xz)), 1e-8));
     float variance;
     float2 detailGrad = evalDetailRippleGrad(
-        i.WorldPos.xz, i.FlowDir, flowSpeed, wind.velocity, time, waveScale, footprint, variance);
+        i.WorldPos.xz, i.FlowDir, flowSpeed, wind.velocity, time, waveScale, wave.Gusts, footprint, variance);
     float2 interGrad = sampleInteractiveRippleGrad(RippleTex, WaterFrame.RippleOriginAndInvSize, i.WorldPos.xz);
     float3 N = normalize(float3(
         wave.Normal.x - detailGrad.x - interGrad.x,
         wave.Normal.y,
         wave.Normal.z - detailGrad.y - interGrad.y));
+
+    // 2. Reflections: SkyLut + cloud hint + SSR raymarch with Schlick Fresnel (F0 = 0.02).
+    // Waves too small to see tilt what is reflected upwards and make the water less of a mirror near the horizon.
+    float unseen = sqrt(variance);
+    float NdotV = saturate(dot(N, V));
+    float fresnel = 0.02 + 0.98 * pow(1.0 - NdotV, 5.0 * exp(-2.69 * unseen)) / (1.0 + 22.7 * unseen * sqrt(unseen));
+    float3 R = reflect(-V, N);
+    R.y = 0.5 * (R.y + sqrt(R.y * R.y + 0.006)) + 0.9 * unseen;
+    R = normalize(R);
+    float4 reflected = float4(0.0); // w counts the pixels that have one
+    if (alive)
+    {
+        float3 skyRay = normalize(float3(R.x, max(R.y, 0.008), R.z));
+        float3 skyRefl = SkyLut.SampleLevel(DirectionToSkyLutUv(skyRay), 0.0).rgb;
+        float cloudCov = Frame.CloudShadowInfo.z;
+        if (cloudCov > 0.01 && R.y > 0.02)
+        {
+            float4 ahead = mul(float4(R, 0.0), View.ViewProjection);
+            if (ahead.w > 1e-3)
+            {
+                float2 clUv = waterScreenUv(ahead);
+                float seen = smoothstep(0.0, 0.1, min(clUv.x, 1.0 - clUv.x)) * smoothstep(-0.5, 0.0, clUv.y);
+                float4 clouds = CloudsTex.SampleLevel(saturate(clUv), 0.0);
+                skyRefl = lerp(skyRefl, skyRefl * clouds.a + clouds.rgb, seen);
+            }
+        }
+
+        float4 ssr = traceWaterSsr(i.WorldPos, R);
+        float3 offScreen = skyRefl;
+#ifdef RT_REFLECTIONS
+        // The scene on screen has more in it than the traced one, such as grass, so rays only fill in what isn't on screen.
+        float3 traced;
+        if (ssr.a < 0.999 && TraceReflection(i.WorldPos + float3(0.0, 0.02, 0.0), R, camDist, unseen, traced))
+            offScreen = traced;
+#endif
+        float3 value = lerp(offScreen, ssr.rgb, ssr.a);
+        if (all(isfinite(value))) reflected = float4(value, 1.0);
+    }
+    if (AverageQuads && !SimpleShading) reflected = quadAverage(reflected, i.Pos.xy);
+    float3 reflection = reflected.rgb / max(reflected.a, 1e-4);
+
+    // Only now, as quadAverage needs all four pixels of the quad.
+    if (edgeAlpha <= 0.001)
+        discard;
 
     if (!isFrontFace)
     {
@@ -250,7 +294,7 @@ float4 fragmentMain(WaterVertOut i, bool isFrontFace : SV_IsFrontFace) : SV_Targ
         return float4(underColor, 0.88 * edgeAlpha);
     }
 
-    // 2. Depth-guarded refraction & Beer-Lambert optical absorption.
+    // 3. Depth-guarded refraction & Beer-Lambert optical absorption.
     float4 bend = mul(float4(-N.x, 0.0, -N.z, 0.0), View.ViewProjection);
     float2 refractOffset = float2(bend.x, -bend.y) * (5.0 * refractStrength * min(effDepth, 1.5) * 0.5 / linWaterZ);
     float2 refrUv = clamp(screenUv + refractOffset, float2(0.002), float2(0.998));
@@ -262,6 +306,9 @@ float4 fragmentMain(WaterVertOut i, bool isFrontFace : SV_IsFrontFace) : SV_Targ
         refrRawZ = rawSceneZ;
     }
     float3 bgColor = SceneColor.SampleLevel(refrUv, 0.0).rgb;
+    // The scene already has the fog in front of the water, which step 7 adds for all of it.
+    float4 fogInFront = FogInFront(i.WorldPos);
+    bgColor = max(bgColor - fogInFront.rgb, 0.0) / max(fogInFront.a, 0.05);
     float linRefrZ = refrRawZ > 1e-6 ? nearP / refrRawZ : linSceneZ;
     float refrDepth = max(linRefrZ - linWaterZ, 0.0);
 
@@ -289,43 +336,10 @@ float4 fragmentMain(WaterVertOut i, bool isFrontFace : SV_IsFrontFace) : SV_Targ
     float3 scatterColor = lerp(shallowColor * 0.20, deepColor * 0.60, 1.0 - exp(-refrDepth / clarity)) * ambientWater;
     float3 refracted = bedLit * transmittance + scatterColor * (1.0 - transmittance);
 
-    // 3. Reflections: SkyLut + cloud hint + SSR raymarch with Schlick Fresnel (F0 = 0.02).
-    // Waves too small to see tilt what is reflected upwards and make the water less of a mirror near the horizon.
-    float unseen = sqrt(variance);
-    float NdotV = saturate(dot(N, V));
-    float fresnel = 0.02 + 0.98 * pow(1.0 - NdotV, 5.0 * exp(-2.69 * unseen)) / (1.0 + 22.7 * pow(unseen, 1.5));
-    float3 R = reflect(-V, N);
-    R.y = 0.5 * (R.y + sqrt(R.y * R.y + 0.006)) + 0.9 * unseen;
-    R = normalize(R);
-    float3 skyRay = normalize(float3(R.x, max(R.y, 0.008), R.z));
-    float3 skyRefl = SkyLut.SampleLevel(DirectionToSkyLutUv(skyRay), 0.0).rgb;
-    float cloudCov = Frame.CloudShadowInfo.z;
-    if (cloudCov > 0.01 && R.y > 0.02)
-    {
-        float4 ahead = mul(float4(R, 0.0), View.ViewProjection);
-        if (ahead.w > 1e-3)
-        {
-            float2 clUv = waterScreenUv(ahead);
-            float seen = smoothstep(0.0, 0.1, min(clUv.x, 1.0 - clUv.x)) * smoothstep(-0.5, 0.0, clUv.y);
-            float4 clouds = CloudsTex.SampleLevel(saturate(clUv), 0.0);
-            skyRefl = lerp(skyRefl, skyRefl * clouds.a + clouds.rgb, seen);
-        }
-    }
-
-    float4 ssr = traceWaterSsr(i.WorldPos, R);
-    float3 offScreen = skyRefl;
-#ifdef RT_REFLECTIONS
-    // The scene on screen has more in it than the traced one, such as grass, so rays only fill in what isn't on screen.
-    float3 traced;
-    if (ssr.a < 0.999 && TraceReflection(i.WorldPos + float3(0.0, 0.02, 0.0), R, camDist, unseen, traced))
-        offScreen = traced;
-#endif
-    float3 reflection = lerp(offScreen, ssr.rgb, ssr.a);
-    if (AverageQuads && !SimpleShading) reflection = quadAverage(reflection, i.Pos.xy);
-
+    // 4. Fresnel blend of the reflection over the refraction.
     float3 color = lerp(refracted, reflection, fresnel);
 
-    // 4. Direct Sun/Moon GGX specular shimmer + clustered point/spot lights.
+    // 5. Direct Sun/Moon GGX specular shimmer + clustered point/spot lights.
     roughness = sqrt(sqrt(roughness * roughness * roughness * roughness + 2.0 * variance));
     if (sunVis > 0.001)
     {
@@ -353,7 +367,7 @@ float4 fragmentMain(WaterVertOut i, bool isFrontFace : SV_IsFrontFace) : SV_Targ
         color += ls.ColorIntensity.rgb * (ls.ColorIntensity.w * atten * (spec * 0.65 + 0.08 * saturate(dot(N, L))));
     }
 
-    // 5. Shoreline & wave-crest foam.
+    // 6. Shoreline & wave-crest foam.
     if (foamThreshold > 0.001)
     {
         float foamNoise = evalShoreFoam(i.WorldPos.xz, i.FlowDir, flowSpeed, time);
@@ -371,11 +385,8 @@ float4 fragmentMain(WaterVertOut i, bool isFrontFace : SV_IsFrontFace) : SV_Targ
         color = lerp(color, foamLit, foam * 0.85);
     }
 
-    // 6. Aerial perspective so distant water merges cleanly into atmospheric haze.
-    color = ApplyAerialPerspective(
-        color, i.WorldPos, Frame.CameraPosNear.xyz, sunL,
-        Frame.SunColor.rgb * Frame.SunColor.w, Frame.HorizonColor.rgb, Frame.ZenithColor.rgb,
-        Frame.AtmosphereFog, Frame.ValleyHaze);
+    // 7. Aerial perspective so distant water merges cleanly into atmospheric haze.
+    color = ApplyHaze(color, i.WorldPos);
 
     return float4(color, edgeAlpha);
 }

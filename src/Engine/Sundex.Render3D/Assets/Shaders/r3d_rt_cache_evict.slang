@@ -105,7 +105,8 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
             {
                 HashKeyLo[slot] = RT_CACHE_EMPTY;
                 HashKeyHi[slot] = 0u;
-                CellData[slot] = float4(0.0, 0.0, 0.0, 0.0);
+                CellData[RtCacheCell(slot)] = float4(0.0, 0.0, 0.0, 0.0);
+                CellData[RtCacheCell(slot) + 1u] = float4(0.0, 0.0, 0.0, 0.0);
                 CellData[slot + RT_CACHE_DIRECT] = float4(0.0, 0.0, 0.0, 0.0);
                 CellLastUsed[slot] = 0u;
             }
@@ -131,7 +132,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
             float sampleCount = 0.0;
             if (!evict)
             {
-                sampleCount = CellData[slot].w;
+                sampleCount = CellData[RtCacheCell(slot)].w;
                 // Give newly seeded cells 16+ grace frames before reclaiming dead unpopulated placeholders.
                 if (age > 20u && sampleCount <= 0.0)
                     evict = true;
@@ -141,7 +142,8 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
             {
                 HashKeyLo[slot] = RT_CACHE_TOMBSTONE;
                 HashKeyHi[slot] = 0u;
-                CellData[slot] = float4(0.0, 0.0, 0.0, 0.0);
+                CellData[RtCacheCell(slot)] = float4(0.0, 0.0, 0.0, 0.0);
+                CellData[RtCacheCell(slot) + 1u] = float4(0.0, 0.0, 0.0, 0.0);
                 CellData[slot + RT_CACHE_DIRECT] = float4(0.0, 0.0, 0.0, 0.0);
                 CellLastUsed[slot] = 0u;
             }
@@ -158,14 +160,16 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
             }
             else
             {
-                uint warmGrace = sampleCount < 8.0 ? 8u : 4u;
+                bool flushAll = (Push.Flags & 4u) != 0u;
+                uint warmGrace = flushAll ? 32u : (sampleCount < 8.0 ? 8u : 4u);
                 if (age <= warmGrace)
                 {
-                    // Skip striping for warming cells (sampleCount < 8.0); stripe converged distant LOD cells.
+                    // Skip striping for warming cells (sampleCount < 8.0) or on a fresh lamp jump so 100% of active
+                    // cells (including off-screen bounce walls) flush on frame 0 instead of leaving stale cache patches.
                     uint stride = 1u;
-                    if (sampleCount >= 8.0)
+                    if (!flushAll && sampleCount >= 8.0)
                     {
-                        stride = lod <= 1u ? 1u : (lod <= 3u ? 2u : 4u);
+                        stride = RtCacheUpdateStride(lod);
                         if (age > 1u) stride *= 2u;
                     }
 

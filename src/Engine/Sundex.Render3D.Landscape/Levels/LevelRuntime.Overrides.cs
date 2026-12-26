@@ -312,6 +312,9 @@ public sealed partial class LevelRuntime
         _renderer.RtCache?.RequestRefresh();
     }
 
+    // How far around a glowing object its light can be seen, in meters.
+    private const float GlowReach = 12f;
+
     /// <summary>
     ///     Makes every material of an object give off <paramref name="glow" /> while the level runs, or its own again when
     ///     null. Others with its mesh stay as they are.
@@ -320,9 +323,14 @@ public sealed partial class LevelRuntime
     {
         if (FindObject(id) is not { } live || live.Override is null && glow is null) return;
         var change = OverrideOf(live);
+        // What the material gives off by itself isn't looked up, so that counts as a change of everything.
+        var amount = change.Glow is { } before && glow is { } now
+            ? (now - before).Length / MathF.Max(MathF.Max(now.Length, before.Length), 1e-6f)
+            : 1f;
         change.Glow = glow;
         if (glow is null) TakeBackGlow(live, change);
         else ApplyGlow(live);
+        if (amount > 0f) Scene.Lights.NoteChange(PoseOf(live).Position, GlowReach, amount);
         _renderer.RtCache?.RequestRefresh();
     }
 

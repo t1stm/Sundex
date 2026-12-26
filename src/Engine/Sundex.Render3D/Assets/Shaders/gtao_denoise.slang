@@ -16,24 +16,30 @@
 //
 // Changed for Sundex: XeGTAO_PrefilterDepths16x16 and vaGTAO.hlsl's CSPrefilterDepths16x16 as one compute shader,
 // Changed for Sundex: XeGTAO_Denoise and vaGTAO.hlsl's CSDenoisePass / CSDenoiseLastPass as one compute shader
-// (FinalApply picks), without bent normals. The last pass packs the AO into the low 8 bits
-// of the reversed-Z depth it belongs to, which r3d_lighting unpacks (as with contact_shadows).
+// (FinalApply picks), with bent normals. The last pass packs the AO into the low 8 bits
+// of the reversed-Z depth it belongs to, which r3d_lighting unpacks (as with contact_shadows), and writes the bent
+// normal to its own texture.
 import r3d_xegtao;
 
 [[vk::binding(2, 0)]] Sampler2D SourceAOTerm;
 [[vk::binding(3, 0)]] Sampler2D SourceEdges;
-[[vk::binding(4, 0)]] [[vk::image_format("unknown")]] RWTexture2D<float> OutputTexture; // r8, or r32f for the last pass
+[[vk::binding(4, 0)]] [[vk::image_format("unknown")]] RWTexture2D<float4> OutputTexture; // r8, rgba8 with bent normals, or r32f for the last pass
 [[vk::binding(5, 0)]] Sampler2D SourceNDCDepth;
+[[vk::binding(6, 0)]] [[vk::image_format("unknown")]] RWTexture2D<float4> OutBentNormal; // rgba8, written by the last pass with BentNormals
+
+[SpecializationConstant] const bool BentNormals = false; // the working terms hold bent normals too, which are filtered along
 
 struct DenoisePush
 {
     GTAOConstants Consts;
     uint FinalApply;
-    uint3 Pad;
+    uint Pad0;
+    uint Pad1;
+    uint Pad2;
 };
 [[vk::push_constant]] ConstantBuffer<DenoisePush> Push;
 
-typealias AOTermType = float;             // .x is visibility term
+typealias AOTermType = float4;            // .xyz is the view-space bent normal, .w the visibility term
 
 void XeGTAO_AddSample(AOTermType ssaoValue, float edgeValue, inout AOTermType sum, inout float sumWeight)
 {
@@ -46,22 +52,31 @@ void XeGTAO_AddSample(AOTermType ssaoValue, float edgeValue, inout AOTermType su
 void XeGTAO_Output(int2 pixCoord, AOTermType outputValue, const bool finalApply)
 {
     if (any(pixCoord >= Push.Consts.ViewportSize)) return;
+    float3 bentNormal = 0.0;
+    if (BentNormals)
+    {
+        // Two opposite neighbours can cancel out, which leaves no direction to normalize.
+        float bentLength = length(outputValue.xyz);
+        bentNormal = (bentLength > 1e-3 ? outputValue.xyz / bentLength : float3(0.0, 0.0, -1.0)) * 0.5 + 0.5;
+    }
     if (finalApply)
     {
-        outputValue *= (float)XE_GTAO_OCCLUSION_TERM_SCALE;
+        if (BentNormals) OutBentNormal[pixCoord] = float4(bentNormal, 1.0);
+        outputValue.w *= (float)XE_GTAO_OCCLUSION_TERM_SCALE;
         float depth = SourceNDCDepth.Load(int3(pixCoord, 0)).r;
-        OutputTexture[pixCoord] = asfloat((asuint(depth) & ~0xFFu) | uint(round(saturate(outputValue) * 255.0)));
+        OutputTexture[pixCoord] = asfloat((asuint(depth) & ~0xFFu) | uint(round(saturate(outputValue.w) * 255.0)));
     }
     else
     {
-        OutputTexture[pixCoord] = outputValue;
+        OutputTexture[pixCoord] = float4(outputValue.w, bentNormal);
     }
 }
 
-void XeGTAO_DecodeGatherPartial(const float4 packedValue, out AOTermType outDecoded[4])
+// Changed for Sundex: bent normals take four channels, so those working terms are loaded one by one instead of gathered.
+AOTermType LoadTerm(int2 pixel)
 {
-    for (int i = 0; i < 4; i++)
-        outDecoded[i] = packedValue[i];
+    float4 packed = SourceAOTerm.Load(int3(clamp(pixel, int2(0), Push.Consts.ViewportSize - 1), 0));
+    return float4(packed.yzw * 2.0 - 1.0, packed.x);
 }
 
 // we're computing 2 horizontal pixels at a time (performance optimization)
@@ -89,10 +104,35 @@ void computeMain(uint3 dispatchThreadID : SV_DispatchThreadID)
     float4 edgesQ1 = SourceEdges.GatherRed(gatherCenter, int2(2, 0));
     float4 edgesQ2 = SourceEdges.GatherRed(gatherCenter, int2(1, 2));
 
-    AOTermType visQ0[4];    XeGTAO_DecodeGatherPartial(SourceAOTerm.GatherRed(gatherCenter, int2(0, 0)), visQ0);
-    AOTermType visQ1[4];    XeGTAO_DecodeGatherPartial(SourceAOTerm.GatherRed(gatherCenter, int2(2, 0)), visQ1);
-    AOTermType visQ2[4];    XeGTAO_DecodeGatherPartial(SourceAOTerm.GatherRed(gatherCenter, int2(0, 2)), visQ2);
-    AOTermType visQ3[4];    XeGTAO_DecodeGatherPartial(SourceAOTerm.GatherRed(gatherCenter, int2(2, 2)), visQ3);
+    // The rows above, at and below the two pixels, from the column left of them to the one right of them.
+    AOTermType above[4], middle[4], below[4];
+    if (BentNormals)
+    {
+        [unroll]
+        for (int column = 0; column < 4; column++)
+        {
+            int2 pixel = int2(pixCoordBase) + int2(column - 1, 0);
+            above[column] = LoadTerm(pixel + int2(0, -1));
+            middle[column] = LoadTerm(pixel);
+            below[column] = LoadTerm(pixel + int2(0, 1));
+        }
+    }
+    else
+    {
+        // A gather returns the texels at (0, 1), (1, 1), (1, 0) and (0, 0) of its quad, in that order.
+        [unroll]
+        for (int first = 0; first < 4; first += 2)
+        {
+            float4 upper = first == 0 ? SourceAOTerm.GatherRed(gatherCenter, int2(0, 0)) : SourceAOTerm.GatherRed(gatherCenter, int2(2, 0));
+            float4 lower = first == 0 ? SourceAOTerm.GatherRed(gatherCenter, int2(0, 2)) : SourceAOTerm.GatherRed(gatherCenter, int2(2, 2));
+            above[first] = float4(0.0, 0.0, 0.0, upper.w);
+            above[first + 1] = float4(0.0, 0.0, 0.0, upper.z);
+            middle[first] = float4(0.0, 0.0, 0.0, upper.x);
+            middle[first + 1] = float4(0.0, 0.0, 0.0, upper.y);
+            below[first] = float4(0.0, 0.0, 0.0, lower.w);
+            below[first + 1] = float4(0.0, 0.0, 0.0, lower.z);
+        }
+    }
 
     for (int side = 0; side < 2; side++)
     {
@@ -121,15 +161,15 @@ void computeMain(uint3 dispatchThreadID : SV_DispatchThreadID)
         weightBR[side] = diagWeight * (edgesC_LRTB[side].y * edgesR_LRTB.w + edgesC_LRTB[side].w * edgesB_LRTB.y);
 
         // first pass
-        AOTermType ssaoValue = (side == 0) ? (visQ0[1]) : (visQ1[0]);
-        AOTermType ssaoValueL = (side == 0) ? (visQ0[0]) : (visQ0[1]);
-        AOTermType ssaoValueT = (side == 0) ? (visQ0[2]) : (visQ1[3]);
-        AOTermType ssaoValueR = (side == 0) ? (visQ1[0]) : (visQ1[1]);
-        AOTermType ssaoValueB = (side == 0) ? (visQ2[2]) : (visQ3[3]);
-        AOTermType ssaoValueTL = (side == 0) ? (visQ0[3]) : (visQ0[2]);
-        AOTermType ssaoValueBR = (side == 0) ? (visQ3[3]) : (visQ3[2]);
-        AOTermType ssaoValueTR = (side == 0) ? (visQ1[3]) : (visQ1[2]);
-        AOTermType ssaoValueBL = (side == 0) ? (visQ2[3]) : (visQ2[2]);
+        AOTermType ssaoValue = middle[side + 1];
+        AOTermType ssaoValueL = middle[side];
+        AOTermType ssaoValueT = above[side + 1];
+        AOTermType ssaoValueR = middle[side + 2];
+        AOTermType ssaoValueB = below[side + 1];
+        AOTermType ssaoValueTL = above[side];
+        AOTermType ssaoValueBR = below[side + 2];
+        AOTermType ssaoValueTR = above[side + 2];
+        AOTermType ssaoValueBL = below[side];
 
         float sumWeight = blurAmount;
         AOTermType sum = ssaoValue * sumWeight;

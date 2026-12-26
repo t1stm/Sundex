@@ -4,6 +4,8 @@ import r3d_common;
 import tree_common;
 import tree_stems;
 import tree_bark_maps;
+import tree_bark;
+import surface_materials;
 import seasons;
 import tree_occlusion;
 
@@ -18,6 +20,10 @@ struct StemDepthVertex
 #ifndef DEPTH_ONLY
     float3 Normal : TEXCOORD1;
     float3 WorldPos : TEXCOORD2;
+    float3 Tangent : TEXCOORD3;
+    float3 BarkCoord : TEXCOORD4;
+    nointerpolation uint Meta : TEXCOORD5;
+    nointerpolation float SeedHash : TEXCOORD6;
 #endif
 };
 
@@ -43,8 +49,12 @@ StemDepthVertex tubeVertex(StemSegmentRecord seg, StemTube tube, uint lane, bool
     o.Pos = ViewClip(p.Position);
     o.Weight = float(TreeCameraCoverage(seg.Meta)) * (1.0 / 63.0);
 #ifndef DEPTH_ONLY
-    o.Normal = p.Normal;
+    o.Normal = p.Normal - p.Along * p.RootSlope;
     o.WorldPos = p.Position;
+    o.Tangent = cross(p.Along, p.Normal);
+    o.BarkCoord = float3(p.Angle / TwoPi, lerp(seg.V0, seg.V1, p.V), TwoPi * p.Radius);
+    o.Meta = seg.Meta;
+    o.SeedHash = seg.SeedHash;
 #endif
     return o;
 }
@@ -108,9 +118,41 @@ struct DepthNormalCoverageOutput
 [shader("fragment")]
 DepthNormalCoverageOutput fragmentMain(StemDepthVertex i)
 {
+    // Before the discard and the branches: derivatives need all four pixels of the quad.
+    float2 barkDx = ddx(i.BarkCoord.xy);
+    float2 barkDy = ddy(i.BarkCoord.xy);
     uint coverage = OrderedTreeSamples(i.Weight, i.Pos.xy, TreeDraw.Samples);
     if (coverage == 0u) discard;
     float3 n = normalize(i.Normal);
+    float dist = length(Frame.CameraPosNear.xyz - i.WorldPos);
+    // Bark normal ridges only matter for primary RT rays/reflections up close; skip procedural FBM on distant trunks.
+    float fade = 1.0 - smoothstep(12.0, 24.0, dist);
+    if (fade > 0.0)
+    {
+        TreeSpeciesGpu sp = Species[UnpackSpecies(i.Meta)];
+        float3 t = i.Tangent - n * dot(n, i.Tangent);
+        float tLenSq = dot(t, t);
+        if (tLenSq > 1e-8)
+        {
+            t *= rsqrt(tLenSq);
+            float3 mapped = n;
+            if (HasBakedBark(sp.BarkVariant))
+            {
+                float2 barkUv = BarkUv(sp, i.Meta, i.SeedHash, i.BarkCoord.x, i.BarkCoord.y);
+                float2 repeats = BarkRepeats(sp, i.Meta); // BarkUv's scale
+                float3 tn = SampleBakedBarkNormal(sp.BarkVariant, barkUv, barkDx * repeats, barkDy * repeats,
+                    sp.BarkMaterial.NormalIntensity / StandardBarkIntensity(sp.BarkVariant));
+                float3 b = cross(n, t);
+                mapped = normalize(t * tn.x + b * tn.y + n * tn.z);
+            }
+            else
+            {
+                mapped = evaluateBirchBarkNormal(i.BarkCoord, abs(barkDx) + abs(barkDy), i.SeedHash,
+                    UnpackLevel(i.Meta) == 0u, n, t, sp.BarkMaterial);
+            }
+            n = normalize(lerp(n, mapped, fade));
+        }
+    }
     float snowAmt = seasonStemSnowMask(i.WorldPos, n, TreeDraw.Season);
     DepthNormalCoverageOutput o;
     o.NormalRoughness = float4(n, lerp(0.88, 0.65, snowAmt));

@@ -15,10 +15,9 @@ struct LightShadowInfo
 [[vk::binding(10, 0)]] ConstantBuffer<LightShadowInfo> Info;
 [[vk::binding(11, 0)]] Sampler2D DepthTex;
 [[vk::binding(12, 0)]] Sampler2DArrayShadow ShadowMaps; // six layers per map
-[[vk::binding(13, 0)]] StructuredBuffer<uint> MapOfLight; // which map a light has, or NoMap
+[[vk::binding(13, 0)]] StructuredBuffer<uint> MapOfLight; // which map a light has, or NoLightShadowMap
 [[vk::binding(14, 0)]] RWStructuredBuffer<uint2> OutShadows; // light bits, depth they were looked up for
 
-static const uint NoMap = ~0u;
 // The trees in the maps stand still and only resemble the drawn ones, so what is this close to a surface doesn't shadow
 // it, in meters.
 static const float SelfShadowReach = 0.25;
@@ -26,14 +25,7 @@ static const float SelfShadowReach = 0.25;
 bool LightVisible(uint map, float3 fromLight, float dist)
 {
     float3 p = fromLight * max(1.0 - SelfShadowReach / dist, 0.0);
-    uint face = LightShadowFace(p);
-    float3 q = LightShadowFacePoint(p, face);
-    if (q.z <= Info.NearPlane) return true;
-    float2 uv = float2(0.5 + 0.5 * q.x / q.z, 0.5 - 0.5 * q.y / q.z);
-    // Filtering stops at the face's edge, past which its map holds nothing.
-    float halfTexel = 0.5 / Info.Resolution;
-    uv = clamp(uv, halfTexel, 1.0 - halfTexel);
-    return ShadowMaps.SampleCmpLevelZero(float3(uv, float(map * 6u + face)), Info.NearPlane / q.z) >= 0.5;
+    return LightShadowMapVisible(ShadowMaps, map, p, Info.NearPlane, Info.Resolution);
 }
 
 [shader("compute")]
@@ -62,7 +54,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
             float4 bounds = LightBounds[light];
             float3 fromLight = worldPos - bounds.xyz;
             float d2 = dot(fromLight, fromLight);
-            if (map == NoMap || d2 >= bounds.w * bounds.w) continue;
+            if (map == NoLightShadowMap || d2 >= bounds.w * bounds.w) continue;
             if (!LightVisible(map, fromLight, sqrt(max(d2, 1e-6)))) lit &= ~(1u << i);
         }
     }

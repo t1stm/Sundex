@@ -16,7 +16,7 @@
 //
 // Changed for Sundex: the shared parts of XeGTAO.h and XeGTAO.hlsli as a Slang module, for the passes in
 // gtao_prefilter, gtao_main and gtao_denoise. Full precision only (lpfloat is float), the default constants
-// (XE_GTAO_USE_DEFAULT_CONSTANTS), no bent normals, no debug views, and the noise of vaGTAO.hlsl's
+// (XE_GTAO_USE_DEFAULT_CONSTANTS), no debug views, and the noise of vaGTAO.hlsl's
 // SpatioTemporalNoise.
 
 public struct GTAOConstants

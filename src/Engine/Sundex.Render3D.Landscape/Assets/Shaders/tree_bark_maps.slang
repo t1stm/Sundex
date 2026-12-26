@@ -12,8 +12,7 @@ import tree_stems;
 [[vk::binding(19, 0)]] Sampler2D SpruceSurface;
 [[vk::binding(20, 0)]] Sampler2D SpruceTone;
 
-static const float ReliefFull = 6.0; // metres from the camera to where trunks have all of their relief
-static const float ReliefEnd = 9.0;
+static const float ReliefFull = 6.0; // metres from the camera to where trunks have all of their relief, until ReliefEnd
 
 // How far the bark lies below the stem's surface at a point `girth` metres around, in metres. `spacing` is the distance
 // between the vertices around the stem, in turns, so that they sample no detail finer than themselves.
@@ -35,13 +34,26 @@ public float BarkRecess(TreeSpeciesGpu species, uint meta, float seed, float aro
     return min(depth, 0.02 * girth) * (1.0 - height) * near;
 }
 
+// The floor keeps a steep texel's normal from vanishing when the strength is 0.
+float3 bakedNormal(float2 xy, float strength)
+{
+    return normalize(float3(xy * strength, max(sqrt(saturate(1.0 - dot(xy, xy))), 1e-4)));
+}
+
+public float3 SampleBakedBarkNormal(uint variant, float2 uv, float2 dx, float2 dy, float strength)
+{
+    float4 s = variant == 2u ? SpruceSurface.SampleGrad(uv, dx, dy) : OakSurface.SampleGrad(uv, dx, dy);
+    float2 xy = s.xy * 2.0 - 1.0;
+    return bakedNormal(xy, strength);
+}
+
 public BakedBark SampleBakedBark(uint variant, float2 uv, float2 dx, float2 dy, float strength)
 {
     bool spruce = variant == 2u;
     float4 s = spruce ? SpruceSurface.SampleGrad(uv, dx, dy) : OakSurface.SampleGrad(uv, dx, dy);
     BakedBark bark;
     float2 xy = s.xy * 2.0 - 1.0;
-    bark.Normal = normalize(float3(xy * strength, sqrt(saturate(1.0 - dot(xy, xy)))));
+    bark.Normal = bakedNormal(xy, strength);
     bark.Height = s.z;
     bark.Occlusion = s.w;
     bark.Tone = spruce ? SpruceTone.SampleGrad(uv, dx, dy).r : OakTone.SampleGrad(uv, dx, dy).r;

@@ -19,6 +19,7 @@ import r3d_rt_cache_common;
 [[vk::binding(28, 0)]] ConstantBuffer<RtFrameData> ReflectionFrame;
 
 static const float ReflectionReach = 1000.0; // meters
+public static const int MirrorLamps = 4; // how many lamps light what a mirror shows, those that add the most
 
 // The bounced light at a hit, over Pi, from the radiance cache. Unlike a gather ray, a mirror shows the cache's cells, so
 // they are blended. Cells that nobody has looked at yet, and those too far away, get the sky's ambient light.
@@ -42,9 +43,12 @@ float3 ReflectedBounce(float3 worldPos, float3 normal)
 }
 
 // What a mirror at origin shows in direction dir, seen from viewDistance away. blur widens the ray, in radians, for
-// surfaces that are less than smooth. False when the ray leaves the scene, with the sky's light.
-public bool TraceReflection(float3 origin, float3 dir, float viewDistance, float blur, out float3 radiance)
+// surfaces that are less than smooth. False when the ray leaves the scene, with the sky's light. Lamps is MirrorLamps for
+// pictures that nothing averages; with 1 the ray picks a lamp at random, which is right on average.
+public bool TraceReflection<let Lamps : int>(float3 origin, float3 dir, float viewDistance, float blur, out float3 radiance,
+    out float hitDistance)
 {
+    hitDistance = ReflectionReach;
     uint records, stride;
     ReflectedRecords.GetDimensions(records, stride);
 
@@ -56,6 +60,7 @@ public bool TraceReflection(float3 origin, float3 dir, float viewDistance, float
         return false;
     }
 
+    hitDistance = found.T;
     float pixel = 2.0 / (ReflectionFrame.ScreenProj.y * ReflectionFrame.ScreenProj.w);
     RtHitSurface hit = FetchHitSurface(ReflectedRecords[found.RecordIndex], found, ReflectedMaterials,
         pixel * (viewDistance + found.T) + blur * found.T);
@@ -63,12 +68,18 @@ public bool TraceReflection(float3 origin, float3 dir, float viewDistance, float
     float3 hitN = dot(hit.Normal, geoN) < 0.0 ? -hit.Normal : hit.Normal;
 
     radiance = ReflectedBounce(hit.WorldPos, hitN) * (hit.Albedo * (1.0 - hit.Metallic) + hit.TransmissionAlbedo);
-    radiance += EvaluateDirectHitRadianceWithShadowMap(hit, dir, ReflectionFrame, ReflectedScene, ReflectedRecords, records,
-        ReflectedMaterials, ReflectedLightBounds, ReflectedLightShades, ReflectedLightGrid, ReflectedShadowMap, true, true);
+    radiance += EvaluateDirectHitRadianceWithShadowMap<Lamps>(hit, dir, ReflectionFrame, ReflectedScene, ReflectedRecords, records,
+        ReflectedMaterials, ReflectedLightBounds, ReflectedLightShades, ReflectedLightGrid, ReflectedShadowMap, true);
     radiance = clamp(radiance, float3(0.0), float3(16.0));
     if (any(isnan(radiance))) radiance = float3(0.0);
     radiance = ApplyAerialPerspective(radiance, hit.WorldPos, origin, -normalize(ReflectionFrame.SunDirIntensity.xyz),
         ReflectionFrame.SunColor.rgb * ReflectionFrame.SunColor.w, ReflectionFrame.HorizonColor.rgb,
         ReflectionFrame.ZenithColor.rgb, ReflectionFrame.AtmosphereFog, ReflectionFrame.ValleyHaze);
     return true;
+}
+
+public bool TraceReflection(float3 origin, float3 dir, float viewDistance, float blur, out float3 radiance)
+{
+    float hitDistance;
+    return TraceReflection<MirrorLamps>(origin, dir, viewDistance, blur, radiance, hitDistance);
 }

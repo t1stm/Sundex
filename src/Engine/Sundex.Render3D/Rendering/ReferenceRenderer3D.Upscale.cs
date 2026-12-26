@@ -71,12 +71,21 @@ public sealed partial class ReferenceRenderer3D
         _ => null
     };
 
-    /// <summary>Drops the upscaler's, RT denoiser's and path tracer's history, as a camera cut needs.</summary>
+    /// <summary>Drops all that is remembered from earlier frames for the picture, as a camera cut needs.</summary>
     public void ResetTemporalHistory()
     {
         _resetHistory = true;
         _rtFinalGather?.InvalidateHistory();
+        _sceneHistoryFrame = -2;
+        _fogFrame = -2;
+        _fogLampFrame = -2;
+        _fogSkyFrame = -2;
+        _glossyFrame = -2;
+        _softShadowHistoryFrame = -2;
+        _ptRestirFrame = -2;
         _rtPathFrameCount = 0;
+        _atmosphere.ResetClouds();
+        _hasPrevVP = false;
     }
 
     private bool Upscaling => _upscaler is not null;

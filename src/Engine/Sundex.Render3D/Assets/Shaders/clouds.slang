@@ -1,6 +1,7 @@
 // Half-resolution volumetric cloud raymarcher with Schneider/Nubis Perlin-Worley 3D noise,
 // Beer-Powder multi-scattering, dual-lobe Henyey-Greenstein silver lining, horizon aerial fade,
-// and built-in temporal reprojection.
+// and built-in temporal reprojection. QuarterRate traces one pixel of each 2x2 a frame and moves the others from the
+// last frame (Schneider and Vos 2015).
 import r3d_atmosphere;
 
 [[vk::binding(1, 0)]] ConstantBuffer<AtmosphereUniforms> Atmo;
@@ -12,6 +13,11 @@ import r3d_atmosphere;
 [[vk::binding(6, 0)]] Sampler2D PrevDistance;
 [[vk::binding(7, 0)]] RWTexture2D<float> OutDistance;
 [[vk::binding(8, 0)]] Sampler2D DepthTex;
+
+[SpecializationConstant] const bool QuarterRate = false;
+
+static const uint2 QuarterOrder[4] = { uint2(0u, 0u), uint2(1u, 1u), uint2(1u, 0u), uint2(0u, 1u) };
+static const float NoCloudDistance = 44000.0; // what OutDistance holds for clear sky. 0 is for pixels that weren't needed.
 
 static const float PlanetR = 6360000.0;
 static const float4 ClearCloud = float4(0.0, 0.0, 0.0, 1.0);
@@ -116,7 +122,7 @@ float4 TraceClouds(uint2 px, float3 rd, out float meanDist)
     float2 hitInner = IntersectShell(camPos.y, rd, altMin);
     float2 hitOuter = IntersectShell(camPos.y, rd, altMin + thick);
     float tStart = max(hitOuter.x, 0.0);
-    float tEnd = min(hitOuter.y, 44000.0);
+    float tEnd = min(hitOuter.y, NoCloudDistance);
     if (tStart >= hitInner.x && tStart < hitInner.y)
         tStart = hitInner.y;
     else if (hitInner.x > tStart)
@@ -147,7 +153,7 @@ float4 TraceClouds(uint2 px, float3 rd, out float meanDist)
     float bias = 0.45 * smoothstep(3000.0, 20000.0, marchLen);
     float stepLen = (marchLen / Steps) * (1.0 - bias + bias / Steps);
     float stepGrowth = (marchLen / Steps) * (2.0 * bias / Steps);
-    float jitter = IgnDither(px, uint(Atmo.ScreenAndFrame.z));
+    float jitter = IgnDither(px, uint(Atmo.ScreenAndFrame.z) >> (QuarterRate ? 2u : 0u));
     float segmentStart = tStart;
     float transmittance = 1.0;
     float3 radiance = float3(0.0, 0.0, 0.0);
@@ -205,7 +211,7 @@ float4 TraceClouds(uint2 px, float3 rd, out float meanDist)
     meanDist = weightedDist / weightSum;
     float horizonFade = 1.0 - exp(-max(meanDist - 6000.0, 0.0) * 0.000055);
     radiance = lerp(radiance, skyHor * cloudAlpha, horizonFade * 0.82);
-    float distanceFade = 1.0 - smoothstep(38000.0, 44000.0, meanDist);
+    float distanceFade = 1.0 - smoothstep(38000.0, NoCloudDistance, meanDist);
     return lerp(ClearCloud, float4(min(radiance, 64.0), saturate(transmittance)), distanceFade);
 }
 
@@ -215,11 +221,128 @@ bool SeesSky(uint2 tile, uint2 lane)
 {
     uint2 depthSize;
     DepthTex.GetDimensions(depthSize.x, depthSize.y);
-    int2 first = int2(tile * 16u + lane * 3u) - 4;
+    // At a quarter of the rate a tile is 32x32 and a lane looks at 5x5.
+    int side = QuarterRate ? 5 : 3;
+    int2 first = int2(tile * (QuarterRate ? 32u : 16u) + lane * uint(side)) - 4;
     float farthest = 1.0;
-    for (int i = 0; i < 9; i++)
-        farthest = min(farthest, DepthTex.Load(int3(clamp(first + int2(i % 3, i / 3), int2(0), int2(depthSize) - 1), 0)).r);
+    for (int i = 0; i < side * side; i++)
+        farthest = min(farthest, DepthTex.Load(int3(clamp(first + int2(i % side, i / side), int2(0), int2(depthSize) - 1), 0)).r);
     return farthest <= 0.0;
+}
+
+struct MovedCloud
+{
+    float4 Color;
+    float Distance; // 0 when the last frame doesn't have it
+    float Expected; // how far the cloud was from the last camera
+    float Motion;   // in pixels
+};
+
+// What the last frame shows of a cloud dist away along rd.
+MovedCloud MoveCloud(float2 uv, float2 size, float3 rd, float dist)
+{
+    MovedCloud m;
+    m.Color = ClearCloud;
+    m.Distance = 0.0;
+    m.Expected = 0.0;
+    m.Motion = 0.0;
+    if (Atmo.ScreenAndFrame.w >= 0.5) return m;
+    float3 prevPoint = Atmo.CameraPosTime.xyz + rd * dist - float3(Atmo.WindDelta.x, 0.0, Atmo.WindDelta.y);
+    float4 prevClip = mul(float4(prevPoint, 1.0), Atmo.PrevViewProj);
+    if (prevClip.w <= 0.0) return m;
+    float2 prevUv = SkyNdcToUv(prevClip.xy / prevClip.w);
+    float2 inset = 0.5 / size;
+    if (any(prevUv < inset) || any(prevUv > 1.0 - inset)) return m;
+    // None of the four pixels that the filter mixes may be one that wasn't needed.
+    float4 distances = PrevDistance.Gather(prevUv);
+    if (any(distances <= 0.0)) return m;
+    m.Color = PrevClouds.SampleLevel(prevUv, 0.0);
+    m.Distance = PrevDistance.SampleLevel(prevUv, 0.0).r;
+    m.Expected = distance(prevPoint, Atmo.PrevCameraPos.xyz);
+    m.Motion = length((prevUv - uv) * size);
+    return m;
+}
+
+// One lane has a 2x2 block: it traces the pixel whose turn it is and any that the last frame doesn't have.
+void TraceBlock(uint2 block, uint2 lane, uint2 size, bool needed)
+{
+    uint2 blocks = (size + 1u) / 2u;
+    bool inBounds = all(block < blocks);
+    uint turn = uint(Atmo.ScreenAndFrame.z) & 3u;
+    float2 fsize = float2(size);
+    float distances[4];
+    float4 colors[4];
+    float3 rays[4];
+    float guesses[4];
+
+    [unroll]
+    for (uint i = 0u; i < 4u; i++)
+    {
+        uint2 px = min(block * 2u + QuarterOrder[i], size - 1u);
+        rays[i] = ReconstructSkyDirection((float2(px) + 0.5) / fsize, Atmo.ClipToWorldDirection);
+        // Only the parallax of a moving camera depends on this.
+        float known = PrevDistance.Load(int3(int2(px), 0)).r;
+        guesses[i] = known > 0.0 ? known : 10000.0;
+    }
+
+    // The loop's first round is the pixel's turn on every lane, so that all lanes trace together.
+    if (inBounds && needed)
+    {
+        for (uint i = 0u; i < 4u; i++)
+        {
+            uint k = (turn + i) & 3u;
+            uint2 px = min(block * 2u + QuarterOrder[k], size - 1u);
+            if (i > 0u)
+            {
+                MovedCloud moved = MoveCloud((float2(px) + 0.5) / fsize, fsize, rays[k], guesses[k]);
+                colors[k] = moved.Color;
+                distances[k] = moved.Distance;
+                if (moved.Distance > 0.0) continue;
+            }
+            colors[k] = TraceClouds(px, rays[k], distances[k]);
+            if (distances[k] <= 0.0) distances[k] = NoCloudDistance;
+        }
+    }
+    CurrentTile[lane.y][lane.x] = inBounds && needed ? colors[turn] : ClearCloud;
+    GroupMemoryBarrierWithGroupSync();
+    if (!inBounds) return;
+
+    if (needed)
+    {
+        uint2 px = min(block * 2u + QuarterOrder[turn], size - 1u);
+        bool cloud = distances[turn] < NoCloudDistance;
+        MovedCloud moved = MoveCloud((float2(px) + 0.5) / fsize, fsize, rays[turn], cloud ? distances[turn] : guesses[turn]);
+        if (moved.Distance > 0.0)
+        {
+            uint2 upper = min(uint2(7), lane + blocks - 1u - block);
+            int2 center = int2(lane);
+            float4 current = colors[turn];
+            float4 l = CurrentTile[center.y][max(center.x - 1, 0)];
+            float4 r = CurrentTile[center.y][min(center.x + 1, int(upper.x))];
+            float4 t = CurrentTile[max(center.y - 1, 0)][center.x];
+            float4 b = CurrentTile[min(center.y + 1, int(upper.y))][center.x];
+            float4 slack = float4(0.02, 0.02, 0.02, 0.06);
+            float4 history = clamp(moved.Color, min(current, min(min(l, r), min(t, b))) - slack,
+                max(current, max(max(l, r), max(t, b))) + slack);
+            // Thin cloud that some rays miss is a mix of cloud and clear sky, not a mismatch.
+            bool clear = !cloud || moved.Distance >= NoCloudDistance;
+            float weight = clear ? 1.0 : 1.0 - smoothstep(max(80.0, moved.Expected * 0.08), max(160.0, moved.Expected * 0.16),
+                abs(moved.Distance - moved.Expected));
+            // A pixel's turn comes every fourth frame, so under a moving camera it takes in more of what is new than at
+            // the full rate.
+            weight *= lerp(0.88, 0.4, saturate(moved.Motion * 0.08));
+            colors[turn] = lerp(current, history, weight);
+            if (!cloud) distances[turn] = moved.Distance;
+        }
+    }
+    [unroll]
+    for (uint i = 0u; i < 4u; i++)
+    {
+        uint2 px = block * 2u + QuarterOrder[i];
+        if (any(px >= size)) continue;
+        OutClouds[px] = needed ? colors[i] : ClearCloud;
+        OutDistance[px] = needed ? distances[i] : 0.0;
+    }
 }
 
 [shader("compute")]
@@ -232,6 +355,11 @@ void computeMain(uint3 groupId : SV_GroupID, uint3 tid : SV_DispatchThreadID, ui
     GroupMemoryBarrierWithGroupSync();
     if (Atmo.CloudWindOffset.z > 0.5 || SeesSky(groupId.xy, lane.xy)) InterlockedOr(TileNeeded, 1u);
     GroupMemoryBarrierWithGroupSync();
+    if (QuarterRate)
+    {
+        TraceBlock(tid.xy, lane.xy, size, TileNeeded != 0u);
+        return;
+    }
     if (TileNeeded == 0u)
     {
         if (!inBounds) return;
@@ -249,41 +377,33 @@ void computeMain(uint3 groupId : SV_GroupID, uint3 tid : SV_DispatchThreadID, ui
     GroupMemoryBarrierWithGroupSync();
     if (!inBounds) return;
 
-    if (meanDist > 0.0 && Atmo.ScreenAndFrame.w < 0.5)
+    bool cloud = meanDist > 0.0;
+    if (!cloud)
     {
-        float3 windDelta = float3(Atmo.WindDelta.x, 0.0, Atmo.WindDelta.y);
-        float3 prevPoint = Atmo.CameraPosTime.xyz + rd * meanDist - windDelta;
-        float4 prevClip = mul(float4(prevPoint, 1.0), Atmo.PrevViewProj);
-        if (prevClip.w > 0.0)
-        {
-            float2 prevUv = SkyNdcToUv(prevClip.xy / prevClip.w);
-            float2 inset = 0.5 / float2(size);
-            if (all(prevUv >= inset) && all(prevUv <= 1.0 - inset))
-            {
-                float expectedDist = distance(prevPoint, Atmo.PrevCameraPos.xyz);
-                float historyDist = PrevDistance.SampleLevel(prevUv, 0.0).r;
-                float depthError = abs(historyDist - expectedDist);
-                float historyWeight = 1.0 - smoothstep(max(80.0, expectedDist * 0.08),
-                                                       max(160.0, expectedDist * 0.16), depthError);
-                if (historyDist > 0.0 && historyWeight > 0.0)
-                {
-                    float4 history = PrevClouds.SampleLevel(prevUv, 0.0);
-                    uint2 upper = min(uint2(7), lane.xy + size - 1u - tid.xy);
-                    int2 center = int2(lane.xy);
-                    float4 l = CurrentTile[center.y][max(center.x - 1, 0)];
-                    float4 r = CurrentTile[center.y][min(center.x + 1, int(upper.x))];
-                    float4 t = CurrentTile[max(center.y - 1, 0)][center.x];
-                    float4 b = CurrentTile[min(center.y + 1, int(upper.y))][center.x];
-                    float4 low = min(current, min(min(l, r), min(t, b)));
-                    float4 high = max(current, max(max(l, r), max(t, b)));
-                    float4 slack = float4(0.02, 0.02, 0.02, 0.06);
-                    history = clamp(history, low - slack, high + slack);
-                    float motion = length((prevUv - uv) * float2(size));
-                    historyWeight *= lerp(0.88, 0.55, saturate(motion * 0.08));
-                    current = lerp(current, history, historyWeight);
-                }
-            }
-        }
+        // Only the parallax of a moving camera depends on this.
+        float known = PrevDistance.Load(int3(int2(tid.xy), 0)).r;
+        meanDist = known > 0.0 ? known : 10000.0;
+    }
+    MovedCloud moved = MoveCloud(uv, float2(size), rd, meanDist);
+    if (!cloud) meanDist = NoCloudDistance;
+    if (moved.Distance > 0.0)
+    {
+        uint2 upper = min(uint2(7), lane.xy + size - 1u - tid.xy);
+        int2 center = int2(lane.xy);
+        float4 l = CurrentTile[center.y][max(center.x - 1, 0)];
+        float4 r = CurrentTile[center.y][min(center.x + 1, int(upper.x))];
+        float4 t = CurrentTile[max(center.y - 1, 0)][center.x];
+        float4 b = CurrentTile[min(center.y + 1, int(upper.y))][center.x];
+        float4 slack = float4(0.02, 0.02, 0.02, 0.06);
+        float4 history = clamp(moved.Color, min(current, min(min(l, r), min(t, b))) - slack,
+            max(current, max(max(l, r), max(t, b))) + slack);
+        // Thin cloud that some rays miss is a mix of cloud and clear sky, not a mismatch.
+        bool clear = !cloud || moved.Distance >= NoCloudDistance;
+        float weight = clear ? 1.0 : 1.0 - smoothstep(max(80.0, moved.Expected * 0.08), max(160.0, moved.Expected * 0.16),
+            abs(moved.Distance - moved.Expected));
+        weight *= lerp(0.88, 0.55, saturate(moved.Motion * 0.08));
+        current = lerp(current, history, weight);
+        if (!cloud) meanDist = moved.Distance;
     }
 
     OutClouds[tid.xy] = current;

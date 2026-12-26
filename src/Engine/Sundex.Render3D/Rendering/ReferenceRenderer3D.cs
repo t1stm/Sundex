@@ -60,7 +60,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private readonly bool _rtSupported;
     private readonly RtSceneManager? _rtScene;
     private readonly RtRadianceCache? _rtCache;
-    private readonly RtFinalGather? _rtFinalGather;
+    private RtFinalGather? _rtFinalGather;
     private readonly ComputePipeline? _rtDebug;
     private readonly ComputePipeline? _rtPathTracer;
     private RtGiQuality _rtGiQuality;
@@ -115,6 +115,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private Vector3 _cameraUp;
     private GPUTexture? _target;
     private float _dt;
+    private float _rtDt = 1f / 60f; // _dt without its jumps, for how fast ray-traced light adapts
     private bool _hasOpaqueGeometry;
     private bool _hasTransparentGeometry;
     private bool _needsSceneColor;
@@ -137,6 +138,8 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private BufferHandle _hRtCacheActiveList, _hRtCacheDispatchArgs;
 
     private Matrix4 _prevUnjitteredVP = Matrix4.Identity;
+    // With its jitter, as last frame's depth and all that was made from it were drawn. Motion vectors take the one above.
+    private Matrix4 _prevViewProj = Matrix4.Identity;
     private Matrix4 _prevRelativeVP = Matrix4.Identity;
     private Matrix4 _clipToPrevClip = Matrix4.Identity;
     private Vector3 _prevCameraPosition;
@@ -159,7 +162,6 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private int _cascadeCustomCount;
     private int _cascadeWidth;
     private int _cascadeHeight;
-    private bool _lastCascadeStabilized;
     private Vector3 _cascadeSunDir;
     private (Scene3DData? Scene, int CustomCount, bool Probes, int Samples, bool ShadingRate, bool Simple, bool Upscaling) _warmedPipelines;
 
@@ -178,6 +180,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             _rtPathTracer = new ComputePipeline(_shaders.RtPathTracer) { FixedSubgroupSize = true };
         }
         if (SundexEnvironment.RtGi is { } rtGi) _rtGiQuality = ParseRtGiQualityEnv(rtGi, _rtSupported);
+        if (SundexEnvironment.RtPath is { } rtPath) RtPath = RtPathSettings.Parse(rtPath);
         if (SundexEnvironment.RtGiFinalGatherDistance is { } fgDist) RtFinalGatherMaxDistance = (float)fgDist;
         if (SundexEnvironment.RtGiFinalGatherRayMax is { } fgTMax) RtFinalGatherRayMaxDistance = (float)fgTMax;
         if (SundexEnvironment.RtGiShadowMap is { } shadowMap) RtUseShadowMapForBounceSun = shadowMap;
@@ -190,6 +193,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
                 "normals" or "normal" or "primarynormals" => RtDebugMode.PrimaryNormals,
                 "kind" or "geometrykind" => RtDebugMode.GeometryKind,
                 "pathtracer" or "referencepathtracer" => RtDebugMode.ReferencePathTracer,
+                "average" or "averagedpaths" => RtDebugMode.AveragedPaths,
                 _ => RtDebugMode.Off
             };
         }
@@ -325,6 +329,9 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     /// </summary>
     public float RtFinalGatherRayMaxDistance { get; set; } = 180f;
 
+    /// <inheritdoc cref="Sundex.Render3D.RtGatherMode" />
+    public RtGatherMode RtGatherMode { get; set; } = RtGatherMode.Rays2;
+
     /// <summary>
     ///     Uses the 4-cascade shadow map for real-time RTGI bounce-hit sun visibility with automatic ray fallback
     ///     outside the cascades (overridable via <c>SUNDEX_RTGI_SHADOWMAP=0|1</c>). Reference path tracer always rays.
@@ -337,6 +344,16 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     /// </summary>
     public bool RtCacheDirectLight { get; set; } = true;
 
+    /// <inheritdoc cref="RtRadianceCache.Gradients" />
+    public bool RtCacheGradients
+    {
+        get => _rtCache is { Gradients: true };
+        set
+        {
+            if (_rtCache is not null) _rtCache.Gradients = value;
+        }
+    }
+
     /// <summary>Enables building and maintaining the unified RT TLAS and radiance cache when supported by the GPU.</summary>
     public bool RtGiEnabled
     {
@@ -347,7 +364,15 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     }
 
     /// <summary>Optional ray-tracing debug visualization mode (overridable via <c>SUNDEX_RT_DEBUG</c>).</summary>
-    public RtDebugMode RtDebugMode { get; set; }
+    public RtDebugMode RtDebugMode
+    {
+        get;
+        set
+        {
+            if (field != value) _rtPathFrameCount = 0;
+            field = value;
+        }
+    }
 
     /// <summary>Unified ray-tracing scene manager, or null when the device lacks RayQuery/AS support.</summary>
     public RtSceneManager? RtScene => _rtScene;
@@ -358,7 +383,10 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     /// <summary>World-space spatial-hash radiance cache (Phase 5), or null when the device lacks RayQuery/AS support.</summary>
     public RtRadianceCache? RtCache => _rtCache;
 
-    /// <summary>Per-pixel final gather + spatiotemporal denoiser (Phase 6), or null when the device lacks RayQuery/AS support.</summary>
+    /// <summary>
+    ///     Per-pixel final gather + spatiotemporal denoiser (Phase 6), or null when the device lacks RayQuery/AS support, until
+    ///     <see cref="ScreenSpaceGi" /> needs the denoiser.
+    /// </summary>
     public RtFinalGather? RtFinalGather => _rtFinalGather;
 
     public bool SupportsRayTracing => _rtSupported;
@@ -369,7 +397,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private bool RtOverridesHdr => RtDebugActive || RtPathTracerActive;
     private bool RtCacheActive => _rtSupported && _rtGiQuality != RtGiQuality.Off && !RtOverridesHdr;
     private bool RtFinalGatherActive => _rtSupported &&
-        _rtGiQuality is RtGiQuality.FinalGatherHalfRes or RtGiQuality.FinalGatherFullRes && !RtOverridesHdr;
+        _rtGiQuality >= RtGiQuality.FinalGatherHalfRes && !RtOverridesHdr;
     private bool RtFinalGatherHalfRes => _rtGiQuality == RtGiQuality.FinalGatherHalfRes;
 
     private static RtGiQuality ParseRtGiQualityEnv(string value, bool rtSupported)
@@ -381,6 +409,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             "1" or "true" or "cache" or "cacheonly" => RtGiQuality.CacheOnly,
             "2" or "half" or "halfres" or "finalgatherhalfres" => RtGiQuality.FinalGatherHalfRes,
             "3" or "full" or "fullres" or "finalgatherfullres" => RtGiQuality.FinalGatherFullRes,
+            "4" or "path" or "pathtraced" => RtGiQuality.PathTraced,
             _ => RtGiQuality.Off
         };
     }
@@ -448,6 +477,12 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             _cascadesCached = false;
         }
     }
+
+    /// <summary>
+    ///     Makes the sun's shadows sharp where they touch what casts them and softer further away. 1 is as soft as the real
+    ///     sun, up to 2 is softer, and 0 gives all edges the same width. Does nothing with <see cref="SimpleShading" />.
+    /// </summary>
+    public float SunShadowSoftness { get; set; }
 
     /// <summary>
     ///     The cascades to draw this frame, a bit for each. A cascade is kept for a few frames, and drawn again sooner when
@@ -521,6 +556,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         _frameIndex++;
         _time += dt;
         _dt = dt;
+        _rtDt += (Math.Clamp(dt, 1f / 240f, 0.1f) - _rtDt) * 0.1f;
         UpdateAutoExposure(dt);
         _scene = scene;
         _target = target;
@@ -530,7 +566,8 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         _unjitteredVP = unjitteredVP;
         _unjitteredInvViewProj = camera.GetInverseVPMatrix();
         var relativeVP = camera.GetRelativeVPMatrix();
-        if (!_hasPrevVP)
+        var firstView = !_hasPrevVP;
+        if (firstView)
         {
             _prevUnjitteredVP = unjitteredVP;
             _prevRelativeVP = relativeVP;
@@ -540,6 +577,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         _clipToPrevClip = relativeVP.Inverted() * Matrix4.CreateTranslation(camera.Position - _prevCameraPosition) * _prevRelativeVP;
         JitterCamera(camera, width, height);
         _viewProj = camera.GetVPMatrix();
+        if (firstView) _prevViewProj = _viewProj;
         _invViewProj = camera.GetInverseVPMatrix();
         _view = camera.GetViewMatrix();
         var projection = camera.GetProjectionMatrix();
@@ -552,6 +590,9 @@ public sealed partial class ReferenceRenderer3D : IDisposable
 
         if (LastVelocityTexture is null || LastVelocityTexture.Width != width || LastVelocityTexture.Height != height)
         {
+            // A turned screen has as many pixels as before, so the size of these buffers doesn't tell.
+            _softShadowHistoryFrame = -2;
+            _ptRestirFrame = -2;
             LastVelocityTexture?.Dispose();
             LastVelocityTexture = new GPUTexture
             {
@@ -582,7 +623,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
                 _rtPathFrameCount = 0;
             }
         }
-        else
+        else if (!RtPathsAveraged)
         {
             _rtPathFrameCount = 0;
         }
@@ -592,6 +633,8 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         scene.OpaqueScene.SyncToGpu(commands);
         scene.TransparentScene.SyncToGpu(commands);
         scene.Materials.SyncToGpu(commands);
+        if ((RtCacheActive || ScreenSpaceGiWanted) && scene.Lights.TrackChanges(camera.Position, dt) && RtCacheActive)
+            _rtCache!.RequestRefresh();
         scene.Lights.SyncToGpu(commands);
         scene.Decals.SyncToGpu(commands);
         scene.Probes.SyncToGpu(commands);
@@ -602,11 +645,12 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         }
         if (RtCacheActive)
             _rtCache!.EnsureInitialized(commands);
-        if (RtFinalGatherActive)
-            _rtFinalGather!.BeginFrame(_device, width, height, RtFinalGatherHalfRes);
-        else
-            _rtFinalGather?.InvalidateHistory();
+        PrepareAmbientOcclusion(width, height);
+        PrepareIndirectGi(width, height);
+        PreparePathRestir(width, height);
         PrepareReflections(width, height);
+        PrepareGlossyReflections();
+        PrepareScreenSpaceReflections(width, height);
         _customOcclusion = CustomOcclusionCulling != CustomOcclusion.Off && scene.CustomGeometry.Count > 0;
         _customTwoPhase = _customOcclusion && CustomOcclusionCulling == CustomOcclusion.TwoPhase;
         _culling.Prepare(commands, scene, width, height, _customTwoPhase);
@@ -618,7 +662,6 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         }
 
         var sunDir = scene.Lights.SunDirection;
-        var stabilizeLast = LastCascadePlaneBiasMeters > 0f;
         var refreshCascades = !_cascadesCached
                               || !ReferenceEquals(scene, _cascadeScene)
                               || scene.OpaqueScene.ChangeVersion != _cascadeOpaqueVersion
@@ -626,7 +669,6 @@ public sealed partial class ReferenceRenderer3D : IDisposable
                               || scene.CustomGeometry.Count != _cascadeCustomCount
                               || width != _cascadeWidth
                               || height != _cascadeHeight
-                              || stabilizeLast != _lastCascadeStabilized
                               // 0.06°: a running day-night clock moves the sun a little every frame.
                               || (sunDir - _cascadeSunDir).LengthSquared > 1e-6f;
         var drawnCascades = ChooseCascades(camera, scene.Lights.SunIntensity, refreshCascades);
@@ -638,7 +680,6 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             _cascadeCustomCount = scene.CustomGeometry.Count;
             _cascadeWidth = width;
             _cascadeHeight = height;
-            _lastCascadeStabilized = stabilizeLast;
             _cascadeSunDir = sunDir;
         }
 
@@ -649,11 +690,11 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         _drawnCascades = noCascades ? 0u : drawnCascades;
         PrepareShadowTiles();
         PrepareContactShadows(width, height, scene.Lights.SunDirection, sunOff);
-        PrepareAmbientOcclusion(width, height);
         PrepareLightShadows(commands, camera.Position, width, height);
         PrepareShadingRate(width, height);
+        PrepareFog();
         _shadowMapRendered = true;
-        _cascades.Update(camera.Position, camera.Front, sunDir, stabilizeLast, drawnCascades);
+        _cascades.Update(camera.Position, camera.Front, sunDir, drawnCascades);
         BuildFrameData(scene, camera, width, height);
         _customContext = new Render3DContext
         {
@@ -669,7 +710,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             DeltaTime = _dt,
             FrameIndex = _frameIndex,
             Samples = MsaaSamples,
-            WritesNormalRoughness = RtFinalGatherActive,
+            WritesNormalRoughness = IndirectGiActive,
             LightShadowDistance = _lightShadowsTraced ? RtLightShadowDistance : 0f,
             LightShadowMaps = _lightMapsActive,
             RtReflections = RtReflectionsActive,
@@ -698,6 +739,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         AddPasses(width, height);
         _graph.Execute(commands);
         _prevUnjitteredVP = unjitteredVP;
+        _prevViewProj = _viewProj;
         _prevRelativeVP = relativeVP;
         _prevCameraPosition = camera.Position;
     }
@@ -733,10 +775,10 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         }
 
         var cacheValid = RtCacheActive && _rtCache is { IsInitialized: true } && _rtCache.HashKeyLo.DeviceAddress != 0;
-        var fgValid = RtFinalGatherActive && _rtFinalGather is
+        var fgValid = IndirectGiActive && _rtFinalGather is
             { IsAllocated: true, IndirectGiBindlessIndex: >= 0, NormalRoughnessBindlessIndex: >= 0 };
 
-        var fgFadeEnd = Math.Clamp(RtFinalGatherMaxDistance, 4f, 125f);
+        var fgFadeEnd = _ssgiActive ? SsgiFadeEnd : Math.Clamp(RtFinalGatherMaxDistance, 4f, 125f);
         var fgFadeStart = fgFadeEnd * 0.75f;
 
         _frameData = new FrameData
@@ -759,10 +801,11 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             AmbientSky = new Vector4(atmoEnabled ? Vector3.Lerp(lights.AmbientSky, horizonCol * 0.55f + zenithCol * 0.55f, 0.25f) : lights.AmbientSky, ambientIntensity),
             AmbientGround = new Vector4(lights.AmbientGround, 0f),
             ScreenProj = new Vector4(width, height, _proj.X, _proj.Y),
-            Cluster = new Vector4(far, 1f / MathF.Log(far / near), 0f, 0f),
+            Cluster = new Vector4(far, 1f / MathF.Log(far / near), Math.Clamp(SunShadowSoftness, 0f, 2f) * ShadowCascades.SunRadius, FogTexture),
             LightCount = (uint)lights.Count,
             ShadingView = (uint)ShadingView,
             LightShadowPixels = RenderRates.LightShadowPixels,
+            SkyReflectionTexture = _skyReflection is { BindlessIndex: >= 0 } ? (uint)_skyReflection.BindlessIndex + 1u : 0u,
             AtmosphereFog = atmoEnabled
                 ? new Vector4(Atmosphere.HazeDensity, Atmosphere.HazeHeightFalloff, Atmosphere.HazeBaseHeight, 0.75f)
                 : Vector4.Zero,
@@ -779,7 +822,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             RtCacheKeyLoAddr = cacheValid ? _rtCache!.HashKeyLo.DeviceAddress : 0UL,
             RtCacheKeyHiAddr = cacheValid ? _rtCache!.HashKeyHi.DeviceAddress : 0UL,
             RtCacheCellAddr = cacheValid ? _rtCache!.CellData.DeviceAddress : 0UL,
-            RtGiFlags = (cacheValid ? 1u : 0u) | (fgValid ? 2u : 0u),
+            RtGiFlags = (cacheValid ? 1u : 0u) | (fgValid ? 2u : 0u) | (fgValid && _ssgiActive ? 4u : 0u) | (SsrActive ? 8u : 0u) | (RtGlossyActive ? 16u : 0u),
             RtFrameIndex = (uint)_frameIndex,
             RtIndirectGiTex = fgValid ? (uint)_rtFinalGather!.IndirectGiBindlessIndex : 0u,
             RtNormalRoughnessTex = fgValid ? (uint)_rtFinalGather!.NormalRoughnessBindlessIndex : 0u,
@@ -790,6 +833,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             AmbientOcclusionTexture = _gtaoActive ? (uint)_gtaoFinal!.BindlessIndex + 1u : 0u,
             // XeGTAO looks for occluders this far out, so its occlusion holds about as far.
             AmbientOcclusionReach = AmbientOcclusionRadius,
+            BentNormalTexture = _gtaoActive && _gtaoBentNormal is { BindlessIndex: >= 0 } bent ? (uint)bent.BindlessIndex + 1u : 0u,
             RtLightSourceRadius = MathF.Max(0.02f, RtLightSourceRadius),
             DecalTableAddr = scene.Decals.Count > 0 ? scene.Decals.RecordsBuffer.DeviceAddress : 0UL,
             DecalClusterCountsAddr = scene.Decals.Count > 0 ? scene.Decals.ClusterCountsBuffer.DeviceAddress : 0UL,
@@ -803,7 +847,9 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             LightShadowsAddr = _lightShadowsActive ? _lightShadows!.DeviceAddress : 0UL,
             LightShadowFadeStart = _lightShadowReach * 0.8f,
             LightShadowFadeEnd = _lightShadowReach,
-            PrevCameraPos = new Vector4(_prevCameraPosition, 0f)
+            PrevCameraPos = new Vector4(_prevCameraPosition, 0f),
+            SoftLights = _softLights.Lights,
+            SoftShadowsAddr = _softShadowsActive ? _softShadows!.DeviceAddress : 0UL
         };
 
         if (scene.SunShadowHeight is { } macro)
@@ -870,8 +916,14 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         _contactShadows?.Dispose();
         _reflections?.Dispose();
         _lightShadows?.Dispose();
+        DisposeSoftShadows();
         _lightMaps?.Dispose();
         DisposeAmbientOcclusion();
+        _sceneHistory?.Dispose();
+        DisposeScreenSpaceReflections();
+        DisposeGlossyReflections();
+        DisposePathRestir();
+        DisposeFog();
         _shadowTiles?.Dispose();
         _atmosphere.Dispose();
         _nightSky?.Dispose();

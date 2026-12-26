@@ -61,6 +61,16 @@ public class Render3DCloudsGpuTests(ITestOutputHelper output)
             output.WriteLine($"clouds change {Changed(whereSeen, clear)} values, leaving them out behind geometry {Changed(whereSeen, everywhere)}");
             Assert.True(Changed(whereSeen, clear) > Size * Size / 20, "The picture has no clouds.");
             Assert.Equal(0, Changed(whereSeen, everywhere));
+
+            // At a quarter of the rate the sky is whole from the first frame on, and grainier at most.
+            foreach (var frames in new[] { 1, 12 })
+            {
+                var full = Render(device, samples, cloudsEverywhere: false, coverage: 0.7f, frames);
+                var quarter = Render(device, samples, cloudsEverywhere: false, coverage: 0.7f, frames, quarterRate: true);
+                var difference = full.Zip(quarter, (a, b) => Math.Abs(a - b)).Average();
+                output.WriteLine($"a quarter of the rate changes a value by {difference:F2} after {frames} frames");
+                Assert.True(difference < 2.5, $"The quarter rate differs by {difference:F2} after {frames} frames.");
+            }
             var problems = sink.Events.Where(e => e.Level >= LogEventLevel.Warning).Select(e => e.RenderMessage()).ToList();
             Assert.True(problems.Count == 0, string.Join('\n', problems));
         }
@@ -78,13 +88,15 @@ public class Render3DCloudsGpuTests(ITestOutputHelper output)
         return count;
     }
 
-    private static byte[] Render(IGraphicsDevice device, int samples, bool cloudsEverywhere, float coverage)
+    private static byte[] Render(IGraphicsDevice device, int samples, bool cloudsEverywhere, float coverage, int frames = 12,
+        bool quarterRate = false)
     {
         using var renderer = new ReferenceRenderer3D(device)
         {
             Samples = samples, AutoExposure = false, BloomIntensity = 0f, RtGiQuality = RtGiQuality.Off
         };
         renderer.Atmosphere.CloudCoverage = coverage;
+        renderer.Atmosphere.CloudQuarterRate = quarterRate;
 
         var pool = new MeshPool();
         var plank = pool.Add(ProceduralSceneBuilder.CreateBoxMesh(1.9f, 30f, 0.2f));
@@ -112,7 +124,6 @@ public class Render3DCloudsGpuTests(ITestOutputHelper output)
             FieldOfViewY = MathHelper.DegreesToRadians(75f), NearPlane = 0.1f
         };
         camera.LookAt(new Vector3(6f, 9f, 0f));
-        const int frames = 12;
         for (var f = 0; f < frames; f++)
         {
             var commands = device.BeginFrame();

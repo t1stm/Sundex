@@ -80,7 +80,7 @@ internal sealed class LightShadowCubes(Shader shader) : IDisposable
     public const int Resolution = 256;
     public const int MaxLights = 64;
     private const int Faces = 6;
-    private const uint NoMap = uint.MaxValue; // Must match light_shadows.slang.
+    private const uint NoMap = uint.MaxValue; // Must match r3d_light_shadow_map.slang.
 
     private struct Slot
     {

@@ -33,6 +33,7 @@ public struct WaterWaveEval
     public float3 Offset;
     public float3 Normal;
     public float Crest;
+    public float Gusts; // gustPatches here, for evalDetailRippleGrad
 };
 
 float waterHash21(float2 p)
@@ -118,6 +119,7 @@ public WaterWaveEval evalGerstnerWaves(
     res.Offset = float3(0.0, 0.0, 0.0);
     res.Normal = float3(0.0, 1.0, 0.0);
     res.Crest = 0.0;
+    res.Gusts = gustPatches(worldXZ, time);
 
     float ampScale = max(waveScale, 0.0) * distFade;
     if (ampScale <= 1e-4)
@@ -140,7 +142,7 @@ public WaterWaveEval evalGerstnerWaves(
     };
 
     // Small waters have no room for long waves.
-    ampScale *= lerp(0.35, 1.0, smoothstep(0.28, 0.58, gustPatches(worldXZ, time)));
+    ampScale *= lerp(0.35, 1.0, smoothstep(0.28, 0.58, res.Gusts));
     float room = clamp(waveScale * 1.2, 0.3, 1.0);
     float3 offset = float3(0.0, 0.0, 0.0);
     float2 grad = float2(0.0, 0.0);
@@ -220,6 +222,7 @@ public float2 evalDetailRippleGrad(
     float2 windVel,
     float time,
     float waveScale,
+    float gusts,
     float footprint,
     out float variance)
 {
@@ -247,7 +250,7 @@ public float2 evalDetailRippleGrad(
         // Gusts ruffle the surface in patches, with calm water between them.
         float wind = saturate(length(windVel) * 0.16);
         strength = clamp(0.30 + 0.75 * waveScale, 0.30, 1.6) * (0.65 + 0.6 * wind)
-                 * lerp(0.22, 1.25, smoothstep(0.28, 0.58, gustPatches(worldXZ, time)));
+                 * lerp(0.22, 1.25, smoothstep(0.28, 0.58, gusts));
     }
     variance *= strength * strength;
     return slope * strength;
@@ -286,7 +289,10 @@ float causticLayer(float2 p, float time)
     {
         float t = time * (1.0 - 3.5 / float(n + 1));
         bent = at + float2(cos(t - bent.x) + sin(t + bent.y), sin(t - bent.y) + cos(t + bent.x));
-        c += 1.0 / length(float2(at.x * width / sin(bent.x + t), at.y * width / cos(bent.y + t)));
+        // 1 / length(at * width / float2(sx, cy)), without dividing by a sine that crosses zero.
+        float sx = sin(bent.x + t);
+        float cy = cos(bent.y + t);
+        c += abs(sx * cy) / max(width * length(float2(at.x * cy, at.y * sx)), 1e-6);
     }
     c = 1.17 - pow(c * 0.25, 1.4);
     float c2 = c * c;

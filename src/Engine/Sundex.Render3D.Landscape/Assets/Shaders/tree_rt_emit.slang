@@ -317,6 +317,7 @@ void EmitTerminalLeaves(
     float trunkLen,
     uint level,
     uint stemSeed,
+    uint rng, // as growing the stem left it, like tree_level_n
     uint spIdx,
     TreeSpeciesGpu sp,
     float stand,
@@ -325,10 +326,9 @@ void EmitTerminalLeaves(
     float3 invCrownExtent)
 {
     bool spruce = spIdx == 2u;
-    uint fullCount = TwigCardCount(sp, spruce, Fullness(sp, trunkLen, level, stemLen));
+    uint fullCount = TwigCardCount(sp, spruce, Fullness(sp, trunkLen, level, stemLen), TreeMaturity(sp, trunkLen));
     uint count = max(MinTwigCards(spruce), uint(round(float(fullCount) * Push.LeafKeep)));
 
-    uint rng = HashU32(stemSeed ^ (level * 0x9E3779B1u) ^ 0x4CF5AD43u);
     float turn = NextFloat(rng) * TwoPi;
     float2 cardSize = TwigCardSize(sp, spruce) * clamp(trunkLen / max(sp.Height, 1.0), 0.65, 1.45)
         * sqrt(float(fullCount) / float(count));
@@ -496,14 +496,14 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
             {
                 // Spruce: Level 1 is terminal, emit tight cutout twig cards directly.
                 EmitTerminalLeaves(points1, dirs1, rights1, segCount1, job.Length, trunkLen,
-                    1u, job.Seed, spIdx, sp, stand, crownCenter, crownGradient, invCrownExtent);
+                    1u, job.Seed, rng1, spIdx, sp, stand, crownCenter, crownGradient, invCrownExtent);
             }
             else
             {
                 // Broadleaf (Oak / Birch): grow Level 2 child twigs in rest pose.
                 StemLevelGpu stem2 = sp.Levels[2];
                 float fullness1 = Fullness(sp, trunkLen, 1u, job.Length);
-                uint count2 = uint(round(float(stem2.Branches) * fullness1));
+                uint count2 = TwigCount(stem2, fullness1, TreeMaturity(sp, trunkLen));
                 uint segCount2 = clamp(stem2.Segments, 1u, MaxBranchSegs);
                 float curveStep2 = stem2.Curve / float(segCount2);
                 float turn2 = NextFloat(rng1) * TwoPi;
@@ -546,7 +546,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID, uint lane : SV_GroupIndex)
                     }
 
                     EmitTerminalLeaves(points2, dirs2, rights2, segCount2, twig.Length, trunkLen,
-                        2u, twig.Seed, spIdx, sp, stand, crownCenter, crownGradient, invCrownExtent);
+                        2u, twig.Seed, rng2, spIdx, sp, stand, crownCenter, crownGradient, invCrownExtent);
                 }
             }
         }

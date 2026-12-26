@@ -5,6 +5,7 @@ module r3d_lighting;
 import sundex_bindless;
 import r3d_common;
 import r3d_atmosphere;
+import r3d_fog;
 import r3d_rt_cache_common;
 import r3d_rt_gather_common;
 import r3d_macro_shadow;
@@ -184,13 +185,45 @@ float2 ReceiverPlaneDepthGradient(float3 worldNormal, float4x4 vp)
     return float2(-2.0, 2.0) * nxy * (dot(z, z) / nz);
 }
 
+// Radii in shadow map texels.
+static const float BlockerSearchRadius = 4.0;
+static const float NarrowestPenumbra = 0.65;
+static const float WidestPenumbra = 3.5; // about as wide as nine reads can be without showing them
+
+// How wide a sun shadow's edge is around a receiver, in meters from its middle to its end, from how far the casters are
+// above it (Fernando 2005; the sun's rays make the light's size over its distance a constant). 0 without a caster.
+// It only looks in the receiver's own cascade: the next one may be older, and has fewer and larger leaves.
+float SunPenumbra(float2 uv, float depth, float2 gradient, uint cascade, float baseAngle, float size)
+{
+    static const uint Taps = 5u;
+    float4x4 vp = Frame.CascadeVP[cascade];
+    float3 z = float3(vp[0][2], vp[1][2], vp[2][2]);
+    float bias = Frame.CascadeBias[cascade];
+    float sum = 0.0;
+    float count = 0.0;
+    [unroll]
+    for (uint k = 0u; k < Taps; k++)
+    {
+        float r = sqrt((float(k) + 0.5) * (1.0 / float(Taps))) * BlockerSearchRadius;
+        float theta = float(k) * 2.39996323 + baseAngle;
+        float2 offset = float2(cos(theta), sin(theta)) * (r / size);
+        int2 texelCoord = clamp(int2((uv + offset) * size), int2(0), int2(int(size) - 1));
+        float stored = ShadowMap.Load(int4(int3(texelCoord, int(cascade)), 0));
+        // Reversed-Z: a caster is nearer the sun, which is the larger depth.
+        float above = stored - (depth + bias + clamp(dot(gradient, offset), -4.0 * bias, 4.0 * bias));
+        if (above <= 0.0) continue;
+        sum += above;
+        count += 1.0;
+    }
+    return count > 0.0 ? sum / count * rsqrt(dot(z, z)) * Frame.Cluster.z : 0.0;
+}
+
 // Select the first valid cascade. The last cascade blends into the caller's distant sun visibility.
 float CascadeSunShadow(float3 worldPos, float3 receiverNormal, float2 fragPos, float distantVisibility)
 {
     static const float GoldenAngle = 2.39996323;
     float ign = frac(52.9829189 * frac(dot(fragPos, float2(0.06711056, 0.00583715))));
     float baseAngle = ign * 6.2831853;
-    const float filterRadius = 1.65;
 
     for (uint c = 0u; c < 4u; c++)
     {
@@ -207,19 +240,30 @@ float CascadeSunShadow(float3 worldPos, float3 receiverNormal, float2 fragPos, f
         uint w, h, layers;
         ShadowMap.GetDimensions(w, h, layers);
         float2 texel = 1.0 / float2(w, h);
+        float filterRadius = 1.65;
         float reference = sc.z + Frame.CascadeBias[c];
-        bool planeBias = c == LastSunCascade && Frame.LastCascadePlaneBias > 0.0;
+        bool softEdges = Frame.Cluster.z > 0.0 && c < LastSunCascade;
+        bool planeBias = softEdges || (c == LastSunCascade && Frame.LastCascadePlaneBias > 0.0);
         float2 gradient = float2(0.0);
         float limit = 0.0;
         if (planeBias)
         {
             gradient = ReceiverPlaneDepthGradient(receiverNormal, Frame.CascadeVP[c]);
-            limit = Frame.LastCascadePlaneBias;
+            limit = softEdges ? 2.0 * Frame.CascadeBias[c] : Frame.LastCascadePlaneBias;
             // The comparison sampler also filters between texel centers.
             reference += min(0.5 * dot(abs(gradient), texel), limit * 0.35);
         }
         // A tile whose casters are all behind the receiver, or all in front of it, settles the filter in one read.
         float lit = ShadowTileVisibility(uv, c, reference - limit, reference + limit) * 9.0;
+        if (lit < 0.0 && softEdges)
+        {
+            float penumbra = SunPenumbra(uv, sc.z, gradient, c, baseAngle, float(w));
+            float3 x = float3(Frame.CascadeVP[c][0][0], Frame.CascadeVP[c][1][0], Frame.CascadeVP[c][2][0]);
+            float radius = penumbra * 0.5 * length(x) * float(w); // meters to texels
+            // The few reads of the search are noisy, so they may only choose a width. Choosing a cascade by them made
+            // shadows under trees flicker.
+            filterRadius = clamp(radius, NarrowestPenumbra, WidestPenumbra);
+        }
         if (lit < 0.0 && planeBias)
         {
             lit = 0.0;
@@ -287,11 +331,78 @@ float PackedScreenTerm(uint textureIndex, float4 fragCoord, float depthWidth, fl
     return same ? float(packed & 0xFFu) * (1.0 / 255.0) : 1.0;
 }
 
+// Screen-space ambient occlusion in w, and in xyz the normal turned toward where the light comes from: the bent normal
+// takes over from the surface's as the occlusion grows, so a normal map stays in the open.
+float4 ScreenAmbientOcclusion(float4 fragCoord, float depthWidth, float3 normal)
+{
+    float visibility = PackedScreenTerm(Frame.AmbientOcclusionTexture, fragCoord, depthWidth, Frame.AmbientOcclusionReach);
+    if (Frame.DecalProbeCounts.w == 0u || visibility >= 1.0) return float4(normal, visibility);
+    float3 bent = sxTextures[NonUniformResourceIndex(Frame.DecalProbeCounts.w - 1u)]
+        .Load(int3(int2(fragCoord.xy), 0)).xyz * 2.0 - 1.0;
+    // XeGTAO's view space looks along +z, the camera's along -z. The matrix is a rotation, so its transpose undoes it.
+    float3 world = mul((float3x3)Frame.ViewMatrix, float3(bent.xy, -bent.z));
+    float3 mixed = lerp(normal, world, 1.0 - visibility);
+    float mixedSq = dot(mixed, mixed);
+    return float4(mixedSq > 1e-4 ? mixed * rsqrt(mixedSq) : normal, visibility);
+}
+
+// Light that reaches an occluded point after bouncing off its occluders (Jimenez et al. 2016, equation 33), if they
+// have the point's own diffuse albedo.
+float3 MultiBounceOcclusion(float visibility, float3 albedo)
+{
+    float3 a = 2.0404 * albedo - 0.3324;
+    float3 b = -4.7951 * albedo + 0.6417;
+    float3 c = 2.7552 * albedo + 0.6903;
+    return max(float3(visibility), ((visibility * a + b) * visibility + c) * visibility);
+}
+
+// The solid angle, over 2 pi, that two cones share, given the cosines of their half angles and of the angle between
+// their axes (Oat and Sander 2007: exact when one holds the other or they miss, smooth in between).
+float ConeOverlap(float cosA, float cosB, float cosBetween)
+{
+    float a = acos(clamp(cosA, -1.0, 1.0));
+    float b = acos(clamp(cosB, -1.0, 1.0));
+    float between = acos(clamp(cosBetween, -1.0, 1.0));
+    float inside = abs(a - b);
+    float share = 1.0 - saturate((between - inside) / max(a + b - inside, 1e-4));
+    return share * share * (3.0 - 2.0 * share) * (1.0 - max(cosA, cosB));
+}
+
+// How much of a rough reflection the occlusion leaves: the part of its cone inside the cone that the light comes
+// through, over the part above the surface.
+float SpecularOcclusion(float visibility, float roughness, float3 reflected, float3 bentNormal, float3 normal)
+{
+    float cosVisible = sqrt(saturate(1.0 - visibility)); // equation 32
+    // A mirror's cone is thin enough to be all in or all out, but the visible cone's edge is only an estimate: a smooth floor
+    // seen at a flat angle would go black in the slightest occlusion. So the reflection's is never narrower than this.
+    roughness = max(roughness, 0.5);
+    float cosReflected = min(exp2(-3.32193 * roughness * roughness), 0.9999);
+    float open = ConeOverlap(0.0, cosReflected, dot(reflected, normal));
+    return saturate(ConeOverlap(cosVisible, cosReflected, dot(reflected, bentNormal)) / max(open, 1e-5));
+}
+
 public float SunShadow(float3 worldPos, float3 receiverNormal, float2 fragPos, float distantVisibility, float contact)
 {
     float macroVis = MacroSunVisibility(worldPos);
     if (macroVis <= 0.0) return 0.0;
     return macroVis * contact * CascadeSunShadow(worldPos, receiverNormal, fragPos, distantVisibility);
+}
+
+// How much of the sun reaches a point in the air.
+public float SunReachesAir(float3 worldPos)
+{
+    float visibility = MacroSunVisibility(worldPos);
+    if (visibility <= 0.0) return 0.0;
+    // The first cascade is finer than the fog's cells.
+    for (uint c = 1u; c <= LastSunCascade; c++)
+    {
+        float3 sc = mul(float4(worldPos, 1.0), Frame.CascadeVP[c]).xyz;
+        float2 uv = ShadowUv(sc);
+        if (!ContainsShadowReceiver(uv, sc.z)) continue;
+        float weight = c == LastSunCascade && Frame.LastCascadeFadeFraction > 0.0 ? LastCascadeWeight(sc) : 1.0;
+        return visibility * lerp(1.0, ShadowMap.SampleCmpLevelZero(float3(uv, float(c)), sc.z), weight);
+    }
+    return visibility;
 }
 
 public uint ClusterIndex(float2 fragCoord, float viewDepth)
@@ -314,6 +425,8 @@ struct LightShadows
 {
     uint Bits[LightShadowTaps];
     uint Count;
+    float4 Soft; // the average for the lights in Frame.SoftLights
+    float SoftCount;
     float Fade; // 1 past the distance they reach
 };
 
@@ -326,6 +439,8 @@ LightShadows GatherLightShadows(float3 worldPos, float4 fragCoord, float depthWi
 {
     LightShadows s;
     s.Count = 0u;
+    s.Soft = float4(0.0);
+    s.SoftCount = 0.0;
     s.Fade = smoothstep(Frame.LightShadowFadeStart, Frame.LightShadowFadeEnd, length(worldPos - Frame.CameraPosNear.xyz));
     if (Frame.LightShadowsAddr == 0ull || s.Fade >= 1.0) return s;
     uint2* shadows = (uint2*)Frame.LightShadowsAddr;
@@ -336,9 +451,11 @@ LightShadows GatherLightShadows(float3 worldPos, float4 fragCoord, float depthWi
     int2 center = int2(fragCoord.xy);
     bool checkerboard = Frame.Counts.z > 1u;
     bool traced = !checkerboard || ((center.x + center.y) & 1) == 0;
+    // SimpleShading only takes the pixel on the left, which the first column doesn't have.
+    int2 mirror = SimpleShading && center.x == 0 ? int2(-1, 1) : int2(1, 1);
     for (uint t = traced ? 0u : 1u; t < (SimpleShading ? (traced ? 1u : 2u) : LightShadowTaps); t++)
     {
-        int2 px = center + (checkerboard && traced ? LightShadowDiagonals[t] : LightShadowOffsets[t]);
+        int2 px = center + (checkerboard && traced ? LightShadowDiagonals[t] : LightShadowOffsets[t]) * mirror;
         if (any(px < 0) || any(px >= size)) continue;
         uint2 shadow = shadows[px.y * size.x + px.x];
         float depth = asfloat(shadow.y);
@@ -351,6 +468,12 @@ LightShadows GatherLightShadows(float3 worldPos, float4 fragCoord, float depthWi
             nearestBits = shadow.x;
             nearestCluster = tapCluster;
             continue;
+        }
+        if (Frame.SoftShadowsAddr != 0ull)
+        {
+            uint soft = ((uint2*)Frame.SoftShadowsAddr)[px.y * size.x + px.x].y;
+            s.Soft += float4((soft >> uint4(0u, 8u, 16u, 24u)) & 0xFFu) / 255.0;
+            s.SoftCount += 1.0;
         }
         if (s.Count == 0u) cluster = tapCluster;
         else if (tapCluster != cluster) continue;
@@ -365,9 +488,12 @@ LightShadows GatherLightShadows(float3 worldPos, float4 fragCoord, float depthWi
 }
 
 // How much of the light at this place in the cluster's list gets through, from 0 to 1.
-float LightVisibility(LightShadows s, uint light)
+float LightVisibility(LightShadows s, uint light, uint index)
 {
     if (s.Count == 0u || light >= ShadowedLights) return 1.0;
+    if (s.SoftCount > 0.0)
+        for (uint k = 0u; k < 4u; k++)
+            if (Frame.SoftLights[k] == index) return lerp(s.Soft[k] / s.SoftCount, 1.0, s.Fade);
     uint lit = 0u;
     for (uint t = 0u; t < s.Count; t++) lit += (s.Bits[t] >> light) & 1u;
     return lerp(float(lit) / float(s.Count), 1.0, s.Fade);
@@ -474,11 +600,16 @@ public void ApplyClusteredDecals(inout Surface s, float3 worldPos, float4 fragCo
             float3 dB = normalize(float3(d.InvModel[0][2], d.InvModel[1][2], d.InvModel[2][2]));
             // Reorient decal tangent frame to the receiving surface normal.
             float3 nSurf = s.Normal;
-            float3 tOrtho = normalize(dT - nSurf * dot(dT, nSurf));
-            float3 bOrtho = cross(nSurf, tOrtho);
-            if (dot(bOrtho, dB) < 0.0) bOrtho = -bOrtho;
-            float3 decalN = normalize(tOrtho * nxy.x + bOrtho * nxy.y + nSurf * nz);
-            s.Normal = normalize(lerp(s.Normal, decalN, alpha));
+            float3 tOrtho = dT - nSurf * dot(dT, nSurf);
+            float tLengthSq = dot(tOrtho, tOrtho);
+            if (tLengthSq > 1e-8)
+            {
+                tOrtho *= rsqrt(tLengthSq);
+                float3 bOrtho = cross(nSurf, tOrtho);
+                if (dot(bOrtho, dB) < 0.0) bOrtho = -bOrtho;
+                float3 decalN = normalize(tOrtho * nxy.x + bOrtho * nxy.y + nSurf * nz);
+                s.Normal = normalize(lerp(s.Normal, decalN, alpha));
+            }
         }
 
         if (((d.FlagsAndLayer & (DecalAffectRoughness | DecalAffectMetallic)) != 0u) && d.OrmTex != NoTexture)
@@ -527,7 +658,8 @@ void SampleClusteredProbes(
     out float diffuseWeight,
     out float3 diffuseIrradianceOverPi,
     out float specWeight,
-    out float3 specRadiance)
+    out float3 specRadiance,
+    bool needSpecular = true)
 {
     diffuseWeight = 0.0;
     diffuseIrradianceOverPi = float3(0.0);
@@ -586,7 +718,7 @@ void SampleClusteredProbes(
             remainDiff = max(0.0, remainDiff - contrib);
         }
 
-        if ((p.Flags & ProbeFlagHasSpecular) != 0u && p.SpecularCubeIdx != NoTexture && remainSpec > 0.001)
+        if (needSpecular && (p.Flags & ProbeFlagHasSpecular) != 0u && p.SpecularCubeIdx != NoTexture && remainSpec > 0.001)
         {
             // Parallax-correct reflection ray against the probe OBB in probe-local space.
             // Because InvTransform is affine, scalar t in local space equals world-space ray t.
@@ -642,7 +774,8 @@ public float3 SampleGlobalIndirectDiffuse(float3 worldPos, float3 normal, float2
     if (filtered)
     {
         float ign0 = frac(52.9829189 * frac(dot(fragPos, float2(0.06711056, 0.00583715))));
-        float ign1 = frac(52.9829189 * frac(dot(fragPos + float2(5.588238, 17.1319), float2(0.06711056, 0.00583715))));
+        // Runs across the first, or the two would move together.
+        float ign1 = frac(52.9829189 * frac(dot(fragPos.yx + float2(5.588238, 17.1319), float2(0.06711056, 0.00583715))));
         found = RtCacheSampleTangentBilinearBda(
             Frame.RtCacheKeyLoAddr, Frame.RtCacheKeyHiAddr, Frame.RtCacheCellAddr,
             worldPos, normal, lod, float2(ign0, ign1), cacheRad);
@@ -703,16 +836,72 @@ float3 DebugShading(uint view, Surface s, float3 worldPos)
     }
 }
 
+// The sky filtered for a roughness (sky_env), whose 4 mips go from a mirror to fully rough.
+float3 SkyReflection(float3 dir, float roughness)
+{
+    float mip = saturate(roughness) * 3.0;
+    float2 uv = DirectionToSkyLutUv(dir);
+    // The sampler wraps around, for the azimuth. The poles must not reach across to each other.
+    float halfRow = 0.5 / float(64u >> uint(ceil(mip)));
+    uv.y = clamp(uv.y, halfRow, 1.0 - halfRow);
+    return sxTextures[NonUniformResourceIndex(Frame.Counts.w - 1u)].SampleLevel(sxSamplers[3u], uv, mip).rgb;
+}
+
+// How much of evenly lit surroundings a surface reflects: scale of f0 in x, what's added to it in y (Karis 2014's fit).
+float2 EnvironmentBrdf(float roughness, float nv)
+{
+    float4 r = roughness * float4(-1.0, -0.0275, -0.572, 0.022) + float4(1.0, 0.0425, 1.04, -0.04);
+    float a = min(r.x * r.x, exp2(-9.28 * nv)) * r.x + r.y;
+    return float2(-1.04, 1.04) * a + r.zw;
+}
+
 // What rays found a smooth opaque surface to reflect (r3d_rt_reflections), and how much of its reflection that is.
 float4 TracedReflection(Surface s, float4 fragCoord)
 {
-    float weight = Frame.DecalProbeCounts.z != 0u ? MirrorWeight(s.Roughness) : 0.0;
+    bool fromScreen = (Frame.RtGiFlags & 8u) != 0u; // ssr's weight already holds the roughness
+    float weight = Frame.DecalProbeCounts.z != 0u ? (fromScreen ? 1.0
+        : (Frame.RtGiFlags & 16u) != 0u ? GlossyWeight(s.Roughness) : MirrorWeight(s.Roughness)) : 0.0;
     if (weight <= 0.0) return float4(0.0);
     int3 pixel = int3(int2(fragCoord.xy), 0);
     float4 traced = sxTextures[NonUniformResourceIndex(Frame.DecalProbeCounts.z - 1u)].Load(pixel);
     // Under MSAA a pixel's normal can be a mix of several surfaces', which reflects none of them.
     float3 tracedNormal = sxTextures[NonUniformResourceIndex(Frame.RtNormalRoughnessTex)].Load(pixel).xyz;
     return float4(traced.rgb, weight * traced.a * smoothstep(0.9, 0.98, dot(tracedNormal, s.Normal)));
+}
+
+// The sky's and the ground's light around a normal, over pi.
+float3 OutdoorAmbient(float3 normal, float3 sunL)
+{
+    float skyFactor = normal.y * 0.5 + 0.5;
+    // Directional sky/ground ambient anisotropy: sunward sky + Mie horizon is brighter and warmer,
+    // anti-solar sky is cooler. Gives shadowed/backlit cylinders 3D form and vertical normal maps relief.
+    float sunUp = smoothstep(-0.05, 0.25, sunL.y);
+    float sunWrap = dot(normal, sunL) * 0.5 + 0.5;
+    float3 skyDir = lerp(Frame.AmbientSky.rgb * float3(0.84, 0.90, 1.08),
+                         Frame.AmbientSky.rgb * float3(1.18, 1.08, 0.94), sunWrap);
+    float3 groundDir = Frame.AmbientGround.rgb * lerp(0.74, 1.20, sunWrap);
+    return lerp(groundDir, lerp(Frame.AmbientSky.rgb, skyDir, sunUp), skyFactor) * Frame.AmbientSky.w;
+}
+
+// The same, or the light probes' where they reach: the light that shading falls back on. fragCoord is in pixels.
+public float3 AmbientLight(float3 worldPos, float3 normal, float2 fragCoord, float viewDepth)
+{
+    float3 ambient = OutdoorAmbient(normal, -normalize(Frame.SunDirIntensity.xyz));
+    float diffuseWeight, specularWeight;
+    float3 diffuse, specular;
+    SampleClusteredProbes(worldPos, normal, normal, 1.0, ClusterIndex(fragCoord, viewDepth),
+        diffuseWeight, diffuse, specularWeight, specular, false);
+    return diffuseWeight > 0.001 ? lerp(ambient, diffuse, diffuseWeight) : ambient;
+}
+
+// The light probes' light at a point in the air, and their weight there.
+public float4 ProbeLight(float3 worldPos, uint cluster)
+{
+    float3 up = float3(0.0, 1.0, 0.0);
+    float diffuseWeight, specularWeight;
+    float3 diffuse, specular;
+    SampleClusteredProbes(worldPos, up, up, 1.0, cluster, diffuseWeight, diffuse, specularWeight, specular, false);
+    return float4(diffuse, diffuseWeight);
 }
 
 // Lit color of a surface point. reflection replaces what the surface shows of the light around it, by its w. fragCoord is SV_Position: pixel position and reversed-Z depth.
@@ -725,7 +914,7 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
     float specAaVariance = SimpleShading ? 0.0 : GeometricSpecularAaVariance(aaNormal);
     float3 color = 0.0;
     float3 receiverNormal = s.Normal;
-    if (!SimpleShading && Frame.LastCascadePlaneBias > 0.0)
+    if (!SimpleShading && (Frame.LastCascadePlaneBias > 0.0 || Frame.Cluster.z > 0.0))
     {
         float3 planeNormal = cross(ddx(worldPos), ddy(worldPos));
         float normalLengthSq = dot(planeNormal, planeNormal);
@@ -733,14 +922,16 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
     }
     float contact = 1.0;
     float ambientOcclusion = materialOcclusion;
+    float3 ambientNormal = s.Normal;
     // Frame.* is uniform across the quad, so taking fwidth inside this guard stays in uniform control flow.
     float depthWidth = 0.0;
     if ((Frame.ContactShadowTexture | Frame.AmbientOcclusionTexture) != 0u || Frame.LightShadowsAddr != 0ull)
     {
         depthWidth = fwidth(fragCoord.z);
         contact = PackedScreenTerm(Frame.ContactShadowTexture, fragCoord, depthWidth);
-        ambientOcclusion = min(materialOcclusion,
-            PackedScreenTerm(Frame.AmbientOcclusionTexture, fragCoord, depthWidth, Frame.AmbientOcclusionReach));
+        float4 screenOcclusion = ScreenAmbientOcclusion(fragCoord, depthWidth, s.Normal);
+        ambientOcclusion = min(materialOcclusion, screenOcclusion.w);
+        ambientNormal = screenOcclusion.xyz;
     }
 
     if (dot(s.Normal, sunL) > 0.0 ||
@@ -763,9 +954,9 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
     uint count = min(ClusterCounts[lightCluster], MaxLightsPerCluster);
     for (uint i = 0u; i < count; i++)
     {
-        float visibility = LightVisibility(shadows, i);
-        if (visibility <= 0.0) continue;
         uint index = ClusterIndices[lightCluster * MaxLightsPerCluster + i];
+        float visibility = LightVisibility(shadows, i, index);
+        if (visibility <= 0.0) continue;
         float4 bounds = LightBounds[index];
         float3 toLight = bounds.xyz - worldPos;
         float d2 = dot(toLight, toLight);
@@ -782,15 +973,7 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
     }
 
     float3 f0 = lerp(float3(0.04), s.BaseColor, s.Metallic);
-    float skyFactor = s.Normal.y * 0.5 + 0.5;
-    // Directional sky/ground ambient anisotropy: sunward sky + Mie horizon is brighter and warmer,
-    // anti-solar sky is cooler. Gives shadowed/backlit cylinders 3D form and vertical normal maps relief.
-    float sunUp = smoothstep(-0.05, 0.25, sunL.y);
-    float sunWrap = dot(s.Normal, sunL) * 0.5 + 0.5;
-    float3 skyDir = lerp(Frame.AmbientSky.rgb * float3(0.84, 0.90, 1.08),
-                         Frame.AmbientSky.rgb * float3(1.18, 1.08, 0.94), sunWrap);
-    float3 groundDir = Frame.AmbientGround.rgb * lerp(0.74, 1.20, sunWrap);
-    float3 fallbackAmbient = lerp(groundDir, lerp(Frame.AmbientSky.rgb, skyDir, sunUp), skyFactor) * Frame.AmbientSky.w;
+    float3 fallbackAmbient = OutdoorAmbient(ambientNormal, sunL);
 
     // Clustered interior lighting probes: replace outdoor sky fallback ambient inside probe volumes
     // and provide parallax-corrected pre-filtered specular reflections.
@@ -824,11 +1007,12 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
                 float w = msaaWeight * fgDistWeight;
                 if (w > 0.001)
                 {
-                    float3 sampledFg = sxTextures[NonUniformResourceIndex(Frame.RtIndirectGiTex)]
-                        .Load(int3(int2(fragCoord.xy), 0)).rgb;
-                    if (dot(sampledFg, float3(1.0)) > 1e-6 && !any(isnan(sampledFg)) && !any(isinf(sampledFg)))
+                    // Alpha is 0 where nothing was gathered. Light of 0 is a dark room, not a reason to light it by the sky.
+                    float4 sampledFg = sxTextures[NonUniformResourceIndex(Frame.RtIndirectGiTex)]
+                        .Load(int3(int2(fragCoord.xy), 0));
+                    if (sampledFg.a > 0.0 && !any(isnan(sampledFg.rgb)) && !any(isinf(sampledFg.rgb)))
                     {
-                        fgGi = max(sampledFg, float3(0.0));
+                        fgGi = max(sampledFg.rgb, float3(0.0));
                         fgWeight = w;
                     }
                 }
@@ -860,20 +1044,52 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
     float3 fAmbient = f0 + (max(float3(1.0 - s.Roughness), f0) - f0) * pow(1.0 - max(dot(s.Normal, v), 0.0), 5.0);
     float specAtten = lerp((1.0 - s.Roughness) * (1.0 - s.Roughness), 1.0 - s.Roughness * 0.5, s.Metallic);
     float specAo = saturate(ambientOcclusion * ambientOcclusion + 0.15 * (1.0 - s.Roughness));
+    float3 diffuseAo = float3(ambientOcclusion);
+    if (Frame.DecalProbeCounts.w != 0u)
+    {
+        diffuseAo = MultiBounceOcclusion(ambientOcclusion, s.BaseColor * (1.0 - s.Metallic));
+        // Screen-space indirect light already holds what the occluders block and what they send back.
+        if ((Frame.RtGiFlags & 4u) != 0u)
+            diffuseAo = lerp(diffuseAo, float3(materialOcclusion), fgWeight);
+        specAo = SpecularOcclusion(ambientOcclusion, s.Roughness, reflect(-v, s.Normal), ambientNormal, s.Normal);
+    }
     float3 indirectSpecular = probeSpecW > 0.001
         ? lerp(indirectIrradianceOverPi * specAtten, probeSpec, probeSpecW)
         : indirectIrradianceOverPi * specAtten;
+    float3 specularTint = fAmbient;
+    if (Frame.Counts.w != 0u)
+    {
+        indirectSpecular = probeSpec;
+        if (probeSpecW < 0.999)
+        {
+            // The sky by its shape and hue, as bright as the ambient light that arrives here: under trees and indoors less than
+            // outside, and with clouds what the level's ambient light says. A mirror shows the sky as bright as it's drawn.
+            // The surface cuts a rough reflection off on its own side, which turns the rest of it toward the normal (Lagarde and
+            // de Rousiers 2014). Without this, ceilings and undersides reflect the horizon.
+            float smoothness = 1.0 - s.Roughness * s.Roughness;
+            float3 r = lerp(s.Normal, reflect(-v, s.Normal), smoothness * (sqrt(smoothness) + 1.0 - smoothness));
+            float rLength = length(r);
+            r = rLength > 1e-6 ? r / rLength : s.Normal;
+            const float3 luminance = float3(0.2126, 0.7152, 0.0722);
+            float3 outside = max(SkyReflection(ambientNormal, 1.0), 1e-5);
+            float ratio = min(dot(indirectIrradianceOverPi, luminance) / dot(outside, luminance), 1.0);
+            // Fully rough, it's the arriving light itself, whose color isn't the sky's indoors or by a lamp.
+            float3 sky = SkyReflection(r, s.Roughness) * lerp(float3(ratio), min(indirectIrradianceOverPi / outside, 4.0), s.Roughness);
+            indirectSpecular = lerp(sky, probeSpec, probeSpecW);
+        }
+        float2 brdf = EnvironmentBrdf(s.Roughness, max(dot(s.Normal, v), 0.0));
+        specularTint = f0 * brdf.x + brdf.y;
+    }
     float4 traced = TracedReflection(s, fragCoord);
     if (traced.w > 0.0) reflection = traced;
+    // What a ray found isn't behind an occluder.
+    if ((Frame.RtGiFlags & 8u) != 0u) specAo = lerp(specAo, 1.0, traced.w);
     indirectSpecular = lerp(indirectSpecular, reflection.rgb, reflection.w);
-    color += indirectIrradianceOverPi * (ambientOcclusion * (1.0 - fAmbient) * (1.0 - s.Metallic) * s.BaseColor)
-        + indirectSpecular * (specAo * fAmbient);
+    color += indirectIrradianceOverPi * (diffuseAo * (1.0 - fAmbient) * (1.0 - s.Metallic) * s.BaseColor)
+        + indirectSpecular * (specAo * specularTint);
     color += s.Emissive;
 
-    // Physically-inspired exponential aerial perspective matching the physical sky LUT horizon.
-    return ApplyAerialPerspective(
-        color * lightScale, worldPos, Frame.CameraPosNear.xyz, sunL,
-        Frame.SunColor.rgb * Frame.SunColor.w, Frame.HorizonColor.rgb, Frame.ZenithColor.rgb, Frame.AtmosphereFog, Frame.ValleyHaze);
+    return ApplyHaze(color * lightScale, worldPos);
 }
 
 public float3 Shade(Surface s, float3 worldPos, float4 fragCoord, float ambientOcclusion = 1.0,

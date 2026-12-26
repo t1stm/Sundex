@@ -54,12 +54,16 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     if ((visMask & FarCascadeBit) != 0u)
         InterlockedAdd(Counters[CntFarCascadeCasters], 1u);
 
-    uint rng = HashU32(tree.Seed ^ 0xA511E9B3u);
-    uint formRng = HashU32(tree.Seed ^ 0x68E31DA4u);
-    float trunkLen = (sp.Height + Vary(rng, sp.HeightV)) * tree.Scale * ageHeightMul;
-    float trunkRadius = TrunkRadius(sp, trunkLen, formRng) * lerp(0.76, 1.14, ageNorm);
+    // Share the archetype skeleton seed with GpuTrees' RT BLASes so every trunk's lean, curve, radius, and branch
+    // origins match SceneTlas, while keeping yaw, scale, bark offset, wind phase, and seasonal tint unique per tree.
+    uint archSeed = TreeArchetypeSeed(species, tree.Seed, snagFlag != 0u);
+    uint rng = HashU32(archSeed ^ 0xA511E9B3u);
+    uint formRng = HashU32(archSeed ^ 0x68E31DA4u);
+    float trunkScale = tree.Scale * ageHeightMul;
+    float trunkLen = (sp.Height + Vary(rng, sp.HeightV)) * trunkScale;
+    float trunkRadius = TrunkRadius(sp, trunkLen, formRng);
     float crownBase = sp.BaseSize - edgeCrownLowering(species, edge);
-    float windPhase = float(HashU32(tree.Seed ^ 0x51C39B21u) & 0xFFFFu) * (TwoPi / 65536.0);
+    float treePhase = seasonTreePhase(tree.Seed);
     float barkSeed = float(HashU32(tree.Seed ^ 0x1B873593u) & 0xFFFFu) * (1.0 / 65536.0);
 
     // A turn is about a metre, by the trunk's girth a third of the way up.
@@ -123,13 +127,12 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     float twigReach = length(twigSize * float2(1.0, 0.5)) * 1.22
         * clamp(trunkLen / max(sp.Height, 1.0), 0.65, 1.45) * rsqrt(leafKeep);
     StemLevelGpu child = sp.Levels[1];
-    float branchDensity = lerp(0.45, 1.06, smoothstep(0.10, 0.85, ageNorm));
-    uint count = snagFlag != 0u ? min(child.Branches, SnagBranches) : uint(round(float(child.Branches) * branchDensity));
+    uint count = snagFlag != 0u ? min(child.Branches, SnagBranches) : min(child.Branches, 64u);
     float turn = NextFloat(rng) * TwoPi;
 
     for (uint c = 0u; c < count; c++)
     {
-        TreeBranch branch = TrunkBranch(sp, trunkLen, trunkRadius, tree.Seed, snagFlag != 0u, crownBase, edge, spread,
+        TreeBranch branch = TrunkBranch(sp, trunkLen, trunkRadius, archSeed, snagFlag != 0u, crownBase, edge, spread,
             c, count, rng, turn, segCount, points, dirs, rights);
 
         // Conservative branch bounding sphere culling (expanded downward in winter for snow-load droop).
@@ -154,7 +157,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
             rec.Meta = PackMeta(species, bVis, 1u, stand, coverage) | snagFlag;
             rec.CamDist = camDist;
             rec.VOffset = branch.T * trunkLen;
-            rec.WindPhase = windPhase + float(c) * 0.43;
+            rec.TreePhase = treePhase;
             OutStems[slot] = rec;
         }
         else

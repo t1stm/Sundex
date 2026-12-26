@@ -108,7 +108,7 @@ public struct StemRecord
     public uint Meta;       // species, camera coverage, visMask, level, shadow coverage, snag, stand coverage
     public float CamDist;
     public float VOffset;
-    public float WindPhase;
+    public float TreePhase; // seasonTreePhase of the tree
 };
 
 public struct StemSegmentRecord
@@ -333,11 +333,23 @@ public float UnpackLeafSwayV(uint packed)
 
 // ---- Deterministic PCG hash PRNG ----
 
+// Must match GpuTrees.RtLiveVariantsPerSpecies and EnsureRtInitialized so rasterized trees and RT archetypes share
+// the exact same trunk curve, lean, sweep, and branch skeleton.
+public static const uint TreeLiveArchetypes = 6u;
+
 public uint HashU32(uint v)
 {
     uint state = v * 747796405u + 2891336453u;
     uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
     return (word >> 22u) ^ word;
+}
+
+public uint TreeArchetypeSeed(uint species, uint treeSeed, bool isSnag)
+{
+    if (isSnag)
+        return HashU32((species + 1u) * 0xC2B2AE35u ^ 0x27D4EB2Fu ^ 1337u);
+    uint variant = HashU32(treeSeed) % TreeLiveArchetypes;
+    return HashU32((species + 1u) * 0x9E3779B9u ^ (variant + 1u) * 0x85EBCA6Bu ^ 1337u);
 }
 
 public float NextFloat(inout uint rng)

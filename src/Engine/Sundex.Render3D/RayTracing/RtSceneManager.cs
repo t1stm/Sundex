@@ -183,10 +183,19 @@ public sealed class RtSceneManager : IDisposable
             var matId = materialIndices[i];
             var rtFlags = RtGeometryFlags.None;
             var instFlags = GeometryInstanceFlags.None;
-            if ((int)matId < materials.Count && materials[(int)matId].AlphaMode == MaterialAlphaMode.Mask)
+            if ((int)matId < materials.Count)
             {
-                rtFlags |= RtGeometryFlags.AlphaTested | RtGeometryFlags.DoubleSided;
-                instFlags |= GeometryInstanceFlags.TriangleFacingCullDisable | GeometryInstanceFlags.ForceNoOpaque;
+                var alphaMode = materials[(int)matId].AlphaMode;
+                if (alphaMode == MaterialAlphaMode.Mask)
+                {
+                    rtFlags |= RtGeometryFlags.AlphaTested | RtGeometryFlags.DoubleSided;
+                    instFlags |= GeometryInstanceFlags.TriangleFacingCullDisable | GeometryInstanceFlags.ForceNoOpaque;
+                }
+                else if (alphaMode == MaterialAlphaMode.Blend)
+                {
+                    rtFlags |= RtGeometryFlags.ThinDielectric | RtGeometryFlags.DoubleSided;
+                    instFlags |= GeometryInstanceFlags.TriangleFacingCullDisable | GeometryInstanceFlags.ForceNoOpaque;
+                }
             }
 
             var tlasInst = RtGeometryRecord.CreateTlasInstance(

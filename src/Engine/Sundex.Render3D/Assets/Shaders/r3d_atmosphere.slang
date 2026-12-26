@@ -196,7 +196,7 @@ public struct SkyUniforms
     public float4 StarRow0;          // xyz = world direction of the J2000 equatorial x axis, w = night sky brightness
     public float4 StarRow1;          // xyz = equatorial y axis, w = luminance of the dark night sky
     public float4 StarRow2;          // xyz = north celestial pole, w = time in seconds
-    public float4 Screen;            // xy = render size in pixels, z = radians per pixel
+    public float4 Screen;            // xy = render size in pixels, z = radians per pixel, w = the fog volume's bindless index plus one, or 0
 };
 
 // A world direction in J2000 equatorial coordinates; the rotation's rows are orthonormal.
@@ -276,6 +276,41 @@ public float EvaluateCloudShadow(
     return 1.0 - shadowMask * cloudShadowStrength;
 }
 
+// How much haze lies along a ray between two distances from the camera, in optical depth.
+public float HazeOpticalDepth(float cameraY, float rayY, float from, float to, float4 atmoFog)
+{
+    return ValleyHazeOpticalDepth(cameraY + rayY * from, cameraY + rayY * to, to - from, atmoFog);
+}
+
+// The same for the valley haze, between two altitudes that are dist apart.
+public float ValleyHazeOpticalDepth(float y0, float y1, float dist, float4 valleyHaze)
+{
+    // Integrate a constant-density segment below the base, and an exponential segment above it.
+    float low = min(y0, y1) - valleyHaze.z;
+    float high = max(y0, y1) - valleyHaze.z;
+    float below = saturate(-low / max(high - low, 1e-4));
+    float lowAbove = max(low, 0.0);
+    float layerSpan = max(high - lowAbove, 0.0) * max(valleyHaze.y, 0.0);
+    float averageAbove = (layerSpan < 1e-3 ? 1.0 - 0.5 * layerSpan : (1.0 - exp(-layerSpan)) / layerSpan)
+                       * exp(-lowAbove * max(valleyHaze.y, 0.0));
+    return valleyHaze.x * dist * lerp(averageAbove, 1.0, below);
+}
+
+// Direction-matched in-scatter color: blends horizon -> zenith with warm Mie forward-scatter near the sun, which
+// sunVisibility scales.
+public float3 HazeColor(float3 rayDir, float3 toSun, float3 sunColor, float3 horizonColor, float3 zenithColor,
+    float mieStrength, float sunVisibility)
+{
+    float sunGlow = pow(saturate(dot(rayDir, toSun)), 8.0) * mieStrength * smoothstep(-0.05, 0.15, toSun.y);
+    float3 baseInScatter = lerp(horizonColor, zenithColor, saturate(max(rayDir.y, 0.0) * 1.4));
+    return baseInScatter + sunColor * (sunGlow * 0.42 * sunVisibility);
+}
+
+public float3 ValleyHazeColor(float3 horizonColor, float3 zenithColor, float4 valleyHaze)
+{
+    return lerp(horizonColor, zenithColor, saturate(valleyHaze.w));
+}
+
 // Evaluates physically-inspired aerial perspective (exponential height haze + Mie forward sun glow).
 public float3 ApplyAerialPerspective(
     float3 color,
@@ -296,42 +331,20 @@ public float3 ApplyAerialPerspective(
     if (dist <= 45.0) return color; // where nearMask starts
     float3 rayDir = toPoint / dist;
 
-    // Analytic exponential height fog optical depth along the ray.
-    float falloff = max(atmoFog.y, 1e-4);
-    float baseH = atmoFog.z;
-    float h0 = max(camPos.y - baseH, 0.0);
-    float dY = rayDir.y * dist;
-    float opticalDepth;
-    if (abs(dY) < 0.05)
-        opticalDepth = density * dist * exp(-falloff * h0);
-    else
-        opticalDepth = density * exp(-falloff * h0) * (1.0 - exp(-falloff * dY)) / (falloff * rayDir.y);
+    float opticalDepth = HazeOpticalDepth(camPos.y, rayDir.y, 0.0, dist, atmoFog);
 
     // Keep mid-distance hills crisp and rich while veiling far ridges (> 200 m) into atmospheric perspective.
     float nearMask = smoothstep(45.0, 150.0, dist);
-    float fogFactor = density > 1e-6 ? saturate((1.0 - exp(-max(opticalDepth, 0.0))) * nearMask) : 0.0;
+    float fogFactor = density > 1e-6 ? saturate((1.0 - exp(-opticalDepth)) * nearMask) : 0.0;
 
-    // Direction-matched in-scatter color: blends horizon -> zenith with warm Mie forward-scatter near the sun.
-    float cosTheta = dot(rayDir, toSun);
-    float sunGlow = pow(saturate(cosTheta), 8.0) * atmoFog.w * smoothstep(-0.05, 0.15, toSun.y);
-    float3 baseInScatter = lerp(horizonColor, zenithColor, saturate(max(rayDir.y, 0.0) * 1.4));
-    float3 fogColor = baseInScatter + sunColor * (sunGlow * 0.42);
+    float3 fogColor = HazeColor(rayDir, toSun, sunColor, horizonColor, zenithColor, atmoFog.w, 1.0);
 
     color = lerp(color, fogColor, fogFactor);
     if (valleyHaze.x > 0.0)
     {
-        // Integrate a constant-density segment below the base, and an exponential segment above it.
-        float low = min(camPos.y, worldPos.y) - valleyHaze.z;
-        float high = max(camPos.y, worldPos.y) - valleyHaze.z;
-        float below = saturate(-low / max(high - low, 1e-4));
-        float lowAbove = max(low, 0.0);
-        float layerSpan = max(high - lowAbove, 0.0) * max(valleyHaze.y, 1e-4);
-        float averageAbove = (layerSpan < 1e-3 ? 1.0 - 0.5 * layerSpan : (1.0 - exp(-layerSpan)) / layerSpan)
-                           * exp(-lowAbove * valleyHaze.y);
-        float depth = valleyHaze.x * dist * lerp(averageAbove, 1.0, below);
+        float depth = ValleyHazeOpticalDepth(camPos.y, worldPos.y, dist, valleyHaze);
         float blend = (1.0 - exp(-depth)) * smoothstep(85.0, 260.0, dist);
-        float3 cool = lerp(horizonColor, zenithColor, saturate(valleyHaze.w));
-        color = lerp(color, cool, blend);
+        color = lerp(color, ValleyHazeColor(horizonColor, zenithColor, valleyHaze), blend);
     }
     return color;
 }

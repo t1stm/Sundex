@@ -14,6 +14,7 @@ public static const uint RT_FLAG_INDEX16           = 1u << 4;
 public static const uint RT_FLAG_DOUBLE_SIDED      = 1u << 5;
 public static const uint RT_FLAG_THIN_TRANSMISSIVE = 1u << 6;
 public static const uint RT_FLAG_ALPHA_TESTED      = 1u << 7;
+public static const uint RT_FLAG_THIN_DIELECTRIC   = 1u << 16;
 
 // Shared 8-bit TLAS instance visibility masks.
 public static const uint RT_MASK_MESH_POOL   = 0x01u;
@@ -72,11 +73,11 @@ public struct RtGeometryRecord
 
 public uint PackRtKindAndFlags(uint kind, uint flags, uint extra = 0u)
 {
-    return (kind & 0xFu) | (flags & 0xF0u) | ((extra & 0xFFu) << 8u);
+    return (kind & 0xFu) | (flags & 0xFFFF00F0u) | ((extra & 0xFFu) << 8u);
 }
 
 public uint RtRecordKind(RtGeometryRecord rec) { return rec.KindAndFlags & 0xFu; }
-public uint RtRecordFlags(RtGeometryRecord rec) { return rec.KindAndFlags & 0xF0u; }
+public uint RtRecordFlags(RtGeometryRecord rec) { return rec.KindAndFlags & 0xFFFF00F0u; }
 public uint RtRecordExtra(RtGeometryRecord rec) { return (rec.KindAndFlags >> 8u) & 0xFFu; }
 public bool RtRecordHasFlag(RtGeometryRecord rec, uint flag) { return (rec.KindAndFlags & flag) != 0u; }
 

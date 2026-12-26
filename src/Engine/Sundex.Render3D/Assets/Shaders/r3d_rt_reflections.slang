@@ -11,6 +11,7 @@ struct ReflectionPush
     float4x4 InvViewProj;
     float4 CameraPos;
     uint2 Size;
+    uint Glossy; // whether r3d_rt_glossy does the rougher ones
 };
 [[vk::push_constant]] ConstantBuffer<ReflectionPush> Push;
 
@@ -22,7 +23,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
 
     float depth = DepthTex.Load(int3(tid.xy, 0)).r;
     float4 nr = NormalRoughnessTex.Load(int3(tid.xy, 0));
-    if (depth <= 1e-6 || dot(nr.xyz, nr.xyz) < 1e-4 || MirrorWeight(nr.w) <= 0.0)
+    if (depth <= 1e-6 || dot(nr.xyz, nr.xyz) < 1e-4 || (Push.Glossy != 0u ? nr.w >= SharpEnd : MirrorWeight(nr.w) <= 0.0))
     {
         OutReflection[tid.xy] = float4(0.0);
         return;
@@ -33,6 +34,10 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     float dist = length(toSurface);
     float3 n = normalize(nr.xyz);
     float3 radiance;
-    TraceReflection(worldPos + n * lerp(0.02, 0.08, saturate(dist / 40.0)), reflect(toSurface / dist, n), dist, 0.0, radiance);
+    float3 dir = reflect(toSurface / dist, n);
+    // A bumpy normal can face away, which would send the ray into the surface.
+    float up = dot(dir, n);
+    if (up < 0.01) dir = normalize(dir + n * (0.01 - up));
+    TraceReflection(worldPos + n * lerp(0.02, 0.08, saturate(dist / 40.0)), dir, dist, 0.0, radiance);
     OutReflection[tid.xy] = float4(radiance, 1.0);
 }

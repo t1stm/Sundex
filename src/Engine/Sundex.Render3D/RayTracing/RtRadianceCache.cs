@@ -22,13 +22,25 @@ public sealed class RtRadianceCache : IDisposable
     public const int MaxActiveListCapacity = 32768;
     public const uint DefaultEvictAge = 160u;
     public const float DefaultMaxEvictDist = 145f;
-    private const float SteadyAlphaFloor = 0.015f;
-    private const float DynamicAlphaFloor = 0.15f;
+    // How long the cells take to replace most of their light, settled and after a change.
+    private const float SteadySeconds = 2.2f;
+    private const float DirectSeconds = 0.408f; // the direct light that they hold
+    private const float DynamicSeconds = 0.10255f;
+    private const float MaxDynamicAlpha = 0.5f;
+    // What blocks of cells judge changes by.
+    private const float BlockSeconds = 0.1f;
+    private const float BlockNoiseSeconds = 1.1f;
+    // Must match RT_CACHE_BLOCKS and RtCacheBlock in r3d_rt_cache_common.
+    private const int Blocks = 4096;
+    private const int BlockStride = 32;
 
     private readonly ComputePipeline _seedPipeline;
     private readonly ComputePipeline _evictPipeline;
     private readonly ComputePipeline[] _updatePipelines;
+    private readonly ComputePipeline _blocksPipeline;
+    private readonly GpuOnlyBuffer _blocks = new(BufferUsage.Storage, Blocks * BlockStride);
     private bool? _cacheDirectLight;
+    private bool? _guiding;
     private bool _initialized;
     private bool _forceClearNextFrame;
     private bool _disposed;
@@ -43,12 +55,13 @@ public sealed class RtRadianceCache : IDisposable
         _seedPipeline = new ComputePipeline(shaders.RtCacheSeed) { FixedSubgroupSize = true };
         _evictPipeline = new ComputePipeline(shaders.RtCacheEvict);
         _updatePipelines = CreateBouncePipelines(shaders.RtCacheUpdate);
+        _blocksPipeline = new ComputePipeline(shaders.RtCacheBlocks);
 
         // Storage | AccelerationStructureBuildInput guarantees SHADER_DEVICE_ADDRESS_BIT in VkBufferResource.
         const BufferUsage bdaStorage = BufferUsage.Storage | BufferUsage.AccelerationStructureBuildInput;
         HashKeyLo = new GpuOnlyBuffer(bdaStorage, TableSize * sizeof(uint));
         HashKeyHi = new GpuOnlyBuffer(bdaStorage, TableSize * sizeof(uint));
-        CellData = new GpuOnlyBuffer(bdaStorage, TableSize * 2 * 16); // float4(radR, radG, radB, sampleCount) of bounced, then of direct light
+        CellData = new GpuOnlyBuffer(bdaStorage, TableSize * 3 * 16); // two float4 per slot of bounced light, then one of direct light (r3d_rt_cache_common.slang)
         CellMeta = new GpuOnlyBuffer(BufferUsage.Storage, TableSize * 16); // RtCacheMeta (16 bytes)
         CellLastUsed = new GpuOnlyBuffer(BufferUsage.Storage, TableSize * sizeof(uint));
         ActiveCellList = new GpuOnlyBuffer(BufferUsage.Storage, MaxActiveListCapacity * sizeof(uint));
@@ -56,12 +69,12 @@ public sealed class RtRadianceCache : IDisposable
     }
 
     /// <summary>The variants of a shader that lights ray hits, for <see cref="BouncePipeline" /> to pick from.</summary>
-    internal static ComputePipeline[] CreateBouncePipelines(Shader shader)
+    internal static ComputePipeline[] CreateBouncePipelines(Shader shader, ShaderConstants with = default)
     {
         var pipelines = new ComputePipeline[4];
         for (var i = 0; i < pipelines.Length; i++)
         {
-            var constants = default(ShaderConstants).With("UseShadowMap", (i & 1) != 0).With("CacheDirectLight", (i & 2) != 0);
+            var constants = with.With("UseShadowMap", (i & 1) != 0).With("CacheDirectLight", (i & 2) != 0);
             pipelines[i] = new ComputePipeline(shader, constants) { FixedSubgroupSize = true };
         }
         return pipelines;
@@ -78,6 +91,12 @@ public sealed class RtRadianceCache : IDisposable
     public GpuOnlyBuffer ActiveCellList { get; }
     public GpuOnlyBuffer DispatchArgs { get; }
 
+    /// <summary>Where each cell's light comes from, once <see cref="Guiding" /> was on.</summary>
+    internal GpuOnlyBuffer? Guides { get; private set; }
+
+    /// <summary>Whether the cells also learn where their light comes from.</summary>
+    internal bool Guiding { get; set; }
+
     public int MaxUpdatesPerFrame { get; set; } = DefaultMaxUpdatesPerFrame;
 
     /// <summary>Rays traced for a cell each time it is updated: 1, 2, 4 or 8.</summary>
@@ -86,6 +105,12 @@ public sealed class RtRadianceCache : IDisposable
         get;
         set => field = BitOperations.RoundUpToPowerOf2(Math.Clamp(value, 1u, 8u));
     } = 2u;
+
+    /// <summary>
+    ///     Makes cells also learn how their light changes with the surface's direction. Curved surfaces then show less of the six
+    ///     directions that cells are kept for.
+    /// </summary>
+    public bool Gradients { get; set; }
 
     public bool IsInitialized => _initialized;
 
@@ -98,15 +123,15 @@ public sealed class RtRadianceCache : IDisposable
     }
 
     // How long the cells take in new light fast after something changed.
-    private const int RefreshFrames = 30;
-    private int _refreshFrames;
+    private const float RefreshSeconds = 0.5f;
+    private float _refreshSeconds;
 
     /// <summary>
     ///     Makes the cells take in light faster for a moment, for a change that's local or goes on over many frames, such as
     ///     a door that turns or a lamp that's switched. Unlike <see cref="RequestClear" /> it keeps what they hold, so it can
     ///     be called every frame.
     /// </summary>
-    public void RequestRefresh() => _refreshFrames = RefreshFrames;
+    public void RequestRefresh() => _refreshSeconds = RefreshSeconds;
 
     /// <summary>
     ///     Lazily allocates and zeroes GPU cache buffers on first active use so disabled RTGI pays zero VRAM cost.
@@ -124,6 +149,7 @@ public sealed class RtRadianceCache : IDisposable
         cmd.FillBuffer(CellLastUsed, 0, CellLastUsed.Capacity, 0u);
         cmd.FillBuffer(ActiveCellList, 0, ActiveCellList.Capacity, 0u);
         cmd.FillBuffer(DispatchArgs, 0, DispatchArgs.Capacity, 0u);
+        cmd.FillBuffer(_blocks, 0, _blocks.Capacity, 0u);
         _initialized = true;
     }
 
@@ -172,13 +198,19 @@ public sealed class RtRadianceCache : IDisposable
         ICommandList cmd,
         uint frameIndex,
         Vector3 cameraPos,
-        float maxEvictDist = DefaultMaxEvictDist)
+        float maxEvictDist = DefaultMaxEvictDist,
+        bool flushAllStride = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var maxUpdates = (uint)Math.Clamp(MaxUpdatesPerFrame, 64, MaxActiveListCapacity);
         var forceClear = _forceClearNextFrame ? 1u : 0u;
         _forceClearNextFrame = false;
 
+        if (forceClear != 0u)
+        {
+            cmd.FillBuffer(_blocks, 0, _blocks.Capacity, 0u);
+            if (Guides is not null) cmd.FillBuffer(Guides, 0, Guides.Capacity, 0u);
+        }
         cmd.FillBuffer(DispatchArgs, 0, DispatchArgs.Capacity, 0u);
         cmd.SetComputePipeline(_evictPipeline);
         cmd.SetStorageBuffer(0, HashKeyLo, writable: true);
@@ -195,7 +227,7 @@ public sealed class RtRadianceCache : IDisposable
             FrameIndex = frameIndex,
             MaxUpdates = maxUpdates,
             EvictAge = DefaultEvictAge,
-            Flags = forceClear,
+            Flags = forceClear | (flushAllStride ? 4u : 0u),
             RaysPerCell = RaysPerCell
         };
 
@@ -213,7 +245,7 @@ public sealed class RtRadianceCache : IDisposable
         }
     }
 
-    public void DispatchTraceUpdate<TFrameData>(
+    internal void DispatchTraceUpdate<TFrameData>(
         ICommandList cmd,
         GpuAccelerationStructure tlas,
         GpuBuffer records,
@@ -223,21 +255,25 @@ public sealed class RtRadianceCache : IDisposable
         GpuBuffer lightGrid,
         GPUTexture skyLut,
         GPUTexture shadowMap,
+        LightChanges lightChanges,
         in TFrameData frameData,
+        float dt,
         uint frameIndex,
         uint recordCount,
         bool atmosphereEnabled,
         bool useShadowMap,
-        bool cacheDirectLight)
+        bool cacheDirectLight,
+        bool shownDirectly)
         where TFrameData : unmanaged
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         var maxUpdates = (uint)Math.Clamp(MaxUpdatesPerFrame, 64, MaxActiveListCapacity);
-        var alphaFloor = ComputeAlphaFloor(in frameData, recordCount);
+        var alphaFloor = ComputeAlphaFloor(in frameData, recordCount, dt);
 
-        // The cells would still hold direct light from when it was last on.
-        if (cacheDirectLight && _cacheDirectLight == false) RequestClear();
+        // The cells would still hold direct light or stale guiding lobes from before these turned on.
+        if (cacheDirectLight && _cacheDirectLight == false || Guiding && _guiding == false) RequestClear();
         _cacheDirectLight = cacheDirectLight;
+        _guiding = Guiding;
 
         cmd.SetComputePipeline(_updatePipelines[BouncePipeline(useShadowMap, cacheDirectLight)]);
         cmd.SetAccelerationStructure(0, tlas);
@@ -256,24 +292,71 @@ public sealed class RtRadianceCache : IDisposable
         cmd.SetStorageBuffer(13, DispatchArgs, writable: false);
         cmd.SetTexture(14, shadowMap, Sampler.ShadowCompare);
         cmd.SetStorageBuffer(15, lightGrid, writable: false);
-        cmd.PushConstants(new UpdatePush
+        cmd.PushUniforms(16, lightChanges.Current);
+        cmd.SetStorageBuffer(17, _blocks, writable: true);
+        if (Guiding && Guides is null)
+        {
+            Guides = new GpuOnlyBuffer(BufferUsage.Storage, TableSize * 16);
+            cmd.FillBuffer(Guides, 0, Guides.Capacity, 0u);
+        }
+        cmd.SetStorageBuffer(18, Guides ?? _blocks, writable: true);
+        // On a discrete lamp toggle/note, flush 4 cache passes in the same frame (changed cells only): pass 0 drops stale
+        // bounce, passes 1-2 rebuild clean 2nd-3rd bounce around corners, and pass 3 blends 8 more rays into pass 2.
+        // Continuous camera/flashlight movement stays on the normal framerate-adaptive UpdatePasses (1 pass at 60 FPS).
+        var discreteToggle = lightChanges.HasDiscreteToggle;
+        var passes = discreteToggle
+            ? Math.Max(UpdatePasses(dt, true), 4u)
+            : UpdatePasses(dt, lightChanges.Current.Count > 0);
+        uint flushFlags = discreteToggle ? 3u : 0u;
+        var push = new UpdatePush
         {
             FrameIndex = frameIndex,
             RecordCount = recordCount,
             AtmosphereEnabled = atmosphereEnabled ? 1u : 0u,
             RaysPerCell = RaysPerCell,
             MaxUpdates = maxUpdates,
-            AlphaFloor = alphaFloor
-        });
-        cmd.DispatchIndirect(DispatchArgs, 0);
+            AlphaFloor = alphaFloor,
+            DeltaTime = dt / passes,
+            DirectAlpha = SettledAlpha(dt, DirectSeconds),
+            Gradients = Gradients ? 1u : 0u,
+            Shown = shownDirectly ? 1u : 0u,
+            Guides = Guiding ? 1u : 0u,
+            FlushFlags = flushFlags
+        };
+        for (; push.Pass < passes; push.Pass++)
+        {
+            cmd.PushConstants(push);
+            cmd.DispatchIndirect(DispatchArgs, 0);
+        }
+
+        cmd.SetComputePipeline(_blocksPipeline);
+        cmd.SetStorageBuffer(0, _blocks, writable: true);
+        cmd.PushConstants(new BlocksPush { Alpha = Alpha(dt, BlockSeconds), NoiseAlpha = Alpha(dt, BlockNoiseSeconds) });
+        cmd.Dispatch(Blocks / 64);
     }
+
+    /// <summary>
+    ///     How often to update the cells in a frame. Light gets one bounce further each time, which at a low frame rate takes too
+    ///     long to follow a lamp that just changed.
+    /// </summary>
+    internal static uint UpdatePasses(float dt, bool lampsChanged) => lampsChanged ? (uint)Math.Clamp(MathF.Round(dt * 80f), 1f, 3f) : 1u;
 
     private uint _prevRecordCount;
 
-    private float ComputeAlphaFloor<TFrameData>(in TFrameData frameData, uint recordCount) where TFrameData : unmanaged
+    /// <summary>The part of an average to replace each frame, for it to replace most of itself in this many seconds.</summary>
+    internal static float Alpha(float dt, float seconds) => 1f - MathF.Exp(-dt / seconds);
+
+    /// <summary>
+    ///     The same for light that settled. Below 60 FPS it takes longer than that instead, as an average over fewer frames
+    ///     flickers. Light that changed doesn't wait for it.
+    /// </summary>
+    internal static float SettledAlpha(float dt, float seconds) => Alpha(MathF.Min(dt, 1f / 60f), seconds);
+
+    private float ComputeAlphaFloor<TFrameData>(in TFrameData frameData, uint recordCount, float dt) where TFrameData : unmanaged
     {
+        var steady = SettledAlpha(dt, SteadySeconds);
         if (Unsafe.SizeOf<TFrameData>() < Unsafe.SizeOf<FrameDataLightingPrefix>())
-            return SteadyAlphaFloor;
+            return steady;
 
         ref readonly var prefix = ref Unsafe.As<TFrameData, FrameDataLightingPrefix>(ref Unsafe.AsRef(in frameData));
         var sunDir = prefix.SunDirIntensity.Xyz;
@@ -294,17 +377,19 @@ public sealed class RtRadianceCache : IDisposable
             var recDiff = recordCount > _prevRecordCount ? recordCount - _prevRecordCount : _prevRecordCount - recordCount;
             var geomDelta = recDiff > Math.Max(8u, _prevRecordCount / 10u) ? 1f : 0f;
 
-            var instantDelta = MathF.Max(0f, angleDelta - 0.0005f) * 20f
-                             + MathF.Max(0f, intensityDelta - 0.002f) * 2.5f
-                             + MathF.Max(0f, colorDelta - 0.002f) * 2.0f
+            // The changes as they would be at 60 FPS.
+            var frames = dt * 60f;
+            var instantDelta = MathF.Max(0f, angleDelta / frames - 0.0005f) * 20f
+                             + MathF.Max(0f, intensityDelta / frames - 0.002f) * 2.5f
+                             + MathF.Max(0f, colorDelta / frames - 0.002f) * 2.0f
                              + geomDelta;
-            _lightingDelta = MathF.Max(Math.Clamp(instantDelta, 0f, 1f), _lightingDelta * 0.85f);
+            _lightingDelta = MathF.Max(Math.Clamp(instantDelta, 0f, 1f), _lightingDelta * MathF.Pow(0.85f, frames));
             if (_lightingDelta < 0.001f) _lightingDelta = 0f;
         }
 
-        if (_refreshFrames > 0)
+        if (_refreshSeconds > 0f)
         {
-            _refreshFrames--;
+            _refreshSeconds -= dt;
             _lightingDelta = 1f;
         }
 
@@ -314,7 +399,7 @@ public sealed class RtRadianceCache : IDisposable
         _prevRecordCount = recordCount;
         _hasPrevLighting = true;
 
-        return SteadyAlphaFloor + _lightingDelta * (DynamicAlphaFloor - SteadyAlphaFloor);
+        return float.Lerp(steady, MathF.Min(Alpha(dt, DynamicSeconds), MaxDynamicAlpha), _lightingDelta);
     }
 
     public void Dispose()
@@ -328,6 +413,8 @@ public sealed class RtRadianceCache : IDisposable
         CellLastUsed.Dispose();
         ActiveCellList.Dispose();
         DispatchArgs.Dispose();
+        _blocks.Dispose();
+        Guides?.Dispose();
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -354,6 +441,12 @@ public sealed class RtRadianceCache : IDisposable
     }
 
     [StructLayout(LayoutKind.Sequential)]
+    private struct BlocksPush
+    {
+        public float Alpha, NoiseAlpha;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     private struct FrameDataLightingPrefix
     {
         public Matrix4 PrevViewProj;
@@ -374,7 +467,12 @@ public sealed class RtRadianceCache : IDisposable
         public uint RaysPerCell;
         public uint MaxUpdates;
         public float AlphaFloor;
-        public uint Pad1;
-        public uint Pad2;
+        public uint Pass;
+        public float DeltaTime;
+        public float DirectAlpha;
+        public uint Gradients;
+        public uint Shown;
+        public uint Guides;
+        public uint FlushFlags;
     }
 }

@@ -134,8 +134,12 @@ public static class SundexEnvironment
     public static string? GpuTimings { get; set; }
 
     [SundexVariable("SUNDEX_RTGI", Values =
-        "0|off|false|1|true|cache|cacheonly|2|half|halfres|finalgatherhalfres|3|full|fullres|finalgatherfullres")]
+        "0|off|false|1|true|cache|cacheonly|2|half|halfres|finalgatherhalfres|3|full|fullres|finalgatherfullres|4|path|pathtraced")]
     public static string? RtGi { get; set; }
+
+    /// <summary>How path-traced light follows its paths, as numbers separated by commas (<c>RtPathSettings</c>).</summary>
+    [SundexVariable("SUNDEX_RT_PATH")]
+    public static string? RtPath { get; set; }
 
     [SundexVariable("SUNDEX_RTGI_FG_DIST", Min = 4, Max = 125)]
     public static double? RtGiFinalGatherDistance { get; set; }
@@ -147,7 +151,7 @@ public static class SundexEnvironment
     public static bool? RtGiShadowMap { get; set; }
 
     [SundexVariable("SUNDEX_RT_DEBUG", Values =
-        "off|normals|normal|primarynormals|kind|geometrykind|pathtracer|referencepathtracer")]
+        "off|normals|normal|primarynormals|kind|geometrykind|pathtracer|referencepathtracer|average|averagedpaths")]
     public static string? RtDebug { get; set; }
 
     [SundexVariable("SUNDEX_UPSCALER", Values = "off|fsr3|fsr4")]

@@ -22,9 +22,11 @@
 import r3d_xegtao;
 
 [[vk::binding(2, 0)]] Sampler2D SourceViewspaceDepth;   // 5 MIPs from gtao_prefilter
-[[vk::binding(3, 0)]] [[vk::image_format("r8")]] RWTexture2D<float> OutWorkingAOTerm;
+[[vk::binding(3, 0)]] [[vk::image_format("unknown")]] RWTexture2D<float4> OutWorkingAOTerm; // r8 for the visibility, or rgba8 with the view-space bent normal in yzw
 [[vk::binding(4, 0)]] [[vk::image_format("r8")]] RWTexture2D<float> OutWorkingEdges;
 [[vk::push_constant]] ConstantBuffer<GTAOConstants> Consts;
+
+[SpecializationConstant] const bool BentNormals = false;
 
 static const float SliceCount = 3;
 static const float StepsPerSlice = 3;
@@ -39,10 +41,10 @@ float SampleViewspaceDepth(float2 uv, float mipLevel)
     return SourceViewspaceDepth.Load(int3(texel, int(mip))).r;
 }
 
-void XeGTAO_OutputWorkingTerm(const uint2 pixCoord, float visibility)
+void XeGTAO_OutputWorkingTerm(const uint2 pixCoord, float visibility, float3 bentNormal)
 {
     visibility = saturate(visibility / float(XE_GTAO_OCCLUSION_TERM_SCALE));
-    OutWorkingAOTerm[pixCoord] = visibility;
+    OutWorkingAOTerm[pixCoord] = float4(visibility, bentNormal * 0.5 + 0.5);
 }
 
 [shader("compute")]
@@ -73,6 +75,13 @@ void computeMain(uint3 dispatchThreadID : SV_DispatchThreadID)
     float4 edgesLRTB = XeGTAO_CalculateEdges((float)viewspaceZ, (float)pixLZ, (float)pixRZ, (float)pixTZ, (float)pixBZ);
     OutWorkingEdges[pixCoord] = XeGTAO_PackEdges(edgesLRTB);
 
+    // Changed for Sundex: nothing occludes the sky, which gtao_prefilter clamps to 1e5.
+    if (viewspaceZ >= 9.9e4)
+    {
+        XeGTAO_OutputWorkingTerm(pixCoord, 1.0, float3(0.0, 0.0, -1.0));
+        return;
+    }
+
     // XE_GTAO_GENERATE_NORMALS_INPLACE
     float3 CENTER = XeGTAO_ComputeViewspacePosition(normalizedScreenPos, viewspaceZ, consts);
     float3 LEFT = XeGTAO_ComputeViewspacePosition(normalizedScreenPos + float2(-1, 0) * consts.ViewportPixelSize, pixLZ, consts);
@@ -99,6 +108,7 @@ void computeMain(uint3 dispatchThreadID : SV_DispatchThreadID)
     const float falloffAdd = falloffFrom / (falloffRange) + (float)1.0;
 
     float visibility = 0;
+    float3 bentNormal = 0;
 
     // see "Algorithm 1" in https://www.activision.com/cdn/research/Practical_Real_Time_Strategies_for_Accurate_Indirect_Occlusion_NEW%20VERSION_COLOR.pdf
     {
@@ -149,7 +159,7 @@ void computeMain(uint3 dispatchThreadID : SV_DispatchThreadID)
             float signNorm = (float)sign(dot(orthoDirectionVec, projectedNormalVec));
 
             // line 14 from the paper
-            float projectedNormalVecLength = length(projectedNormalVec);
+            float projectedNormalVecLength = max(length(projectedNormalVec), 1e-5);
             float cosNorm = (float)saturate(dot(projectedNormalVec, viewVec) / projectedNormalVecLength);
 
             // line 15 from the paper
@@ -235,11 +245,26 @@ void computeMain(uint3 dispatchThreadID : SV_DispatchThreadID)
             float iarc1 = ((float)cosNorm + (float)2 * (float)h1 * (float)sin(n) - (float)cos((float)2 * (float)h1 - n)) / (float)4;
             float localVisibility = (float)projectedNormalVecLength * (float)(iarc0 + iarc1);
             visibility += localVisibility;
+
+            if (!BentNormals) continue;
+
+            // "Algorithm 2", which computes bent normals. Changed for Sundex: the paper's rotation takes (0, 0, -1) to
+            // viewVec, which only turns directionVec into the slice's own axis at the screen's center. The slice's
+            // axes are already here, so the vector is built on them.
+            float t0 = (6 * sin(h0 - n) - sin(3 * h0 - n) + 6 * sin(h1 - n) - sin(3 * h1 - n) + 16 * sin(n) - 3 * (sin(h0 + n) + sin(h1 + n))) / 12;
+            float t1 = (-cos(3 * h0 - n) - cos(3 * h1 - n) + 8 * cos(n) - 3 * (cos(h0 + n) + cos(h1 + n))) / 12;
+            bentNormal += (normalize(orthoDirectionVec) * t0 + viewVec * t1) * projectedNormalVecLength;
         }
         visibility /= (float)sliceCount;
         visibility = pow(visibility, (float)consts.FinalValuePower);
         visibility = max((float)0.03, visibility); // disallow total occlusion (which wouldn't make any sense anyhow since pixel is visible but also helps with packing bent normals)
     }
 
-    XeGTAO_OutputWorkingTerm(pixCoord, visibility);
+    if (BentNormals)
+    {
+        // Every direction blocked leaves no bent normal.
+        float bentLength = length(bentNormal);
+        bentNormal = bentLength > 1e-4 ? bentNormal / bentLength : viewspaceNormal;
+    }
+    XeGTAO_OutputWorkingTerm(pixCoord, visibility, bentNormal);
 }

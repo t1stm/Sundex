@@ -162,7 +162,8 @@ TreeForwardOutput fragmentMain(StemForwardVertex i)
     }
     else if (fade > 0.0)
     {
-        float3 t = normalize(i.Tangent - s.Normal * dot(s.Normal, i.Tangent));
+        float3 t = i.Tangent - s.Normal * dot(s.Normal, i.Tangent);
+        t *= rsqrt(max(dot(t, t), 1e-8)); // without a tangent, the bark keeps the stem's normal
         BakedBark baked = (BakedBark)0;
         if (HasBakedBark(sp.BarkVariant))
             baked = SampleBakedBark(sp.BarkVariant, barkUv, barkUvDx, barkUvDy,
@@ -204,7 +205,7 @@ TreeForwardOutput fragmentMain(StemForwardVertex i)
         // Under RTGI keep only tight 0.18 m root-contact micro-AO (broad darkening comes from traced bounce).
         float contact = lerp(broadContact * 0.65 + tightContact * 0.35, tightContact * 0.60, rtGiWeight) * nearFade;
         ao *= 1.0 - RootContactAo * contact;
-        sunVisibility -= 0.32 * contact;
+        sunVisibility *= 1.0 - 0.32 * contact;
     }
 
     // Winter snow accumulation along upward-facing trunk flares and horizontal/leaning limbs.

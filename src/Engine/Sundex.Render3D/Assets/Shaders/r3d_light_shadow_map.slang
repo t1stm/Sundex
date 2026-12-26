@@ -10,6 +10,21 @@ public float3 LightShadowFacePoint(float3 fromLight, uint face)
     return float3(side, (face & 1u) == 0u ? fromLight[axis] : -fromLight[axis]);
 }
 
+public static const uint NoLightShadowMap = ~0u;
+
+// Whether a light's shadow map lets it reach a point relative to it, without the filter that surfaces need.
+public bool LightShadowMapVisible(Sampler2DArrayShadow maps, uint map, float3 fromLight, float nearPlane, float resolution)
+{
+    uint face = LightShadowFace(fromLight);
+    float3 q = LightShadowFacePoint(fromLight, face);
+    if (q.z <= nearPlane) return true;
+    float2 uv = float2(0.5 + 0.5 * q.x / q.z, 0.5 - 0.5 * q.y / q.z);
+    // Filtering stops at the face's edge, past which its map holds nothing.
+    float halfTexel = 0.5 / resolution;
+    uv = clamp(uv, halfTexel, 1.0 - halfTexel);
+    return maps.SampleCmpLevelZero(float3(uv, float(map * 6u + face)), nearPlane / q.z) >= 0.5;
+}
+
 public uint LightShadowFace(float3 fromLight)
 {
     float3 a = abs(fromLight);

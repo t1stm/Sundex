@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.InteropServices;
 using OpenTK.Mathematics;
 using Sundex.Engine.Renderer.Assets;
@@ -11,7 +12,14 @@ public enum RtDebugMode : uint
     Off = 0,
     PrimaryNormals = 1,
     GeometryKind = 2,
-    ReferencePathTracer = 3
+    ReferencePathTracer = 3,
+
+    /// <summary>
+    ///     Averages the indirect light of <see cref="RtGiQuality.PathTraced" /> over up to 512 frames of a still camera instead of
+    ///     denoising it. With a <see cref="RtPathSettings.CacheFrom" /> above <see cref="RtPathSettings.MaxHits" />, it's what
+    ///     the mode should look like, on the same picture.
+    /// </summary>
+    AveragedPaths = 4
 }
 
 /// <summary>Runtime quality tier for ray-traced global illumination in <see cref="ReferenceRenderer3D" />.</summary>
@@ -20,7 +28,64 @@ public enum RtGiQuality : uint
     Off = 0,
     CacheOnly = 1,
     FinalGatherHalfRes = 2,
-    FinalGatherFullRes = 3
+    FinalGatherFullRes = 3,
+    PathTraced = 4
+}
+
+/// <summary>How the final gather spends its rays on each pixel that it traces.</summary>
+public enum RtGatherMode : uint
+{
+    /// <summary>1 ray by day and up to 4 in the dark.</summary>
+    Rays4 = 0,
+
+    /// <summary>1 ray by day and up to 2 in the dark.</summary>
+    Rays2 = 1,
+
+    /// <summary>1 ray at any time. Pixels keep and share what these find, and check it with a second ray (ReSTIR GI).</summary>
+    Reuse = 2
+}
+
+/// <summary>How <see cref="RtGiQuality.PathTraced" /> follows its paths.</summary>
+public readonly record struct RtPathSettings()
+{
+    /// <summary>Surfaces that a path hits at most.</summary>
+    public uint MaxHits { get; init; } = 4;
+
+    /// <summary>The first hit where the radiance cache may end a path. Above <see cref="MaxHits" /> it isn't used at all.</summary>
+    public uint CacheFrom { get; init; } = 1;
+
+    /// <summary>How many samples a cell of the cache needs to end a path there.</summary>
+    public float CacheSamples { get; init; } = 1f;
+
+    /// <summary>Paths per pixel. In the dark there is one more.</summary>
+    public uint Paths { get; init; } = 1;
+
+    /// <summary>
+    ///     The part of the rays that go where the cache's cells got their light from, up to 0.9. The average stays the same and
+    ///     less of it is noise, in rooms above all.
+    /// </summary>
+    public float GuideChance { get; init; } = 0.5f;
+
+    /// <summary>Whether multi-bounce paths are shared spatiotemporally via ReSTIR PT reconnection resampling.</summary>
+    public bool Restir { get; init; } = true;
+
+    /// <summary>Reads the numbers above in their order, separated by commas. Missing ones keep their defaults.</summary>
+    internal static RtPathSettings Parse(string value)
+    {
+        var defaults = new RtPathSettings();
+        var parts = value.Split(',');
+        float Number(int i, float fallback) =>
+            i < parts.Length && float.TryParse(parts[i], CultureInfo.InvariantCulture, out var number) && number >= 0f ? number : fallback;
+        return new RtPathSettings
+        {
+            MaxHits = (uint)Number(0, defaults.MaxHits),
+            CacheFrom = (uint)Number(1, defaults.CacheFrom),
+            CacheSamples = Number(2, defaults.CacheSamples),
+            Paths = (uint)Number(3, defaults.Paths),
+            GuideChance = Number(4, defaults.GuideChance),
+            Restir = Number(5, defaults.Restir ? 1f : 0f) > 0.5f
+        };
+    }
 }
 
 /// <summary>Geometry producer kind stored in the low 4 bits of <see cref="RtGeometryRecord.KindAndFlags" />.</summary>
@@ -41,7 +106,8 @@ public enum RtGeometryFlags : uint
     Index16 = 1u << 4,
     DoubleSided = 1u << 5,
     ThinTransmissive = 1u << 6,
-    AlphaTested = 1u << 7
+    AlphaTested = 1u << 7,
+    ThinDielectric = 1u << 16
 }
 
 /// <summary>Shared 8-bit TLAS instance visibility masks used by <see cref="RtSceneManager" /> and custom RT providers.</summary>
@@ -120,10 +186,10 @@ public struct RtGeometryRecord
     public Vector4 DequantOffset;// offset 64: xyz = offset, w = unused
 
     public static uint PackKindAndFlags(RtGeometryKind kind, RtGeometryFlags flags = RtGeometryFlags.None, byte extra = 0) =>
-        ((uint)kind & 0xFu) | ((uint)flags & 0xF0u) | ((uint)extra << 8);
+        ((uint)kind & 0xFu) | ((uint)flags & 0xFFFF00F0u) | ((uint)extra << 8);
 
     public static RtGeometryKind UnpackKind(uint kindAndFlags) => (RtGeometryKind)(kindAndFlags & 0xFu);
-    public static RtGeometryFlags UnpackFlags(uint kindAndFlags) => (RtGeometryFlags)(kindAndFlags & 0xF0u);
+    public static RtGeometryFlags UnpackFlags(uint kindAndFlags) => (RtGeometryFlags)(kindAndFlags & 0xFFFF00F0u);
     public static byte UnpackExtra(uint kindAndFlags) => (byte)((kindAndFlags >> 8) & 0xFFu);
 
     /// <summary>

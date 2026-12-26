@@ -376,28 +376,64 @@ struct BarkField
         return 0.52 + 0.24 * (extend(Undulation, warped) - 0.5);
     }
 
+    static const float2 GrainScale = float2(8.0, 28.0);
+    static const float2 StreakScale = float2(1.0, 27.0);
+    static const float2 StreakWarp = float2(0.7, 1.3);
+    static const float2 StreakOffset = float2(12.37, 7.11);
+
     BarkHeight sample(float2 offset)
     {
         float2 warped;
         float coarse = coarseHeight(offset, warped);
         float2 p = P + offset;
-        const float2 grainScale = float2(8.0, 28.0);
-        float grain = surfaceFbm(p * grainScale, Octaves, barkFootprint(Footprint * grainScale), Period * int(grainScale.x)) - 0.5;
+        float grain = surfaceFbm(p * GrainScale, Octaves, barkFootprint(Footprint * GrainScale), Period * int(GrainScale.x)) - 0.5;
+        float streak = 0.0;
+        if (LenticelFade > 0.0)
+        {
+            float2 streakPos = p * StreakScale + (Warp + warped - offset) * StreakWarp;
+            streak = surfacePerlin(streakPos + StreakOffset, Period);
+        }
+        return combine(offset, coarse, warped, grain, streak);
+    }
 
+    BarkHeight combine(float2 offset, float coarse, float2 warped, float grain, float streak)
+    {
         BarkHeight h;
         h.Coarse = coarse;
         h.Lenticel = 0.0;
         if (LenticelFade > 0.0)
-        {
-            float2 streakPos = p * float2(1.0, 27.0) + (Warp + warped - offset) * float2(0.7, 1.3);
-            float streak = surfacePerlin(streakPos + float2(12.37, 7.11), Period);
             h.Lenticel = smoothstep(0.63, 0.81, streak) * smoothstep(0.35, 0.62, extend(LenticelSpacing, offset)) * LenticelFade;
-        }
         float paper = extend(Paper, warped);
         h.Peel = BaseMask * smoothstep(0.52, 0.72, paper);
         float curl = BaseMask * smoothstep(0.43, 0.56, paper) * (1.0 - smoothstep(0.56, 0.66, paper));
         h.Full = saturate(coarse + grain * (0.18 + 0.32 * h.Peel) + 0.10 * curl - 0.18 * h.Peel - 0.19 * h.Lenticel);
         return h;
+    }
+
+    // The centered differences of sample's Full height, `step` to each side. The fine noise is evaluated once and
+    // extended along its slope, like the slow layers.
+    float2 difference(float2 step)
+    {
+        float3 grain = surfaceFbmSlope(P * GrainScale, Octaves, barkFootprint(Footprint * GrainScale), Period * int(GrainScale.x))
+            * float3(1.0, GrainScale);
+        float3 streak = 0.0;
+        if (LenticelFade > 0.0)
+        {
+            streak = surfacePerlinSlope(P * StreakScale + Warp * StreakWarp + StreakOffset, Period);
+            streak.yz = streak.yz * StreakScale + mul(streak.yz * StreakWarp, WarpSlope);
+        }
+        float2 lower, upper;
+        [unroll]
+        for (int axis = 0; axis < 2; ++axis)
+        {
+            float2 offset = axis == 0 ? float2(step.x, 0.0) : float2(0.0, step.y);
+            float2 warped;
+            float coarse = coarseHeight(offset, warped);
+            upper[axis] = combine(offset, coarse, warped, extend(grain, offset) - 0.5, extend(streak, offset)).Full;
+            coarse = coarseHeight(-offset, warped);
+            lower[axis] = combine(-offset, coarse, warped, extend(grain, -offset) - 0.5, extend(streak, -offset)).Full;
+        }
+        return upper - lower;
     }
 };
 
@@ -725,6 +761,26 @@ BarkFine birchBark(
     fine.Height = h.Full;
     fine.Coarse = h.Coarse;
     return fine;
+}
+
+// Lightweight birch bark normal perturbation for the depth-normal prepass (no parallax or albedo shading).
+public float3 evaluateBirchBarkNormal(
+    float3 barkCoord, float2 pixelSize, float seed, bool trunk,
+    float3 normal, float3 tangent, SurfaceMaterialSettings settings)
+{
+    int period = int(clamp(round(settings.Scale), 1.0, 128.0));
+    float axialScale = float(period) * 0.14;
+    float2 scale = float2(float(period), axialScale);
+    float2 p = (barkCoord.xy + float2(seed, seed * 31.7)) * scale;
+    float3 bitangent = cross(normal, tangent);
+    float2 metresPerUv = float2(max(barkCoord.z, 0.06), 1.0);
+
+    float baseMask = trunk ? 1.0 - smoothstep(0.22, 1.45, barkCoord.y) : 0.0;
+    float2 step = clamp(pixelSize * 0.5, float2(0.0015) / metresPerUv, float2(0.018) / metresPerUv);
+    // No noise finer than the step, which birchBark's samples of it would average out.
+    BarkField field = BarkField::around(p, max(pixelSize, step) * scale, period, baseMask, settings);
+    float2 gradient = field.difference(step * scale) / (2.0 * step * metresPerUv);
+    return heightToNormal(normal, tangent * gradient.x + bitangent * gradient.y, settings.NormalIntensity);
 }
 
 public ProceduralSurface evaluateBarkSurfaceRecord(

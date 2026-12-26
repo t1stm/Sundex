@@ -81,6 +81,18 @@ public struct RtMaterialRecord
     public uint   Pad;
 };
 
+// How wide a light's shadow edge is where one of the four softened lights is blocked, in a byte each; 0 where it is lit.
+static const float WidestShadowEdge = 0.25; // meters
+public uint PackShadowWidth(uint slot, float width)
+{
+    return max(uint(round(sqrt(saturate(width / WidestShadowEdge)) * 255.0)), 1u) << (slot * 8u);
+}
+public float4 UnpackShadowWidths(uint packed)
+{
+    float4 w = float4((packed >> uint4(0u, 8u, 16u, 24u)) & 0xFFu) / 255.0;
+    return w * w * WidestShadowEdge;
+}
+
 public struct RtClosestHit
 {
     public uint     RecordIndex;
@@ -142,10 +154,21 @@ public bool EvaluateRtAlphaCandidate(
     StructuredBuffer<RtMaterialRecord> materials,
     uint candIdx,
     uint primIdx,
-    float2 bary)
+    float2 bary,
+    bool passThinDielectric = false)
 {
     if (candIdx >= recordCount) return true;
     RtGeometryRecord rec = records[candIdx];
+    if (RtRecordHasFlag(rec, RT_FLAG_THIN_DIELECTRIC))
+    {
+        if (!passThinDielectric) return true;
+        // Thin architectural glass lets shadow & diffuse rays pass unless nearly opaque.
+        RtMaterialRecord mat = materials[rec.MaterialId];
+        float alpha = mat.BaseColorFactor.a;
+        if (mat.BaseColorTex != RtNoTexture)
+            alpha *= RtSampleBindlessLod0(mat.BaseColorTex, RtInterpolateHitUV(rec, primIdx, bary)).a;
+        return alpha >= 0.85;
+    }
     if (!RtRecordHasFlag(rec, RT_FLAG_ALPHA_TESTED)) return true;
 
     uint kind = RtRecordKind(rec);
@@ -184,7 +207,8 @@ public bool TraceRtClosestHit(
     float tMax,
     uint mask,
     out RtClosestHit hit,
-    uint rayFlags = RAY_FLAG_NONE)
+    uint rayFlags = RAY_FLAG_NONE,
+    bool passThinDielectric = false)
 {
     RayDesc ray;
     ray.Origin = origin;
@@ -200,7 +224,7 @@ public bool TraceRtClosestHit(
         {
             uint candIdx = q.CandidateInstanceID() + q.CandidateGeometryIndex();
             if (EvaluateRtAlphaCandidate(records, recordCount, materials, candIdx,
-                q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics()))
+                q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), passThinDielectric))
             {
                 q.CommitNonOpaqueTriangleHit();
             }
@@ -251,7 +275,7 @@ public float TraceRtVisibility(
         {
             uint candIdx = q.CandidateInstanceID() + q.CandidateGeometryIndex();
             if (EvaluateRtAlphaCandidate(records, recordCount, materials, candIdx,
-                q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics()))
+                q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics(), true))
             {
                 q.CommitNonOpaqueTriangleHit();
             }
@@ -315,6 +339,8 @@ public RtHitSurface FetchHitSurface(
         if (mat.BaseColorTex != RtNoTexture)
             baseColor *= RtSampleHit(mat.BaseColorTex, uv, coneWidth, uvPerMeter);
         s.Albedo = clamp(baseColor.rgb, float3(0.0), float3(RtMaxEnergySum));
+        if ((flags & RT_FLAG_THIN_DIELECTRIC) != 0u)
+            s.TransmissionAlbedo = lerp(float3(1.0), s.Albedo, saturate(baseColor.a));
 
         s.Roughness = mat.EmissiveAndRoughness.w;
         s.Metallic = mat.MetallicFactor;
@@ -508,6 +534,47 @@ public float3 EvalRtBrdf(RtHitSurface s, float3 N, float3 V, float3 L)
     return diffuse * nl + specContrib;
 }
 
+// How much of the light that comes from toEye's side a metal mirrors. The rest reaches its diffuse part.
+public float3 RtMetalFresnel(RtHitSurface s, float3 n, float3 toEye)
+{
+    return RtFresnelSchlick(lerp(float3(0.04), s.Albedo, s.Metallic), clamp(dot(n, toEye), 0.02, 1.0));
+}
+
+// Picks where a path goes on from a metal, by the microfacet normals that toEye sees (Dupuy and Benyoub 2023). weight is the
+// BRDF times the cosine over the chance of the direction. False when the light would hit the surface again and is lost.
+public bool SampleRtMetal(RtHitSurface s, float3 n, float3 geoN, float3 toEye, float2 xi, out float3 dir, out float3 weight)
+{
+    float3 t = normalize(abs(n.y) < 0.99 ? cross(float3(0.0, 1.0, 0.0), n) : cross(float3(1.0, 0.0, 0.0), n));
+    float3 b = cross(n, t);
+    float3 v = normalize(float3(dot(toEye, t), dot(toEye, b), max(dot(toEye, n), 0.02))); // a bumpy normal can face away
+    float a = max(s.Roughness * s.Roughness, 0.01);
+
+    float3 stretched = normalize(float3(v.xy * a, v.z));
+    float phi = 2.0 * RtPi * xi.x;
+    float z = (1.0 - xi.y) * (1.0 + stretched.z) - stretched.z;
+    float r = sqrt(saturate(1.0 - z * z));
+    float3 h = float3(r * cos(phi), r * sin(phi), z) + stretched;
+    h = normalize(float3(h.xy * a, max(h.z, 1e-6)));
+
+    float3 l = 2.0 * dot(v, h) * h - v;
+    dir = n;
+    weight = float3(0.0);
+    if (l.z <= 1e-4) return false;
+
+    // What the visible normals leave of the BRDF: Fresnel and the Smith term G2 / G1, with 1 + 2 * lambda for both sides.
+    float a2 = a * a;
+    float seen = sqrt(1.0 + a2 * (1.0 - v.z * v.z) / (v.z * v.z));
+    float lit = sqrt(1.0 + a2 * max(1.0 - l.z * l.z, 0.0) / (l.z * l.z));
+    float3 f0 = lerp(float3(0.04), s.Albedo, s.Metallic);
+    weight = RtFresnelSchlick(f0, saturate(dot(v, h))) * ((1.0 + seen) / (seen + lit));
+
+    dir = normalize(t * l.x + b * l.y + n * l.z);
+    // A normal map can send it into the surface; the mirrored direction keeps its light.
+    float above = dot(dir, geoN);
+    if (above < 0.0) dir -= geoN * (2.0 * above);
+    return true;
+}
+
 // Evaluates physical sky LUT (or ambient hemisphere fallback when atmosphere is disabled).
 // On secondary diffuse bounce rays, clamps radiance to avoid double-counting the solar disk.
 public float3 EvaluateRtSkyMiss(
@@ -638,40 +705,51 @@ RtShadowRay SampleRtHitSun(RtHitSurface hit, RtHitFrame f, RtFrameData frame)
     return ray;
 }
 
-float RtHitRandom(float3 worldPos, uint frameIndex)
+uint RtHitSeed(float3 worldPos, uint frameIndex)
 {
     uint h = asuint(worldPos.x) * 0x9E3779B9u ^ asuint(worldPos.y) * 0xC2B2AE35u ^ asuint(worldPos.z) * 0x85EBCA6Bu
         ^ frameIndex * 0x27D4EB2Fu;
     h ^= h >> 16u; h *= 0x7FEB352Du;
     h ^= h >> 15u; h *= 0x846CA68Bu;
     h ^= h >> 16u;
-    return float(h >> 8u) / 16777216.0;
+    return h;
 }
 
-// Picks one of the point and spot lights that reach the hit, in proportion to what each would add unshadowed, and scales
-// it up to stand for all of them (weighted reservoir sampling). Averaged over rays, that equals tracing to every light.
-// With strongest it always picks the light that adds the most, for reflections, where nothing averages the noise away.
-RtShadowRay SampleRtHitLight(
+// A new number for each light: stretching one over all of them runs out of bits, and ends in 0 / 0.
+float RtHitRandom(inout uint state)
+{
+    state = state * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return float(((word >> 22u) ^ word) >> 8u) * (1.0 / 16777216.0);
+}
+
+// With Count 1, picks one of the point and spot lights that reach the hit, in proportion to what each would add unshadowed,
+// and scales it up to stand for all of them (weighted reservoir sampling). Averaged over rays, that equals tracing to every
+// light. With more it takes that many lights, those that add the most, for mirrors, where nothing averages the noise away.
+// Each of them stands for itself only: if it stood for lights behind a wall too, it would be too bright.
+void SampleRtHitLights<let Count : int>(
     RtHitSurface hit,
     RtHitFrame f,
     RtFrameData frame,
     StructuredBuffer<float4> lightBounds,
     StructuredBuffer<RtLightShade> lightShades,
     StructuredBuffer<uint> lightGrid,
-    bool strongest = false)
+    out RtShadowRay picked[Count])
 {
-    RtShadowRay ray;
-    ray.Radiance = float3(0.0);
-    ray.Direction = float3(0.0, 1.0, 0.0);
-    ray.TMax = 0.0;
+    float weights[Count];
+    for (int k = 0; k < Count; k++)
+    {
+        weights[k] = 0.0;
+        picked[k].Radiance = float3(0.0);
+        picked[k].Direction = float3(0.0, 1.0, 0.0);
+        picked[k].TMax = 0.0;
+    }
 
     // The 0.04 stands for the highlight, which a black surface has too.
     float frontAlbedo = RtLuminance(hit.Albedo) + 0.04;
     float backAlbedo = f.ThinTransmissive ? RtLuminance(hit.TransmissionAlbedo) : 0.0;
-    float xi = RtHitRandom(hit.WorldPos, frame.RtFrameIndex);
+    uint random = RtHitSeed(hit.WorldPos, frame.RtFrameIndex);
     float weightSum = 0.0;
-    float pickedWeight = 0.0;
-    float3 pickedRadiance = float3(0.0);
 
     uint2 square = uint2(int2(floor(hit.WorldPos.xz / RtLightGridMeters))) & (RtLightGridSize - 1u);
     uint cell = square.y * RtLightGridSize + square.x;
@@ -692,37 +770,48 @@ RtShadowRay SampleRtHitLight(
         float spot = saturate(dot(-L, shade.SpotDirScale.xyz) + shade.SpotDirScale.w);
         float window = saturate(1.0 - (d2 * d2) / (r2 * r2));
         float attenuation = (window * window * spot * spot) / (d2 + 1.0);
-        float3 lightRad = shade.ColorIntensity.rgb * (shade.ColorIntensity.w * attenuation);
+        RtShadowRay ray;
+        ray.Radiance = shade.ColorIntensity.rgb * (shade.ColorIntensity.w * attenuation);
+        ray.Direction = L;
+        ray.TMax = dist - frame.RtLightSourceRadius;
 
-        float weight = RtLuminance(lightRad) * (nl > 0.0 ? frontAlbedo * nl : backAlbedo * -nl);
+        float weight = RtLuminance(ray.Radiance) * (nl > 0.0 ? frontAlbedo * nl : backAlbedo * -nl);
         if (weight <= 0.0) continue;
-        weightSum += weight;
-        float p = weight / weightSum;
-        if (strongest ? weight > pickedWeight : xi < p)
+        if (Count == 1)
         {
-            xi /= p;
-            pickedWeight = weight;
-            pickedRadiance = lightRad;
-            ray.Direction = L;
-            ray.TMax = dist - frame.RtLightSourceRadius;
+            weightSum += weight;
+            if (RtHitRandom(random) * weightSum < weight)
+            {
+                weights[0] = weight;
+                picked[0] = ray;
+            }
+            continue;
         }
-        else
+        for (int k = 0; k < Count; k++)
         {
-            xi = (xi - p) / (1.0 - p);
+            if (weight <= weights[k]) continue;
+            float otherWeight = weights[k];
+            RtShadowRay other = picked[k];
+            weights[k] = weight;
+            picked[k] = ray;
+            weight = otherWeight;
+            ray = other;
         }
     }
 
-    if (pickedWeight > 0.0)
-        ray.Radiance = pickedRadiance * (weightSum / pickedWeight) * EvalRtHitBrdf(hit, f, ray.Direction);
-    return ray;
+    for (int k = 0; k < Count; k++)
+    {
+        if (weights[k] <= 0.0) break;
+        picked[k].Radiance *= (Count == 1 ? weightSum / weights[k] : 1.0) * EvalRtHitBrdf(hit, f, picked[k].Direction);
+    }
 }
 
-// Both rays go through one trace, as every inlined copy of it makes the shader larger and slower.
-float3 TraceRtShadowRays(
+// All rays go through one trace, as every inlined copy of it makes the shader larger and slower.
+float3 TraceRtShadowRays<let Count : int>(
     RtHitSurface hit,
     RtHitFrame f,
     RtShadowRay sun,
-    RtShadowRay light,
+    RtShadowRay lights[Count],
     RaytracingAccelerationStructure tlas,
     StructuredBuffer<RtGeometryRecord> records,
     uint recordCount,
@@ -730,9 +819,10 @@ float3 TraceRtShadowRays(
 {
     float3 radiance = float3(0.0);
     [loop]
-    for (uint i = 0u; i < 2u; i++)
+    for (int i = 0; i <= Count; i++)
     {
-        RtShadowRay ray = i == 0u ? sun : light;
+        RtShadowRay ray = sun;
+        if (i > 0) ray = lights[Count == 1 ? 0 : i - 1];
         if (all(ray.Radiance <= 0.0)) continue;
         float side = dot(f.N, ray.Direction) > 0.0 ? 0.025 : -0.025;
         radiance += ray.Radiance * TraceRtVisibility(
@@ -757,14 +847,16 @@ public float3 EvaluateDirectHitRadiance(
 {
     RtHitFrame f = MakeRtHitFrame(hit, rayDir);
     RtShadowRay sun = SampleRtHitSun(hit, f, frame);
-    RtShadowRay light = SampleRtHitLight(hit, f, frame, lightBounds, lightShades, lightGrid);
-    return hit.Emissive + TraceRtShadowRays(hit, f, sun, light, tlas, records, recordCount, materials);
+    RtShadowRay light[1];
+    SampleRtHitLights<1>(hit, f, frame, lightBounds, lightShades, lightGrid, light);
+    return hit.Emissive + TraceRtShadowRays<1>(hit, f, sun, light, tlas, records, recordCount, materials);
 }
 
 // Evaluates direct outgoing radiance at a real-time RTGI bounce hit using the 4-cascade ShadowMap
 // for sun visibility (with automatic fallback to TraceRtVisibility outside the cascades).
-// Pass a specialization constant as useShadowMap, so that a pipeline holds only the sun shadows it uses.
-public float3 EvaluateDirectHitRadianceWithShadowMap(
+// Pass a specialization constant as useShadowMap, so that a pipeline holds only the sun shadows it uses. Lights is the
+// Count of SampleRtHitLights.
+public float3 EvaluateDirectHitRadianceWithShadowMap<let Lights : int>(
     RtHitSurface hit,
     float3 rayDir,
     RtFrameData frame,
@@ -776,12 +868,12 @@ public float3 EvaluateDirectHitRadianceWithShadowMap(
     StructuredBuffer<RtLightShade> lightShades,
     StructuredBuffer<uint> lightGrid,
     Sampler2DArrayShadow shadowMap,
-    bool useShadowMap,
-    bool strongestLight = false)
+    bool useShadowMap)
 {
     RtHitFrame f = MakeRtHitFrame(hit, rayDir);
     RtShadowRay sun = SampleRtHitSun(hit, f, frame);
-    RtShadowRay light = SampleRtHitLight(hit, f, frame, lightBounds, lightShades, lightGrid, strongestLight);
+    RtShadowRay lights[Lights];
+    SampleRtHitLights<Lights>(hit, f, frame, lightBounds, lightShades, lightGrid, lights);
 
     float3 radiance = hit.Emissive;
     // Static rest-pose RT tree archetypes must not sample wind-swaying rasterized shadow cascades,
@@ -799,5 +891,5 @@ public float3 EvaluateDirectHitRadianceWithShadowMap(
             sun.Radiance = float3(0.0);
         }
     }
-    return radiance + TraceRtShadowRays(hit, f, sun, light, tlas, records, recordCount, materials);
+    return radiance + TraceRtShadowRays<Lights>(hit, f, sun, lights, tlas, records, recordCount, materials);
 }

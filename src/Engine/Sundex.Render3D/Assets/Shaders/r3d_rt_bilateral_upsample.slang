@@ -13,8 +13,8 @@ struct RtUpsamplePush
     uint     TraceHeight;
     uint     FrameIndex;
     float    FgTraceMaxDist;
-    uint     Pad1;
-    uint     Pad2;
+    uint     CacheActive;
+    uint     Pad;
 };
 [[vk::push_constant]] ConstantBuffer<RtUpsamplePush> Push;
 
@@ -74,7 +74,10 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     float3 sumRad = float3(0.0);
     float sumW = 0.0;
 
-    float bestFallbackScore = -1.0;
+    // Light from another surface is worse than what the radiance cache knows about this one. Without a cache only the open
+    // sky's light would be left, which is worse still.
+    float leastScore = Push.CacheActive != 0u ? 1e-3 : -1.0;
+    float bestFallbackScore = leastScore;
     float3 bestFallbackRad = float3(0.0);
 
     [unroll]
@@ -111,5 +114,6 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     }
 
     float3 result = sumW > 1e-4 ? (sumRad * rcp(sumW)) : bestFallbackRad;
-    OutFullIndirect[tid.xy] = float4(max(result, float3(0.0)), 1.0);
+    // Alpha 0 says that there's no light known here, which isn't the same as darkness.
+    OutFullIndirect[tid.xy] = float4(max(result, float3(0.0)), bestFallbackScore > leastScore ? 1.0 : 0.0);
 }

@@ -83,7 +83,11 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     // Emit bark segments only when thick enough to register on screen (Section 3.2 thin-stem culling).
     float minBarkPx = Gen.LodParams.x;
     float basePx = ProjectRadiusPx(rec.Start, rec.Radius, Gen.CameraPosNear.xyz, Gen.ScreenProj);
-    if (basePx >= minBarkPx)
+    // The sun's shadows need limbs that are too thin for the camera. These are the radii from which ShadowDrawsStem
+    // draws them in the cascades up to the third, and in the last alone.
+    uint casterMask = visMask & 0x1Eu;
+    float minCasterRadius = (visMask & 0xEu) != 0u ? 0.022 : 0.055;
+    if (basePx >= minBarkPx || (casterMask != 0u && rec.Radius >= minCasterRadius))
     {
         float barkSeed = float(HashU32(rec.Seed ^ 0x6C8E9CF5u) & 0xFFFFu) * (1.0 / 65536.0);
         float segStand = float(UnpackExtra(rec.Meta)) * (1.0 / 255.0);
@@ -96,8 +100,11 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
             float r0 = StemRadiusAt(rec.Radius, stem.Taper, t0, terminal);
             float r1 = StemRadiusAt(rec.Radius, stem.Taper, t1, terminal);
             float3 mid = 0.5 * (points[s] + points[s + 1u]);
-            if (ProjectRadiusPx(mid, max(r0, r1), Gen.CameraPosNear.xyz, Gen.ScreenProj) < minBarkPx)
-                continue;
+            float radius = max(r0, r1);
+            uint segVis = visMask;
+            if (basePx < minBarkPx || ProjectRadiusPx(mid, radius, Gen.CameraPosNear.xyz, Gen.ScreenProj) < minBarkPx)
+                segVis = radius >= minCasterRadius ? casterMask : 0u;
+            if (segVis == 0u) continue;
 
             uint slot;
             InterlockedAdd(Counters[CntSegments], 1u, slot);
@@ -114,7 +121,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
                 seg.PackedRight1 = PackOct(rights[s + 1u]);
                 seg.V0 = rec.VOffset + t0 * rec.Length;
                 seg.V1 = rec.VOffset + t1 * rec.Length;
-                seg.Meta = PackMeta(spIdx, visMask, level, segExtra, UnpackTreeCoverage(rec.Meta)) | segSnag;
+                seg.Meta = PackMeta(spIdx, segVis, level, segExtra, UnpackTreeCoverage(rec.Meta)) | segSnag;
                 seg.SeedHash = barkSeed;
                 Segments[slot] = seg;
             }
@@ -127,13 +134,13 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
 
     if ((rec.Meta & SnagBit) != 0u) return;
     float fullness = Fullness(sp, rec.TrunkLength, level, rec.Length);
-    float maturity = saturate((rec.TrunkLength / max(sp.Height, 1.0) - 0.35) / 0.85);
+    float maturity = TreeMaturity(sp, rec.TrunkLength);
 
     if (!terminal)
     {
         // Spawn Level 2 child twigs.
         StemLevelGpu child = sp.Levels[level + 1u];
-        uint count = max(1u, uint(round(float(child.Branches) * fullness * lerp(0.68, 1.05, maturity))));
+        uint count = TwigCount(child, fullness, maturity);
         float turn = NextFloat(rng) * TwoPi;
         for (uint c = 0u; c < count; c++)
         {
@@ -156,7 +163,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
                 outRec.Meta = PackMeta(spIdx, visMask, level + 1u, UnpackExtra(rec.Meta), UnpackTreeCoverage(rec.Meta));
                 outRec.CamDist = rec.CamDist;
                 outRec.VOffset = rec.VOffset + twig.T * rec.Length;
-                outRec.WindPhase = rec.WindPhase + float(c) * 0.61;
+                outRec.TreePhase = rec.TreePhase;
                 OutStems[slot] = outRec;
             }
             else
@@ -169,12 +176,12 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     {
         // Each card starts on the terminal stem and carries its own fine twig and blades.
         bool spruce = spIdx == 2u;
-        float treeJitter = seasonTreePhase(rec.CrownCenter);
+        float treeJitter = rec.TreePhase;
         float effSeason = seasonEffective(season, sp.SeasonOffset, treeJitter);
         if (!spruce && seasonLeafScale(effSeason, spIdx, -1.0) <= 0.001 && seasonLeafScale(effSeason, spIdx, 1.0) <= 0.001)
             return;
 
-        uint count = TwigCardCount(sp, spruce, fullness * lerp(0.76, 1.04, maturity));
+        uint count = TwigCardCount(sp, spruce, fullness, maturity);
         float turn = NextFloat(rng) * TwoPi;
         float2 cardSize = TwigCardSize(sp, spruce) * clamp(rec.TrunkLength / max(sp.Height, 1.0), 0.65, 1.45);
         bool ellipsoid = (Gen.Caps2.y & EllipsoidCrownNormals) != 0u;

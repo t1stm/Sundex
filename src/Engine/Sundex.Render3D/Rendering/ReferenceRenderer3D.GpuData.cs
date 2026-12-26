@@ -19,7 +19,7 @@ public sealed partial class ReferenceRenderer3D
         public Vector4 AmbientGround;
         public Vector4 ScreenProj;
         public Vector4 Cluster;
-        public uint LightCount, ShadingView, LightShadowPixels, Pad;
+        public uint LightCount, ShadingView, LightShadowPixels, SkyReflectionTexture;
         public Vector4 AtmosphereFog;
         public Vector4 CloudShadowInfo;
         public Vector4 HorizonColor;
@@ -51,10 +51,12 @@ public sealed partial class ReferenceRenderer3D
         public ulong ProbeTableAddr;
         public ulong ProbeClusterCountsAddr;
         public ulong ProbeClusterIndicesAddr;
-        public uint DecalCount, ProbeCount, RtReflectionTex, DecalProbePad;
+        public uint DecalCount, ProbeCount, RtReflectionTex, BentNormalTexture;
         public ulong LightShadowsAddr;
         public float LightShadowFadeStart, LightShadowFadeEnd;
         public Vector4 PrevCameraPos;
+        public Vector4i SoftLights;
+        public ulong SoftShadowsAddr, SoftShadowsPad;
     }
 
     [StructLayout(LayoutKind.Sequential)]

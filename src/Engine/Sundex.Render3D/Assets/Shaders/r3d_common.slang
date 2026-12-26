@@ -35,8 +35,8 @@ public struct FrameData
     public float4 AmbientSky;         // rgb, intensity
     public float4 AmbientGround;      // rgb
     public float4 ScreenProj;         // width, height, P00, P11
-    public float4 Cluster;            // far, 1 / log(far / near)
-    public uint4 Counts;              // light count, ShadingView, one in this many pixels has light shadows (1 or 2)
+    public float4 Cluster;            // far, 1 / log(far / near), tangent of the sun's angular radius for its shadows' penumbras or 0, bindless index plus one of the fog volume (volumetric_fog) or 0
+    public uint4 Counts;              // light count, ShadingView, one in this many pixels has light shadows (1 or 2), bindless index plus one of the filtered sky (sky_env) or 0
     public float4 AtmosphereFog;      // x = hazeDensity, y = heightFalloff, z = baseHeight, w = mieStrength
     public float4 CloudShadowInfo;    // xy = windOffsetXZ, z = cloudCoverage, w = cloudShadowStrength
     public float4 HorizonColor;       // rgb = physical horizon in-scatter color, w = cloudAltitude
@@ -49,7 +49,7 @@ public struct FrameData
     public uint64_t RtCacheKeyLoAddr;
     public uint64_t RtCacheKeyHiAddr;
     public uint64_t RtCacheCellAddr;
-    public uint RtGiFlags;            // bit 0: world-space radiance cache active, bit 1: per-pixel final gather active
+    public uint RtGiFlags;            // bit 0: world-space radiance cache active, bit 1: per-pixel final gather active, bit 2: and it comes from the screen (ssgi), bit 3: traced reflections come from the screen (ssr)
     public uint RtFrameIndex;
     public uint RtIndirectGiTex;      // bindless index into sxTextures[] for denoised final-gather GI
     public uint RtNormalRoughnessTex; // bindless index into sxTextures[] for resolved world normal + roughness
@@ -74,11 +74,14 @@ public struct FrameData
     public uint64_t ProbeTableAddr;
     public uint64_t ProbeClusterCountsAddr;
     public uint64_t ProbeClusterIndicesAddr;
-    public uint4 DecalProbeCounts; // x = DecalCount, y = ProbeCount, z = traced reflections' bindless index plus one
+    public uint4 DecalProbeCounts; // x = DecalCount, y = ProbeCount, z = traced reflections' bindless index plus one, w = the same for the bent normals (gtao_denoise)
     public uint64_t LightShadowsAddr; // the point and spot lights' shadow bits per pixel (r3d_rt_light_shadows or light_shadows), or 0
     public float LightShadowFadeStart; // meters from the camera where those shadows start to fade, and where they end
     public float LightShadowFadeEnd;
     public float4 PrevCameraPos; // xyz, last frame's CameraPosNear
+    public uint4 SoftLights; // indices of the lights whose traced shadows are softened (r3d_rt_soft_light_shadows), or ~0
+    public uint64_t SoftShadowsAddr; // those shadows per pixel, or 0
+    public uint2 SoftShadowsPad;
 };
 [[vk::binding(8, 0)]] public ConstantBuffer<FrameData> Frame;
 
@@ -249,9 +252,12 @@ public float3 MappedNormal(MaterialRecord mat, float2 uv, float3 normal, float4 
 {
     float3 n = normalize(normal);
     if (mat.NormalTex == NoTexture) return n;
-    float3 t = normalize(tangent.xyz - n * dot(n, tangent.xyz));
-    float3 b = cross(n, t) * tangent.w;
     float2 xy = SampleBindless(mat.NormalTex, uv).xy * 2.0 - 1.0;
+    float3 t = tangent.xyz - n * dot(n, tangent.xyz);
+    float lengthSq = dot(t, t);
+    if (lengthSq <= 1e-8) return n;
+    t *= rsqrt(lengthSq);
+    float3 b = cross(n, t) * tangent.w;
     float3 tn = float3(xy, sqrt(saturate(1.0 - dot(xy, xy))));
     return normalize(tn.x * t + tn.y * b + tn.z * n);
 }

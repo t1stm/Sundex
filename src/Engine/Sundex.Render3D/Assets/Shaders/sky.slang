@@ -2,6 +2,7 @@
 // and the Milky Way, and temporally-reprojected volumetric cloud composite drawn at the reversed-Z far plane.
 import sundex;
 import r3d_atmosphere;
+import r3d_fog_volume;
 
 [[vk::binding(1, 0)]] ConstantBuffer<SkyUniforms> Push;
 [[vk::binding(2, 0)]] Sampler2D SkyLut;
@@ -145,5 +146,7 @@ float4 fragmentMain(SkyVertex i) : SV_Target0
     CloudsTex.GetDimensions(cloudSize.x, cloudSize.y);
     float4 clouds = UpsampleClouds(i.Uv, cloudSize);
     float3 finalSky = sky * clouds.a + clouds.rgb;
-    return float4(finalSky, 1.0);
+    // The volume's lamps and shadows show against the sky too.
+    float4 fog = LoadFog(uint(Push.Screen.w), i.Uv, FogReach);
+    return float4(finalSky * fog.a + fog.rgb, 1.0);
 }

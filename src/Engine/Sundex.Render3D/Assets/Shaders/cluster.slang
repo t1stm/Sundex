@@ -59,7 +59,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     float d1 = SliceDepth(cz + 1u);
 
     // Only the far bound may cull: water, glass and particles aren't in the depth prepass, but anything visible lies
-    // in front of the farthest opaque surface. A tile with no opaque depth (maxZ 0) stays unbounded.
+    // in front of the farthest opaque surface. A tile with no opaque depth or some sky (maxZ 0) stays unbounded.
     float tileMaxZ = Push.UseDepthBounds != 0u ? ClusterDepthBounds[cy * ClusterX + cx].y : 0.0;
     if (tileMaxZ > 0.0)
     {
