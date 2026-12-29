@@ -64,3 +64,33 @@ public float3 RtGatherWorldPos(int2 fullPx, float depth, uint2 fullSize, float4x
     float4 wp = mul(float4(ndc, depth, 1.0), invViewProj);
     return wp.xyz / max(wp.w, 1e-7);
 }
+
+// Packs a unit world-space normal (16x2 snorm octahedral) and float32 depth into Rg32Uint (8 bytes).
+// Depth <= 1e-6 encodes as uint2(0u, 0u) ("no surface").
+public uint2 PackRtDepthNormal(float3 n, float depth)
+{
+    if (depth <= 1e-6) return uint2(0u, 0u);
+    float lenSq = dot(n, n);
+    float3 v = lenSq > 1e-12 ? n * rsqrt(lenSq) : float3(0.0, 0.0, 1.0);
+    float2 oct = v.xy / max(abs(v.x) + abs(v.y) + abs(v.z), 1e-7);
+    if (v.z < 0.0)
+        oct = (1.0 - abs(oct.yx)) * select(oct >= 0.0, float2(1.0), float2(-1.0));
+    int2 q = clamp(int2(round(oct * 32767.0)), int2(-32767), int2(32767));
+    uint packedN = (uint(q.x) & 0xFFFFu) | ((uint(q.y) & 0xFFFFu) << 16u);
+    return uint2(packedN, asuint(depth));
+}
+
+public float3 UnpackRtNormal(uint packedN)
+{
+    float2 e = max(float2(float(int(packedN << 16u) >> 16), float(int(packedN) >> 16)) * (1.0 / 32767.0), -1.0);
+    float3 n = float3(e, 1.0 - abs(e.x) - abs(e.y));
+    if (n.z < 0.0)
+        n.xy = (1.0 - abs(n.yx)) * select(n.xy >= 0.0, float2(1.0), float2(-1.0));
+    return normalize(n);
+}
+
+public void UnpackRtDepthNormal(uint2 packed, out float3 n, out float depth)
+{
+    depth = asfloat(packed.y);
+    n = depth > 1e-6 ? UnpackRtNormal(packed.x) : float3(0.0);
+}

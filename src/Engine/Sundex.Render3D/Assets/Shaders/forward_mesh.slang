@@ -7,24 +7,41 @@ import r3d_forward;
 
 #ifndef NO_TASK
 groupshared TaskPayload sPayload;
-groupshared uint sCount;
+groupshared uint sWaveCounts[8];
 
 [shader("amplification")]
 [numthreads(32, 1, 1)]
 void taskMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, uint drawIndex : SV_DrawIndex)
 {
-    if (lane == 0u) sCount = 0u;
-    GroupMemoryBarrierWithGroupSync();
     uint meshlet, instance;
-    if (CullMeshlet(groupId, lane, drawIndex, meshlet, instance))
+    bool visible = CullMeshlet(groupId, lane, drawIndex, meshlet, instance);
+    uint slot = WavePrefixCountBits(visible);
+    uint total = WaveActiveCountBits(visible);
+
+    uint laneCount = WaveGetLaneCount();
+    if (laneCount < TaskGroupSize)
     {
-        uint slot;
-        InterlockedAdd(sCount, 1u, slot);
+        uint waveIdx = lane / laneCount;
+        uint waveCount = (TaskGroupSize + laneCount - 1u) / laneCount;
+        if (WaveIsFirstLane()) sWaveCounts[waveIdx] = total;
+        GroupMemoryBarrierWithGroupSync();
+        uint baseOffset = 0u;
+        total = 0u;
+        for (uint w = 0u; w < waveCount; w++)
+        {
+            uint c = sWaveCounts[w];
+            if (w < waveIdx) baseOffset += c;
+            total += c;
+        }
+        slot += baseOffset;
+    }
+
+    if (visible)
+    {
         sPayload.Meshlets[slot] = meshlet;
         sPayload.Instances[slot] = instance;
     }
-    GroupMemoryBarrierWithGroupSync();
-    DispatchMesh(sCount, 1, 1, sPayload);
+    DispatchMesh(total, 1, 1, sPayload);
 }
 #endif
 

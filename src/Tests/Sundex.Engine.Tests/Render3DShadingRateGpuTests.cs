@@ -95,7 +95,9 @@ public class Render3DShadingRateGpuTests(ITestOutputHelper output)
     {
         using var renderer = new ReferenceRenderer3D(device)
         {
-            Samples = samples, AutoExposure = false, BloomIntensity = 0f, RtGiQuality = RtGiQuality.Off, VariableRateShading = coarse
+            Samples = samples, AutoExposure = false, BloomIntensity = 0f, RtGiQuality = RtGiQuality.Off, VariableRateShading = coarse,
+            // The visibility buffer shades glTF in compute, which has no shading rate.
+            OpaquePipeline = OpaquePipelineMode.ForwardPlus
         };
         Assert.SkipUnless(renderer.SupportsVariableRateShading, "The device has no variable rate shading.");
         renderer.Atmosphere.Enabled = false;

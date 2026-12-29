@@ -1,5 +1,6 @@
 using OpenTK.Graphics.Vulkan;
 using Sundex.Engine.Renderer;
+using Sundex.Engine.Renderer.Textures;
 
 namespace Sundex.Engine.Backends.Vulkan;
 
@@ -20,6 +21,8 @@ internal partial class VkCommandList
                     write
                         ? VkAccessFlagBits2.Access2ShaderStorageReadBit | VkAccessFlagBits2.Access2ShaderStorageWriteBit
                         : VkAccessFlagBits2.Access2ShaderSampledReadBit);
+                if (write && texture.Usage.HasFlag(TextureUsage.Sampled))
+                    _writtenStorageImages.Add(texture);
             }
 
         record(MainCommandBuffer.Handle);

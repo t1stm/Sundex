@@ -26,6 +26,7 @@ public struct GrassPatch
 // for each, its draw's group counts and the number of patches.
 public static const uint GrassBuckets = 4u;
 public static const uint GrassBucketCapacity = 65535u; // GpuGrass.BucketCapacity
+public static const uint GrassVisBladeCapacity = 262144u; // GpuGrass.VisBladeCapacity (per bucket)
 public uint GrassCount(uint bucket) { return bucket * 4u + 3u; }
 
 public struct GrassDrawUniforms
@@ -133,6 +134,115 @@ public GrassBlade UnpackGrassBlade(PackedGrassBlade p, float3 camPos, out float 
     b.clumpAo = float(p.Look2 & 255u) / 255.0;
     b.biome = float((p.Look2 >> 8u) & 255u) / 255.0;
     b.heightRatio = f16tof32(p.Look2 >> 16u);
+    b.camDist = length(b.P0 - camPos);
+    return b;
+}
+
+// Compact blade for visibility buffer grass shading (40 bytes = 10 uints, 1.6x smaller than PackedGrassBlade).
+// Keeps sub-millimeter P0/P1/P2 precision and full 8-bit look attributes so thin blades match Forward+ pixel-for-pixel.
+public struct CompactGrassBlade
+{
+    public uint PatchSlotBudget; // [15:0] patchIdx, [20:16] slot, [31:21] budget in [8..32]
+    public uint OffsetXZ;        // dP0.xz from patch center: 2x snorm16 (±1.6m -> 0.05mm)
+    public uint OffsetYSide;     // [15:0] dP0.y snorm16 (±4m -> 0.12mm), [31:16] sideYaw unorm16 (0.005 deg)
+    public uint Bend0;           // snorm16x2(d1.x, d1.y) / (1.05 * height) -> 0.024mm precision
+    public uint Bend1;           // snorm16x2(d1.z, d2.x) / (1.05 * height)
+    public uint Bend2;           // snorm16x2(d2.y, d2.z) / (1.05 * height)
+    public uint Bend3;           // half(baseWidth), half(height)
+    public uint PrevTipDelta;    // half2(prevP2.x - P2.x, prevP2.z - P2.z) for upscaler wind motion (0 without upscaling)
+    public uint Look;            // 8 bits each: lushness, bladeHash, trample, dryness
+    public uint Look2;           // clumpAo, biome in 8 bits each, heightRatio as half
+};
+
+uint packBiasedSnorm(float v, uint bits)
+{
+    float maxQ = float((1u << (bits - 1u)) - 1u);
+    return uint(clamp(round(v * maxQ), -maxQ, maxQ) + maxQ);
+}
+
+float unpackBiasedSnorm(uint raw, uint bits)
+{
+    float maxQ = float((1u << (bits - 1u)) - 1u);
+    return (float(raw) - maxQ) / maxQ;
+}
+
+public CompactGrassBlade PackCompactGrassBlade(GrassBlade b, float3 patchCenter, uint patchIdx, float budget, uint slot)
+{
+    CompactGrassBlade c;
+    uint budget11 = uint(clamp((budget - 8.0) * (2047.0 / 24.0), 0.0, 2047.0) + 0.5);
+    c.PatchSlotBudget = (patchIdx & 0xFFFFu) | ((slot & 31u) << 16u) | (budget11 << 21u);
+
+    float3 dP0 = b.P0 - patchCenter;
+    c.OffsetXZ = packBiasedSnorm(dP0.x * (1.0 / 1.6), 16u) | (packBiasedSnorm(dP0.z * (1.0 / 1.6), 16u) << 16u);
+    float yaw = atan2(b.side.z, b.side.x);
+    uint side16 = uint(frac(yaw * (1.0 / GrassTwoPi)) * 65535.0 + 0.5) & 0xFFFFu;
+    c.OffsetYSide = packBiasedSnorm(dP0.y * (1.0 / 4.0), 16u) | (side16 << 16u);
+
+    float invH = 1.0 / max(b.height * 1.05, 1e-4);
+    float3 d1 = (b.P1 - b.P0) * invH;
+    float3 d2 = (b.P2 - b.P0) * invH;
+    c.Bend0 = packBiasedSnorm(d1.x, 16u) | (packBiasedSnorm(d1.y, 16u) << 16u);
+    c.Bend1 = packBiasedSnorm(d1.z, 16u) | (packBiasedSnorm(d2.x, 16u) << 16u);
+    c.Bend2 = packBiasedSnorm(d2.y, 16u) | (packBiasedSnorm(d2.z, 16u) << 16u);
+    c.Bend3 = f32tof16(b.baseWidth) | (f32tof16(b.height) << 16u);
+    float2 dPrevXZ = b.prevP2.xz - b.P2.xz;
+    c.PrevTipDelta = f32tof16(dPrevXZ.x) | (f32tof16(dPrevXZ.y) << 16u);
+    c.Look = packBytes(float4(b.lushness, b.bladeHash, b.trample, b.dryness));
+    c.Look2 = (packBytes(float4(b.clumpAo, b.biome, 0.0, 0.0)) & 0xFFFFu) | (f32tof16(b.heightRatio) << 16u);
+    return c;
+}
+
+public GrassBlade UnpackCompactGrassBlade(CompactGrassBlade c, GrassPatch patch, float3 camPos, out float budget, out uint slot)
+{
+    GrassBlade b;
+    b.alive = true;
+    slot = (c.PatchSlotBudget >> 16u) & 31u;
+    budget = 8.0 + float(c.PatchSlotBudget >> 21u) * (24.0 / 2047.0);
+
+    float3 dP0 = float3(
+        unpackBiasedSnorm(c.OffsetXZ & 0xFFFFu, 16u) * 1.6,
+        unpackBiasedSnorm(c.OffsetYSide & 0xFFFFu, 16u) * 4.0,
+        unpackBiasedSnorm(c.OffsetXZ >> 16u, 16u) * 1.6);
+    b.P0 = patch.centerAndRadius.xyz + dP0;
+    b.baseWidth = f16tof32(c.Bend3 & 0xFFFFu);
+    b.height = f16tof32(c.Bend3 >> 16u);
+
+    float scale = b.height * 1.05;
+    float3 d1 = float3(
+        unpackBiasedSnorm(c.Bend0 & 0xFFFFu, 16u),
+        unpackBiasedSnorm(c.Bend0 >> 16u, 16u),
+        unpackBiasedSnorm(c.Bend1 & 0xFFFFu, 16u)) * scale;
+    float3 d2 = float3(
+        unpackBiasedSnorm(c.Bend1 >> 16u, 16u),
+        unpackBiasedSnorm(c.Bend2 & 0xFFFFu, 16u),
+        unpackBiasedSnorm(c.Bend2 >> 16u, 16u)) * scale;
+    b.P1 = b.P0 + d1;
+    b.P2 = b.P0 + d2;
+    float2 dPrevXZ = float2(f16tof32(c.PrevTipDelta & 0xFFFFu), f16tof32(c.PrevTipDelta >> 16u));
+    if (dot(dPrevXZ, dPrevXZ) > 1e-10)
+    {
+        float3 d2Prev = float3(d2.x + dPrevXZ.x, d2.y, d2.z + dPrevXZ.y);
+        float len2 = length(d2);
+        d2Prev = length(d2Prev) > 1e-4 ? normalize(d2Prev) * len2 : d2;
+        b.prevP2 = b.P0 + d2Prev;
+        b.prevP1 = b.P0 + d1 + (d2Prev - d2) * 0.35;
+    }
+    else
+    {
+        b.prevP1 = b.P1;
+        b.prevP2 = b.P2;
+    }
+
+    float yaw = float(c.OffsetYSide >> 16u) * (GrassTwoPi / 65535.0);
+    b.side = float3(cos(yaw), 0.0, sin(yaw));
+    b.groundNormal = normalize(patch.normalAndSeed.xyz);
+    b.lushness = float(c.Look & 255u) / 255.0;
+    b.bladeHash = float((c.Look >> 8u) & 255u) / 255.0;
+    b.trample = float((c.Look >> 16u) & 255u) / 255.0;
+    b.dryness = float((c.Look >> 24u) & 255u) / 255.0;
+    b.clumpAo = float(c.Look2 & 255u) / 255.0;
+    b.biome = float((c.Look2 >> 8u) & 255u) / 255.0;
+    b.heightRatio = f16tof32(c.Look2 >> 16u);
     b.camDist = length(b.P0 - camPos);
     return b;
 }

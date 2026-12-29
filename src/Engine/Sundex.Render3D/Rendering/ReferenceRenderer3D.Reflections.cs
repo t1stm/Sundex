@@ -66,7 +66,7 @@ public sealed partial class ReferenceRenderer3D
                 r.ReadReflectedScene(ref b);
                 b.Read(r._hShadow);
                 if (r._frameData.MacroShadowTexture != 0) b.Read(r._hMacroShadow);
-                b.Read(r._hHiZDepth);
+                b.Read(r._hSurfaceDepth);
                 b.Read(r._hNormalRoughnessResolved);
                 b.Read(r._hRtCacheKeyLo);
                 b.Read(r._hRtCacheKeyHi);
@@ -102,7 +102,7 @@ public sealed partial class ReferenceRenderer3D
     {
         var output = res.GetTexture(_hReflections);
         cmd.SetComputePipeline(_reflectionsPipeline ??= new ComputePipeline(_shaders.RtReflections));
-        cmd.SetTexture(2, res.GetTexture(_hHiZDepth), Sampler.NearestClamp);
+        cmd.SetTexture(2, res.GetTexture(_hSurfaceDepth), Sampler.NearestClamp);
         cmd.SetTexture(3, res.GetTexture(_hNormalRoughnessResolved), Sampler.NearestClamp);
         cmd.SetStorageTexture(4, output);
         BindReflections(cmd, res);

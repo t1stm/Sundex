@@ -1,6 +1,7 @@
 // Nested GPU clipmap terrain — Opaque Forward pass.
 // Exact vertex parity with terrain_depth.slang + multi-scale procedural surface shading from
 // 0 m earthy thatch/dirt/stratified cliffs out to 14+ km wooded ridges and alpine peaks.
+// With VIS, terrain_vis_shade takes the place of the entry points and shades the same in compute (shadeGround).
 import sundex;
 import sundex_bindless;
 import r3d_common;
@@ -54,7 +55,7 @@ public struct TerrainDrawUniforms
 [[vk::binding(22, 0)]] StructuredBuffer<SurfaceMaterialGpu> SurfaceMaterials;
 #ifdef BAKE
 [[vk::binding(30, 0)]] RWStructuredBuffer<BakedGroundVertex> Baked;
-#else
+#elif !defined(VIS)
 [[vk::binding(30, 0)]] StructuredBuffer<BakedGroundVertex> Baked;
 #endif
 
@@ -246,7 +247,8 @@ SimpleGroundColors simpleColors(float3 position, float3 N, uint level)
     c.Textured = 0.0;
     float snowResponse = 1.0;
 
-    GroundPaint paint = simplePaintAt(position.xz, level);
+    GroundPaint paint = (DrawInfo.LevelFlags & LevelFlagHasGroundEdits) != 0u
+        ? simplePaintAt(position.xz, level) : (GroundPaint)0;
     if (paint.Total > 0.0005)
     {
         float3 squared = float3(paint.Weights[0], paint.Weights[1], paint.Weights[2]);
@@ -311,6 +313,7 @@ void computeMain(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     Baked[(bakedTile(tile.ringOriginExtent) - 1u) * 81u + lane] = b;
 }
 #else
+#ifndef VIS
 
 TerrainForwardVertex terrainVertex(uint group, uint lane)
 {
@@ -395,18 +398,50 @@ TerrainForwardVertex vertexMain(uint vertex : SV_VertexID, uint group : SV_Insta
     return terrainVertex(group, vertex);
 }
 
+// How much p changes across the pixel, which shaders without derivatives get from how it changes to the next pixels.
+float changeAcross(float p, float dx, float dy) { return fwidth(p); }
+float2 changeAcross(float2 p, float2 dx, float2 dy) { return fwidth(p); }
+float longestStep(float2 p, float2 dx, float2 dy) { return max(length(ddx(p)), length(ddy(p))); }
+#else
+float changeAcross(float p, float dx, float dy) { return abs(dx) + abs(dy); }
+float2 changeAcross(float2 p, float2 dx, float2 dy) { return abs(dx) + abs(dy); }
+float longestStep(float2 p, float2 dx, float2 dy) { return max(length(dx), length(dy)); }
+#endif
+
+// The point of the ground that a pixel shows.
+struct GroundPoint
+{
+    float4 Pos;      // SV_Position: pixel position and reversed-Z depth
+    float3 WorldPos;
+    float3 Dx;       // its change to the pixel on the right
+    float3 Dy;       // and to the one below
+    float3 Normal;   // between the vertices', not normalized
+    uint Level;
+    float Morph;
+#ifdef VIS
+    PixelDerivatives Pixel; // the rest of what r3d_lighting takes derivatives for
+    GroundPaint Paint;
+#endif
+};
+
+// Where in the noise of the rock's strata a place is.
+float2 strataPlace(float3 position, float nMacro)
+{
+    return float2(position.y * 0.35 + nMacro * 3.0, position.x * 0.04 + position.z * 0.04);
+}
+
 // What the editor shows on the ground: contour lines, the brush, and the ramp to come.
-float3 editorOverlays(float3 lit, float3 worldPos, float dist)
+float3 editorOverlays(float3 lit, float3 worldPos, float dist, float3 dx, float3 dy)
 {
     // Optional topographic contour elevation lines (BrushParams2.y = interval in metres).
     if (DrawInfo.BrushParams2.y > 0.05)
     {
         float interval = DrawInfo.BrushParams2.y;
         float hScaled = worldPos.y / interval;
-        float fMinor = abs(frac(hScaled + 0.5) - 0.5) / max(fwidth(hScaled), 1e-4);
+        float fMinor = abs(frac(hScaled + 0.5) - 0.5) / max(changeAcross(hScaled, dx.y / interval, dy.y / interval), 1e-4);
         float minorLine = 1.0 - smoothstep(0.6, 1.6, fMinor);
         float hMajor = worldPos.y / (interval * 5.0);
-        float fMajor = abs(frac(hMajor + 0.5) - 0.5) / max(fwidth(hMajor), 1e-4);
+        float fMajor = abs(frac(hMajor + 0.5) - 0.5) / max(changeAcross(hMajor, dx.y / (interval * 5.0), dy.y / (interval * 5.0)), 1e-4);
         float majorLine = 1.0 - smoothstep(0.8, 2.0, fMajor);
         float fadeDist = 1.0 - smoothstep(180.0, 520.0, dist);
         lit = lerp(lit, float3(0.08, 0.12, 0.18), minorLine * 0.35 * fadeDist);
@@ -459,6 +494,7 @@ float3 editorOverlays(float3 lit, float3 worldPos, float dist)
     return lit;
 }
 
+#ifndef VIS
 ForwardOutput groundOutput(TerrainForwardVertex i, float3 lit)
 {
     float2 curr = i.CurrClip.xy / max(i.CurrClip.w, 1e-4);
@@ -511,7 +547,7 @@ ForwardOutput simpleGround(TerrainForwardVertex i)
     s.Emissive = 0.0;
     ApplyClusteredDecals(s, i.WorldPos, i.Pos, ddx(i.WorldPos), ddy(i.WorldPos));
     return groundOutput(i, editorOverlays(Shade(s, i.WorldPos, i.Pos, i.Colors.Occlusion), i.WorldPos,
-        length(Frame.CameraPosNear.xyz - i.WorldPos)));
+        length(Frame.CameraPosNear.xyz - i.WorldPos), ddx(i.WorldPos), ddy(i.WorldPos)));
 }
 
 [shader("fragment")]
@@ -519,6 +555,20 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
 {
     if (SimpleShading) return simpleGround(i);
 
+    GroundPoint p;
+    p.Pos = i.Pos;
+    p.WorldPos = i.WorldPos;
+    p.Dx = ddx(i.WorldPos);
+    p.Dy = ddy(i.WorldPos);
+    p.Normal = i.Normal;
+    p.Level = i.Level;
+    p.Morph = i.Morph;
+    return groundOutput(i, shadeGround(p));
+}
+#endif
+
+float3 shadeGround(GroundPoint i)
+{
     uint level = min(i.Level, ClipmapLevels - 1u);
     float4 splat = sampleClipmapSplat(SplatAtlas, i.WorldPos.xz, level, i.Morph);
     bool geology = (DrawInfo.Features & GeologicalMaterials) != 0u;
@@ -542,13 +592,18 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
     float wStone = shares.Stone, wDirt = shares.Dirt, wTree = shares.Tree, wGrass = shares.Grass, lush = shares.Lush;
 
     // When untouched, keep Forest's path unchanged.
-    GroundPaint paint = paintAt(i.WorldPos, level, i.Morph);
+#ifdef VIS
+    GroundPaint paint = i.Paint;
+#else
+    GroundPaint paint = (DrawInfo.LevelFlags & LevelFlagHasGroundEdits) != 0u
+        ? paintAt(i.WorldPos, level, i.Morph) : (GroundPaint)0;
+#endif
     uint paintIds[3] = paint.Ids;
     float paintWeights[3] = paint.Weights;
     float totalPaint = paint.Total;
 
-    float3 dpdxW = ddx(i.WorldPos);
-    float3 dpdyW = ddy(i.WorldPos);
+    float3 dpdxW = i.Dx;
+    float3 dpdyW = i.Dy;
     float footprint = max(length(dpdxW.xz), length(dpdyW.xz));
     float3 sunL = -normalize(Frame.SunDirIntensity.xyz);
 
@@ -558,11 +613,14 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
     // Bare soil and rock, wherever there is any. Where they meet something else, their high points stay uncovered longest.
     float soilShare = wDirt * (1.0 - totalPaint);
     float rockShare = max(wStone, cliffMask) * (1.0 - totalPaint);
-    for (int k = 0; k < 3; k++)
+    if (totalPaint > 0.0005)
     {
-        uint variant = SurfaceMaterials[paintIds[k]].Variant;
-        if (variant == VariantSoil) soilShare += paintWeights[k];
-        else if (variant == VariantRock) rockShare += paintWeights[k];
+        for (int k = 0; k < 3; k++)
+        {
+            uint variant = SurfaceMaterials[paintIds[k]].Variant;
+            if (variant == VariantSoil) soilShare += paintWeights[k];
+            else if (variant == VariantRock) rockShare += paintWeights[k];
+        }
     }
     BareGround soil = FlatGround();
     BareGround rock = FlatGround();
@@ -594,11 +652,11 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
 
     // Distance-filtered procedural multi-scale texture (eliminates plastic smooth hills at every range!).
     float2 pFine = i.WorldPos.xz * 1.6;
-    float fineFade = 1.0 - smoothstep(0.35, 1.75, length(fwidth(pFine)));
+    float fineFade = 1.0 - smoothstep(0.35, 1.75, length(changeAcross(pFine, dpdxW.xz * 1.6, dpdyW.xz * 1.6)));
     float nFine = valueNoise2D(pFine);
 
     float2 pMed = i.WorldPos.xz * 0.22;
-    float medFade = 1.0 - smoothstep(0.4, 2.0, length(fwidth(pMed)));
+    float medFade = 1.0 - smoothstep(0.4, 2.0, length(changeAcross(pMed, dpdxW.xz * 0.22, dpdyW.xz * 0.22)));
     float nMed = valueNoise2D(pMed);
 
     float nMacro = valueNoise2D(i.WorldPos.xz * 0.035);
@@ -634,35 +692,61 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
     }
 
     // 3. Stone / alpine rock: horizontal strata + lichen tint + subtle sunlit scree on high peaks (>175 m).
-    float2 strataP = float2(height * 0.35 + nMacro * 3.0, i.WorldPos.x * 0.04 + i.WorldPos.z * 0.04);
-    float strataNoise = valueNoise2D(strataP);
-    float strata = 0.84 + 0.32 * strataNoise;
-    float strataFilter = geology ? frequencyFade(max(length(ddx(strataP)), length(ddy(strataP)))) : 1.0;
-    float3 rockBase = lerp(float3(0.145, 0.140, 0.128), float3(0.225, 0.215, 0.195), nMacro)
-                    * (geology ? lerp(1.0, strata, strataFilter) : strata);
-    // Slight alpine dust/mineral lightness on gentler upper ridges above 185 m.
-    float alpineScree = smoothstep(180.0, 245.0, height) * smoothstep(0.74, 0.92, N.y);
-    float3 stoneCol = lerp(rockBase, float3(0.32, 0.31, 0.29), alpineScree * 0.45);
+    float2 strataP = float2(0.0);
+    float strataNoise = 0.0;
+    float strata = 1.0;
+    float strataFilter = 1.0;
+    float alpineScree = 0.0;
+    float3 stoneCol = float3(0.0);
+#ifndef VIS
+    strataP = strataPlace(i.WorldPos, nMacro);
+    if (geology)
+        strataFilter = frequencyFade(longestStep(strataP, float2(0.0), float2(0.0)));
+#endif
+    if (rockShare > 0.0)
+    {
+#ifdef VIS
+        strataP = strataPlace(i.WorldPos, nMacro);
+        if (geology)
+        {
+            float3 nextX = i.WorldPos + dpdxW, nextY = i.WorldPos + dpdyW;
+            float2 strataDx = strataPlace(nextX, valueNoise2D(nextX.xz * 0.035)) - strataP;
+            float2 strataDy = strataPlace(nextY, valueNoise2D(nextY.xz * 0.035)) - strataP;
+            strataFilter = frequencyFade(longestStep(strataP, strataDx, strataDy));
+        }
+#endif
+        strataNoise = valueNoise2D(strataP);
+        strata = 0.84 + 0.32 * strataNoise;
+        float3 rockBase = lerp(float3(0.145, 0.140, 0.128), float3(0.225, 0.215, 0.195), nMacro)
+                        * (geology ? lerp(1.0, strata, strataFilter) : strata);
+        // Slight alpine dust/mineral lightness on gentler upper ridges above 185 m.
+        alpineScree = smoothstep(180.0, 245.0, height) * smoothstep(0.74, 0.92, N.y);
+        stoneCol = lerp(rockBase, float3(0.32, 0.31, 0.29), alpineScree * 0.45);
+    }
 
     // 4. Forest floor -> distant mottled tree canopy color past 350 m (fuses with distant tree impostors!).
     float farCanopyT = smoothstep(260.0, 650.0, dist);
     float3 forestFloor = float3(0.034, 0.046, 0.017);
-    float crownMottle = 0.72 + 0.56 * valueNoise2D(i.WorldPos.xz * 0.065);
-    float canopyVar = (nMacro - 0.5) * 1.6;
-    float3 spruceCanopy = seasonFoliageColor(float3(0.028, 0.052, 0.022), 2u, season, 0.0);
-    if (frostW > 0.001)
-        spruceCanopy = lerp(spruceCanopy, SnowAlbedo * 0.72, frostW * (0.28 + 0.26 * nMed));
-    float3 oakCanopy = seasonFoliageColor(float3(0.046, 0.078, 0.026), 0u, season, canopyVar);
-    float3 birchCanopy = seasonFoliageColor(float3(0.068, 0.112, 0.028), 1u, seasonEffective(season, -0.18, canopyVar), canopyVar);
-    float3 decidCanopy = lerp(oakCanopy, birchCanopy, smoothstep(0.35, 0.65, nMed));
-    if (snowW > 0.001)
-    {
-        // Bare winter deciduous hills read as dark grey-brown timber over snowy ground.
-        float3 bareDecid = lerp(float3(0.088, 0.078, 0.068), SnowAlbedo * 0.68, 0.42);
-        decidCanopy = lerp(decidCanopy, bareDecid, snowW * 0.92);
-    }
     float coniferMix = smoothstep(30.0, 105.0, height);
-    float3 farCanopy = lerp(decidCanopy, spruceCanopy, coniferMix) * crownMottle;
+    float3 farCanopy = float3(0.0);
+    if (farCanopyT > 0.0)
+    {
+        float crownMottle = 0.72 + 0.56 * valueNoise2D(i.WorldPos.xz * 0.065);
+        float canopyVar = (nMacro - 0.5) * 1.6;
+        float3 spruceCanopy = seasonFoliageColor(float3(0.028, 0.052, 0.022), 2u, season, 0.0);
+        if (frostW > 0.001)
+            spruceCanopy = lerp(spruceCanopy, SnowAlbedo * 0.72, frostW * (0.28 + 0.26 * nMed));
+        float3 oakCanopy = seasonFoliageColor(float3(0.046, 0.078, 0.026), 0u, season, canopyVar);
+        float3 birchCanopy = seasonFoliageColor(float3(0.068, 0.112, 0.028), 1u, seasonEffective(season, -0.18, canopyVar), canopyVar);
+        float3 decidCanopy = lerp(oakCanopy, birchCanopy, smoothstep(0.35, 0.65, nMed));
+        if (snowW > 0.001)
+        {
+            // Bare winter deciduous hills read as dark grey-brown timber over snowy ground.
+            float3 bareDecid = lerp(float3(0.088, 0.078, 0.068), SnowAlbedo * 0.68, 0.42);
+            decidCanopy = lerp(decidCanopy, bareDecid, snowW * 0.92);
+        }
+        farCanopy = lerp(decidCanopy, spruceCanopy, coniferMix) * crownMottle;
+    }
     if (forestEdges)
     {
         float litter = lerp(0.76, 1.14, nFine * fineFade + nMed * (1.0 - fineFade));
@@ -702,6 +786,7 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
     float3 paintTexNormal = N;
     float paintTexAo = 1.0;
     float paintTexMetallic = 0.0;
+    float paintTexSunVis = 1.0;
     if (totalPaint > 0.0005)
     {
         float wTopSum = max(paintWeights[0] + paintWeights[1] + paintWeights[2], 1e-4);
@@ -711,9 +796,12 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
         float3 texNormAccum = float3(0.0);
         float texAoAccum = 0.0;
         float texMetalAccum = 0.0;
+        float texSunAccum = 0.0;
         uint strongestCoveredId = 0u;
         float strongestCoveredW = 0.0;
         float blendSum = 0.0;
+        float3 viewDir = toCamera / max(dist, 1e-4);
+        bool hasGeoRelief = DrawInfo.Relief.Depth > 0.001;
         [unroll]
         for (int k = 0; k < 3; k++)
         {
@@ -728,25 +816,40 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
                 float invTile = 1.0 / max(m.TileMeters, 0.1);
                 bool shuffled = m.WarpStrength > 0.0;
                 float3 tint = max(m.HighColorGrass.rgb, float3(0.01));
+                float mSunVis = 1.0;
+                float3 texPos = texturedGroundRelief(
+                    m.HeightTexIdx, i.WorldPos, dpdxW, dpdyW, N, invTile, shuffled,
+                    m.DisplacementHeight, viewDir, sunL, dist, hasGeoRelief, mSunVis);
+                TexturedGroundMacro macro = texturedGroundMacro(texPos.xz);
                 mCol = m.AlbedoTexIdx != NoTexture
-                    ? sampleTriplanarHex(m.AlbedoTexIdx, i.WorldPos, dpdxW, dpdyW, N, invTile, shuffled).rgb * tint
+                    ? sampleTriplanarHex(m.AlbedoTexIdx, texPos, dpdxW, dpdyW, N, invTile, shuffled).rgb * tint
                     : lerp(m.LowColorRoughness.rgb, m.HighColorGrass.rgb, nMed) * detailMod;
                 mRough = m.LowColorRoughness.w;
                 float mAo = 1.0;
                 float mMetal = 0.0;
                 if (m.OrmTexIdx != NoTexture)
                 {
-                    float4 orm = sampleTriplanarHex(m.OrmTexIdx, i.WorldPos, dpdxW, dpdyW, N, invTile, shuffled);
+                    float4 orm = sampleTriplanarHex(m.OrmTexIdx, texPos, dpdxW, dpdyW, N, invTile, shuffled);
                     mAo = orm.r;
                     mRough = clamp(mRough * orm.g, 0.05, 1.0);
                     mMetal = saturate(orm.b);
                 }
+                bool hasHeight = m.HeightTexIdx != NoTexture;
+                float mHeight = hasHeight
+                    ? sampleTriplanarHex(m.HeightTexIdx, texPos, dpdxW, dpdyW, N, invTile, shuffled).r
+                    : 0.5;
+                float sheenEligible = smoothstep(0.92, 0.65, mRough);
+                mCol *= macro.AlbedoMul * lerp(1.0, 0.84, macro.Damp * sheenEligible);
+                mRough = texturedGroundRoughness(mRough, mAo, mHeight, hasHeight, macro.Damp);
                 float3 mNorm = m.NormalTexIdx != NoTexture
-                    ? sampleTriplanarNormal(m.NormalTexIdx, i.WorldPos, dpdxW, dpdyW, N, invTile, shuffled, clamp(m.NormalIntensity * 24.0, 0.0, 2.0))
+                    ? sampleTriplanarNormal(m.NormalTexIdx, texPos, dpdxW, dpdyW, N, invTile, shuffled, clamp(m.NormalIntensity * 24.0, 0.0, 2.0))
                     : N;
                 // Where two materials meet, the high parts of each stay on top: stones over dirt, dirt in the gaps.
-                // ponytail: brightness stands in for height, which the photographed grounds don't have.
-                if (m.AlbedoTexIdx != NoTexture)
+                if (hasHeight)
+                {
+                    wk *= exp(4.5 * clamp(mHeight - 0.5, -0.5, 0.5));
+                }
+                else if (m.AlbedoTexIdx != NoTexture)
                 {
                     float relief = dot(mCol, float3(0.3, 0.6, 0.1)) / max(dot(textureMean(m.AlbedoTexIdx) * tint, float3(0.3, 0.6, 0.1)), 0.01);
                     wk *= exp(2.6 * clamp(relief * mAo - 1.0, -0.8, 0.8));
@@ -755,6 +858,7 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
                 texNormAccum += mNorm * wk;
                 texAoAccum += mAo * wk;
                 texMetalAccum += mMetal * wk;
+                texSunAccum += mSunVis * wk;
             }
             else
             {
@@ -794,17 +898,21 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
         texNormAccum *= even;
         texAoAccum *= even;
         texMetalAccum *= even;
+        texSunAccum *= even;
         paintRockW *= even;
         paintSoilW *= even;
         paintSnowMul = snowAccum * even;
 
         if (geology)
         {
-            float3 uphill = float3(0.0, 1.0, 0.0) - N * N.y;
-            float stratified = (valueNoise2D(strataP + float2(0.18, 0.0)) - strataNoise) * strataFilter;
             float effStone = lerp(wStone, paintRockW, totalPaint);
             float effDirt = lerp(wDirt, paintSoilW, totalPaint);
-            s.Normal = normalize(s.Normal - uphill * (0.32 * stratified * effStone));
+            if (effStone > 0.0)
+            {
+                float3 uphill = float3(0.0, 1.0, 0.0) - N * N.y;
+                float stratified = (valueNoise2D(strataP + float2(0.18, 0.0)) - strataNoise) * strataFilter;
+                s.Normal = normalize(s.Normal - uphill * (0.32 * stratified * effStone));
+            }
             s.Roughness = clamp(lerp(s.Roughness, paintRough, totalPaint)
                                + (strata - 1.0) * strataFilter * effStone * 0.33
                                - vista.b * 0.15 * effDirt, 0.05, 0.98);
@@ -822,6 +930,7 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
             paintTexNormal = normalize(texNormAccum / paintTexturedW);
             paintTexAo = texAoAccum / paintTexturedW;
             paintTexMetallic = texMetalAccum / paintTexturedW;
+            paintTexSunVis = lerp(1.0, texSunAccum / paintTexturedW, texBlend);
             s.Normal = normalize(lerp(s.Normal, paintTexNormal, texBlend));
             ao = lerp(ao, paintTexAo, texBlend);
             s.Metallic = lerp(s.Metallic, paintTexMetallic, texBlend);
@@ -853,10 +962,13 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
     }
     else if (geology)
     {
-        // Strata bump runs along the tangent component of world up on exposed slopes.
-        float3 uphill = float3(0.0, 1.0, 0.0) - N * N.y;
-        float stratified = (valueNoise2D(strataP + float2(0.18, 0.0)) - strataNoise) * strataFilter;
-        s.Normal = normalize(s.Normal - uphill * (0.32 * stratified * wStone));
+        if (wStone > 0.0)
+        {
+            // Strata bump runs along the tangent component of world up on exposed slopes.
+            float3 uphill = float3(0.0, 1.0, 0.0) - N * N.y;
+            float stratified = (valueNoise2D(strataP + float2(0.18, 0.0)) - strataNoise) * strataFilter;
+            s.Normal = normalize(s.Normal - uphill * (0.32 * stratified * wStone));
+        }
         s.Roughness = clamp(s.Roughness + (strata - 1.0) * strataFilter * wStone * 0.33
                            - vista.b * 0.15 * wDirt, 0.65, 0.98);
     }
@@ -976,13 +1088,18 @@ ForwardOutput fragmentMain(TerrainForwardVertex i)
         DrawInfo.LevelFlags, DrawInfo.LevelBounds, DrawInfo.BrushParams2.z);
     float3 v = normalize(toCamera);
     float sunVisibility = (1.0 - 0.07 * meadowMatch * (1.0 - snowCover))
-        * lerp(1.0, lerp(1.0, soil.SunVisible, soilRelief) * lerp(1.0, rock.SunVisible, bareRock), bareRelief);
+        * lerp(1.0, lerp(1.0, soil.SunVisible, soilRelief) * lerp(1.0, rock.SunVisible, bareRock) * paintTexSunVis, bareRelief);
     DirectSurfaceLighting direct = (DirectSurfaceLighting)0;
     applyDistantMeadow(s, direct, sunVisibility, i.WorldPos.xz, N, v, sunL, footprint,
         meadowWeight * (1.0 - snowCover), geology ? vista.b : lush, vista.a, Wind, WindTex0, WindTex1);
     ApplyClusteredDecals(s, i.WorldPos, i.Pos, dpdxW, dpdyW);
+#ifdef VIS
+    float3 lit = Frame.Counts.y != 0u ? DebugShading(Frame.Counts.y, s, i.WorldPos)
+        : ShadeWithDerivatives(s, i.WorldPos, i.Pos, v, sunL, direct, ao, i.Pixel, 1.0, sunVisibility, distantSun);
+#else
     float3 lit = ShadeWithDirectLighting(s, i.WorldPos, i.Pos, v, sunL, direct, ao, 1.0, sunVisibility, distantSun);
+#endif
 
-    return groundOutput(i, editorOverlays(lit, i.WorldPos, dist));
+    return editorOverlays(lit, i.WorldPos, dist, dpdxW, dpdyW);
 }
 #endif

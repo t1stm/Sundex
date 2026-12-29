@@ -19,7 +19,7 @@ public sealed partial class ReferenceRenderer3D
     ///     Lets neighbouring pixels share a shaded color where the last frame shows no visible difference between them.
     ///     Edges stay as sharp, as depth and coverage keep their full resolution. Only pipelines with
     ///     <see cref="PipelineDescription.CoarseShading" /> take part. It has no effect without
-    ///     <see cref="SupportsVariableRateShading" />.
+    ///     <see cref="SupportsVariableRateShading" />, nor on what <see cref="VisBufferActive" /> shades in compute.
     /// </summary>
     public bool VariableRateShading { get; set; } = true;
 
@@ -28,6 +28,8 @@ public sealed partial class ReferenceRenderer3D
     private void PrepareShadingRate(int width, int height)
     {
         _shadingRateActive = VariableRateShading && SupportsVariableRateShading
+                             // Else the visibility buffer leaves no pass that could take part.
+                             && (!VisBufferActive || _scene.CustomGeometry.Count > 0)
                              && MsaaSamples <= _device.Capabilities.ShadingRateMaxSamples
                              && !RtOverridesHdr && !LinearHdrOutput && ShadingView == ShadingView.Lit;
         if (!_shadingRateActive)

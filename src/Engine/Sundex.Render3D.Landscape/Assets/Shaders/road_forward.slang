@@ -16,9 +16,13 @@ public struct RoadTextures
     public uint Color;  // bindless index plus one, like the others; alpha is height, cracks for asphalt, or opacity
     public uint Normal;
     public uint Orm;    // 0 uses Roughness
+    public uint Height; // dedicated height map (custom ground materials); 0 reads Color.a when HeightDepth > 0
     public float Tile;  // metres
-    public float3 Tint;
+    public float HeightDepth; // metres of relief for POM & self-shadowing
+    public float NormalScale;
     public float Roughness;
+    public float3 Tint;
+    public float Pad;
 };
 
 public struct RoadUniforms
@@ -139,18 +143,94 @@ Layer sampleCopy(RoadTextures t, float2 uv, float2 dx, float2 dy)
     Layer l;
     float4 c = t.Color != NoTexture ? sampleGrad(t.Color, uv, dx, dy) : float4(0.35, 0.35, 0.35, 0.5);
     l.Color = c.rgb * t.Tint;
-    l.Alpha = c.a;
-    float2 n = t.Normal != NoTexture ? sampleGrad(t.Normal, uv, dx, dy).xy * 2.0 - 1.0 : float2(0.0);
+    l.Alpha = t.Height != NoTexture ? sampleGrad(t.Height, uv, dx, dy).r : c.a;
+    float2 n = t.Normal != NoTexture ? (sampleGrad(t.Normal, uv, dx, dy).xy * 2.0 - 1.0) * max(t.NormalScale, 0.01) : float2(0.0);
     l.Tilt = float2(n.x, -n.y); // green points up the image, against v
     l.Roughness = t.Roughness;
     l.Occlusion = 1.0;
     if (t.Orm != NoTexture)
     {
         float4 orm = sampleGrad(t.Orm, uv, dx, dy);
-        l.Roughness = orm.g;
+        l.Roughness = clamp(t.Roughness * orm.g, 0.05, 1.0);
         l.Occlusion = orm.r;
     }
     return l;
+}
+
+float sampleRoadHeightLevel(RoadTextures t, float2 uv, float mip)
+{
+    if (t.Height != NoTexture)
+        return sxTextures[NonUniformResourceIndex(t.Height - 1u)].SampleLevel(sxSamplers[RepeatSampler], uv, mip).r;
+    if (t.Color != NoTexture)
+        return sxTextures[NonUniformResourceIndex(t.Color - 1u)].SampleLevel(sxSamplers[RepeatSampler], uv, mip).a;
+    return 0.5;
+}
+
+// Parallax occlusion mapping and heightfield sun self-shadowing for cobbled/paved roads and sidewalks.
+float roadHeightRelief(RoadTextures t, inout Place p, float3 toCamera, float3 sunL, float3 side, float3 along, float3 normal, float distance)
+{
+    if (t.HeightDepth <= 0.001 || (t.Height == NoTexture && t.Color == NoTexture) || distance >= 24.0)
+        return 1.0;
+
+    float fade = 1.0 - smoothstep(14.0, 24.0, distance);
+    float scale = 1.0 / max(t.Tile, 0.05);
+    float2 uv = p.At * scale;
+    float2 dx = p.Dx * scale;
+    float2 dy = p.Dy * scale;
+    uint heightTex = t.Height != NoTexture ? t.Height : t.Color;
+    uint w, h;
+    sxTextures[NonUniformResourceIndex(heightTex - 1u)].GetDimensions(w, h);
+    float mip = max(0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-12) * float(w) * float(h)), 0.0);
+
+    float3 v = toCamera / max(distance, 1e-4);
+    float vz = dot(v, normal);
+    float depthMetres = t.HeightDepth * fade;
+    if (vz > 0.10)
+    {
+        float2 viewMetres = float2(dot(v, side), dot(v, along)) / max(vz, 0.25) * depthMetres;
+        float2 across = viewMetres * scale;
+        const float stride = 1.0 / 8.0;
+        float2 top = uv + across * 0.5;
+        float below = 0.0;
+        while (below < 1.0 && sampleRoadHeightLevel(t, top - across * below, mip) < 1.0 - below)
+            below += stride;
+        float above = max(below - stride, 0.0);
+        for (int s = 0; s < 3; s++)
+        {
+            float mid = 0.5 * (above + below);
+            if (sampleRoadHeightLevel(t, top - across * mid, mip) < 1.0 - mid) above = mid;
+            else below = mid;
+        }
+        float2 shifted = top - across * below;
+        p.At += (shifted - uv) * t.Tile;
+        uv = shifted;
+    }
+
+    float sunZ = dot(sunL, normal);
+    if (sunZ <= 0.03) return 1.0;
+    float startH = sampleRoadHeightLevel(t, uv, mip);
+    float2 toSunUv = float2(dot(sunL, side), dot(sunL, along)) * scale;
+    float rise = sunZ / max(depthMetres, 1e-4);
+    float shade = 0.0;
+    for (int k = 1; k <= 4; k++)
+    {
+        float reach = 0.004 * exp2(float(k) * 0.85);
+        float blocked = sampleRoadHeightLevel(t, uv + toSunUv * reach, mip) - startH - rise * reach;
+        shade = max(shade, saturate(blocked * depthMetres / (0.14 * reach + 0.0018)));
+    }
+    return 1.0 - 0.72 * shade * fade;
+}
+
+float roadCrownRoughness(float baseRough, float heightVal, float broad, float medium)
+{
+    float sheenEligible = smoothstep(0.92, 0.65, baseRough);
+    if (sheenEligible <= 0.001) return clamp(baseRough, 0.05, 1.0);
+    float damp = smoothstep(0.10, 0.72, broad * 0.62 + medium * 0.38);
+    float crown = smoothstep(0.38, 0.78, heightVal);
+    float polished = max(baseRough * lerp(0.70, 0.48, damp), 0.26);
+    float rough = lerp(baseRough, polished, crown * sheenEligible);
+    rough = lerp(rough, min(rough + 0.12, 0.98), (1.0 - crown) * sheenEligible * 0.7);
+    return clamp(rough, 0.05, 1.0);
 }
 
 Layer mixLayers(Layer a, Layer b, float t)
@@ -420,6 +500,14 @@ Roadway shadeRoadway(Place p, float2 world, float besideCurb, float2 edgeLines, 
         top.Color = lerp(top.Color, lerp(float3(0.012), dust, smoothstep(-0.7, 0.9, medium + 0.5 * broad)), crack * 0.80);
         top.Occlusion *= 1.0 - 0.45 * crack;
         top.Roughness = lerp(top.Roughness, 0.97, crack);
+    }
+    else
+    {
+        // Cobbled/paved stone roadways: subtle macro variation and worn stone-crown polish matching terrain paving.
+        float damp = smoothstep(0.10, 0.72, broad * 0.62 + medium * 0.38);
+        float sheenEligible = smoothstep(0.92, 0.65, top.Roughness);
+        top.Color *= (0.94 + 0.10 * broad + 0.06 * medium) * lerp(1.0, 0.86, damp * sheenEligible);
+        top.Roughness = roadCrownRoughness(top.Roughness, top.Alpha, broad, medium);
     }
 
     // Paint chips off where tyres roll and where the asphalt under it cracks.
@@ -721,11 +809,15 @@ ForwardOutput fragmentMain(RoadForwardVertex i)
 
     float3 toCamera = Frame.CameraPosNear.xyz - i.WorldPos;
     float distance = length(toCamera);
+    float3 sunL = -normalize(Frame.SunDirIntensity.xyz);
     float3 normal = geometryNormal;
     Layer layer;
     float water = 0.0, metallic = 0.0, track = 0.0, holeSlope = 0.0;
+    float microSunVis = 1.0;
     if (isRoadway)
     {
+        if ((Info.Flags & FlagCracks) == 0u && (i.Extra > 0.5 || i.EdgeLines.x > 0.0))
+            microSunVis = roadHeightRelief(Info.Road, p, toCamera, sunL, side, along, geometryNormal, distance);
         Roadway road = shadeRoadway(p, i.WorldPos.xz, saturate(i.Extra), i.EdgeLines, i.Part == PartYieldingRoadway, footprint, distance);
         layer = road.Top;
         water = road.Water;
@@ -759,7 +851,11 @@ ForwardOutput fragmentMain(RoadForwardVertex i)
     else if (i.Part == PartStone) layer = shadeStone(p, i.WorldPos, geometryNormal, side.y < 0.0 ? -1.0 : 1.0);
     else if (i.Part == PartWood) layer = shadeWood(p, i.WorldPos);
     else if (i.Part == PartConcrete) layer = shadeConcrete(p, i.WorldPos, geometryNormal);
-    else if (i.Part == PartSidewalk) layer = shadeSidewalk(p, max(footprint.x, footprint.y));
+    else if (i.Part == PartSidewalk)
+    {
+        microSunVis = roadHeightRelief(Info.Sidewalk, p, toCamera, sunL, side, along, geometryNormal, distance);
+        layer = shadeSidewalk(p, max(footprint.x, footprint.y));
+    }
     else layer = shadeCurb(p, footprint);
 
     Surface s;
@@ -799,5 +895,5 @@ ForwardOutput fragmentMain(RoadForwardVertex i)
         Info.LevelFlags, Info.LevelBounds, Info.MaxTerrainHeight);
     ApplyClusteredDecals(s, i.WorldPos, i.Pos, dpdxW, dpdyW);
 
-    return roadOutput(i, Shade(s, i.WorldPos, i.Pos, ao, 1.0, distantSun));
+    return roadOutput(i, Shade(s, i.WorldPos, i.Pos, ao, microSunVis, distantSun));
 }

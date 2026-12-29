@@ -5,6 +5,7 @@ module wall_relief;
 import sundex;
 import sundex_bindless;
 import r3d_common;
+import r3d_occlusion;
 
 // As in GpuWallRelief.
 public struct ReliefPatch
@@ -111,4 +112,26 @@ public uint3 reliefTriangle(uint index)
     uint first = row * (PieceSides + 1u) - row * (row - 1u) / 2u + index / 2u;
     uint above = first + PieceSides - row + 1u;
     return (index & 1u) == 0u ? uint3(first, first + 1u, above) : uint3(first + 1u, above + 1u, above);
+}
+
+// Conservative world-space AABB test for a relief piece against a Hi-Z pyramid.
+public bool ReliefPieceOccluded(uint group, Sampler2D hiz, float4x4 viewProj, float4 info)
+{
+    if (info.x <= 0.0) return false;
+    uint2 piece = ReliefPieces[group];
+    ReliefPatch p = ReliefPatches[piece.x];
+    uint place = piece.y;
+    float2 baseCell = float2(float(place & 0xFFu), float((place >> 8u) & 0xFFu));
+    float step = 1.0 / float(1u << ((place >> 16u) & 0xFFu));
+    bool turned = (place >> 24u) != 0u;
+    float2 bc0 = (baseCell + (turned ? float2(1.0, 1.0) : float2(0.0, 0.0))) * step;
+    float2 bc1 = (baseCell + (turned ? float2(0.0, 1.0) : float2(1.0, 0.0))) * step;
+    float2 bc2 = (baseCell + (turned ? float2(1.0, 0.0) : float2(0.0, 1.0))) * step;
+    float3 c0 = p.Position[0].xyz * (1.0 - bc0.x - bc0.y) + p.Position[1].xyz * bc0.x + p.Position[2].xyz * bc0.y;
+    float3 c1 = p.Position[0].xyz * (1.0 - bc1.x - bc1.y) + p.Position[1].xyz * bc1.x + p.Position[2].xyz * bc1.y;
+    float3 c2 = p.Position[0].xyz * (1.0 - bc2.x - bc2.y) + p.Position[1].xyz * bc2.x + p.Position[2].xyz * bc2.y;
+    float pad = p.Depth + 0.01;
+    float3 boxMin = min(c0, min(c1, c2)) - pad;
+    float3 boxMax = max(c0, max(c1, c2)) + pad;
+    return HiZOccludesBox(hiz, info, viewProj, boxMin, boxMax);
 }

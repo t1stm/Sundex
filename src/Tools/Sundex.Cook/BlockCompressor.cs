@@ -244,4 +244,133 @@ public static class BlockCompressor
         BinaryPrimitives.WriteUInt64LittleEndian(dst[0..8], lo);
         BinaryPrimitives.WriteUInt64LittleEndian(dst[8..16], hi);
     }
+
+    /// <summary>Decodes BC5_UNORM blocks back into RGBA8 (R and G channels restored, B = 255, A = 255).</summary>
+    public static byte[] DecompressBc5(ReadOnlySpan<byte> blocks, int width, int height)
+    {
+        var blocksX = Math.Max(1, (width + 3) >> 2);
+        var blocksY = Math.Max(1, (height + 3) >> 2);
+        var rgba = new byte[width * height * 4];
+        Span<byte> rVals = stackalloc byte[16];
+        Span<byte> gVals = stackalloc byte[16];
+
+        var src = 0;
+        for (var by = 0; by < blocksY; by++)
+        for (var bx = 0; bx < blocksX; bx++)
+        {
+            DecodeBc4Block(blocks.Slice(src, 8), rVals);
+            DecodeBc4Block(blocks.Slice(src + 8, 8), gVals);
+            src += 16;
+
+            for (var py = 0; py < 4; py++)
+            {
+                var gy = by * 4 + py;
+                if (gy >= height) continue;
+                for (var px = 0; px < 4; px++)
+                {
+                    var gx = bx * 4 + px;
+                    if (gx >= width) continue;
+                    var ti = py * 4 + px;
+                    var dst = (gy * width + gx) * 4;
+                    rgba[dst + 0] = rVals[ti];
+                    rgba[dst + 1] = gVals[ti];
+                    rgba[dst + 2] = 255;
+                    rgba[dst + 3] = 255;
+                }
+            }
+        }
+        return rgba;
+    }
+
+    /// <summary>Decodes BC7 Mode 6 blocks into RGBA8; returns false if any block uses another BC7 mode.</summary>
+    public static bool TryDecompressBc7Mode6(ReadOnlySpan<byte> blocks, int width, int height, out byte[] rgba)
+    {
+        var blocksX = Math.Max(1, (width + 3) >> 2);
+        var blocksY = Math.Max(1, (height + 3) >> 2);
+        rgba = new byte[width * height * 4];
+
+        var src = 0;
+        for (var by = 0; by < blocksY; by++)
+        for (var bx = 0; bx < blocksX; bx++)
+        {
+            if (src + 16 > blocks.Length) return false;
+            var lo = BinaryPrimitives.ReadUInt64LittleEndian(blocks.Slice(src, 8));
+            var hi = BinaryPrimitives.ReadUInt64LittleEndian(blocks.Slice(src + 8, 8));
+            src += 16;
+
+            if ((lo & 0x7FUL) != 0x40UL) return false;
+
+            var bitPos = 7;
+            uint ReadBits(int count)
+            {
+                var val = 0u;
+                for (var i = 0; i < count; i++)
+                {
+                    var bit = bitPos < 64 ? (lo >> bitPos) & 1UL : (hi >> (bitPos - 64)) & 1UL;
+                    val |= (uint)(bit << i);
+                    bitPos++;
+                }
+                return val;
+            }
+
+            var r0 = ReadBits(7); var r1 = ReadBits(7);
+            var g0 = ReadBits(7); var g1 = ReadBits(7);
+            var b0 = ReadBits(7); var b1 = ReadBits(7);
+            var a0 = ReadBits(7); var a1 = ReadBits(7);
+            var p0 = ReadBits(1); var p1 = ReadBits(1);
+            var er0 = (int)((r0 << 1) | p0); var er1 = (int)((r1 << 1) | p1);
+            var eg0 = (int)((g0 << 1) | p0); var eg1 = (int)((g1 << 1) | p1);
+            var eb0 = (int)((b0 << 1) | p0); var eb1 = (int)((b1 << 1) | p1);
+            var ea0 = (int)((a0 << 1) | p0); var ea1 = (int)((a1 << 1) | p1);
+
+            for (var idx = 0; idx < 16; idx++)
+            {
+                var q = (int)ReadBits(idx == 0 ? 3 : 4);
+                var w = Bc7Weight4[q];
+                var gx = bx * 4 + (idx & 3);
+                var gy = by * 4 + (idx >> 2);
+                if (gx >= width || gy >= height) continue;
+                var dst = (gy * width + gx) * 4;
+                rgba[dst + 0] = (byte)(((64 - w) * er0 + w * er1 + 32) >> 6);
+                rgba[dst + 1] = (byte)(((64 - w) * eg0 + w * eg1 + 32) >> 6);
+                rgba[dst + 2] = (byte)(((64 - w) * eb0 + w * eb1 + 32) >> 6);
+                rgba[dst + 3] = (byte)(((64 - w) * ea0 + w * ea1 + 32) >> 6);
+            }
+        }
+        return true;
+    }
+
+    private static void DecodeBc4Block(ReadOnlySpan<byte> src, Span<byte> dst)
+    {
+        int e0 = src[0];
+        int e1 = src[1];
+        Span<byte> palette = stackalloc byte[8];
+        palette[0] = (byte)e0;
+        palette[1] = (byte)e1;
+        if (e0 > e1)
+        {
+            palette[2] = (byte)((6 * e0 + 1 * e1 + 3) / 7);
+            palette[3] = (byte)((5 * e0 + 2 * e1 + 3) / 7);
+            palette[4] = (byte)((4 * e0 + 3 * e1 + 3) / 7);
+            palette[5] = (byte)((3 * e0 + 4 * e1 + 3) / 7);
+            palette[6] = (byte)((2 * e0 + 5 * e1 + 3) / 7);
+            palette[7] = (byte)((1 * e0 + 6 * e1 + 3) / 7);
+        }
+        else
+        {
+            palette[2] = (byte)((4 * e0 + 1 * e1 + 2) / 5);
+            palette[3] = (byte)((3 * e0 + 2 * e1 + 2) / 5);
+            palette[4] = (byte)((2 * e0 + 3 * e1 + 2) / 5);
+            palette[5] = (byte)((1 * e0 + 4 * e1 + 2) / 5);
+            palette[6] = 0;
+            palette[7] = 255;
+        }
+
+        ulong bits = 0;
+        for (var b = 0; b < 6; b++)
+            bits |= ((ulong)src[2 + b]) << (b * 8);
+
+        for (var i = 0; i < 16; i++)
+            dst[i] = palette[(int)((bits >> (i * 3)) & 7UL)];
+    }
 }

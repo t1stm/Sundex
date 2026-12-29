@@ -25,7 +25,7 @@ internal unsafe partial class VkCommandList
             memoryBarrierCount = 1,
             pMemoryBarriers = &memBarrier
         };
-        Vk.CmdPipelineBarrier2(MainCommandBuffer, &dep);
+        device.PipelineBarrier(MainCommandBuffer, &dep);
     }
 
     internal static void EmitUploadStartBarrier(VkCommandBuffer uploadCmd)
@@ -77,7 +77,7 @@ internal unsafe partial class VkCommandList
             bufferMemoryBarrierCount = 1,
             pBufferMemoryBarriers = &barrier
         };
-        Vk.CmdPipelineBarrier2(MainCommandBuffer, &dep);
+        device.PipelineBarrier(MainCommandBuffer, &dep);
         res.LastWriteAccess = 0;
     }
 
@@ -108,7 +108,7 @@ internal unsafe partial class VkCommandList
             memoryBarrierCount = 1,
             pMemoryBarriers = &memBarrier
         };
-        Vk.CmdPipelineBarrier2(MainCommandBuffer, &dep);
+        device.PipelineBarrier(MainCommandBuffer, &dep);
         _pendingBufWriteVisibleToCompute = true;
     }
 
@@ -168,7 +168,7 @@ internal unsafe partial class VkCommandList
             memoryBarrierCount = 1,
             pMemoryBarriers = &memBarrier
         };
-        Vk.CmdPipelineBarrier2(MainCommandBuffer, &dep);
+        device.PipelineBarrier(MainCommandBuffer, &dep);
         _pendingBufWriteStage = 0;
         _pendingBufWriteAccess = 0;
         _pendingBufWriteVisibleToCompute = false;
@@ -206,6 +206,6 @@ internal unsafe partial class VkCommandList
             imageMemoryBarrierCount = 1,
             pImageMemoryBarriers = &barrier
         };
-        Vk.CmdPipelineBarrier2(MainCommandBuffer, &dep);
+        device.PipelineBarrier(MainCommandBuffer, &dep);
     }
 }

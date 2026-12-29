@@ -147,6 +147,9 @@ public sealed class MeshPool(
     /// <summary>High-water index count across the index buffer.</summary>
     public uint HighWaterIndices => _totalIndices;
 
+    /// <summary>High-water meshlet count across the meshlet buffer.</summary>
+    public uint HighWaterMeshlets => _totalMeshlets;
+
     /// <summary>Currently live allocated indices.</summary>
     public uint LiveIndices => _liveIndices;
 

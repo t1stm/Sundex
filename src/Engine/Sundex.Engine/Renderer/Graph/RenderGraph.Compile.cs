@@ -84,6 +84,8 @@ public sealed partial class RenderGraph
     private void AssignTransientAliases()
     {
         // 2. Lifetime & transient aliasing (only over live passes)
+        // An estimate: each transient has its own texture or buffer. Sharing memory for real would need lifetimes that last
+        // until the graphics queue waits for the compute passes (GraphSchedule).
         var resCount = _resources.Count;
         EnsureListSize(_firstUse, resCount, int.MaxValue);
         EnsureListSize(_lastUse, resCount, -1);

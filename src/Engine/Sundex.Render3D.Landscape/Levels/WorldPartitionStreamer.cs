@@ -268,6 +268,7 @@ public sealed class WorldPartitionStreamer : IDisposable
                     var baseTex = AcquireDecodedTexture(decoded.Textures, cm.BaseColorTexture, srgb: true, texKeys);
                     var normTex = AcquireDecodedTexture(decoded.Textures, cm.NormalTexture, srgb: false, texKeys);
                     var mrTex = AcquireDecodedTexture(decoded.Textures, cm.MetallicRoughnessTexture, srgb: false, texKeys);
+                    var heightTex = isHlod ? null : AcquireDecodedTexture(decoded.Textures, cm.HeightTexture, srgb: false, texKeys);
 
                     var mode = isHlod
                         ? MaterialAlphaMode.Mask
@@ -287,7 +288,9 @@ public sealed class WorldPartitionStreamer : IDisposable
                         MrTex = MaterialRecord.Texture(mrTex),
                         MetallicFactor = cm.MetallicFactor,
                         AlphaCutoff = cm.AlphaCutoff > 0f ? cm.AlphaCutoff : 0.5f,
-                        AlphaMode = mode
+                        AlphaMode = mode,
+                        HeightTex = MaterialRecord.Texture(heightTex),
+                        HeightDepth = heightTex is not null ? cm.HeightDepth : 0f
                     });
                 }
             }

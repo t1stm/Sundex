@@ -52,19 +52,25 @@ public struct ForwardOutput
     public float2 Velocity : SV_Target1;
 };
 
-public ForwardOutput ShadeForward(ForwardVertex i, bool alphaMask)
+public ForwardOutput ShadeForward(ForwardVertex i, bool alphaMask, bool allowPom = true)
 {
     float3 dpdxW = ddx(i.WorldPos);
     float3 dpdyW = ddy(i.WorldPos);
+    float2 duvdx = ddx(i.Uv);
+    float2 duvdy = ddy(i.Uv);
     MaterialRecord mat = Materials[i.Material];
-    Surface s = LoadSurface(mat, i.Uv, i.Normal, i.Tangent);
+    float2 uv = i.Uv;
+    float heightSunVis = ApplyMeshHeightRelief(mat, uv, duvdx, duvdy, i.WorldPos, dpdxW, dpdyW, i.Normal, i.Tangent, allowPom);
+    float materialAo = 1.0;
+    Surface s = LoadSurfaceGrad(mat, uv, duvdx, duvdy, i.Normal, i.Tangent, materialAo);
     if (alphaMask && (s.Alpha < mat.AlphaCutoff || ShouldDitherDiscard(mat.DitherFade, i.Pos.xy))) discard;
+    ApplySurfaceWeathering(s, mat, i.WorldPos);
     ApplyClusteredDecals(s, i.WorldPos, i.Pos, dpdxW, dpdyW);
 
     float2 curr = i.CurrClip.xy / max(i.CurrClip.w, 1e-4);
     float2 prev = i.PrevClip.xy / max(i.PrevClip.w, 1e-4);
     ForwardOutput o;
-    o.Color = float4(Shade(s, i.WorldPos, i.Pos), 1.0);
+    o.Color = float4(Shade(s, i.WorldPos, i.Pos, materialAo, heightSunVis), 1.0);
     // Texel row 0 holds NDC y = +1, so the motion's v runs opposite to NDC y.
     o.Velocity = (curr - prev) * float2(0.5, -0.5);
     return o;

@@ -900,4 +900,245 @@ public class RtSceneManagerTests(ITestOutputHelper output)
 
         AssertNoValidationWarningsOrErrors(sink);
     }
+
+    [Fact]
+    public void LightTlas_CullsStaticInstancesOutsideLampReach_And_RefitsTransformOnlyUpdates()
+    {
+        Assert.SkipUnless(HasDisplay(), "No display server available for Vulkan GPU test.");
+        Assert.SkipUnless(!IsOpenGlForced(), "OpenGL backend forced; skipping Vulkan RayQuery test.");
+        GLFWProvider.CheckForMainThread = false;
+        Assert.SkipUnless(new VulkanBackend(DeviceRequirements.Renderer3D).Probe(out var probeReason), probeReason ?? "Vulkan device unavailable.");
+
+        var previousValidation = SundexEnvironment.VulkanValidation;
+        SundexEnvironment.VulkanValidation = new HashSet<string> { "sync" };
+        try
+        {
+            var (win, dev, sink) = CreateVulkanDevice("RtSceneManagerLightTlasRefit");
+            using (win)
+            using (dev)
+            {
+                Assert.SkipUnless(dev.Capabilities.SupportsRayQuery && dev.Capabilities.SupportsAccelerationStructure,
+                    "Vulkan device does not support ray queries / acceleration structures.");
+
+                var tempDir = Path.Combine(Path.GetTempPath(), $"sundex_rt_light_tlas_{Guid.NewGuid():N}");
+                Directory.CreateDirectory(tempDir);
+                try
+                {
+                    var shaderPath = Path.Combine(tempDir, "rt_light_tlas_probe.slang");
+                    File.WriteAllText(shaderPath, """
+                        import r3d_rt_common;
+
+                        struct ProbeResult
+                        {
+                            uint hit;
+                            uint kind;
+                            uint flags;
+                            uint materialId;
+                            float normalX;
+                            float normalY;
+                            float normalZ;
+                            float hitT;
+                        };
+
+                        [[vk::binding(0, 0)]] RaytracingAccelerationStructure LightTlas;
+                        [[vk::binding(1, 0)]] StructuredBuffer<RtGeometryRecord> RtRecords;
+                        [[vk::binding(2, 0)]] RWStructuredBuffer<ProbeResult> OutResults;
+
+                        [shader("compute")]
+                        [numthreads(2, 1, 1)]
+                        void computeMain(uint3 tid : SV_DispatchThreadID)
+                        {
+                            uint idx = tid.x;
+                            if (idx >= 2u) return;
+
+                            RayDesc ray;
+                            ray.Origin = idx == 0u ? float3(0.0, 2.0, 5.0) : float3(2.5, 2.0, 5.0);
+                            ray.Direction = float3(0.0, 0.0, -1.0);
+                            ray.TMin = 0.001;
+                            ray.TMax = 20.0;
+
+                            RayQuery<RAY_FLAG_NONE> q;
+                            q.TraceRayInline(LightTlas, RAY_FLAG_NONE, 0xFFu, ray);
+                            while (q.Proceed()) { }
+
+                            ProbeResult r;
+                            r.hit = 0u;
+                            r.kind = 0u;
+                            r.flags = 0u;
+                            r.materialId = 0u;
+                            r.normalX = 0.0;
+                            r.normalY = 0.0;
+                            r.normalZ = 0.0;
+                            r.hitT = 0.0;
+
+                            if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+                            {
+                                uint recIdx = q.CommittedInstanceID() + q.CommittedGeometryIndex();
+                                RtGeometryRecord rec = RtRecords[recIdx];
+                                r.hit = 1u;
+                                r.kind = RtRecordKind(rec);
+                                r.flags = RtRecordFlags(rec);
+                                r.materialId = rec.MaterialId;
+                                r.hitT = q.CommittedRayT();
+                            }
+
+                            OutResults[idx] = r;
+                        }
+                        """);
+
+                    var bundle = ShaderBundleCompiler.Compile(shaderPath, new ShaderCompileOptions
+                    {
+                        IncludeDirectories = [FindRender3DShaderDir()]
+                    });
+                    using var shader = new Shader(null, "rt_light_tlas_probe", bundle);
+                    var pipe = new ComputePipeline(shader);
+
+                    using var scene = new Scene3DData
+                    {
+                        MeshPool = new MeshPool(),
+                        OpaqueScene = new GpuScene(32),
+                        TransparentScene = new GpuScene(4),
+                        Materials = new MaterialTable(),
+                        Lights = new LightTable(),
+                        Textures = []
+                    };
+
+                    var matFar = scene.Materials.Add(new MaterialRecord { BaseColorFactor = Vector4.One });
+                    var matNear = scene.Materials.Add(new MaterialRecord { BaseColorFactor = Vector4.One });
+                    var boxMesh = scene.MeshPool.Add(ProceduralSceneBuilder.CreateBoxMesh(1f, 1f, 1f));
+
+                    // Distant static casters outside any active light's reach (placed first so in-range RecordBuffer indices are non-zero).
+                    for (var i = 0; i < 10; i++)
+                        scene.OpaqueScene.AddInstance(Matrix4.CreateTranslation(500f + i * 10f, 2f, 0f), boxMesh, matFar);
+
+                    // Caster inside point light reach, plus one inside and one behind a spotlight cone.
+                    var nearBox = scene.OpaqueScene.AddInstance(Matrix4.CreateTranslation(0f, 2f, 0f), boxMesh, matNear);
+                    scene.OpaqueScene.AddInstance(Matrix4.CreateTranslation(20f, 2f, 0f), boxMesh, matNear);
+                    scene.OpaqueScene.AddInstance(Matrix4.CreateTranslation(20f, 8f, 0f), boxMesh, matFar); // behind spotlight apex
+
+                    // Point light covering nearBox, spotlight pointing down at (20, 2, 0), plus 10 extra lights to exercise the spatial grid.
+                    scene.Lights.AddPointLight(new Vector3(0f, 4f, 0f), 10f, Vector3.One, 300f);
+                    scene.Lights.AddSpotLight(new Vector3(20f, 4f, 0f), -Vector3.UnitY, 10f, Vector3.One, 300f, 25f, 35f);
+                    for (var i = 0; i < 10; i++)
+                        scene.Lights.AddPointLight(new Vector3(-100f - i * 12f, 4f, 0f), 5f, Vector3.One, 200f);
+                    // Distant light beyond LightShadowDistance, whose nearby box should also be excluded.
+                    scene.Lights.AddPointLight(new Vector3(500f, 4f, 0f), 8f, Vector3.One, 200f);
+
+                    using var rtScene = new RtSceneManager { MaxBlasBuildsPerFrame = 8 };
+                    var camera = new PerspectiveCamera(new Vector3(0f, 3f, 8f), (128, 128));
+                    var context = new Render3DContext
+                    {
+                        Camera = camera,
+                        Scene = scene,
+                        View = camera.GetViewMatrix(),
+                        ViewProjection = camera.GetVPMatrix(),
+                        PrevViewProjection = camera.GetVPMatrix(),
+                        ScreenProj = new Vector4(128, 128, 1, 1),
+                        CascadeViewProjections = ReadOnlyMemory<Matrix4>.Empty,
+                        Time = 0f,
+                        DeltaTime = 1f / 60f,
+                        FrameIndex = 1,
+                        Samples = 1,
+                        LightShadowDistance = 200f
+                    };
+
+                    // Pump initial frames so BLAS builds and async compaction settle.
+                    for (var f = 0; f < 4; f++)
+                    {
+                        var cmd = dev.BeginFrame();
+                        if (f == 0)
+                        {
+                            scene.MeshPool.SyncToGpu(cmd);
+                            scene.OpaqueScene.SyncToGpu(cmd);
+                            scene.Materials.SyncToGpu(cmd);
+                        }
+                        rtScene.MaintainBlases(cmd, in context);
+                        rtScene.BuildTlas(cmd, in context, lightShadows: true);
+                        dev.EndFrame();
+                    }
+
+                    Assert.True(rtScene.IsSettled);
+                    Assert.Equal(13, rtScene.InstanceCount);
+                    Assert.Equal(2, rtScene.LightInstanceCount); // only nearBox and spotlight-cone box
+                    Assert.True(rtScene.HasBuiltLightTlas);
+
+                    // Unchanged frame skips LightTlas build completely.
+                    {
+                        var cmd = dev.BeginFrame();
+                        rtScene.MaintainBlases(cmd, in context);
+                        rtScene.BuildTlas(cmd, in context, lightShadows: true);
+                        dev.EndFrame();
+                    }
+                    Assert.True(rtScene.LastLightTlasSkipped);
+                    Assert.False(rtScene.LastLightTlasUpdated);
+
+                    // Transform-only movement across 4 consecutive frames refits LightTlas in place (across FramesInFlight ping-pong).
+                    var outBytes = Marshal.SizeOf<ProbeResult>() * 2;
+                    using var outputBuffer = new GpuOnlyBuffer(BufferUsage.Storage, outBytes);
+                    using var readback = new ReadbackBuffer(outBytes);
+                    float[] xPositions = [0.6f, 1.2f, 1.8f, 2.5f];
+                    for (var step = 0; step < xPositions.Length; step++)
+                    {
+                        scene.OpaqueScene.UpdateTransform(nearBox, Matrix4.CreateTranslation(xPositions[step], 2f, 0f));
+                        var cmd = dev.BeginFrame();
+                        scene.OpaqueScene.SyncToGpu(cmd);
+                        rtScene.MaintainBlases(cmd, in context);
+                        rtScene.BuildTlas(cmd, in context, lightShadows: true);
+                        cmd.EmitAccelerationStructureBarrier();
+                        cmd.SetComputePipeline(pipe);
+                        cmd.SetAccelerationStructure(0, rtScene.LightTlas);
+                        cmd.SetStorageBuffer(1, rtScene.RecordBuffer, writable: false);
+                        cmd.SetStorageBuffer(2, outputBuffer, writable: true);
+                        cmd.Dispatch(1, 1, 1);
+                        if (step == xPositions.Length - 1)
+                            cmd.CopyToReadback(outputBuffer, 0, readback, outBytes);
+                        dev.EndFrame();
+
+                        Assert.False(rtScene.LastLightTlasSkipped);
+                        Assert.True(rtScene.LastLightTlasUpdated);
+                    }
+
+                    var raw = new byte[outBytes];
+                    var got = false;
+                    for (var attempt = 0; attempt < 6; attempt++)
+                    {
+                        if (readback.TryRead(raw, out _)) { got = true; break; }
+                        var cmd = dev.BeginFrame();
+                        cmd.CompactPendingBlases();
+                        dev.EndFrame();
+                    }
+                    Assert.True(got, "Timed out waiting for LightTlas refit probe readback.");
+
+                    var results = MemoryMarshal.Cast<byte, ProbeResult>(raw);
+                    Assert.Equal(0u, results[0].Hit); // old position (0, 2, 0) is now clear
+                    Assert.Equal(1u, results[1].Hit); // new position (2.5, 2, 0) hits the refit box
+                    Assert.Equal(matNear, results[1].MaterialId); // RecordBuffer CustomIndex preserved across culling & refit
+                    Assert.InRange(results[1].HitT, 4.45f, 4.55f);
+
+                    // Adding a new in-range caster changes LightTlas topology and triggers a full rebuild.
+                    scene.OpaqueScene.AddInstance(Matrix4.CreateTranslation(-2.5f, 2f, 0f), boxMesh, matNear);
+                    {
+                        var cmd = dev.BeginFrame();
+                        scene.OpaqueScene.SyncToGpu(cmd);
+                        rtScene.MaintainBlases(cmd, in context);
+                        rtScene.BuildTlas(cmd, in context, lightShadows: true);
+                        dev.EndFrame();
+                    }
+                    Assert.False(rtScene.LastLightTlasSkipped);
+                    Assert.False(rtScene.LastLightTlasUpdated);
+                    Assert.Equal(3, rtScene.LightInstanceCount);
+                }
+                finally
+                {
+                    try { Directory.Delete(tempDir, recursive: true); } catch { }
+                }
+            }
+
+            AssertNoValidationWarningsOrErrors(sink);
+        }
+        finally
+        {
+            SundexEnvironment.VulkanValidation = previousValidation;
+        }
+    }
 }

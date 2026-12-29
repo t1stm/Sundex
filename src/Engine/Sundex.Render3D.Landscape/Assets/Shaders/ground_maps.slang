@@ -129,15 +129,15 @@ BareGround project(Sampler2D surface, Sampler2D color, float2 metres, float2 dx,
     plane.Dx = dx / GroundTile;
     plane.Dy = dy / GroundTile;
     Shifts shifts = shiftsAt(plane.Uv);
-    uint w, h;
-    surface.GetDimensions(w, h);
-    float mip = max(0.5 * log2(max(dot(plane.Dx, plane.Dx), dot(plane.Dy, plane.Dy))) + log2(float(w)), 0.0);
     float near = 1.0 - smoothstep(0.4 * ReliefEnd, ReliefEnd, distance);
-    float relief = depth / GroundTile * near;
     BareGround ground;
     ground.SunVisible = 1.0;
     if (near > 0.0)
     {
+        uint w, h;
+        surface.GetDimensions(w, h);
+        float mip = max(0.5 * log2(max(dot(plane.Dx, plane.Dx), dot(plane.Dy, plane.Dy))) + log2(float(w)), 0.0);
+        float relief = depth / GroundTile * near;
         // Follow the view down to where it meets the relief.
         float2 across = view.xy / max(view.z, 0.28) * relief;
         const float stride = 1.0 / 12.0;
@@ -219,7 +219,17 @@ public BareGround SampleSoil(float3 position, float3 dx, float3 dy, float3 norma
 
 public BareGround SampleRock(float3 position, float3 dx, float3 dy, float3 normal, float3 toCamera, float3 toSun, float distance)
 {
-    float3 weights = pow(max(abs(normal) - 0.25, 0.0), 3.0);
+    // When abs(normal.y) >= 0.91, X and Z triplanar weights are always below the 0.02 cutoff.
+    if (abs(normal.y) >= 0.91)
+    {
+        BareGround ground = project(RockSurface, RockColor, position.xz + 1.37, dx.xz, dy.xz, RockDepth,
+            float3(toCamera.xz, dot(toCamera, normal)), float3(toSun.xz, dot(toSun, normal)), distance);
+        ground.Normal = float3(ground.Normal.x, 0.0, ground.Normal.y);
+        return ground;
+    }
+
+    float3 w0 = max(abs(normal) - 0.25, 0.0);
+    float3 weights = w0 * w0 * w0;
     weights /= weights.x + weights.y + weights.z;
     BareGround sum = (BareGround)0;
     float3 bump = 0.0;

@@ -21,7 +21,7 @@ struct RtUpsamplePush
 [[vk::binding(2, 0)]] Sampler2D FullDepthTex;
 [[vk::binding(3, 0)]] Sampler2D FullNormalRoughnessTex;
 [[vk::binding(4, 0)]] Sampler2D HalfIndirectTex;
-[[vk::binding(5, 0)]] Sampler2D HalfDepthNormalTex;
+[[vk::binding(5, 0)]] Texture2D<uint2> HalfDepthNormalTex;
 [[vk::binding(6, 0)]] RWTexture2D<float4> OutFullIndirect;
 
 float3 WorldPos(int2 fullPx, float depth)
@@ -84,13 +84,14 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     for (int k = 0; k < 4; k++)
     {
         int2 hq = clamp(baseH + off[k], int2(0, 0), halfMax);
-        float4 hDN = HalfDepthNormalTex.Load(int3(hq, 0));
-        if (hDN.w <= 1e-6) continue;
+        uint2 hDN = HalfDepthNormalTex.Load(int3(hq, 0));
+        float hDepth = asfloat(hDN.y);
+        if (hDepth <= 1e-6) continue;
 
         int2 hFullPx = RtGatherFullPixel(hq, Push.FrameIndex, true, uint2(Push.FullWidth, Push.FullHeight));
-        float3 hPos = WorldPos(hFullPx, hDN.w);
+        float3 hPos = WorldPos(hFullPx, hDepth);
         float planeDist = abs(dot(hPos - fullPos, fullN));
-        float nDot = saturate(dot(fullN, hDN.rgb));
+        float nDot = saturate(dot(fullN, UnpackRtNormal(hDN.x)));
 
         float wDepth = exp(-planeDist / depthSigma);
         float wNormal = pow(nDot, 32.0);

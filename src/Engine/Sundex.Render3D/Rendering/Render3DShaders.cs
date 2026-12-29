@@ -11,10 +11,28 @@ internal sealed class Render3DShaders : IDisposable
 
     public Shader Depth { get; }
     public Shader DepthMesh { get; }
+    public Shader DepthOpaque { get; }
+    public Shader DepthOpaqueMesh { get; }
     public Shader DepthNormal { get; }
     public Shader DepthNormalMesh { get; }
     public Shader Forward { get; }
     public Shader ForwardMesh { get; }
+    public Shader VisVertex { get; }
+    public Shader VisMesh { get; }
+    public Shader VisClassify { get; }
+    public Shader VisBuildArgs { get; }
+    public Shader VisCompact { get; }
+    public Shader VisShadeGltf { get; }
+    public Shader VisClassifyMsaa { get; }
+    public Shader VisCompactMsaa { get; }
+    public Shader VisShadeGltfMsaa { get; }
+    public Shader VisComposite { get; }
+    public Shader VisCompositeEdges { get; }
+    public Shader VisVelocity { get; }
+    public Shader VisEmitGltf { get; }
+    public Shader VisEmitCustom { get; }
+    public Shader VisEmitGltfMsaa { get; }
+    public Shader VisEmitCustomMsaa { get; }
     public Shader Transparent { get; }
     public Shader TransparentRt { get; }
     public Shader Sky { get; }
@@ -52,10 +70,8 @@ internal sealed class Render3DShaders : IDisposable
     public Shader Tonemap { get; }
     public Shader RtDebug { get; }
     public Shader RtPathTracer { get; }
-    public Shader RtCacheSeed { get; }
-    public Shader RtCacheEvict { get; }
-    public Shader RtCacheUpdate { get; }
-    public Shader RtCacheBlocks { get; }
+    public Shader RtCacheSparseUpdate { get; }
+    public Shader RtCacheResolve { get; }
     public Shader RtFinalGather { get; }
     public Shader RtRestirGi { get; }
     public Shader RtPtRestir { get; }
@@ -86,10 +102,28 @@ internal sealed class Render3DShaders : IDisposable
         var noTask = taskShaders ? "" : "_notask";
         Depth = Load("depth");
         DepthMesh = Load("depth_mesh" + noTask);
+        DepthOpaque = Load("depth_opaque");
+        DepthOpaqueMesh = Load("depth_opaque_mesh" + noTask);
         DepthNormal = Load("depth_normal");
         DepthNormalMesh = Load("depth_normal_mesh" + noTask);
         Forward = Load("forward");
         ForwardMesh = Load("forward_mesh" + noTask);
+        VisVertex = Load("vis_vertex");
+        VisMesh = Load("vis_mesh" + noTask);
+        VisClassify = Load("vis_classify");
+        VisBuildArgs = Load("vis_build_args");
+        VisCompact = Load("vis_compact");
+        VisShadeGltf = Load("vis_shade_gltf");
+        VisClassifyMsaa = Load("vis_classify_msaa");
+        VisCompactMsaa = Load("vis_compact_msaa");
+        VisShadeGltfMsaa = Load("vis_shade_gltf_msaa");
+        VisComposite = Load("vis_composite");
+        VisCompositeEdges = Load("vis_composite_edges");
+        VisVelocity = Load("vis_velocity");
+        VisEmitGltf = Load("vis_emit_gltf");
+        VisEmitCustom = Load("vis_emit_custom");
+        VisEmitGltfMsaa = Load("vis_emit_gltf_msaa");
+        VisEmitCustomMsaa = Load("vis_emit_custom_msaa");
         Transparent = Load("transparent");
         TransparentRt = Load("transparent_rt");
         Sky = Load("sky");
@@ -126,10 +160,8 @@ internal sealed class Render3DShaders : IDisposable
         Tonemap = Load("tonemap");
         RtDebug = Load("r3d_rt_debug");
         RtPathTracer = Load("r3d_rt_pathtracer");
-        RtCacheSeed = Load("r3d_rt_cache_seed");
-        RtCacheEvict = Load("r3d_rt_cache_evict");
-        RtCacheUpdate = Load("r3d_rt_cache_update");
-        RtCacheBlocks = Load("r3d_rt_cache_blocks");
+        RtCacheSparseUpdate = Load("r3d_rt_cache_sparse_update");
+        RtCacheResolve = Load("r3d_rt_cache_resolve");
         RtFinalGather = Load("r3d_rt_final_gather");
         RtRestirGi = Load("r3d_rt_restir_gi");
         RtPtRestir = Load("r3d_rt_pt_restir");

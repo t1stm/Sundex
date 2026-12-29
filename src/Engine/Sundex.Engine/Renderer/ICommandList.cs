@@ -69,6 +69,10 @@ public interface ICommandList
     void CopyToReadback(GpuBuffer source, int sourceOffset, ReadbackBuffer destination, int byteCount);
     void FillBuffer(GpuBuffer buffer, int byteOffset, int byteCount, uint value);
 
+    /// <summary>Fills a color texture, as clearing an attachment does but also on the compute queue.</summary>
+    void ClearTexture(GPUTexture texture, Vector4 color) =>
+        throw new NotSupportedException("This backend can only clear attachments.");
+
     /// <summary>
     ///     Copies a region of the active target into the destination's level 0 at texel 0, 0, keeping the
     ///     target's contents and the pass state. The region uses top-left physical pixels, lies inside the
@@ -94,7 +98,9 @@ public interface ICommandList
 
 public readonly record struct ColorAttachment(
     GPUTexture Texture,
+    // In an integer format, each component as a whole number: above 2^24 only the ones that a float holds are exact.
     Vector4? Clear = null,
+    // The average of the samples, which integer formats don't have.
     GPUTexture? Resolve = null,
     int Mip = 0,
     int Layer = 0);

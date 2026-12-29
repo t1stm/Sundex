@@ -3,6 +3,7 @@ using OpenTK.Mathematics;
 using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.Buffers;
 using Sundex.Engine.Renderer.Scene;
+using Sundex.Engine.Renderer.Shaders;
 using Sundex.Engine.Renderer.Textures;
 using BufferUsage = Sundex.Engine.Renderer.Buffers.BufferUsage;
 
@@ -31,6 +32,9 @@ internal sealed class CullingPipeline3D : IDisposable
 
         /// <summary>The main camera's position and P11, which levels of detail are measured from in every view.</summary>
         public Vector4 LodCamera;
+
+        /// <summary>Where the sun's shadow cascades are read; casters whose shadow can't reach it are skipped.</summary>
+        public ShadowReceivers3D Receivers;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -39,13 +43,17 @@ internal sealed class CullingPipeline3D : IDisposable
         public uint BatchCount;
         public uint PairsPerGroup;
         public uint SecondBucket;
+        public uint Mode;
     }
+
+    private const int CullFinalizeGroupSize = 256;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct CullPush
     {
         public uint Mode;
         public uint InstanceCount;
+        public uint Cascade;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -53,6 +61,7 @@ internal sealed class CullingPipeline3D : IDisposable
     {
         public Vector2i DestinationSize;
         public Vector2i SourceSize;
+        public uint WriteCount;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -70,6 +79,7 @@ internal sealed class CullingPipeline3D : IDisposable
     // The (instance, meshlet) pairs a task group takes, or a mesh group without a task stage.
     private readonly uint _pairsPerGroup;
     private readonly ComputePipeline _cull;
+    private ComputePipeline? _cullMainView;
     private readonly ComputePipeline _cullFinalize;
     private readonly ComputePipeline _transparentSort;
     private readonly ComputePipeline _hizDepth;
@@ -79,6 +89,8 @@ internal sealed class CullingPipeline3D : IDisposable
     // One readback per frame in flight plus one, so a frame reads the statistics of the frame whose fence it waited on.
     private readonly ReadbackBuffer[] _statsReadback = [new(32), new(32), new(32)];
     private readonly bool[] _statsSlotValid = new bool[3];
+    private GpuOnlyBuffer? _finalizeBlocks;
+    private int _finalizeBlockCapacity;
     private int _visibilityCapacity;
     // Hi-Z pyramids of each frame's finished depth, alternating: one is written this frame, the other is last frame's.
     private readonly GPUTexture?[] _finalHiZ = new GPUTexture?[2];
@@ -130,14 +142,23 @@ internal sealed class CullingPipeline3D : IDisposable
     /// <summary>Whether this frame's history is a frozen one.</summary>
     public bool HistoryFrozen => FreezeHistory && HistoryHiZ is not null;
 
+    /// <summary>
+    ///     What the main view draws each opaque instance with this frame: its level of detail's batch in the high 24 bits, and
+    ///     how far that has taken the shape of the next level in the low 8. Holds only for instances in <see cref="Phase1" />
+    ///     or <see cref="Phase2" />, and is null unless <see cref="Prepare" /> was asked for it.
+    /// </summary>
+    public GpuOnlyBuffer? InstanceFrameMeta { get; private set; }
+
     public GpuOnlyBuffer PreviousVisibility => _visibility[_frame & 1]!;
     public GpuOnlyBuffer CurrentVisibility => _visibility[(_frame + 1) & 1]!;
 
     /// <summary>
     ///     Rebuilds the batches and lists for changed scenes and sizes the Hi-Z pyramid to the frame. With
-    ///     <paramref name="finalHiZ" />, also sizes the pyramid of the finished depth and makes last frame's the history.
+    ///     <paramref name="finalHiZ" />, also sizes the pyramid of the finished depth and makes last frame's the history. With
+    ///     <paramref name="instanceFrameMeta" />, the main view's culling fills <see cref="InstanceFrameMeta" />.
     /// </summary>
-    public void Prepare(ICommandList commands, Scene3DData scene, int width, int height, bool finalHiZ = false)
+    public void Prepare(ICommandList commands, Scene3DData scene, int width, int height, bool finalHiZ = false,
+        bool instanceFrameMeta = false)
     {
         _frame++;
         if (Opaque.Update(commands, scene.OpaqueScene, scene.MeshPool, scene.Materials, scene.Lods, transparent: false))
@@ -145,6 +166,7 @@ internal sealed class CullingPipeline3D : IDisposable
             Phase1.Resize(commands, Opaque, MeshShaders);
             Phase2.Resize(commands, Opaque, MeshShaders);
             foreach (var list in Cascades) list.Resize(commands, Opaque, MeshShaders);
+            EnsureFinalizeBlocks(Opaque.BatchCount);
         }
         // Transparent geometry always draws through the vertex path, sorted per-instance back-to-front.
         if (TransparentBatches.Update(commands, scene.TransparentScene, scene.MeshPool, scene.Materials, NoLods, transparent: true))
@@ -179,6 +201,7 @@ internal sealed class CullingPipeline3D : IDisposable
             }
             _visibilityCapacity = instances;
         }
+        PrepareInstanceFrameMeta(commands, instanceFrameMeta ? instances * sizeof(uint) : 0);
 
         // Power-of-two levels, so each level halves the one above exactly.
         var hizWidth = 1 << Math.Max(0, (int)Math.Log2(Math.Max(1, width)));
@@ -189,6 +212,16 @@ internal sealed class CullingPipeline3D : IDisposable
             HiZ = CreateHiZ(hizWidth, hizHeight);
         }
         PrepareFinalHiZ(finalHiZ, hizWidth, hizHeight);
+    }
+
+    private void PrepareInstanceFrameMeta(ICommandList commands, int bytes)
+    {
+        if (bytes > 0 && InstanceFrameMeta?.Capacity >= bytes) return;
+        InstanceFrameMeta?.Dispose();
+        InstanceFrameMeta = null;
+        if (bytes == 0) return;
+        InstanceFrameMeta = new GpuOnlyBuffer(BufferUsage.Storage, bytes);
+        commands.FillBuffer(InstanceFrameMeta, 0, bytes, 0);
     }
 
     private void PrepareFinalHiZ(bool wanted, int width, int height)
@@ -250,10 +283,15 @@ internal sealed class CullingPipeline3D : IDisposable
         Transparent.Reset(commands, TransparentBatches);
     }
 
-    public void Cull(ICommandList commands, int mode, GpuScene scene, SceneBatches batches, DrawList list, in CullData data)
+    public void Cull(ICommandList commands, int mode, GpuScene scene, SceneBatches batches, DrawList list, in CullData data,
+        uint cascade = 0u)
     {
         if (scene.InstanceCount == 0 || batches.BatchCount == 0) return;
-        commands.SetComputePipeline(_cull);
+        // Shadow cascades and transparent instances keep out of the main view's records.
+        var meta = mode is CullPhase1 or CullPhase2 ? InstanceFrameMeta : null;
+        commands.SetComputePipeline(meta is null
+            ? _cull
+            : _cullMainView ??= new ComputePipeline(_cull.Shader, default(ShaderConstants).With("WriteFrameMeta", true)));
         commands.PushUniforms(8, data);
         commands.SetStorageBuffer(2, scene.BoundsBuffer, writable: false);
         commands.SetStorageBuffer(3, batches.InstanceBatch, writable: false);
@@ -266,24 +304,78 @@ internal sealed class CullingPipeline3D : IDisposable
         commands.SetStorageBuffer(12, _stats, writable: true);
         commands.SetStorageBuffer(13, batches.LodSizes, writable: false);
         commands.SetStorageBuffer(14, scene.FlagBuffer, writable: false);
+        // The shader declares it either way, so what doesn't write it gets some other buffer.
+        commands.SetStorageBuffer(15, meta ?? CurrentVisibility, writable: true);
         commands.PushConstants(new CullPush
         {
             Mode = (uint)mode,
-            InstanceCount = (uint)scene.InstanceCount
+            InstanceCount = (uint)scene.InstanceCount,
+            Cascade = cascade
         });
         commands.Dispatch((scene.InstanceCount + 63) / 64);
 
         if (list.SortedPerInstance) return;
+        var batchCount = batches.BatchCount;
+        var blockCount = EnsureFinalizeBlocks(batchCount);
+        var pairsPerGroup = list.MeshPath ? _pairsPerGroup : 0u;
+        var secondBucket = (uint)batches.Buckets[1].First;
+
         commands.SetComputePipeline(_cullFinalize);
         commands.SetStorageBuffer(4, batches.Batches, writable: false);
         commands.SetStorageBuffer(5, batches.VertexTemplate, writable: false);
+        commands.SetStorageBuffer(6, _finalizeBlocks!, writable: true);
         commands.SetStorageBuffer(7, list.Commands!, writable: true);
         commands.SetStorageBuffer(10, list.Counters!, writable: true);
+
+        if (blockCount == 1)
+        {
+            commands.PushConstants(new CullFinalizePush
+            {
+                BatchCount = (uint)batchCount,
+                PairsPerGroup = pairsPerGroup,
+                SecondBucket = secondBucket,
+                Mode = 0u
+            });
+            commands.Dispatch(1);
+            return;
+        }
+
         commands.PushConstants(new CullFinalizePush
         {
-            BatchCount = (uint)batches.BatchCount, PairsPerGroup = list.MeshPath ? _pairsPerGroup : 0u, SecondBucket = (uint)batches.Buckets[1].First
+            BatchCount = (uint)batchCount,
+            PairsPerGroup = pairsPerGroup,
+            SecondBucket = secondBucket,
+            Mode = 1u
         });
-        commands.Dispatch((batches.BatchCount + 63) / 64);
+        commands.Dispatch(blockCount);
+
+        commands.PushConstants(new CullFinalizePush
+        {
+            BatchCount = (uint)batchCount,
+            PairsPerGroup = pairsPerGroup,
+            SecondBucket = secondBucket,
+            Mode = 2u
+        });
+        commands.Dispatch(1);
+
+        commands.PushConstants(new CullFinalizePush
+        {
+            BatchCount = (uint)batchCount,
+            PairsPerGroup = pairsPerGroup,
+            SecondBucket = secondBucket,
+            Mode = 3u
+        });
+        commands.Dispatch(blockCount);
+    }
+
+    private int EnsureFinalizeBlocks(int batchCount)
+    {
+        var blockCount = Math.Max(1, (batchCount + CullFinalizeGroupSize - 1) / CullFinalizeGroupSize);
+        if (_finalizeBlocks is not null && blockCount <= _finalizeBlockCapacity) return blockCount;
+        _finalizeBlocks?.Dispose();
+        _finalizeBlockCapacity = blockCount;
+        _finalizeBlocks = new GpuOnlyBuffer(BufferUsage.Storage, blockCount * 2 * sizeof(uint));
+        return blockCount;
     }
 
     public void SortTransparents(ICommandList commands, int maxInstances)
@@ -347,25 +439,39 @@ internal sealed class CullingPipeline3D : IDisposable
     /// <summary>Builds <paramref name="hiz" />, a pyramid as <see cref="Prepare" /> sizes them, from <paramref name="depth" />.</summary>
     public void BuildHiZ(ICommandList commands, GPUTexture depth, GPUTexture hiz)
     {
+        var maxMip = hiz.MipLevels - 1;
+        var firstWriteCount = Math.Min(6, hiz.MipLevels);
+
         commands.SetComputePipeline(_hizDepth);
         commands.SetTexture(2, depth, Sampler.NearestClamp);
-        commands.SetStorageTexture(3, hiz, 0);
+        for (var i = 0; i < 6; i++)
+            commands.SetStorageTexture(3 + i, hiz, Math.Min(i, maxMip));
         commands.PushConstants(new HiZPush
         {
             DestinationSize = new Vector2i(hiz.Width, hiz.Height),
-            SourceSize = new Vector2i(depth.Width, depth.Height)
+            SourceSize = new Vector2i(depth.Width, depth.Height),
+            WriteCount = (uint)firstWriteCount
         });
-        commands.Dispatch((hiz.Width + 7) / 8, (hiz.Height + 7) / 8);
+        commands.Dispatch((hiz.Width + 31) / 32, (hiz.Height + 31) / 32);
+
+        if (hiz.MipLevels <= firstWriteCount) return;
 
         commands.SetComputePipeline(_hizReduce);
-        for (var mip = 1; mip < hiz.MipLevels; mip++)
+        for (var srcMip = firstWriteCount - 1; srcMip < maxMip; srcMip += 5)
         {
-            var source = new Vector2i(Math.Max(1, hiz.Width >> (mip - 1)), Math.Max(1, hiz.Height >> (mip - 1)));
-            var destination = new Vector2i(Math.Max(1, hiz.Width >> mip), Math.Max(1, hiz.Height >> mip));
-            commands.SetStorageTexture(2, hiz, mip - 1);
-            commands.SetStorageTexture(3, hiz, mip);
-            commands.PushConstants(new HiZPush { DestinationSize = destination, SourceSize = source });
-            commands.Dispatch((destination.X + 7) / 8, (destination.Y + 7) / 8);
+            var writeCount = Math.Min(5, maxMip - srcMip);
+            var source = new Vector2i(Math.Max(1, hiz.Width >> srcMip), Math.Max(1, hiz.Height >> srcMip));
+            var destination = new Vector2i(Math.Max(1, hiz.Width >> (srcMip + 1)), Math.Max(1, hiz.Height >> (srcMip + 1)));
+            commands.SetStorageTexture(2, hiz, srcMip);
+            for (var i = 0; i < 5; i++)
+                commands.SetStorageTexture(3 + i, hiz, Math.Min(srcMip + 1 + i, maxMip));
+            commands.PushConstants(new HiZPush
+            {
+                DestinationSize = destination,
+                SourceSize = source,
+                WriteCount = (uint)writeCount
+            });
+            commands.Dispatch((destination.X + 15) / 16, (destination.Y + 15) / 16);
         }
     }
 
@@ -421,6 +527,8 @@ internal sealed class CullingPipeline3D : IDisposable
         Transparent.Dispose();
         foreach (var list in Cascades) list.Dispose();
         foreach (var buffer in _visibility) buffer?.Dispose();
+        _finalizeBlocks?.Dispose();
+        InstanceFrameMeta?.Dispose();
         _stats.Dispose();
         foreach (var readback in _statsReadback) readback.Dispose();
         HiZ?.Dispose();

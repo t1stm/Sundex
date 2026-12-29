@@ -93,7 +93,9 @@ public static class CookedSceneLoader
                 BaseColorTex = LoadTexture(cooked.BaseColorTexture, srgb: true),
                 NormalTex = LoadTexture(cooked.NormalTexture, srgb: false),
                 MrTex = LoadTexture(cooked.MetallicRoughnessTexture, srgb: false),
-                EmissiveTex = LoadTexture(cooked.EmissiveTexture, srgb: true)
+                EmissiveTex = LoadTexture(cooked.EmissiveTexture, srgb: true),
+                HeightTex = LoadTexture(cooked.HeightTexture, srgb: false),
+                HeightDepth = cooked.HeightDepth
             };
         }
 
@@ -113,8 +115,8 @@ public static class CookedSceneLoader
             submeshes.Add(new LoadedSubmesh(handle, materialBase + (uint)index, transparent,
                 merged && !transparent ? records.Length - index : 1));
 
-            if (!merged && index < records.Length && mesh.Materials[index] is { AlphaMode: CookedAlphaMode.Opaque, HeightTexture: { } height } cooked)
-                scene.Reliefs.Add(handle, mesh, s, LoadTexture(height, srgb: false), cooked.HeightDepth);
+            if (!merged && index < records.Length && records[index].HeightTex != 0 && mesh.Materials[index] is { AlphaMode: CookedAlphaMode.Opaque } cooked)
+                scene.Reliefs.Add(handle, mesh, s, records[index].HeightTex, cooked.HeightDepth);
 
             if (transparent || extraLods.Length == 0) continue;
             var prev = handle;

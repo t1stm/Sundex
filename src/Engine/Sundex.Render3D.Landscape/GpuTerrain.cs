@@ -4,6 +4,7 @@ using Sundex.Engine.AssetManagement.Helpers;
 using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.Buffers;
 using Sundex.Engine.Renderer.RayTracing;
+using Sundex.Engine.Renderer.Shaders;
 using Sundex.Engine.Renderer.Textures;
 using Sundex.Render3D.Landscape.Levels;
 using Sundex.Render3D;
@@ -184,6 +185,8 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
     private readonly Pipeline _depthOnlyPipeline;
     private readonly Pipeline _shadowPipeline;
     private readonly LitPipeline _forwardPipeline;
+    private readonly Pipeline _visPipeline;
+    private readonly VisPipelines _visCompute;
     private readonly GroundMaps _ground;
 
     // Lazy-initialized RT terrain BLAS LRU state (zero allocation when RT unsupported or disabled).
@@ -284,12 +287,20 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
         var depthOnlyShader = _shaders.GetOrLoad("Assets/Shaders/terrain_depth_only");
         var forwardShader = _shaders.GetOrLoad("Assets/Shaders/terrain_forward");
 
+        _visCompute = new VisPipelines(_shaders, "Assets/Shaders/terrain_vis");
+
         _depthPipeline = new Pipeline(new PipelineDescription(depthShader, [], BlendMode.Opaque)
         {
             Depth = new DepthState(Test: true, Write: true, Compare: CompareOp.GreaterOrEqual),
             Raster = new RasterState(CullMode.Back)
         });
         _depthOnlyPipeline = new Pipeline(new PipelineDescription(depthOnlyShader, [], BlendMode.Opaque)
+        {
+            Depth = new DepthState(Test: true, Write: true, Compare: CompareOp.GreaterOrEqual),
+            Raster = new RasterState(CullMode.Back)
+        });
+        var visShader = _shaders.GetOrLoad(Groups.HasMeshShaders ? "Assets/Shaders/terrain_vis_mesh" : "Assets/Shaders/terrain_vis_vertex");
+        _visPipeline = new Pipeline(new PipelineDescription(visShader, [], BlendMode.Opaque)
         {
             Depth = new DepthState(Test: true, Write: true, Compare: CompareOp.GreaterOrEqual),
             Raster = new RasterState(CullMode.Back)
@@ -696,7 +707,12 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
         warmer.Compute(_clipmapPipeline);
         warmer.Compute(_bakeVertices);
         if (_rtEmitPipeline is not null) warmer.Compute(_rtEmitPipeline);
-        warmer.Forward(_forwardPipeline);
+        if (!warmer.VisBuffer || !VisBuffer)
+        {
+            warmer.Forward(_forwardPipeline);
+            return;
+        }
+        _visCompute.Warm(warmer);
     }
 
     public void Prepare(ICommandList cmd, in Render3DContext ctx)
@@ -879,6 +895,43 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
         DrawTiles(cmd, ctx, _forwardPipeline.For(ctx), _cameraTileBuffer, 0, _cameraTileCount, NoCascade, bindSplat: true);
     }
 
+    /// <summary>Whether the visibility buffer takes the terrain, for tests and timings.</summary>
+    internal bool VisBuffer { get; set; } = true;
+
+    bool ICustomGeometry3D.SupportsVisBuffer => VisBuffer;
+
+    public void DrawVisBuffer(ICommandList cmd, in Render3DContext ctx)
+    {
+        if (_cameraTileCount <= 0) return;
+        DrawTiles(cmd, ctx, _visPipeline, _cameraTileBuffer, 0, _cameraTileCount, NoCascade, bindSplat: false);
+    }
+
+    public void EmitVisNormals(ICommandList cmd, in Render3DContext ctx, in VisBufferContext pixels) => DispatchVis(cmd, ctx, pixels, emit: true);
+
+    public void ShadeVisBuffer(ICommandList cmd, in Render3DContext ctx, in VisBufferContext pixels) => DispatchVis(cmd, ctx, pixels, emit: false);
+
+    private void DispatchVis(ICommandList cmd, in Render3DContext ctx, in VisBufferContext pixels, bool emit)
+    {
+        if (_cameraTileCount <= 0) return;
+        var multisampled = pixels.EdgeWorklist is not null;
+        for (var edges = 0; edges < (multisampled ? 2 : 1); edges++)
+        {
+            cmd.SetComputePipeline(_visCompute.Get(emit, multisampled, edges == 1, ctx.Scene.Probes.Count > 0, pixels.ReusePrepassNR));
+            cmd.SetStorageBuffer(10, _cameraTileBuffer, writable: false);
+            BindGround(cmd, ctx, _cameraTileCount);
+            if (!emit) BindSurface(cmd);
+            cmd.SetStorageTexture(15, (emit ? pixels.NormalRoughness : pixels.Color)!);
+            cmd.SetStorageTexture(20, pixels.Velocity);
+            cmd.SetTexture(28, pixels.Ids, Sampler.NearestClamp);
+            cmd.SetStorageBuffer(29, edges == 1 ? pixels.EdgeWorklist! : pixels.Worklist, writable: false);
+            cmd.SetStorageBuffer(30, pixels.Dispatches, writable: false);
+            if (multisampled && emit) cmd.SetStorageTexture(31, pixels.DominantDepth!);
+            else if (multisampled) cmd.SetStorageBuffer(31, pixels.EdgePool!, writable: true);
+            cmd.PushConstants(ctx.ViewProjection);
+            pixels.Dispatch(cmd, VisKind.Terrain, edges == 1);
+        }
+    }
+
     private void DrawTiles(
         ICommandList cmd,
         in Render3DContext ctx,
@@ -895,21 +948,24 @@ public sealed class GpuTerrain : ICustomGeometry3D, IRtGeometryProvider, IDispos
         cmd.SetStorageBuffer(10, buffer, writable: false);
         BindGround(cmd, ctx, tileCount);
         cmd.SetStorageBuffer(30, _bakedVertices, writable: false);
-        if (bindSplat)
-        {
-            var wind = _wind.CurrentParams;
-            cmd.PushUniforms(12, in wind);
-            cmd.SetTexture(13, _wind.Cascade0Texture, Sampler.LinearMipmapRepeat);
-            cmd.SetTexture(14, _wind.Cascade1Texture, Sampler.LinearMipmapRepeat);
-            cmd.SetTexture(17, SplatAtlas, Sampler.LinearMipmapRepeat);
-            cmd.SetTexture(19, VistaAtlas, Sampler.LinearMipmapRepeat);
-            LevelGpu.Bind(cmd);
-            var material = GroundMaterial;
-            cmd.PushUniforms(18, in material);
-            _ground.Bind(cmd);
-        }
+        if (bindSplat) BindSurface(cmd);
         cmd.PushConstants(in push);
         Groups.GroundTile.Draw(cmd, tileCount);
+    }
+
+    // What the shading of the ground needs besides BindGround's.
+    private void BindSurface(ICommandList cmd)
+    {
+        var wind = _wind.CurrentParams;
+        cmd.PushUniforms(12, in wind);
+        cmd.SetTexture(13, _wind.Cascade0Texture, Sampler.LinearMipmapRepeat);
+        cmd.SetTexture(14, _wind.Cascade1Texture, Sampler.LinearMipmapRepeat);
+        cmd.SetTexture(17, SplatAtlas, Sampler.LinearMipmapRepeat);
+        cmd.SetTexture(19, VistaAtlas, Sampler.LinearMipmapRepeat);
+        LevelGpu.Bind(cmd);
+        var material = GroundMaterial;
+        cmd.PushUniforms(18, in material);
+        _ground.Bind(cmd);
     }
 
     private void BindGround(ICommandList cmd, in Render3DContext ctx, int tileCount)

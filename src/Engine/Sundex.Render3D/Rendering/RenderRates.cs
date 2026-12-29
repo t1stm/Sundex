@@ -47,9 +47,6 @@ internal static class RenderRates
     public const float SmallestCasterTexels = 1f;
     public const float SmallestObjectPixels = 1.5f;
 
-    /// <summary>The surfaces on screen enter the radiance cache once in this many frames.</summary>
-    public const int CacheSeedFrames = 2;
-
     /// <summary>
     ///     The difference, of a displayed range of 0 to 1, up to which <see cref="ReferenceRenderer3D.VariableRateShading" />
     ///     lets pixels share a color. Higher is faster and blurs more.

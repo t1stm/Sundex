@@ -26,7 +26,9 @@ public unsafe partial class VkGraphicsDevice
         PhysicalDevice = candidate.Device;
         GraphicsFamily = candidate.GraphicsFamily;
         _usesSubmitFences = NeedsSubmitFences(candidate.Device);
-        HasAsyncComputeQueue = candidate.ComputeFamily.HasValue && !_usesSubmitFences && !DisabledFeatures.Contains("async-compute");
+        // Only on request, as resources that two queues share can cost older GPUs their image compression.
+        HasAsyncComputeQueue = candidate.ComputeFamily.HasValue && !_usesSubmitFences && !DisabledFeatures.Contains("async-compute")
+                               && (_requirements.HasFlag(DeviceRequirements.AsyncCompute) || SundexEnvironment.AsyncCompute);
         ComputeFamily = HasAsyncComputeQueue ? candidate.ComputeFamily!.Value : GraphicsFamily;
         GraphicsSupportsTimestamps = candidate.GraphicsSupportsTimestamps;
         ComputeSupportsTimestamps = HasAsyncComputeQueue && candidate.ComputeSupportsTimestamps;
@@ -234,6 +236,9 @@ public unsafe partial class VkGraphicsDevice
             SupportsDebug = SupportsDebugUtils,
             Supports3D = _requirements.HasFlag(DeviceRequirements.Renderer3D),
             SupportsMeshShaders = MeshShadersEnabled,
+            SupportsPrimitiveId = PrimitiveIdEnabled,
+            SupportsSampleShading = SampleShadingEnabled,
+            SupportsMultisampledIds = props.limits.standardSampleLocations != 0 && CanMultisample(VkFormat.FormatR32g32Uint),
             SupportsTaskShaders = MeshShadersEnabled && !DisabledFeatures.Contains("task-shader"),
             SupportsRayQuery = RayQueryEnabled,
             SupportsAsyncCompute = HasAsyncComputeQueue,
@@ -248,6 +253,16 @@ public unsafe partial class VkGraphicsDevice
 
         _logger.Information("Vulkan device: {Renderer} ({Version}), 1.4={Is14}, divisor={Divisor}, budget={Budget}, taskShaders={TaskShaders}, rayQuery={RayQuery}, omm={Omm}, wave={Wave}, shadingRate={ShadingRate}, pushDescriptors={PushDescriptors}, blockCompression={BlockCompression}",
             Capabilities.Renderer, Capabilities.Version, candidate.Is14, SupportsDivisor, SupportsMemoryBudget, Capabilities.SupportsTaskShaders, RayQueryEnabled, OpacityMicromapEnabled, Capabilities.ComputeSubgroupSize, ShadingRateEnabled, !PoolsDescriptors, SamplesBlocks);
+    }
+
+    // Whether color targets of the format can have 4 samples that shaders read, created as VkTextureResource does.
+    private bool CanMultisample(VkFormat format)
+    {
+        VkImageFormatProperties properties;
+        var result = Vk.GetPhysicalDeviceImageFormatProperties(PhysicalDevice, format, VkImageType.ImageType2D, VkImageTiling.ImageTilingOptimal,
+            VkImageUsageFlagBits.ImageUsageColorAttachmentBit | VkImageUsageFlagBits.ImageUsageSampledBit
+            | VkImageUsageFlagBits.ImageUsageTransferSrcBit | VkImageUsageFlagBits.ImageUsageTransferDstBit, 0, &properties);
+        return result == VkResult.Success && properties.sampleCounts.HasFlag(VkSampleCountFlagBits.SampleCount4Bit);
     }
 
     private int PickComputeSubgroupSize()

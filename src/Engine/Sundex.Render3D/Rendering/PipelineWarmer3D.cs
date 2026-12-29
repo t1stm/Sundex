@@ -13,8 +13,19 @@ public readonly struct PipelineWarmer3D
     private readonly bool _upscaling;
     private readonly AttachmentSignature _forward;
 
-    internal PipelineWarmer3D(IGraphicsDevice device, Scene3DData scene, int samples, bool shadingRate, bool simpleShading, bool upscaling)
+    /// <summary>
+    ///     <see cref="ReferenceRenderer3D.VisBufferActive" />: geometry that supports it is shaded by
+    ///     <see cref="ICustomGeometry3D.ShadeVisBuffer" /> instead of <see cref="ICustomGeometry3D.DrawForward" />.
+    /// </summary>
+    public bool VisBuffer { get; }
+
+    public bool Multisampled { get; }
+    public bool LightProbes => _scene.Probes.Count > 0;
+
+    internal PipelineWarmer3D(IGraphicsDevice device, Scene3DData scene, int samples, bool shadingRate, bool simpleShading, bool upscaling, bool visBuffer)
     {
+        VisBuffer = visBuffer;
+        Multisampled = samples > 1;
         _device = device;
         _scene = scene;
         _simpleShading = simpleShading;

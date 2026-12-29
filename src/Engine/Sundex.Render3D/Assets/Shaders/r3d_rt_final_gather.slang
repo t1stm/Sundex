@@ -42,12 +42,23 @@ struct RtRestirInfo
 [[vk::binding(13, 0)]] ConstantBuffer<RtRestirInfo> Restir;
 [[vk::binding(14, 0)]] StructuredBuffer<RtGiReservoir> PrevReservoirs;
 [[vk::binding(15, 0)]] RWStructuredBuffer<RtGiReservoir> OutReservoirs;
-[[vk::binding(16, 0)]] Sampler2D PrevDepthNormalTex; // the denoiser's
+[[vk::binding(16, 0)]] Texture2D<uint2> PrevDepthNormalTex; // the denoiser's
+
+// SHaRC Phase 2 path-driven deposit buffers (CellData stays strictly read-only via Frame.RtCacheCellAddr).
+[SpecializationConstant] const bool SharcDeposit = false;
+[[vk::binding(17, 0)]] RWStructuredBuffer<uint> HashKeyLo;
+[[vk::binding(18, 0)]] RWStructuredBuffer<uint> HashKeyHi;
+[[vk::binding(19, 0)]] RWStructuredBuffer<uint2> CellCoords;
+[[vk::binding(20, 0)]] RWStructuredBuffer<uint> CellLastUsed;
+[[vk::binding(21, 0)]] RWStructuredBuffer<SharcAccumUint4> AccumBounce;
+[[vk::binding(22, 0)]] RWStructuredBuffer<SharcAccumUint4> AccumDirect;
+[[vk::binding(23, 0)]] RWStructuredBuffer<SharcAccumInt4> AccumGuides;
+[[vk::binding(24, 0)]] RWStructuredBuffer<SharcAccumInt4> AccumGradients;
 
 // The sun's shadows at ray hits: from the shadow map, or traced.
 [SpecializationConstant] const bool UseShadowMap = false;
 
-// As in r3d_rt_cache_update. The denoiser limits what a single ray does to the picture.
+// As in r3d_rt_cache_sparse_update. The denoiser limits what a single ray does to the picture.
 static const float MaxRayRadiance = 64.0;
 static const float MaxGlow = 10.0;
 
@@ -67,10 +78,26 @@ struct RtFinalGatherPush
     uint     HalfRes;
     float    RayTMax;
     uint     RayCount;
-    uint     Pad1;
-    uint     Pad2;
+    uint     SharcFlags; // bit 0: Guides, bit 1: Gradients, bit 2: DiscreteToggle, bit 3: TightStride, bit 4: DropStale
+    float    DeltaTime;
 };
 [[vk::push_constant]] ConstantBuffer<RtFinalGatherPush> Push;
+
+float3 ClampGatherRadiance(float3 rad)
+{
+    if (any(isnan(rad)) || any(isinf(rad)))
+        return float3(0.0);
+    rad = max(rad, float3(0.0));
+    float luma = RtLuminance(rad);
+    return luma > MaxRayRadiance ? rad * (MaxRayRadiance * rcp(luma)) : rad;
+}
+
+float GatherRand01(inout uint state)
+{
+    state = state * 747796405u + 2891336453u;
+    uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
+    return float(((word >> 22u) ^ word) >> 8u) * (1.0 / 16777216.0);
+}
 
 float3 SampleCosineHemisphere(float3 n, float u1, float u2)
 {
@@ -93,45 +120,96 @@ bool LookupCacheDirectBda(uint slot, out float3 radiance)
 
 bool LookupCacheBounceBda(float3 worldPos, float3 normal, float3 camPos, out float3 radiance, out uint slot)
 {
-    slot = 0xFFFFFFFFu;
-    if (Frame.RtCacheKeyLoAddr == 0ull || Frame.RtCacheKeyHiAddr == 0ull || Frame.RtCacheCellAddr == 0ull)
+    float sampleCount;
+    return RtCacheLookupBda(Frame.RtCacheKeyLoAddr, Frame.RtCacheKeyHiAddr, Frame.RtCacheCellAddr,
+        worldPos, normal, camPos, radiance, sampleCount, slot);
+}
+
+// Traces one cosine-weighted secondary bounce from v1 -> v2 (only on 1-in-16 update pixels) so off-screen walls
+// and multi-bounce corners keep receiving fresh bounce deposits without needing RT_CacheSparseUpdate.
+float3 TraceTerminalBounce(
+    float3 origin,
+    float3 normal,
+    float3 camPos,
+    float coneStart,
+    bool dropStale,
+    inout uint rng,
+    out float3 outDir)
+{
+    outDir = SampleCosineHemisphere(normal, GatherRand01(rng), GatherRand01(rng));
+    RtClosestHit hitInfo;
+    if (Push.RecordCount == 0u || !TraceRtClosestHit(
+            SceneTlas, RtRecords, Push.RecordCount, Materials,
+            origin, outDir, 0.001, Push.RayTMax > 0.0 ? Push.RayTMax : 180.0,
+            RT_MASK_ALL, hitInfo, RAY_FLAG_NONE, true))
     {
-        radiance = float3(0.0);
-        return false;
+        return ClampGatherRadiance(EvaluateRtSkyMiss(outDir, Frame, SkyLut, Push.AtmosphereEnabled != 0u, false));
     }
 
-    float dist = length(worldPos - camPos);
-    if (dist > RT_CACHE_FADE_END + 8.0)
+    RtHitSurface hit = FetchHitSurface(RtRecords[hitInfo.RecordIndex], hitInfo, Materials, coneStart + hitInfo.T * 0.25, false);
+    hit.Emissive = min(hit.Emissive, float3(MaxGlow));
+
+    float3 V = -outDir;
+    float3 geoN = dot(hit.GeoNormal, V) < 0.0 ? -hit.GeoNormal : hit.GeoNormal;
+    float3 N = dot(hit.Normal, geoN) < 0.0 ? -hit.Normal : hit.Normal;
+    bool thin = (hit.Flags & RT_FLAG_THIN_TRANSMISSIVE) != 0u && any(hit.TransmissionAlbedo > 0.0);
+    float3 diffuseAlbedo = hit.Albedo * (1.0 - hit.Metallic);
+
+    bool stale = dropStale && RtLightChangeFrames(Changes, hit.WorldPos, 8.0, max(Push.DeltaTime, 1e-4)) <= 1.05;
+
+    float3 bounce = float3(0.0);
+    float3 cacheFront, directFront;
+    uint hitSlot;
+    bool found = LookupCacheBounceBda(hit.WorldPos, N, camPos, cacheFront, hitSlot);
+    bool cached = !stale && CacheDirectLight && hit.Metallic <= 0.25
+        && !RtLightChangeNear(Changes, hit.WorldPos, 0.5) && LookupCacheDirectBda(hitSlot, directFront);
+    float3 direct = cached ? hit.Emissive + directFront * diffuseAlbedo : float3(0.0);
+
+    if (found && !stale)
     {
-        radiance = float3(0.0);
-        return false;
+        float3 dampAlbedo = hit.Kind == RT_KIND_TREE_LEAF ? diffuseAlbedo * 0.85 : diffuseAlbedo;
+        bounce += cacheFront * dampAlbedo;
     }
 
-    uint lod = RtCacheComputeLod(dist);
-    if (RtCacheProbeBda(Frame.RtCacheKeyLoAddr, Frame.RtCacheKeyHiAddr, Frame.RtCacheCellAddr,
-            worldPos, normal, lod, radiance, slot))
-        return true;
+    if (thin)
+    {
+        float3 cacheBack, directBack;
+        uint backSlot;
+        bool foundBack = LookupCacheBounceBda(hit.WorldPos, -N, camPos, cacheBack, backSlot);
+        if (cached)
+        {
+            cached = LookupCacheDirectBda(backSlot, directBack);
+            if (cached) direct += directBack * hit.TransmissionAlbedo;
+        }
+        if (foundBack && !stale)
+            bounce += cacheBack * (hit.TransmissionAlbedo * 0.72);
+    }
 
-    if (lod < RT_CACHE_MAX_LOD &&
-        RtCacheProbeBda(Frame.RtCacheKeyLoAddr, Frame.RtCacheKeyHiAddr, Frame.RtCacheCellAddr,
-            worldPos, normal, lod + 1u, radiance, slot))
-        return true;
+    if (!cached)
+    {
+        direct = EvaluateDirectHitRadianceWithShadowMap<1>(
+            hit, outDir, Frame, SceneTlas, RtRecords, Push.RecordCount,
+            Materials, LightBounds, LightShades, LightGrid, ShadowMap, UseShadowMap);
+    }
 
-    if (lod > 0u &&
-        RtCacheProbeBda(Frame.RtCacheKeyLoAddr, Frame.RtCacheKeyHiAddr, Frame.RtCacheCellAddr,
-            worldPos, normal, lod - 1u, radiance, slot))
-        return true;
-
-    radiance = float3(0.0);
-    return false;
+    return ClampGatherRadiance(direct + bounce);
 }
 
 // The light that one ray brings back, and how far it got.
-float3 TraceGatherRay(float3 origin, float3 rayDir, float rayTMax, float3 camPos, out float hitT, out float3 hitNormal)
+// When SharcDeposit && doDeposit, traces a 2nd bounce from hit 1 and back-propagates into v1 and v0.
+float3 TraceGatherRay(
+    float3 primaryPos, float3 primaryN, bool primaryFoliage, bool doDeposit, inout uint sharcRng,
+    float3 origin, float3 rayDir, float rayTMax, float3 camPos, float viewDist, out float hitT, out float3 hitNormal)
 {
     float3 rayRad = float3(0.0);
     hitT = rayTMax;
     hitNormal = -rayDir;
+
+    bool deposit = SharcDeposit && doDeposit;
+    bool dropStale = (Push.SharcFlags & 16u) != 0u && Changes.Count.x > 0u;
+    bool doGuides = (Push.SharcFlags & 1u) != 0u;
+    bool doGradients = (Push.SharcFlags & 2u) != 0u;
+    bool forceCoarse = (Push.SharcFlags & 4u) != 0u;
 
     RtClosestHit hitInfo;
     if (Push.RecordCount > 0u && TraceRtClosestHit(
@@ -141,7 +219,9 @@ float3 TraceGatherRay(float3 origin, float3 rayDir, float rayTMax, float3 camPos
     {
         hitT = hitInfo.T;
         RtGeometryRecord rec = RtRecords[hitInfo.RecordIndex];
-        RtHitSurface hit = FetchHitSurface(rec, hitInfo, Materials);
+        float pixelAngle = (Push.HalfRes != 0u ? 4.0 : 2.0) / max(Frame.ScreenProj.y * Frame.ScreenProj.w, 1.0);
+        float coneWidth = pixelAngle * (viewDist + hitInfo.T) + 0.25 * hitInfo.T;
+        RtHitSurface hit = FetchHitSurface(rec, hitInfo, Materials, coneWidth);
         hit.Emissive = min(hit.Emissive, float3(MaxGlow));
 
         float3 V = -rayDir;
@@ -149,44 +229,110 @@ float3 TraceGatherRay(float3 origin, float3 rayDir, float rayTMax, float3 camPos
         float3 hitN = dot(hit.Normal, geoN) < 0.0 ? -hit.Normal : hit.Normal;
         hitNormal = geoN;
 
-        // Multi-bounce termination into the Phase 5 world-space radiance cache (stored in E/Pi units).
-        float3 bounce = float3(0.0);
         float3 diffuseAlbedo = hit.Albedo * (1.0 - hit.Metallic);
-        float3 cacheFront, directFront;
-        uint slot;
-        if (LookupCacheBounceBda(hit.WorldPos, hitN, camPos, cacheFront, slot))
-            bounce += cacheFront * diffuseAlbedo;
-        bool cached = CacheDirectLight && !RtLightChangeNear(Changes, hit.WorldPos, 0.5)
-            && LookupCacheDirectBda(slot, directFront);
-        float3 direct = cached ? hit.Emissive + directFront * diffuseAlbedo : float3(0.0);
+        bool thin = (hit.Flags & RT_FLAG_THIN_TRANSMISSIVE) != 0u && any(hit.TransmissionAlbedo > 0.0);
+        bool stale = dropStale && RtLightChangeFrames(Changes, hit.WorldPos, 8.0, max(Push.DeltaTime, 1e-4)) <= 1.05;
 
-        if ((hit.Flags & RT_FLAG_THIN_TRANSMISSIVE) != 0u && any(hit.TransmissionAlbedo > 0.0))
+        if (deposit)
         {
-            float3 cacheBack, directBack;
-            if (LookupCacheBounceBda(hit.WorldPos, -hitN, camPos, cacheBack, slot))
-                bounce += cacheBack * hit.TransmissionAlbedo;
-            cached = cached && LookupCacheDirectBda(slot, directBack);
-            if (cached) direct += directBack * hit.TransmissionAlbedo;
-        }
+            float3 directIrrad1 = float3(0.0);
+            bool hasDirect1 = false;
+            float3 direct1;
+            if (CacheDirectLight && !thin && hit.Metallic <= 0.25)
+            {
+                directIrrad1 = ClampGatherRadiance(EvaluateDirectHitRadianceWithShadowMap<1>(
+                    MakeRtCellSurface(hit.WorldPos, hitN, RtIsTree(hit.Kind)), -hitN,
+                    Frame, SceneTlas, RtRecords, Push.RecordCount,
+                    Materials, LightBounds, LightShades, LightGrid, ShadowMap, UseShadowMap));
+                direct1 = hit.Emissive + directIrrad1 * diffuseAlbedo;
+                hasDirect1 = true;
+            }
+            else
+            {
+                direct1 = EvaluateDirectHitRadianceWithShadowMap<1>(
+                    hit, rayDir, Frame, SceneTlas, RtRecords, Push.RecordCount,
+                    Materials, LightBounds, LightShades, LightGrid, ShadowMap, UseShadowMap);
+            }
 
-        if (!cached)
+            float3 d1;
+            float3 L2 = TraceTerminalBounce(hit.WorldPos + geoN * 0.02, hitN, camPos, coneWidth, dropStale, sharcRng, d1);
+            SharcDepositVertex(
+                HashKeyLo, HashKeyHi, CellCoords, CellLastUsed,
+                AccumBounce, AccumDirect, AccumGuides, AccumGradients,
+                hit.WorldPos, hitN, camPos, Push.FrameIndex,
+                L2, true, d1, directIrrad1, hasDirect1,
+                SHARC_CELL_FLAG_TLAS, doGuides, doGradients, CacheDirectLight, forceCoarse, false);
+
+            float3 dampAlbedo = hit.Kind == RT_KIND_TREE_LEAF ? diffuseAlbedo * 0.85 : diffuseAlbedo;
+            float3 bounce1 = L2 * dampAlbedo;
+            if (thin)
+            {
+                float3 cacheBack;
+                uint backSlot;
+                if (!stale && LookupCacheBounceBda(hit.WorldPos, -hitN, camPos, cacheBack, backSlot))
+                    bounce1 += cacheBack * (hit.TransmissionAlbedo * 0.72);
+            }
+            rayRad = ClampGatherRadiance(direct1 + bounce1);
+        }
+        else
         {
-            direct = EvaluateDirectHitRadianceWithShadowMap<1>(
-                hit, rayDir, Frame, SceneTlas, RtRecords, Push.RecordCount,
-                Materials, LightBounds, LightShades, LightGrid, ShadowMap, UseShadowMap);
-        }
+            // Multi-bounce termination into the world-space radiance cache (stored in E/Pi units).
+            float3 bounce = float3(0.0);
+            float3 cacheFront, directFront;
+            uint slot;
+            if (LookupCacheBounceBda(hit.WorldPos, hitN, camPos, cacheFront, slot) && !stale)
+                bounce += cacheFront * diffuseAlbedo;
+            bool cached = !stale && CacheDirectLight && !RtLightChangeNear(Changes, hit.WorldPos, 0.5)
+                && LookupCacheDirectBda(slot, directFront);
+            float3 direct = cached ? hit.Emissive + directFront * diffuseAlbedo : float3(0.0);
 
-        rayRad = direct + bounce;
+            if (thin)
+            {
+                float3 cacheBack, directBack;
+                if (LookupCacheBounceBda(hit.WorldPos, -hitN, camPos, cacheBack, slot) && !stale)
+                    bounce += cacheBack * hit.TransmissionAlbedo;
+                if (cached)
+                {
+                    cached = LookupCacheDirectBda(slot, directBack);
+                    if (cached) direct += directBack * hit.TransmissionAlbedo;
+                }
+            }
+
+            if (!cached)
+            {
+                direct = EvaluateDirectHitRadianceWithShadowMap<1>(
+                    hit, rayDir, Frame, SceneTlas, RtRecords, Push.RecordCount,
+                    Materials, LightBounds, LightShades, LightGrid, ShadowMap, UseShadowMap);
+            }
+
+            rayRad = ClampGatherRadiance(direct + bounce);
+        }
     }
     else
     {
-        rayRad = EvaluateRtSkyMiss(rayDir, Frame, SkyLut, Push.AtmosphereEnabled != 0u, false);
+        rayRad = ClampGatherRadiance(EvaluateRtSkyMiss(rayDir, Frame, SkyLut, Push.AtmosphereEnabled != 0u, false));
     }
 
-    if (any(isnan(rayRad)) || any(isinf(rayRad)))
-        return float3(0.0);
-    float luma = RtLuminance(rayRad);
-    return max(rayRad, float3(0.0)) * (luma > MaxRayRadiance ? MaxRayRadiance / luma : 1.0);
+    if (deposit)
+    {
+        float3 directIrrad0 = float3(0.0);
+        if (CacheDirectLight && Push.RecordCount > 0u)
+        {
+            directIrrad0 = ClampGatherRadiance(EvaluateDirectHitRadianceWithShadowMap<1>(
+                MakeRtCellSurface(primaryPos, primaryN, primaryFoliage), -primaryN,
+                Frame, SceneTlas, RtRecords, Push.RecordCount,
+                Materials, LightBounds, LightShades, LightGrid, ShadowMap, UseShadowMap));
+        }
+        SharcDepositVertex(
+            HashKeyLo, HashKeyHi, CellCoords, CellLastUsed,
+            AccumBounce, AccumDirect, AccumGuides, AccumGradients,
+            primaryPos, primaryN, camPos, Push.FrameIndex,
+            rayRad, true, rayDir, directIrrad0, CacheDirectLight,
+            !primaryFoliage ? SHARC_CELL_FLAG_TLAS : 0u, doGuides, doGradients, CacheDirectLight,
+            forceCoarse, primaryFoliage);
+    }
+
+    return rayRad;
 }
 
 // Picks between the sample that a ray just found from origin and what this place, p, kept from the last frames. What it
@@ -214,22 +360,27 @@ RtGiSample WithHistory(uint2 px, float3 p, float3 origin, float3 n, bool foliage
     int2 q = int2(floor(prevPx + 0.5));
     if (Restir.HistoryValid != 0u && clip.w > 1e-5 && all(q >= 0) && all(q < int2(Push.TraceWidth, Push.TraceHeight)))
     {
-        float4 dn = PrevDepthNormalTex.Load(int3(q, 0));
-        float3 before = RtGatherWorldPos(RtGatherFullPixel(q, Restir.PrevFrameIndex, Push.HalfRes != 0u, fullSize), dn.w,
-            fullSize, Restir.PrevInvViewProj);
-        float3 moved = before - p;
-        if (dn.w > 1e-6 && dot(dn.xyz, n) > 0.9 && abs(dot(moved, n)) < max(0.08, 0.02 * viewDist)
-            && length(moved) < max(0.45, 0.08 * viewDist))
+        uint2 dn = PrevDepthNormalTex.Load(int3(q, 0));
+        float prevDepth = asfloat(dn.y);
+        if (prevDepth > 1e-6)
         {
-            RtGiReservoir stored = PrevReservoirs[uint(q.y) * Push.TraceWidth + uint(q.x)];
-            RtGiSample s = UnpackReservoir(stored);
-            float changeCap = RtLightChangeFrames(Changes, p, 8.0, Restir.DeltaTime);
-            count = changeCap <= 1.05 ? 0.0 : min(s.Count, min(foliage ? 4.0 : Restir.MaxCount, changeCap - 1.0));
-            // Exactly where that ray started. With a mere guess, light that is centimeters away grows from frame to frame.
-            oldOrigin = RtGatherOrigin(before, dn.xyz, Restir.PrevCameraPos.xyz, stored.Foliage != 0u);
-            oldNormal = dn.xyz;
-            if (count > 0.0)
-                old = pick.Add(s, Target(origin, n, s) * s.Weight * ReuseJacobian(oldOrigin, origin, s) * count, count, Random01(random));
+            float3 prevN = UnpackRtNormal(dn.x);
+            float3 before = RtGatherWorldPos(RtGatherFullPixel(q, Restir.PrevFrameIndex, Push.HalfRes != 0u, fullSize), prevDepth,
+                fullSize, Restir.PrevInvViewProj);
+            float3 moved = before - p;
+            if (dot(prevN, n) > 0.9 && abs(dot(moved, n)) < max(0.08, 0.02 * viewDist)
+                && length(moved) < max(0.45, 0.08 * viewDist))
+            {
+                RtGiReservoir stored = PrevReservoirs[uint(q.y) * Push.TraceWidth + uint(q.x)];
+                RtGiSample s = UnpackReservoir(stored);
+                float changeCap = RtLightChangeFrames(Changes, p, 8.0, Restir.DeltaTime);
+                count = changeCap <= 1.05 ? 0.0 : min(s.Count, min(foliage ? 4.0 : Restir.MaxCount, changeCap - 1.0));
+                // Exactly where that ray started. With a mere guess, light that is centimeters away grows from frame to frame.
+                oldOrigin = RtGatherOrigin(before, prevN, Restir.PrevCameraPos.xyz, stored.Foliage != 0u);
+                oldNormal = prevN;
+                if (count > 0.0)
+                    old = pick.Add(s, Target(origin, n, s) * s.Weight * ReuseJacobian(oldOrigin, origin, s) * count, count, Random01(random));
+            }
         }
     }
     RtGiSample kept = pick.Sample;
@@ -284,15 +435,28 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
 
     float rayTMax = Push.RayTMax > 0.0 ? Push.RayTMax : 180.0;
 
-    // Hybrid distance gate: beyond the final-gather fade + 3 m guard band, skip tracing cleanly
-    // (OpaqueForward seamlessly uses the Phase 5 world-space cache out to 95-125 m).
+    // Half-res already traces 1/4 of full-res pixels: 2x2 trace stride = 1/16 full-res, 1x1 trace stride = 1/4 full-res.
+    uint strideMode = (Push.HalfRes != 0u ? 1u : 0u) + ((Push.SharcFlags & 8u) != 0u ? 1u : 0u);
+    bool isUpdatePixel = SharcDeposit && SharcIsUpdatePixel(tid.xy, Push.FrameIndex, strideMode);
+    uint sharcRng = RtCacheHashMix(tid.x ^ RtCacheHashMix(tid.y ^ RtCacheHashMix(Push.FrameIndex * 7919u + 1u)));
+    float3 origin = RtGatherOrigin(worldPos, N, camPos, isFoliage);
+
+    // Hybrid distance gate: beyond the final-gather fade + 3 m guard band, skip final-gather shading
+    // (OpaqueForward seamlessly uses the world-space cache out to 95-125 m). Update pixels still trace
+    // 1 ray out to RT_CACHE_FADE_END to keep distant LOD 3..5 voxels populated.
     if (viewDist > Frame.RtFgFadeEnd + 3.0)
     {
         OutRawGather[tid.xy] = float4(0.0, 0.0, 0.0, rayTMax);
+        if (isUpdatePixel && viewDist <= RT_CACHE_FADE_END + 4.0)
+        {
+            float2 xi = RtGatherNoise(tid.xy, Push.FrameIndex);
+            float3 farDir = SampleCosineHemisphere(N, xi.x, xi.y);
+            float farT;
+            float3 farHitN;
+            TraceGatherRay(worldPos, N, isFoliage, true, sharcRng, origin, farDir, rayTMax, camPos, viewDist, farT, farHitN);
+        }
         return;
     }
-
-    float3 origin = RtGatherOrigin(worldPos, N, camPos, isFoliage);
 
     // In a dark room few rays find the window, so more of them share the pixel there.
     uint rayCount = KeepSamples ? 1u : max(Push.RayCount, 1u);
@@ -305,7 +469,8 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
         float2 xi = RtGatherNoise(tid.xy, Push.FrameIndex * rayCount + ray);
         float hitT;
         rayDir = SampleCosineHemisphere(N, xi.x, xi.y);
-        sumRad += TraceGatherRay(origin, rayDir, rayTMax, camPos, hitT, hitNormal);
+        sumRad += TraceGatherRay(worldPos, N, isFoliage, isUpdatePixel && ray == 0u, sharcRng,
+            origin, rayDir, rayTMax, camPos, viewDist, hitT, hitNormal);
         sumT += hitT;
     }
     OutRawGather[tid.xy] = float4(sumRad, sumT) / float(rayCount);

@@ -3,6 +3,7 @@ using OpenTK.Mathematics;
 using Sundex.Engine.AssetManagement.Helpers;
 using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.Buffers;
+using Sundex.Engine.Renderer.Textures;
 using BufferUsage = Sundex.Engine.Renderer.Buffers.BufferUsage;
 
 namespace Sundex.Render3D.Landscape;
@@ -44,6 +45,13 @@ public sealed class GpuWallRelief : ICustomGeometry3D, IDisposable
     {
         public readonly uint Patch = patch;
         public readonly uint Place = (uint)(b | c << 8 | finer << 16) | (turned ? 1u << 24 : 0u);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ReliefOcclusionUniforms
+    {
+        public Matrix4 ViewProj;
+        public Vector4 Info;
     }
 
     private readonly World _world;
@@ -182,16 +190,30 @@ public sealed class GpuWallRelief : ICustomGeometry3D, IDisposable
 
     public void DrawForward(ICommandList commands, in Render3DContext context)
     {
-        if (_pieces.Count > 0) Draw(commands, context, _forwardPipeline.For(context));
+        if (_pieces.Count > 0) Draw(commands, context, _forwardPipeline.For(context), forward: true);
     }
 
-    private void Draw(ICommandList commands, in Render3DContext context, Pipeline pipeline)
+    private void Draw(ICommandList commands, in Render3DContext context, Pipeline pipeline, bool forward = false)
     {
         if (_pieces.Count == 0) return;
         commands.SetPipeline(pipeline);
         commands.SetStorageBuffer(2, context.Scene.Materials.Buffer, writable: false);
         commands.SetStorageBuffer(10, _patchBuffer, writable: false);
         commands.SetStorageBuffer(11, _pieceBuffer, writable: false);
+        if (forward)
+        {
+            var hiz = context.OcclusionFrozen ? context.OcclusionHistory : context.OcclusionFinalDepth;
+            var occlusion = hiz is not null
+                ? new ReliefOcclusionUniforms
+                {
+                    ViewProj = context.OcclusionFrozen ? context.OcclusionHistoryViewProjection : context.ViewProjection,
+                    Info = new Vector4(hiz.Width, hiz.Height, hiz.MipLevels, 0f)
+                }
+                : default;
+            commands.PushUniforms(13, in occlusion);
+            commands.SetTexture(24, hiz ?? _world.GpuTerrain!.HeightAtlas,
+                hiz is not null ? Sampler.MinReduction : Sampler.NearestClamp);
+        }
         _world.GpuTerrain!.Groups.ReliefPiece.Draw(commands, Math.Min(_pieces.Count, 65535));
     }
 

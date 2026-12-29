@@ -26,6 +26,10 @@ public struct MaterialRecord
     public MaterialAlphaMode AlphaMode;
     /// <summary>Screen-space IGN dither cross-fade in [0, 1] for Mask-mode HLOD transitions (0 = opaque, 1 = invisible).</summary>
     public float DitherFade;
+    public uint HeightTex;
+    public float HeightDepth;
+    public uint Pad0;
+    public uint Pad1;
 
     /// <summary>The field value for a texture registered with <see cref="IGraphicsDevice.RegisterBindless" />.</summary>
     public static uint Texture(GPUTexture? texture) =>

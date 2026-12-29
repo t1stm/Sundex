@@ -326,4 +326,118 @@ public class Render3DLightShadowsGpuTests(ITestOutputHelper output)
             return frames;
         }
     }
+
+    /// <summary>
+    ///     Moving a caster inside a lamp's reach refits LightTlas cleanly across frames (while ignoring distant static
+    ///     geometry) and moves its ray-traced shadow without Vulkan sync validation warnings.
+    /// </summary>
+    [Fact]
+    public void MovingCaster_RefitsLightTlas_And_MovesShadowCleanly()
+    {
+        Assert.SkipUnless(!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) ||
+                          !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")),
+            "No display server available for Vulkan GPU test.");
+        GLFWProvider.CheckForMainThread = false;
+        var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
+        Assert.SkipUnless(backend.Probe(out var reason), reason ?? "Vulkan device unavailable.");
+
+        var previousValidation = SundexEnvironment.VulkanValidation;
+        SundexEnvironment.VulkanValidation = new HashSet<string> { "sync" };
+        try
+        {
+            var sink = new CaptureSink();
+            var logger = new LoggerConfiguration().MinimumLevel.Debug().WriteTo.Sink(sink).CreateLogger();
+            var settings = new NativeWindowSettings { ClientSize = new Vector2i(Size, Size), Title = "LightTlasRefitTest", StartVisible = false };
+            backend.ConfigureWindow(settings);
+            using var window = new NativeWindow(settings);
+            using var device = backend.CreateDevice(window, logger);
+            using var renderer = new ReferenceRenderer3D(device)
+            {
+                Samples = 1, AutoExposure = false, BloomIntensity = 0f,
+                RtGiQuality = RtGiQuality.FinalGatherHalfRes, RtLightShadows = true, RtLightShadowSoftness = 1f
+            };
+            Assert.SkipUnless(renderer.SupportsRayTracing, "The device has no ray queries.");
+            renderer.Atmosphere.Enabled = false;
+
+            var pool = new MeshPool();
+            var floor = pool.Add(ProceduralSceneBuilder.CreateBoxMesh(20f, 0.4f, 12f));
+            var slab = pool.Add(ProceduralSceneBuilder.CreateBoxMesh(1.4f, 0.15f, 1.4f));
+            var opaque = new GpuScene(32);
+            var materials = new MaterialTable();
+            var gray = materials.Add(new MaterialRecord
+            {
+                BaseColorFactor = new Vector4(0.45f, 0.45f, 0.45f, 1f), EmissiveAndRoughness = new Vector4(0f, 0f, 0f, 1f)
+            });
+
+            var floorTransform = Matrix4.CreateTranslation(0f, -0.2f, 0f);
+            opaque.AddInstance(in floorTransform, in floor, gray);
+            for (var i = 0; i < 20; i++)
+            {
+                var farTransform = Matrix4.CreateTranslation(500f + i * 10f, 2f, 0f);
+                opaque.AddInstance(in farTransform, in slab, gray);
+            }
+            var slabTransform = Matrix4.CreateTranslation(-1.5f, 2f, 0f);
+            var mover = opaque.AddInstance(in slabTransform, in slab, gray);
+
+            var lights = new LightTable { SunIntensity = 0f, AmbientIntensity = 0f };
+            lights.AddPointLight(new Vector3(0f, 4f, 0f), 14f, Vector3.One, 400f);
+            using var scene = new Scene3DData
+            {
+                MeshPool = pool, OpaqueScene = opaque, TransparentScene = new GpuScene(1), Materials = materials, Lights = lights, Textures = []
+            };
+            var camera = new PerspectiveCamera(new Vector3(0f, 7f, 9f), new Vector2i(Size, Size))
+            {
+                FieldOfViewY = MathHelper.DegreesToRadians(65f), NearPlane = 0.1f
+            };
+            camera.LookAt(Vector3.Zero);
+
+            byte[] RenderAt(float slabX, int frames)
+            {
+                var pixels = new byte[Size * Size * 4];
+                for (var f = 0; f < frames; f++)
+                {
+                    var t = Matrix4.CreateTranslation(slabX, 2f, 0f);
+                    opaque.UpdateTransform(mover, in t);
+                    var commands = device.BeginFrame();
+                    renderer.RenderFrame(commands, scene, camera, Size, Size);
+                    if (f == frames - 1) device.ReadPixels(new Box2i(0, 0, Size, Size), pixels);
+                    device.EndFrame();
+                }
+                return pixels;
+            }
+
+            double FloorAt(byte[] pixels, float x, float z)
+            {
+                var clip = new Vector4(x, 0f, z, 1f) * camera.GetVPMatrix();
+                var px = (int)((clip.X / clip.W * 0.5f + 0.5f) * Size);
+                var py = (int)((0.5f - clip.Y / clip.W * 0.5f) * Size);
+                var sum = 0;
+                for (var dy = -2; dy <= 2; dy++)
+                for (var dx = -2; dx <= 2; dx++)
+                    sum += pixels[((py + dy) * Size + px + dx) * 4 + 1];
+                return sum / 25.0;
+            }
+
+            // Slab at x = -1.5 casts shadow centered at x = -3.0 on the floor (y = 0, light at (0, 4, 0)).
+            var left = RenderAt(-1.5f, 6);
+            // Smoothly slide slab across several frames (exercising multi-frame TLAS refit) to x = +1.5.
+            _ = RenderAt(-0.5f, 2);
+            _ = RenderAt(0.5f, 2);
+            var right = RenderAt(1.5f, 6);
+
+            var (leftShadow, leftLit) = (FloorAt(left, -3f, 0f), FloorAt(left, 3f, 0f));
+            var (rightLit, rightShadow) = (FloorAt(right, -3f, 0f), FloorAt(right, 3f, 0f));
+            output.WriteLine($"slab left: (-3)={leftShadow:F0}, (+3)={leftLit:F0}; slab right: (-3)={rightLit:F0}, (+3)={rightShadow:F0}");
+            Assert.True(leftLit > 50 && rightLit > 50, "Lit side of the floor should remain bright.");
+            Assert.True(leftShadow < leftLit * 0.5, "Slab at x=-1.5 should shadow x=-3.");
+            Assert.True(rightShadow < rightLit * 0.5, "Refit slab at x=+1.5 should shadow x=+3.");
+
+            var problems = sink.Events.Where(e => e.Level >= LogEventLevel.Warning).Select(e => e.RenderMessage()).ToList();
+            Assert.True(problems.Count == 0, string.Join('\n', problems));
+        }
+        finally
+        {
+            SundexEnvironment.VulkanValidation = previousValidation;
+        }
+    }
 }

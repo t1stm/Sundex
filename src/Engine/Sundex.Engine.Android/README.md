@@ -9,6 +9,7 @@ Runs a Sundex app on Android: a full-screen activity with a surface for the Vulk
 - `AndroidKeys.cs` maps Android's keys and buttons to the engine's.
 - `GraphicsDrivers.cs` loads a Vulkan driver that the app brings along.
 - `CrashReport.cs` tells the player why the last run ended.
+- `LaunchOptionsActivity.cs` edits the app's `environment` file before the game starts (from App info preferences or the launcher shortcut).
 - `LogcatSink.cs` writes the log to logcat, under the app's name.
 
 Give the derived activity an `[Activity]` attribute with `ConfigurationChanges = HandledChanges`.

@@ -11,6 +11,7 @@ public static const uint LevelOutsideVoid = 1u;
 public static const uint LevelFlagFlatBase = 1u << 0u;
 public static const uint LevelFlagVoidOutside = 1u << 1u;
 public static const uint LevelFlagRealGround = 1u << 2u;
+public static const uint LevelFlagHasGroundEdits = 1u << 3u;
 
 public static const float DefaultTreeLine = 135.0;
 public static const float DefaultSnowLine = 240.0;

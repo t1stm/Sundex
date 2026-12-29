@@ -73,7 +73,7 @@ internal unsafe partial class VkTextureResource
             imageMemoryBarrierCount = 1,
             pImageMemoryBarriers = &barrier
         };
-        Vk.CmdPipelineBarrier2(cmd, &dep);
+        vk.PipelineBarrier(cmd, &dep);
 
         _layerLayouts[layer] = newLayout;
         _layerStages[layer] = dstStage;
@@ -129,7 +129,7 @@ internal unsafe partial class VkTextureResource
             imageMemoryBarrierCount = 1,
             pImageMemoryBarriers = &barrier
         };
-        Vk.CmdPipelineBarrier2(cmd, &dep);
+        vk.PipelineBarrier(cmd, &dep);
 
         CurrentLayout = newLayout;
         LastStage = dstStage;
@@ -178,6 +178,6 @@ internal unsafe partial class VkTextureResource
             imageMemoryBarrierCount = 1,
             pImageMemoryBarriers = &barrier
         };
-        Vk.CmdPipelineBarrier2(cmd, &dep);
+        vk.PipelineBarrier(cmd, &dep);
     }
 }

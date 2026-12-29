@@ -5,8 +5,10 @@ import sundex;
 import r3d_common;
 import world_terrain;
 import level_data;
-import seasons;
 import terrain_paint;
+#ifdef VIS_IDS
+import vis_work;
+#endif
 
 public struct TerrainTileGpu
 {
@@ -39,7 +41,9 @@ public struct TerrainDrawUniforms
 struct TerrainDepthVertex
 {
     float4 Pos : SV_Position;
-#ifndef DEPTH_ONLY
+#ifdef VIS_IDS
+    nointerpolation uint Tile : TEXCOORD0;
+#elif !defined(DEPTH_ONLY)
     float3 Normal : TEXCOORD0;
     float3 WorldPos : TEXCOORD1;
     nointerpolation uint Level : TEXCOORD2;
@@ -72,8 +76,13 @@ TerrainDepthVertex terrainVertex(uint group, uint lane)
     }
     else
     {
+#if defined(VIS_IDS) || defined(DEPTH_ONLY)
+        const bool needNormal = false;
+#else
+        const bool needNormal = true;
+#endif
         v = groundVertex(HeightAtlas, SurfaceMaterials, tileOrigin, uint2(lx, lz), step, level, ringOrigin, halfExtent,
-            (DrawInfo.LevelFlags & LevelFlagVoidOutside) != 0u, DrawInfo.LevelBounds, DrawInfo.Relief);
+            (DrawInfo.LevelFlags & LevelFlagVoidOutside) != 0u, DrawInfo.LevelBounds, DrawInfo.Relief, needNormal);
     }
     float3 worldPos = v.Position;
     // The relief lies below the ground that casts shadows on it.
@@ -81,7 +90,10 @@ TerrainDepthVertex terrainVertex(uint group, uint lane)
 
     TerrainDepthVertex o;
     o.Pos = CurrentClip(worldPos);
-#ifndef DEPTH_ONLY
+#ifdef VIS_IDS
+    // The ground's own grid has steps of a metre at least.
+    o.Tile = Push.FirstBatch + group | (step < 1.0 ? VisTerrainRelief : 0u);
+#elif !defined(DEPTH_ONLY)
     o.Normal = v.Normal;
     o.WorldPos = worldPos;
     o.Level = level;
@@ -90,6 +102,13 @@ TerrainDepthVertex terrainVertex(uint group, uint lane)
     return o;
 }
 
+#ifdef VIS_IDS
+struct TerrainPrimitive
+{
+    uint Triangle : SV_PrimitiveID; // among those of its tile
+};
+#endif
+
 [shader("mesh")]
 [outputtopology("triangle")]
 [numthreads(128, 1, 1)]
@@ -97,6 +116,9 @@ void meshMain(
     uint3 groupId : SV_GroupID,
     uint gtid : SV_GroupIndex,
     OutputVertices<TerrainDepthVertex, 81> verts,
+#ifdef VIS_IDS
+    OutputPrimitives<TerrainPrimitive, 128> prims,
+#endif
     OutputIndices<uint3, 128> tris)
 {
     uint localIdx = groupId.x;
@@ -109,6 +131,7 @@ void meshMain(
     SetMeshOutputCounts(81u, 128u);
     if (gtid < 81u) verts[gtid] = terrainVertex(localIdx, gtid);
 
+    // terrain_vis_shade finds a triangle's vertices the same way.
     uint quad = gtid >> 1u;
     uint qx = quad & 7u;
     uint qz = quad >> 3u;
@@ -118,6 +141,9 @@ void meshMain(
     uint d = c + 1u;
     // Counter-clockwise seen from above, split along b-c diagonal.
     tris[gtid] = (gtid & 1u) == 0u ? uint3(c, d, b) : uint3(c, b, a);
+#ifdef VIS_IDS
+    prims[gtid].Triangle = gtid;
+#endif
 }
 
 // The same group as one instance, for GPUs without mesh shaders.
@@ -127,7 +153,20 @@ TerrainDepthVertex vertexMain(uint vertex : SV_VertexID, uint group : SV_Instanc
     return terrainVertex(group, vertex);
 }
 
-#ifdef DEPTH_ONLY
+#ifdef VIS_IDS
+[shader("fragment")]
+uint2 fragmentMain(TerrainDepthVertex i
+#ifdef NO_MESH
+    , uint triangle : SV_PrimitiveID
+#endif
+    ) : SV_Target0
+{
+#ifndef NO_MESH
+    uint triangle = MeshPrimitive();
+#endif
+    return uint2(VisTerrain << 28u | i.Tile, triangle);
+}
+#elif defined(DEPTH_ONLY)
 [shader("fragment")]
 void fragmentMain(TerrainDepthVertex i)
 {
@@ -136,14 +175,7 @@ void fragmentMain(TerrainDepthVertex i)
 [shader("fragment")]
 float4 fragmentMain(TerrainDepthVertex i) : SV_Target0
 {
-    float3 n = normalize(i.Normal);
-    // The final gather lights the ground by this, as far as it reaches.
-    float3 dx = ddx(i.WorldPos), dy = ddy(i.WorldPos);
-    float3 geometric = n;
-    if (length(i.WorldPos - Frame.CameraPosNear.xyz) < Frame.RtFgFadeEnd)
-        n = paintedNormal(SurfaceMaterials, paintAt(i.WorldPos, i.Level, i.Morph), i.WorldPos, dx, dy, n);
-    float snowCover = seasonGroundSnowCover(DrawInfo.Season, i.WorldPos.y, geometric.y, 0.0, 0.5, DrawInfo.SnowLine);
-    n = normalize(lerp(n, geometric, 0.75 * snowCover));
-    return float4(n, lerp(0.90, 0.65, snowCover));
+    return groundNormalRoughness(SurfaceMaterials, i.WorldPos, normalize(i.Normal), i.Level, i.Morph, ddx(i.WorldPos), ddy(i.WorldPos),
+        DrawInfo.Season, DrawInfo.SnowLine, (DrawInfo.LevelFlags & LevelFlagHasGroundEdits) != 0u);
 }
 #endif

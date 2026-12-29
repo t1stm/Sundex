@@ -69,6 +69,8 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
     internal VkMemoryAllocator? Allocator { get; private set; }
 
     internal bool MeshShadersEnabled { get; private set; }
+    internal bool PrimitiveIdEnabled { get; private set; }
+    internal bool SampleShadingEnabled { get; private set; }
 
     public DeviceCapabilities Capabilities { get; private set; } = new();
     public ReadOnlySpan<MemoryHeapStats> MemoryStats => Allocator?.QueryMemoryStats();

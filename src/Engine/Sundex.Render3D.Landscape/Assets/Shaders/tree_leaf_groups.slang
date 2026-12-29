@@ -17,9 +17,8 @@ bool DrawnLeaf(uint place, out uint idx)
     return drawn;
 }
 
-groupshared uint sLeafCount;
-
 #ifdef NO_TASK
+groupshared uint sLeafCount;
 groupshared uint sLeafIndices[LeavesPerMeshGroup];
 
 uint PackLeaves(uint group, uint lane)
@@ -48,24 +47,38 @@ struct LeafPayload
 };
 
 groupshared LeafPayload sPayload;
+groupshared uint sWaveCounts[LeafTaskGroupSize / 4u];
 
 [shader("amplification")]
 [numthreads(LeafTaskGroupSize, 1, 1)]
 void taskMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex)
 {
-    if (lane == 0u) sLeafCount = 0u;
-    GroupMemoryBarrierWithGroupSync();
     uint idx;
-    if (DrawsLeaf((groupId.x + groupId.y * MaxGroupsPerDimension) * LeafTaskGroupSize + lane, LeafTaskGroupSize, idx))
+    bool visible = DrawsLeaf((groupId.x + groupId.y * MaxGroupsPerDimension) * LeafTaskGroupSize + lane, LeafTaskGroupSize, idx);
+    uint slot = WavePrefixCountBits(visible);
+    uint total = WaveActiveCountBits(visible);
+
+    uint laneCount = WaveGetLaneCount();
+    if (laneCount < LeafTaskGroupSize)
     {
-        uint slot;
-        InterlockedAdd(sLeafCount, 1u, slot);
-        sPayload.Indices[slot] = idx;
+        uint waveIdx = lane / laneCount;
+        uint waveCount = (LeafTaskGroupSize + laneCount - 1u) / laneCount;
+        if (WaveIsFirstLane()) sWaveCounts[waveIdx] = total;
+        GroupMemoryBarrierWithGroupSync();
+        uint baseOffset = 0u;
+        total = 0u;
+        for (uint w = 0u; w < waveCount; w++)
+        {
+            uint c = sWaveCounts[w];
+            if (w < waveIdx) baseOffset += c;
+            total += c;
+        }
+        slot += baseOffset;
     }
-    GroupMemoryBarrierWithGroupSync();
-    if (lane == 0u) sPayload.Count = sLeafCount;
-    GroupMemoryBarrierWithGroupSync();
-    DispatchMesh((sLeafCount + LeavesPerMeshGroup - 1u) / LeavesPerMeshGroup, 1, 1, sPayload);
+
+    if (visible) sPayload.Indices[slot] = idx;
+    if (lane == 0u) sPayload.Count = total;
+    DispatchMesh((total + LeavesPerMeshGroup - 1u) / LeavesPerMeshGroup, 1, 1, sPayload);
 }
 
 uint LeavesLeft(uint count, uint group)

@@ -310,7 +310,12 @@ public class Game : GameWindow, IGameHost
 
     private void RecordGpuTimings()
     {
-        foreach (var (pass, milliseconds) in _device.LastPassTimings)
+        var timings = _device.LastPassTimings;
+        if (timings.Count == 0) return;
+        foreach (var (pass, milliseconds) in timings) Record(pass, milliseconds);
+        Record("Frame", _device.LastFrameGpuMs);
+
+        void Record(string pass, double milliseconds)
         {
             _gpuTimings!.WriteLine(string.Create(CultureInfo.InvariantCulture, $"{_frame},{pass},{milliseconds:F4}"));
             (CollectionsMarshal.GetValueRefOrAddDefault(_passSamples, pass, out _) ??= []).Add(milliseconds);

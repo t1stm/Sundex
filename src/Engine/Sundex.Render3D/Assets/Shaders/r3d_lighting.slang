@@ -45,19 +45,70 @@ public struct DirectSurfaceLighting
 // Reads the material's textures for a point with the given interpolated vertex data.
 public Surface LoadSurface(MaterialRecord mat, float2 uv, float3 normal, float4 tangent)
 {
+    float unusedAo;
+    return ReadSurface(mat, UvPixel(uv), normal, tangent, unusedAo, false);
+}
+
+public Surface LoadSurface(MaterialRecord mat, float2 uv, float3 normal, float4 tangent, out float materialOcclusion)
+{
+    return ReadSurface(mat, UvPixel(uv), normal, tangent, materialOcclusion, true);
+}
+
+// The same outside fragment shaders, with how much uv changes to the next pixel right and down.
+public Surface LoadSurfaceGrad(MaterialRecord mat, float2 uv, float2 duvdx, float2 duvdy, float3 normal, float4 tangent)
+{
+    float unusedAo;
+    return ReadSurface(mat, UvGradient(uv, duvdx, duvdy), normal, tangent, unusedAo, false);
+}
+
+public Surface LoadSurfaceGrad(MaterialRecord mat, float2 uv, float2 duvdx, float2 duvdy, float3 normal, float4 tangent, out float materialOcclusion)
+{
+    return ReadSurface(mat, UvGradient(uv, duvdx, duvdy), normal, tangent, materialOcclusion, true);
+}
+
+// The same with a normal and roughness that are known already, so it reads no textures for those.
+public Surface LoadSurfaceGrad(MaterialRecord mat, float2 uv, float2 duvdx, float2 duvdy, float4 normalRoughness)
+{
+    mat.NormalTex = NoTexture;
+    if (mat.MetallicFactor <= 0.0) mat.MrTex = NoTexture;
+    float unusedAo;
+    Surface s = ReadSurface(mat, UvGradient(uv, duvdx, duvdy), normalRoughness.xyz, float4(0.0), unusedAo, false);
+    s.Roughness = normalRoughness.w;
+    return s;
+}
+
+public Surface LoadSurfaceGrad(MaterialRecord mat, float2 uv, float2 duvdx, float2 duvdy, float4 normalRoughness, out float materialOcclusion)
+{
+    mat.NormalTex = NoTexture;
+    Surface s = ReadSurface(mat, UvGradient(uv, duvdx, duvdy), normalRoughness.xyz, float4(0.0), materialOcclusion, true);
+    s.Roughness = normalRoughness.w;
+    return s;
+}
+
+Surface ReadSurface<U : IMaterialUv>(MaterialRecord mat, U uv, float3 normal, float4 tangent, out float materialOcclusion, bool readOcclusion)
+{
     Surface s;
     float4 baseColor = mat.BaseColorFactor;
-    if (mat.BaseColorTex != NoTexture) baseColor *= SampleBindless(mat.BaseColorTex, uv);
+    if (mat.BaseColorTex != NoTexture) baseColor *= uv.Sample(mat.BaseColorTex);
     s.BaseColor = baseColor.rgb;
     s.Alpha = baseColor.a;
 
     s.Roughness = mat.EmissiveAndRoughness.w;
     s.Metallic = mat.MetallicFactor;
+    materialOcclusion = 1.0;
     if (mat.MrTex != NoTexture)
     {
-        float4 mr = SampleBindless(mat.MrTex, uv);
+        float4 mr = uv.Sample(mat.MrTex);
         s.Roughness *= mr.g;
         s.Metallic *= mr.b;
+        if (readOcclusion)
+        {
+            // Standard ORM/ARM maps store baked micro-AO in R; bare glTF metallic-roughness maps may leave R zero.
+            float meanAo = sxTextures[NonUniformResourceIndex(mat.MrTex - 1u)]
+                .SampleLevel(sxSamplers[RepeatSampler], float2(0.5), 16.0).r;
+            if (meanAo > 0.02)
+                materialOcclusion = saturate(mr.r);
+        }
     }
     s.Roughness = clamp(s.Roughness, 0.045, 1.0);
     s.Metallic = saturate(s.Metallic);
@@ -65,8 +116,142 @@ public Surface LoadSurface(MaterialRecord mat, float2 uv, float3 normal, float4 
     s.Normal = SimpleShading ? normalize(normal) : MappedNormal(mat, uv, normal, tangent);
 
     s.Emissive = mat.EmissiveAndRoughness.xyz;
-    if (mat.EmissiveTex != NoTexture) s.Emissive *= SampleBindless(mat.EmissiveTex, uv).rgb;
+    if (mat.EmissiveTex != NoTexture) s.Emissive *= uv.Sample(mat.EmissiveTex).rgb;
     return s;
+}
+
+float WeatherHash31(float3 p)
+{
+    p = frac(p * float3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + 33.33);
+    return frac((p.x + p.y) * p.z);
+}
+
+float WeatherNoise3D(float3 p)
+{
+    float3 i = floor(p);
+    float3 f = frac(p);
+    float3 u = f * f * (3.0 - 2.0 * f);
+    float n000 = WeatherHash31(i + float3(0.0, 0.0, 0.0));
+    float n100 = WeatherHash31(i + float3(1.0, 0.0, 0.0));
+    float n010 = WeatherHash31(i + float3(0.0, 1.0, 0.0));
+    float n110 = WeatherHash31(i + float3(1.0, 1.0, 0.0));
+    float n001 = WeatherHash31(i + float3(0.0, 0.0, 1.0));
+    float n101 = WeatherHash31(i + float3(1.0, 0.0, 1.0));
+    float n011 = WeatherHash31(i + float3(0.0, 1.0, 1.0));
+    float n111 = WeatherHash31(i + float3(1.0, 1.0, 1.0));
+    float nx00 = lerp(n000, n100, u.x);
+    float nx10 = lerp(n010, n110, u.x);
+    float nx01 = lerp(n001, n101, u.x);
+    float nx11 = lerp(n011, n111, u.x);
+    return lerp(lerp(nx00, nx10, u.y), lerp(nx01, nx11, u.y), u.z);
+}
+
+// Subtle low-frequency world-space mottling and roughness breakup for textured rough opaque surfaces (plaster, stone, roofs).
+public void ApplySurfaceWeathering(inout Surface s, MaterialRecord mat, float3 worldPos)
+{
+    if (SimpleShading || mat.BaseColorTex == NoTexture || mat.AlphaMode != 0u || s.Metallic > 0.2 || s.Roughness < 0.35)
+        return;
+
+    float strength = smoothstep(0.35, 0.65, s.Roughness) * (1.0 - smoothstep(0.05, 0.2, s.Metallic));
+    float broad = WeatherNoise3D(worldPos * 0.16);
+    float medium = WeatherNoise3D(worldPos * 0.55 + float3(17.3, 9.1, 23.7));
+    float streak = WeatherNoise3D(float3(worldPos.x * 0.9, worldPos.y * 0.22, worldPos.z * 0.9) + float3(41.2, 5.7, 13.4));
+
+    float mottle = (broad - 0.5) * 0.18 + (medium - 0.5) * 0.14 + (streak - 0.5) * 0.10;
+    float3 toneShift = lerp(float3(0.95, 0.97, 1.03), float3(1.04, 1.00, 0.94), broad);
+    s.BaseColor *= lerp(float3(1.0), max(1.0 + mottle, 0.65) * toneShift, strength);
+
+    // Gentle patina/weathering variation on upward-facing surfaces (roof tiles, stone ledges, sills).
+    float upMask = smoothstep(0.45, 0.85, s.Normal.y) * strength;
+    if (upMask > 0.001)
+    {
+        float patina = smoothstep(0.56, 0.82, broad * 0.65 + medium * 0.35);
+        s.BaseColor *= lerp(float3(1.0), float3(0.90, 0.94, 0.84), patina * upMask * 0.45);
+    }
+
+    // Subtle micro-sheen variation so large plaster/stone/roof planes don't sit at one flat roughness.
+    float roughDelta = ((medium - 0.5) * 0.12 - (broad - 0.5) * 0.08) * strength;
+    s.Roughness = clamp(s.Roughness + roughDelta, 0.045, 1.0);
+}
+
+// Parallax occlusion mapping and heightfield sun self-shadowing for meshes whose material carries a height map.
+// Callers with geometric wall_relief pass allowPom = false to avoid double displacement while keeping crevice self-shadowing.
+public float ApplyMeshHeightRelief(
+    MaterialRecord mat, inout float2 uv, float2 duvdx, float2 duvdy,
+    float3 worldPos, float3 dpdxW, float3 dpdyW, float3 normal, float4 tangent, bool allowPom)
+{
+    if (SimpleShading || mat.HeightTex == NoTexture || mat.HeightDepth <= 0.001)
+        return 1.0;
+
+    float3 toCam = Frame.CameraPosNear.xyz - worldPos;
+    float dist = length(toCam);
+    if (dist >= 26.0) return 1.0;
+
+    float3 n = normalize(normal);
+    float3 t = tangent.xyz - n * dot(n, tangent.xyz);
+    float tLenSq = dot(t, t);
+    if (tLenSq <= 1e-8) return 1.0;
+    t *= rsqrt(tLenSq);
+    float3 b = cross(n, t) * tangent.w;
+
+    // Estimate UV scale in UV-units per world metre directly from screen-space derivatives.
+    float wpScaleX = length(dpdxW);
+    float wpScaleY = length(dpdyW);
+    float uvPerMetreX = wpScaleX > 1e-5 ? length(duvdx) / wpScaleX : 0.0;
+    float uvPerMetreY = wpScaleY > 1e-5 ? length(duvdy) / wpScaleY : 0.0;
+    float uvPerMetre = clamp(max(uvPerMetreX, uvPerMetreY), 0.05, 8.0);
+
+    let tex = sxTextures[NonUniformResourceIndex(mat.HeightTex - 1u)];
+    let samp = sxSamplers[RepeatSampler];
+    uint w, h;
+    tex.GetDimensions(w, h);
+    float mip = max(0.5 * log2(max(max(dot(duvdx, duvdx), dot(duvdy, duvdy)), 1e-12) * float(w) * float(h)), 0.0);
+
+    float depthMetres = min(mat.HeightDepth, 0.08);
+    if (allowPom)
+    {
+        float pomFade = 1.0 - smoothstep(18.0, 26.0, dist);
+        float3 v = toCam / max(dist, 1e-4);
+        float vz = dot(v, n);
+        if (pomFade > 0.01 && vz > 0.12)
+        {
+            float2 across = float2(dot(v, t), dot(v, b)) / max(vz, 0.28) * (depthMetres * pomFade * uvPerMetre);
+            float acrossLen = length(across);
+            if (acrossLen > 0.08) across *= 0.08 / acrossLen;
+
+            const float stride = 1.0 / 8.0;
+            float2 top = uv + across * 0.5;
+            float below = 0.0;
+            while (below < 1.0 && tex.SampleLevel(samp, top - across * below, mip).r < 1.0 - below)
+                below += stride;
+            float above = max(below - stride, 0.0);
+            for (int s = 0; s < 3; s++)
+            {
+                float mid = 0.5 * (above + below);
+                if (tex.SampleLevel(samp, top - across * mid, mip).r < 1.0 - mid) above = mid;
+                else below = mid;
+            }
+            uv = top - across * below;
+        }
+    }
+
+    float shadowFade = 1.0 - smoothstep(14.0, 22.0, dist);
+    float3 sunL = -normalize(Frame.SunDirIntensity.xyz);
+    float sunZ = dot(sunL, n);
+    if (shadowFade <= 0.01 || sunZ <= 0.03) return 1.0;
+
+    float startH = tex.SampleLevel(samp, uv, mip).r;
+    float2 toSunUv = float2(dot(sunL, t), dot(sunL, b)) * uvPerMetre;
+    float rise = sunZ / max(depthMetres, 1e-4);
+    float shade = 0.0;
+    for (int k = 1; k <= 4; k++)
+    {
+        float reach = 0.0035 * exp2(float(k) * 0.85);
+        float blocked = tex.SampleLevel(samp, uv + toSunUv * reach, mip).r - startH - rise * reach;
+        shade = max(shade, saturate(blocked * depthMetres / (0.14 * reach + 0.0018)));
+    }
+    return 1.0 - 0.65 * shade * shadowFade;
 }
 
 float DistributionGgx(float nh, float a)
@@ -93,8 +278,11 @@ float3 FresnelSchlick(float3 f0, float vh)
 // Uses screen derivatives, so call it from uniform control flow.
 float GeometricSpecularAaVariance(float3 n)
 {
-    float3 dndu = ddx(n);
-    float3 dndv = ddy(n);
+    return GeometricSpecularAaVariance(ddx(n), ddy(n));
+}
+
+public float GeometricSpecularAaVariance(float3 dndu, float3 dndv)
+{
     float variance = 0.25 * (dot(dndu, dndu) + dot(dndv, dndv));
     return min(variance, 0.18);
 }
@@ -541,7 +729,9 @@ static const uint ProbeFlagIsSphere    = 1u << 2u;
 [SpecializationConstant] const bool LightProbes = true;
 
 // Evaluates clustered projected OBB decals on a surface using analytic world-space derivatives for crisp mips.
-public void ApplyClusteredDecals(inout Surface s, float3 worldPos, float4 fragCoord, float3 dpdxW, float3 dpdyW)
+// keepNormalRoughness is for a surface whose normal and roughness have them already.
+public void ApplyClusteredDecals(inout Surface s, float3 worldPos, float4 fragCoord, float3 dpdxW, float3 dpdyW,
+    bool keepNormalRoughness = false)
 {
     if (Frame.DecalTableAddr == 0ull || Frame.DecalProbeCounts.x == 0u ||
         Frame.DecalClusterCountsAddr == 0ull || Frame.DecalClusterIndicesAddr == 0ull)
@@ -591,7 +781,7 @@ public void ApplyClusteredDecals(inout Surface s, float3 worldPos, float4 fragCo
         if ((d.FlagsAndLayer & DecalAffectEmissive) != 0u)
             s.Emissive += albedoSample.rgb * d.TintAndOpacity.rgb * alpha;
 
-        if ((d.FlagsAndLayer & DecalAffectNormal) != 0u && d.NormalTex != NoTexture)
+        if (!keepNormalRoughness && (d.FlagsAndLayer & DecalAffectNormal) != 0u && d.NormalTex != NoTexture)
         {
             float2 nxy = sxTextures[NonUniformResourceIndex(d.NormalTex - 1u)]
                 .SampleGrad(sxSamplers[1u], uv, dUvDx, dUvDy).xy * 2.0 - 1.0;
@@ -612,11 +802,12 @@ public void ApplyClusteredDecals(inout Surface s, float3 worldPos, float4 fragCo
             }
         }
 
-        if (((d.FlagsAndLayer & (DecalAffectRoughness | DecalAffectMetallic)) != 0u) && d.OrmTex != NoTexture)
+        uint affectsOrm = keepNormalRoughness ? DecalAffectMetallic : DecalAffectRoughness | DecalAffectMetallic;
+        if ((d.FlagsAndLayer & affectsOrm) != 0u && d.OrmTex != NoTexture)
         {
             float4 orm = sxTextures[NonUniformResourceIndex(d.OrmTex - 1u)]
                 .SampleGrad(sxSamplers[1u], uv, dUvDx, dUvDy);
-            if ((d.FlagsAndLayer & DecalAffectRoughness) != 0u)
+            if (!keepNormalRoughness && (d.FlagsAndLayer & DecalAffectRoughness) != 0u)
                 s.Roughness = lerp(s.Roughness, clamp(orm.g, 0.04, 1.0), alpha);
             if ((d.FlagsAndLayer & DecalAffectMetallic) != 0u)
                 s.Metallic = lerp(s.Metallic, saturate(orm.b), alpha);
@@ -773,20 +964,29 @@ public float3 SampleGlobalIndirectDiffuse(float3 worldPos, float3 normal, float2
     bool found;
     if (filtered)
     {
-        float ign0 = frac(52.9829189 * frac(dot(fragPos, float2(0.06711056, 0.00583715))));
-        // Runs across the first, or the two would move together.
-        float ign1 = frac(52.9829189 * frac(dot(fragPos.yx + float2(5.588238, 17.1319), float2(0.06711056, 0.00583715))));
+        float avgSamples;
         found = RtCacheSampleTangentBilinearBda(
             Frame.RtCacheKeyLoAddr, Frame.RtCacheKeyHiAddr, Frame.RtCacheCellAddr,
-            worldPos, normal, lod, float2(ign0, ign1), cacheRad);
+            worldPos, normal, lod, float2(0.5), cacheRad, avgSamples);
 
-        // The next cells are twice as large, which would show as a line.
-        float nextWeight = found ? RtCacheNextLodWeight(dist, lod) : 0.0;
-        float3 nextRad;
-        if (nextWeight > 0.0 && RtCacheSampleTangentBilinearBda(
-                Frame.RtCacheKeyLoAddr, Frame.RtCacheKeyHiAddr, Frame.RtCacheCellAddr,
-                worldPos, normal, lod + 1u, float2(ign0, ign1), nextRad))
-            cacheRad = lerp(cacheRad, nextRad, nextWeight);
+        // Cross-fade into lod + 1 near LOD boundaries or while lod is still warming up.
+        if (found && lod < RT_CACHE_MAX_LOD)
+        {
+            float lodWeight = RtCacheNextLodWeight(dist, lod);
+            float confWeight = 1.0 - saturate(avgSamples / 12.0);
+            if (lodWeight > 0.0 || confWeight > 0.0)
+            {
+                float3 nextRad;
+                float nextSamples;
+                if (RtCacheSampleTangentBilinearBda(
+                        Frame.RtCacheKeyLoAddr, Frame.RtCacheKeyHiAddr, Frame.RtCacheCellAddr,
+                        worldPos, normal, lod + 1u, float2(0.5), nextRad, nextSamples))
+                {
+                    float nextWeight = max(lodWeight, confWeight * saturate(nextSamples / 12.0));
+                    cacheRad = lerp(cacheRad, nextRad, nextWeight);
+                }
+            }
+        }
     }
     else
     {
@@ -816,7 +1016,7 @@ public float3 SampleGlobalIndirectDiffuse(float3 worldPos, float3 normal, float2
 }
 
 // ShadingView's debug terms, in linear light: the tonemap pass only encodes them for the display.
-float3 DebugShading(uint view, Surface s, float3 worldPos)
+public float3 DebugShading(uint view, Surface s, float3 worldPos)
 {
     switch (view)
     {
@@ -855,13 +1055,23 @@ float2 EnvironmentBrdf(float roughness, float nv)
     return float2(-1.04, 1.04) * a + r.zw;
 }
 
+// How much a fragment belongs to the surface that its pixel's normal, and the light found for that, are of. The visibility
+// buffer has that surface's depth, and depthWidth, how much depth changes across the pixel, is for steep ones.
+float DominantSurfaceWeight(float4 fragCoord, float depthWidth)
+{
+    float depth = sxTextures[NonUniformResourceIndex(Frame.DominantDepthTexture - 1u)].Load(int3(int2(fragCoord.xy), 0)).r;
+    // Relative differences of reversed-Z depth and of the distance are about the same.
+    return 1.0 - smoothstep(0.015, 0.05, max(abs(fragCoord.z - depth) - depthWidth, 0.0) / max(depth, 1e-20));
+}
+
 // What rays found a smooth opaque surface to reflect (r3d_rt_reflections), and how much of its reflection that is.
-float4 TracedReflection(Surface s, float4 fragCoord)
+float4 TracedReflection(Surface s, float4 fragCoord, float depthWidth)
 {
     bool fromScreen = (Frame.RtGiFlags & 8u) != 0u; // ssr's weight already holds the roughness
     float weight = Frame.DecalProbeCounts.z != 0u ? (fromScreen ? 1.0
         : (Frame.RtGiFlags & 16u) != 0u ? GlossyWeight(s.Roughness) : MirrorWeight(s.Roughness)) : 0.0;
     if (weight <= 0.0) return float4(0.0);
+    if (Frame.DominantDepthTexture != 0u) weight *= DominantSurfaceWeight(fragCoord, depthWidth);
     int3 pixel = int3(int2(fragCoord.xy), 0);
     float4 traced = sxTextures[NonUniformResourceIndex(Frame.DecalProbeCounts.z - 1u)].Load(pixel);
     // Under MSAA a pixel's normal can be a mix of several surfaces', which reflects none of them.
@@ -904,6 +1114,14 @@ public float4 ProbeLight(float3 worldPos, uint cluster)
     return float4(diffuse, diffuseWeight);
 }
 
+// What shading has to know of the pixels around one.
+public struct PixelDerivatives
+{
+    public float3 PlaneNormal;     // of the triangle, on either side
+    public float SpecularVariance; // GeometricSpecularAaVariance
+    public float DepthWidth;       // how much SV_Position.z changes across the pixel
+};
+
 // Lit color of a surface point. reflection replaces what the surface shows of the light around it, by its w. fragCoord is SV_Position: pixel position and reversed-Z depth.
 public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoord,
     float3 v, float3 sunL, DirectSurfaceLighting direct, float materialOcclusion, float lightScale = 1.0,
@@ -911,23 +1129,41 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
 {
     if (Frame.Counts.y != 0u) return DebugShading(Frame.Counts.y, s, worldPos);
     float3 aaNormal = direct.SpecularRoughness > 0.0 ? direct.SpecularNormal : s.Normal;
-    float specAaVariance = SimpleShading ? 0.0 : GeometricSpecularAaVariance(aaNormal);
-    float3 color = 0.0;
-    float3 receiverNormal = s.Normal;
+    PixelDerivatives pixel;
+    pixel.SpecularVariance = SimpleShading ? 0.0 : GeometricSpecularAaVariance(aaNormal);
+    pixel.PlaneNormal = s.Normal;
     if (!SimpleShading && (Frame.LastCascadePlaneBias > 0.0 || Frame.Cluster.z > 0.0))
     {
         float3 planeNormal = cross(ddx(worldPos), ddy(worldPos));
         float normalLengthSq = dot(planeNormal, planeNormal);
-        if (normalLengthSq > 1e-12) receiverNormal = planeNormal * rsqrt(normalLengthSq);
+        if (normalLengthSq > 1e-12) pixel.PlaneNormal = planeNormal * rsqrt(normalLengthSq);
     }
+    // Frame.* is uniform across the quad, so taking fwidth inside this guard stays in uniform control flow.
+    pixel.DepthWidth = NeedsDepthWidth() ? fwidth(fragCoord.z) : 0.0;
+    return ShadeWithDerivatives(s, worldPos, fragCoord, v, sunL, direct, materialOcclusion, pixel, lightScale,
+        sunVisibility, distantSunVisibility, giOffset, reflection);
+}
+
+bool NeedsDepthWidth()
+{
+    return (Frame.ContactShadowTexture | Frame.AmbientOcclusionTexture | Frame.DominantDepthTexture) != 0u || Frame.LightShadowsAddr != 0ull;
+}
+
+// The same for shaders that work out the derivatives themselves. It takes none, so it can run in compute; Counts.y is up
+// to the caller (DebugShading).
+public float3 ShadeWithDerivatives(Surface s, float3 worldPos, float4 fragCoord,
+    float3 v, float3 sunL, DirectSurfaceLighting direct, float materialOcclusion, PixelDerivatives pixel, float lightScale = 1.0,
+    float sunVisibility = 1.0, float distantSunVisibility = 1.0, float3 giOffset = float3(0.0), float4 reflection = float4(0.0))
+{
+    float specAaVariance = pixel.SpecularVariance;
+    float3 receiverNormal = pixel.PlaneNormal;
+    float depthWidth = pixel.DepthWidth;
+    float3 color = 0.0;
     float contact = 1.0;
     float ambientOcclusion = materialOcclusion;
     float3 ambientNormal = s.Normal;
-    // Frame.* is uniform across the quad, so taking fwidth inside this guard stays in uniform control flow.
-    float depthWidth = 0.0;
-    if ((Frame.ContactShadowTexture | Frame.AmbientOcclusionTexture) != 0u || Frame.LightShadowsAddr != 0ull)
+    if (NeedsDepthWidth())
     {
-        depthWidth = fwidth(fragCoord.z);
         contact = PackedScreenTerm(Frame.ContactShadowTexture, fragCoord, depthWidth);
         float4 screenOcclusion = ScreenAmbientOcclusion(fragCoord, depthWidth, s.Normal);
         ambientOcclusion = min(materialOcclusion, screenOcclusion.w);
@@ -1003,7 +1239,9 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
                 float nDot = dot(s.Normal, resolvedN);
                 // MSAA Halo Guard: on 4x MSAA silhouettes (partial sky coverage or divergent sub-sample normals),
                 // smoothly blend to the Phase 5 world-space cache instead of haloing across geometry edges.
-                float msaaWeight = smoothstep(0.35, 0.75, nDot) * smoothstep(0.55, 0.85, nrLen);
+                // The visibility buffer's normal is one surface's and as long as any, so its depth tells others apart.
+                float msaaWeight = smoothstep(0.35, 0.75, nDot) * (Frame.DominantDepthTexture != 0u
+                    ? DominantSurfaceWeight(fragCoord, depthWidth) : smoothstep(0.55, 0.85, nrLen));
                 float w = msaaWeight * fgDistWeight;
                 if (w > 0.001)
                 {
@@ -1080,7 +1318,7 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
         float2 brdf = EnvironmentBrdf(s.Roughness, max(dot(s.Normal, v), 0.0));
         specularTint = f0 * brdf.x + brdf.y;
     }
-    float4 traced = TracedReflection(s, fragCoord);
+    float4 traced = TracedReflection(s, fragCoord, depthWidth);
     if (traced.w > 0.0) reflection = traced;
     // What a ray found isn't behind an occluder.
     if ((Frame.RtGiFlags & 8u) != 0u) specAo = lerp(specAo, 1.0, traced.w);

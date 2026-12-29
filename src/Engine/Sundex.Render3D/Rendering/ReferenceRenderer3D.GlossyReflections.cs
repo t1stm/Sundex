@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using OpenTK.Mathematics;
 using Sundex.Engine.Renderer;
+using Sundex.Engine.Renderer.Buffers;
 using Sundex.Engine.Renderer.Graph;
 using Sundex.Engine.Renderer.Textures;
 
@@ -47,11 +48,12 @@ public sealed partial class ReferenceRenderer3D
         public uint Pad;
     }
 
-    private ComputePipeline? _glossyPipeline, _glossyTemporalPipeline, _glossyResolvePipeline;
+    private ComputePipeline? _glossyPipeline, _glossyTemporalPipeline, _glossyResolvePipeline, _glossyResolveIndirectPipeline;
     private GPUTexture? _glossyRaw;
     private readonly GPUTexture?[] _glossyColor = new GPUTexture?[2];
     private readonly GPUTexture?[] _glossyMoments = new GPUTexture?[2];
     private readonly GPUTexture?[] _glossyDepthNormal = new GPUTexture?[2];
+    private readonly GpuOnlyBuffer?[] _glossyActiveTiles = new GpuOnlyBuffer?[2];
     private int _glossySlot;
     private int _glossyFrame = -2; // the last one with a history
     private Matrix4 _glossyPrevInvViewProj;
@@ -70,11 +72,13 @@ public sealed partial class ReferenceRenderer3D
         if (_glossyRaw is { } raw && raw.Width == width && raw.Height == height) return;
         DisposeGlossyReflections();
         _glossyRaw = RtFinalGather.CreateStorageTexture(width, height, TextureFormat.Rgba16Float);
+        var tileCount = ((width + 7) / 8) * ((height + 7) / 8);
         for (var i = 0; i < 2; i++)
         {
             _glossyColor[i] = RtFinalGather.CreateStorageTexture(width, height, TextureFormat.Rgba16Float);
             _glossyMoments[i] = RtFinalGather.CreateStorageTexture(width, height, TextureFormat.Rgba16Float);
-            _glossyDepthNormal[i] = RtFinalGather.CreateStorageTexture(width, height, TextureFormat.Rgba32Float);
+            _glossyDepthNormal[i] = RtFinalGather.CreateStorageTexture(width, height, TextureFormat.Rg32Uint);
+            _glossyActiveTiles[i] = new GpuOnlyBuffer(BufferUsage.Storage | BufferUsage.Indirect, (4 + tileCount) * sizeof(uint));
         }
     }
 
@@ -88,7 +92,7 @@ public sealed partial class ReferenceRenderer3D
                 r.ReadReflectedScene(ref b);
                 b.Read(r._hShadow);
                 if (r._frameData.MacroShadowTexture != 0) b.Read(r._hMacroShadow);
-                b.Read(r._hHiZDepth);
+                b.Read(r._hSurfaceDepth);
                 b.Read(r._hNormalRoughnessResolved);
                 b.Read(r._hRtCacheKeyLo);
                 b.Read(r._hRtCacheKeyHi);
@@ -102,12 +106,12 @@ public sealed partial class ReferenceRenderer3D
     private void TraceGlossyReflections(ICommandList cmd, in PassResources res)
     {
         var gather = _rtFinalGather!;
-        var depth = res.GetTexture(_hHiZDepth);
+        var depth = res.GetTexture(_hSurfaceDepth);
         var normals = res.GetTexture(_hNormalRoughnessResolved);
         var previous = _glossySlot;
         _glossySlot ^= 1;
-        var (color, moments, depthNormal) =
-            (_glossyColor[_glossySlot]!, _glossyMoments[_glossySlot]!, _glossyDepthNormal[_glossySlot]!);
+        var (color, moments, depthNormal, activeTiles) =
+            (_glossyColor[_glossySlot]!, _glossyMoments[_glossySlot]!, _glossyDepthNormal[_glossySlot]!, _glossyActiveTiles[_glossySlot]!);
         var groupsX = (gather.TraceWidth + 7) / 8;
         var groupsY = (gather.TraceHeight + 7) / 8;
         var push = new GlossyPush
@@ -120,11 +124,16 @@ public sealed partial class ReferenceRenderer3D
             HalfRes = gather.HalfRes ? 1u : 0u
         };
 
+        // Initialize indirect dispatch args to (1, 1, 1) and active tile count to 0 so 0-tile frames stay RADV-safe.
+        cmd.FillBuffer(activeTiles, 0, 3 * sizeof(uint), 1u);
+        cmd.FillBuffer(activeTiles, 3 * sizeof(uint), sizeof(uint), 0u);
+
         cmd.SetComputePipeline(_glossyPipeline ??= new ComputePipeline(_shaders.RtGlossy));
         cmd.SetTexture(2, depth, Sampler.NearestClamp);
         cmd.SetTexture(3, normals, Sampler.NearestClamp);
         cmd.SetStorageTexture(4, _glossyRaw!);
         cmd.SetStorageTexture(5, depthNormal);
+        cmd.SetStorageBuffer(6, activeTiles, writable: true);
         BindReflections(cmd, res);
         cmd.PushConstants(push);
         cmd.Dispatch(groupsX, groupsY);
@@ -155,20 +164,39 @@ public sealed partial class ReferenceRenderer3D
         cmd.SetStorageTexture(8, color);
         cmd.SetStorageTexture(9, moments);
         cmd.PushUniforms(10, _scene.Lights.Changes.Current);
-        cmd.Dispatch(groupsX, groupsY);
+        cmd.SetStorageBuffer(11, activeTiles, writable: false);
+        cmd.DispatchIndirect(activeTiles, 0);
         _glossyPrevInvViewProj = _invViewProj;
         _glossyFrame = _frameIndex;
 
-        var filtered = gather.Filter(cmd, color, moments, depthNormal, in _invViewProj, _frameData.CameraPosNear, push.FrameIndex, AppliedExposure);
+        var filtered = gather.Filter(cmd, color, moments, depthNormal, in _invViewProj, _frameData.CameraPosNear,
+            push.FrameIndex, AppliedExposure, activeTiles);
 
-        cmd.SetComputePipeline(_glossyResolvePipeline ??= new ComputePipeline(_shaders.RtGlossyResolve));
-        cmd.SetTexture(2, depth, Sampler.NearestClamp);
-        cmd.SetTexture(3, normals, Sampler.NearestClamp);
-        cmd.SetTexture(4, filtered, Sampler.NearestClamp);
-        cmd.SetTexture(5, depthNormal, Sampler.NearestClamp);
-        cmd.SetStorageTexture(6, res.GetTexture(_hReflections));
-        cmd.PushConstants(push);
-        cmd.Dispatch((gather.FullWidth + 7) / 8, (gather.FullHeight + 7) / 8);
+        if (!gather.HalfRes)
+        {
+            cmd.SetComputePipeline(_glossyResolveIndirectPipeline ??= new ComputePipeline(_shaders.RtGlossyResolve,
+                default(ShaderConstants).With("IndirectTiles", true)));
+            cmd.SetTexture(2, depth, Sampler.NearestClamp);
+            cmd.SetTexture(3, normals, Sampler.NearestClamp);
+            cmd.SetTexture(4, filtered, Sampler.NearestClamp);
+            cmd.SetTexture(5, depthNormal, Sampler.NearestClamp);
+            cmd.SetStorageTexture(6, res.GetTexture(_hReflections));
+            cmd.SetStorageBuffer(7, activeTiles, writable: false);
+            cmd.PushConstants(push);
+            cmd.DispatchIndirect(activeTiles, 0);
+        }
+        else
+        {
+            cmd.SetComputePipeline(_glossyResolvePipeline ??= new ComputePipeline(_shaders.RtGlossyResolve));
+            cmd.SetTexture(2, depth, Sampler.NearestClamp);
+            cmd.SetTexture(3, normals, Sampler.NearestClamp);
+            cmd.SetTexture(4, filtered, Sampler.NearestClamp);
+            cmd.SetTexture(5, depthNormal, Sampler.NearestClamp);
+            cmd.SetStorageTexture(6, res.GetTexture(_hReflections));
+            cmd.SetStorageBuffer(7, activeTiles, writable: false);
+            cmd.PushConstants(push);
+            cmd.Dispatch((gather.FullWidth + 7) / 8, (gather.FullHeight + 7) / 8);
+        }
     }
 
     private void DisposeGlossyReflections()
@@ -183,6 +211,8 @@ public sealed partial class ReferenceRenderer3D
             _glossyMoments[i] = null;
             _glossyDepthNormal[i]?.Dispose();
             _glossyDepthNormal[i] = null;
+            _glossyActiveTiles[i]?.Dispose();
+            _glossyActiveTiles[i] = null;
         }
         _glossyFrame = -2;
     }

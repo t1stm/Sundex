@@ -26,6 +26,7 @@ internal sealed unsafe class VkAccelerationStructureResource : IDisposable
     public ulong SizeBytes => _slots[_activeSlot].SizeBytes;
     public AccelerationStructureFlags BuildFlags { get; set; }
     public int LastInstanceCount { get; set; } = -1;
+    public long LastUpdateFrame { get; set; } = long.MinValue / 2;
     public bool HasBeenBuilt { get; set; }
 
     /// <summary>How many times it's been built. A compacted size only fits the build it was measured on.</summary>

@@ -200,7 +200,7 @@ public sealed partial class ReferenceRenderer3D
     private void TraceLightShadows(ICommandList cmd, in PassResources res)
     {
         var lights = _scene.Lights;
-        var depth = res.GetTexture(_hHiZDepth);
+        var depth = res.GetTexture(_hSurfaceDepth);
         cmd.SetComputePipeline(_lightShadowsPipeline ??= new ComputePipeline(_shaders.RtLightShadows) { FixedSubgroupSize = true });
         cmd.SetAccelerationStructure(0, res.GetAccelerationStructure(_hRtLightTlas));
         cmd.SetStorageBuffer(1, res.GetBuffer(_hRtRecords), writable: false);
@@ -229,7 +229,7 @@ public sealed partial class ReferenceRenderer3D
 
     private void SoftenLightShadows(ICommandList cmd, in PassResources res)
     {
-        var depth = res.GetTexture(_hHiZDepth);
+        var depth = res.GetTexture(_hSurfaceDepth);
         var radii = _softLights.Radii;
         var prevSlot = _softShadowHistorySlot;
         _softShadowHistorySlot ^= 1;

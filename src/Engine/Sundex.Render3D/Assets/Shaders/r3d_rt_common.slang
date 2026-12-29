@@ -201,6 +201,31 @@ public void LoadRtMeshPoolAttributes(RtGeometryRecord rec, uint vertex, out floa
     uv = UnpackRtHalfUV(a[2]);
 }
 
+public void LoadRtMeshPoolNormalUV(RtGeometryRecord rec, uint vertex, out float3 normal, out float2 uv)
+{
+    uint* a = (uint*)rec.AttributeAddr + vertex * 4u;
+    normal = UnpackRtOctNormal(a[0]);
+    uv = UnpackRtHalfUV(a[2]);
+}
+
+public float4 LoadRtMeshPoolTangent(RtGeometryRecord rec, uint vertex)
+{
+    uint* a = (uint*)rec.AttributeAddr + vertex * 4u;
+    return float4(UnpackRtOctNormal(a[1]), asfloat(a[3]));
+}
+
+public float3 LoadRtMeshPoolNormal(RtGeometryRecord rec, uint vertex)
+{
+    uint* a = (uint*)rec.AttributeAddr + vertex * 4u;
+    return UnpackRtOctNormal(a[0]);
+}
+
+public float2 LoadRtMeshPoolUV(RtGeometryRecord rec, uint vertex)
+{
+    uint* a = (uint*)rec.AttributeAddr + vertex * 4u;
+    return UnpackRtHalfUV(a[2]);
+}
+
 public RtVertex LoadRtVertex(RtGeometryRecord rec, uint vertex)
 {
     uint* w = (uint*)rec.PositionAddr + vertex * 6u;
@@ -212,21 +237,40 @@ public RtVertex LoadRtVertex(RtGeometryRecord rec, uint vertex)
     return v;
 }
 
+public void LoadRtVertexPosNormal(RtGeometryRecord rec, uint vertex, out float3 pos, out float3 normal)
+{
+    uint* w = (uint*)rec.PositionAddr + vertex * 6u;
+    pos = float3(asfloat(w[0]), asfloat(w[1]), asfloat(w[2]));
+    normal = UnpackRtOctNormal(w[3]);
+}
+
+public float2 LoadRtVertexUV(RtGeometryRecord rec, uint vertex)
+{
+    uint* w = (uint*)rec.PositionAddr + vertex * 6u;
+    return UnpackRtHalfUV(w[4]);
+}
+
 // Transforms an object-space point using RayQuery's 3x4 row-major object-to-world matrix.
 public float3 RtTransformPoint3x4(float3 p, float3x4 m)
 {
     return mul(m, float4(p, 1.0));
 }
 
-// Transforms an object-space normal using the cofactor of the upper-left 3x3 of objToWorld,
-// staying accurate under non-uniform scale.
-public float3 RtTransformNormal3x4(float3 n, float3x4 m)
+// Cofactor of the upper-left 3x3 of objToWorld, preserving normal direction under non-uniform scale
+// and mapping local cross(e1, e2) to world cross(M*e1, M*e2).
+public float3x3 RtNormalMatrix3x4(float3x4 m)
 {
     float3 r0 = m[0].xyz;
     float3 r1 = m[1].xyz;
     float3 r2 = m[2].xyz;
-    float3x3 cof = float3x3(cross(r1, r2), cross(r2, r0), cross(r0, r1));
-    float3 tn = mul(cof, n);
+    return float3x3(cross(r1, r2), cross(r2, r0), cross(r0, r1));
+}
+
+// Transforms an object-space normal using the cofactor of the upper-left 3x3 of objToWorld,
+// staying accurate under non-uniform scale.
+public float3 RtTransformNormal3x4(float3 n, float3x4 m)
+{
+    float3 tn = mul(RtNormalMatrix3x4(m), n);
     float lenSq = dot(tn, tn);
     return lenSq > 1e-12 ? tn * rsqrt(lenSq) : float3(0.0, 1.0, 0.0);
 }
@@ -251,23 +295,19 @@ public float3 RtInterpolateHitNormal(
         float3 p2 = LoadRtMeshPoolPosition(rec, tri.z);
         localPos = p0 * w.x + p1 * w.y + p2 * w.z;
 
-        float3 n0, n1, n2;
-        float4 t0, t1, t2;
-        float2 u0, u1, u2;
-        LoadRtMeshPoolAttributes(rec, tri.x, n0, t0, u0);
-        LoadRtMeshPoolAttributes(rec, tri.y, n1, t1, u1);
-        LoadRtMeshPoolAttributes(rec, tri.z, n2, t2, u2);
+        float3 n0 = LoadRtMeshPoolNormal(rec, tri.x);
+        float3 n1 = LoadRtMeshPoolNormal(rec, tri.y);
+        float3 n2 = LoadRtMeshPoolNormal(rec, tri.z);
         localN = n0 * w.x + n1 * w.y + n2 * w.z;
     }
     else
     {
-        RtVertex v0 = LoadRtVertex(rec, tri.x);
-        RtVertex v1 = LoadRtVertex(rec, tri.y);
-        RtVertex v2 = LoadRtVertex(rec, tri.z);
-        localPos = v0.Position * w.x + v1.Position * w.y + v2.Position * w.z;
-        localN = UnpackRtOctNormal(v0.PackedOctNormal) * w.x
-               + UnpackRtOctNormal(v1.PackedOctNormal) * w.y
-               + UnpackRtOctNormal(v2.PackedOctNormal) * w.z;
+        float3 p0, p1, p2, n0, n1, n2;
+        LoadRtVertexPosNormal(rec, tri.x, p0, n0);
+        LoadRtVertexPosNormal(rec, tri.y, p1, n1);
+        LoadRtVertexPosNormal(rec, tri.z, p2, n2);
+        localPos = p0 * w.x + p1 * w.y + p2 * w.z;
+        localN = n0 * w.x + n1 * w.y + n2 * w.z;
     }
 
     worldPos = RtTransformPoint3x4(localPos, objToWorld);
@@ -282,19 +322,14 @@ public float2 RtInterpolateHitUV(RtGeometryRecord rec, uint primId, float2 bary)
 
     if (RtRecordKind(rec) == RT_KIND_MESH_POOL && rec.AttributeAddr != 0ull)
     {
-        float3 n0, n1, n2;
-        float4 t0, t1, t2;
-        float2 u0, u1, u2;
-        LoadRtMeshPoolAttributes(rec, tri.x, n0, t0, u0);
-        LoadRtMeshPoolAttributes(rec, tri.y, n1, t1, u1);
-        LoadRtMeshPoolAttributes(rec, tri.z, n2, t2, u2);
+        float2 u0 = LoadRtMeshPoolUV(rec, tri.x);
+        float2 u1 = LoadRtMeshPoolUV(rec, tri.y);
+        float2 u2 = LoadRtMeshPoolUV(rec, tri.z);
         return u0 * w.x + u1 * w.y + u2 * w.z;
     }
 
-    RtVertex v0 = LoadRtVertex(rec, tri.x);
-    RtVertex v1 = LoadRtVertex(rec, tri.y);
-    RtVertex v2 = LoadRtVertex(rec, tri.z);
-    return UnpackRtHalfUV(v0.PackedHalfUV) * w.x
-         + UnpackRtHalfUV(v1.PackedHalfUV) * w.y
-         + UnpackRtHalfUV(v2.PackedHalfUV) * w.z;
+    float2 u0 = LoadRtVertexUV(rec, tri.x);
+    float2 u1 = LoadRtVertexUV(rec, tri.y);
+    float2 u2 = LoadRtVertexUV(rec, tri.z);
+    return u0 * w.x + u1 * w.y + u2 * w.z;
 }

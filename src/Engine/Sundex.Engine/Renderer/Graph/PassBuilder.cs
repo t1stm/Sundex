@@ -61,5 +61,12 @@ public readonly ref struct PassBuilder
             default, false, false, false, null, null);
 
     public void Parallel() => _pass.IsParallel = true;
+
+    /// <summary>
+    ///     Lets a graphics pass run while <see cref="PassQueue.AsyncCompute" /> passes before it still do, unless the accesses
+    ///     that both declared conflict. Without it the pass waits for them. Only for passes that declare everything they share
+    ///     with compute passes, also what shaders reach by address or bindless index.
+    /// </summary>
+    public void OverlapsCompute() => _pass.OverlapsCompute = true;
     public void SideEffects() => _pass.HasSideEffects = true;
 }

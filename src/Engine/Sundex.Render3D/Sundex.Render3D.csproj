@@ -12,14 +12,12 @@
     <ProjectReference Include="..\Sundex.Engine\Sundex.Engine.csproj"/>
     <!-- The bloom chain reuses the 2D path's dual Kawase shader. -->
     <ProjectReference Include="..\Sundex.Core\Sundex.Core.csproj"/>
-    <!-- r3d_*.slang are modules the entry shaders import, except entry shaders listed explicitly. -->
-    <EmbeddedResource Include="Assets\Shaders\*.slang" Exclude="Assets\Shaders\r3d_*.slang"/>
+    <!-- r3d_*.slang are modules the entry shaders import, except entry shaders listed explicitly. So are vis_common, vis_forward, vis_work and vis_barycentrics. -->
+    <EmbeddedResource Include="Assets\Shaders\*.slang" Exclude="Assets\Shaders\r3d_*.slang;Assets\Shaders\vis_common.slang;Assets\Shaders\vis_forward.slang;Assets\Shaders\vis_work.slang;Assets\Shaders\vis_barycentrics.slang"/>
     <EmbeddedResource Include="Assets\Shaders\r3d_rt_debug.slang"/>
     <EmbeddedResource Include="Assets\Shaders\r3d_rt_pathtracer.slang"/>
-    <EmbeddedResource Include="Assets\Shaders\r3d_rt_cache_seed.slang"/>
-    <EmbeddedResource Include="Assets\Shaders\r3d_rt_cache_evict.slang"/>
-    <EmbeddedResource Include="Assets\Shaders\r3d_rt_cache_update.slang"/>
-    <EmbeddedResource Include="Assets\Shaders\r3d_rt_cache_blocks.slang"/>
+    <EmbeddedResource Include="Assets\Shaders\r3d_rt_cache_sparse_update.slang"/>
+    <EmbeddedResource Include="Assets\Shaders\r3d_rt_cache_resolve.slang"/>
     <EmbeddedResource Include="Assets\Shaders\r3d_rt_final_gather.slang"/>
     <EmbeddedResource Include="Assets\Shaders\r3d_rt_restir_gi.slang"/>
     <EmbeddedResource Include="Assets\Shaders\r3d_rt_pt_restir.slang"/>
@@ -35,7 +33,8 @@
     <EmbeddedResource Include="Assets\Shaders\r3d_rt_denoise_atrous.slang"/>
     <EmbeddedResource Include="Assets\Shaders\r3d_rt_denoise_stabilize.slang"/>
     <EmbeddedResource Include="Assets\Shaders\r3d_rt_bilateral_upsample.slang"/>
-    <None Include="Assets\Shaders\r3d_*.slang" Exclude="Assets\Shaders\r3d_rt_debug.slang;Assets\Shaders\r3d_rt_pathtracer.slang;Assets\Shaders\r3d_rt_cache_seed.slang;Assets\Shaders\r3d_rt_cache_evict.slang;Assets\Shaders\r3d_rt_cache_update.slang;Assets\Shaders\r3d_rt_cache_blocks.slang;Assets\Shaders\r3d_rt_final_gather.slang;Assets\Shaders\r3d_rt_restir_gi.slang;Assets\Shaders\r3d_rt_pt_restir.slang;Assets\Shaders\r3d_rt_light_shadows.slang;Assets\Shaders\r3d_rt_soft_light_shadows.slang;Assets\Shaders\r3d_rt_fog_lamps.slang;Assets\Shaders\r3d_rt_fog_sky.slang;Assets\Shaders\r3d_rt_reflections.slang;Assets\Shaders\r3d_rt_glossy.slang;Assets\Shaders\r3d_rt_glossy_temporal.slang;Assets\Shaders\r3d_rt_glossy_resolve.slang;Assets\Shaders\r3d_rt_denoise_temporal.slang;Assets\Shaders\r3d_rt_denoise_atrous.slang;Assets\Shaders\r3d_rt_denoise_stabilize.slang;Assets\Shaders\r3d_rt_bilateral_upsample.slang"/>
+    <None Include="Assets\Shaders\r3d_*.slang" Exclude="Assets\Shaders\r3d_rt_debug.slang;Assets\Shaders\r3d_rt_pathtracer.slang;Assets\Shaders\r3d_rt_cache_sparse_update.slang;Assets\Shaders\r3d_rt_cache_resolve.slang;Assets\Shaders\r3d_rt_final_gather.slang;Assets\Shaders\r3d_rt_restir_gi.slang;Assets\Shaders\r3d_rt_pt_restir.slang;Assets\Shaders\r3d_rt_light_shadows.slang;Assets\Shaders\r3d_rt_soft_light_shadows.slang;Assets\Shaders\r3d_rt_fog_lamps.slang;Assets\Shaders\r3d_rt_fog_sky.slang;Assets\Shaders\r3d_rt_reflections.slang;Assets\Shaders\r3d_rt_glossy.slang;Assets\Shaders\r3d_rt_glossy_temporal.slang;Assets\Shaders\r3d_rt_glossy_resolve.slang;Assets\Shaders\r3d_rt_denoise_temporal.slang;Assets\Shaders\r3d_rt_denoise_atrous.slang;Assets\Shaders\r3d_rt_denoise_stabilize.slang;Assets\Shaders\r3d_rt_bilateral_upsample.slang"/>
+    <None Include="Assets\Shaders\vis_common.slang;Assets\Shaders\vis_forward.slang;Assets\Shaders\vis_work.slang;Assets\Shaders\vis_barycentrics.slang"/>
     <!-- AMD FidelityFX FSR 3.1 (MIT, see Assets/Shaders/Fsr3/LICENSE.txt): one entry shader per pass. -->
     <EmbeddedResource Include="Assets\Shaders\Fsr3\fsr3_*.slang"/>
     <None Include="Assets\Shaders\Fsr3\**\*.h;Assets\Shaders\Fsr3\LICENSE.txt"/>
@@ -47,6 +46,7 @@
     <None Include="Native/runtimes/**/*" CopyToOutputDirectory="PreserveNewest"
           Link="runtimes/%(RecursiveDir)%(Filename)%(Extension)"/>
     <InternalsVisibleTo Include="Sundex.Engine.Tests"/>
+    <InternalsVisibleTo Include="Sundex.Render3D.Landscape.Tests"/>
   </ItemGroup>
 
 </Project>

@@ -17,7 +17,7 @@ internal unsafe partial class VkShaderResource
         var meshEntry = isMesh ? bundle.FindEntryPoint(ShaderStage.Mesh) : null;
         if (meshEntry is not null) vertEntry = null;
 
-        var hasGraphics = (vertEntry is not null || meshEntry is not null) && fragEntry is not null;
+        var hasGraphics = vertEntry is not null || meshEntry is not null;
         var hasCompute = compEntry is not null;
         if (!hasGraphics && !hasCompute)
             throw new InvalidOperationException($"Shader '{shader.Location}' has neither graphics nor compute entry points.");
@@ -53,9 +53,12 @@ internal unsafe partial class VkShaderResource
                         throw new InvalidOperationException($"Shader '{shader.Location}' is missing mesh SPIR-V bytecode.");
                     meshMod = CreateModule(vk.Device, meshEntry.Spirv);
                 }
-                if (fragEntry!.Spirv.Length == 0)
-                    throw new InvalidOperationException($"Shader '{shader.Location}' is missing fragment SPIR-V bytecode.");
-                fragMod = CreateModule(vk.Device, fragEntry.Spirv);
+                if (fragEntry is not null)
+                {
+                    if (fragEntry.Spirv.Length == 0)
+                        throw new InvalidOperationException($"Shader '{shader.Location}' is missing fragment SPIR-V bytecode.");
+                    fragMod = CreateModule(vk.Device, fragEntry.Spirv);
+                }
             }
             if (hasCompute)
             {

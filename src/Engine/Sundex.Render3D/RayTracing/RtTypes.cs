@@ -55,7 +55,7 @@ public readonly record struct RtPathSettings()
     public uint CacheFrom { get; init; } = 1;
 
     /// <summary>How many samples a cell of the cache needs to end a path there.</summary>
-    public float CacheSamples { get; init; } = 1f;
+    public float CacheSamples { get; init; } = 8f;
 
     /// <summary>Paths per pixel. In the dark there is one more.</summary>
     public uint Paths { get; init; } = 1;

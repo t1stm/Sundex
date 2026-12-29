@@ -93,7 +93,11 @@ public sealed partial class ReferenceRenderer3D
         if (_skyReflection is null || !skyChanged && ground == _skyReflectionGround) return;
         _skyReflectionGround = ground;
         _graph.AddPass("SkyReflections", state,
-            static (ref b, in _) => b.SideEffects(),
+            static (ref b, in _) =>
+            {
+                b.SideEffects();
+                b.OverlapsCompute();
+            },
             static (cmd, in _, in s) => s.Renderer.FilterSkyReflection(cmd));
     }
 
@@ -124,6 +128,7 @@ public sealed partial class ReferenceRenderer3D
             {
                 var r = s.Renderer;
                 b.Read(r._hScreenDepth);
+                b.Read(r._hGatherDepth);
                 b.Read(r._hNormalRoughnessResolved);
                 b.Write(r._hReflections);
                 b.SideEffects();
@@ -155,7 +160,7 @@ public sealed partial class ReferenceRenderer3D
             MaxRoughness = 0.45f,
             HistoryValid = SceneHistoryValid ? 1u : 0u
         });
-        cmd.SetTexture(11, depth, Sampler.NearestClamp);
+        cmd.SetTexture(11, res.GetTexture(_hGatherDepth), Sampler.NearestClamp);
         cmd.SetTexture(12, res.GetTexture(_hNormalRoughnessResolved), Sampler.NearestClamp);
         cmd.SetTexture(13, pyramid, Sampler.NearestClamp);
         cmd.SetTexture(14, _sceneHistory!, Sampler.LinearMipmapClamp);

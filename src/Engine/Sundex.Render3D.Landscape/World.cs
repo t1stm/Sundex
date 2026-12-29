@@ -285,7 +285,7 @@ public sealed class World
     /// <summary>The level's <see cref="Levels.Level.SnowLine" />.</summary>
     public float SnowLine => Level?.SnowLine ?? Levels.Level.DefaultSnowLine;
 
-    /// <summary>Bit 0 = flat base generator, bit 1 = void outside fixed bounds, bit 2 = measured ground.</summary>
+    /// <summary>Bit 0 = flat base generator, bit 1 = void outside fixed bounds, bit 2 = measured ground, bit 3 = ground edits/paint.</summary>
     public uint LevelFlags
     {
         get
@@ -296,6 +296,7 @@ public sealed class World
             if (lvl.Generator == LevelGenerator.Flat) flags |= 1u;
             if (lvl.IsVoidOutside) flags |= 2u;
             if (lvl.Ground is not null) flags |= 4u;
+            if (lvl.HasGroundEdits) flags |= 8u;
             return flags;
         }
     }

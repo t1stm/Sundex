@@ -32,13 +32,33 @@ float3 ReflectedBounce(float3 worldPos, float3 normal)
     if (near <= 0.0 || ReflectionFrame.RtCacheKeyLoAddr == 0ull) return ambient;
 
     uint lod = RtCacheComputeLod(dist);
-    for (uint l = lod; l <= min(lod + 1u, RT_CACHE_MAX_LOD); l++)
+    float3 cached;
+    float avgSamples;
+    if (RtCacheSampleTangentBilinearBda(ReflectionFrame.RtCacheKeyLoAddr, ReflectionFrame.RtCacheKeyHiAddr,
+            ReflectionFrame.RtCacheCellAddr, worldPos, normal, lod, float2(0.5), cached, avgSamples))
     {
-        float3 cached;
-        if (RtCacheSampleTangentBilinearBda(ReflectionFrame.RtCacheKeyLoAddr, ReflectionFrame.RtCacheKeyHiAddr,
-                ReflectionFrame.RtCacheCellAddr, worldPos, normal, l, float2(0.5), cached))
-            return lerp(ambient, cached, near);
+        if (lod < RT_CACHE_MAX_LOD)
+        {
+            float lodWeight = RtCacheNextLodWeight(dist, lod);
+            float confWeight = 1.0 - saturate(avgSamples / 12.0);
+            if (lodWeight > 0.0 || confWeight > 0.0)
+            {
+                float3 nextRad;
+                float nextSamples;
+                if (RtCacheSampleTangentBilinearBda(ReflectionFrame.RtCacheKeyLoAddr, ReflectionFrame.RtCacheKeyHiAddr,
+                        ReflectionFrame.RtCacheCellAddr, worldPos, normal, lod + 1u, float2(0.5), nextRad, nextSamples))
+                {
+                    float nextWeight = max(lodWeight, confWeight * saturate(nextSamples / 12.0));
+                    cached = lerp(cached, nextRad, nextWeight);
+                }
+            }
+        }
+        return lerp(ambient, cached, near);
     }
+    if (lod < RT_CACHE_MAX_LOD &&
+        RtCacheSampleTangentBilinearBda(ReflectionFrame.RtCacheKeyLoAddr, ReflectionFrame.RtCacheKeyHiAddr,
+            ReflectionFrame.RtCacheCellAddr, worldPos, normal, lod + 1u, float2(0.5), cached))
+        return lerp(ambient, cached, near);
     return ambient;
 }
 

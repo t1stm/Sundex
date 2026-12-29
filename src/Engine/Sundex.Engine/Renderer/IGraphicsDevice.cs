@@ -83,6 +83,18 @@ public sealed record DeviceCapabilities
     public bool Supports3D { get; init; }
     public bool SupportsMeshShaders { get; init; }
 
+    /// <summary>Whether fragment shaders can read which triangle they shade (<c>SV_PrimitiveID</c>).</summary>
+    public bool SupportsPrimitiveId { get; init; }
+
+    /// <summary>Whether fragment shaders can run for each sample of a pixel (<c>SV_SampleIndex</c>).</summary>
+    public bool SupportsSampleShading { get; init; }
+
+    /// <summary>
+    ///     Whether <see cref="TextureFormat.Rg32Uint" /> render targets can have 4 samples per pixel that shaders read, at the
+    ///     positions that Vulkan names standard.
+    /// </summary>
+    public bool SupportsMultisampledIds { get; init; }
+
     /// <summary>Whether mesh shaders get their work from a task stage; without one they cull it themselves.</summary>
     public bool SupportsTaskShaders { get; init; }
     public bool SupportsRayQuery { get; init; }

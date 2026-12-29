@@ -32,6 +32,29 @@ if (args.Length >= 2 && args[0] == "lods")
     return 0;
 }
 
+if (args.Length >= 2 && args[0] == "remip")
+{
+    var files = Directory.GetFiles(args[1], "*.ktx2", SearchOption.AllDirectories);
+    var updated = 0;
+    var skipped = 0;
+    Parallel.ForEach(files, file =>
+    {
+        var ktx = Ktx2Image.Load(file);
+        var recooked = TextureCooker.Remip(ktx);
+        if (recooked is null)
+        {
+            Interlocked.Increment(ref skipped);
+            return;
+        }
+        var tmp = file + ".remip.tmp";
+        recooked.Save(tmp);
+        File.Move(tmp, file, overwrite: true);
+        Interlocked.Increment(ref updated);
+    });
+    Console.WriteLine($"Recooked mips for {updated} of {files.Length} KTX2 textures ({skipped} skipped/unchanged).");
+    return 0;
+}
+
 if (args.Length < 4 || args[0] != "cook")
 {
     Console.Error.WriteLine("Usage:");
@@ -40,6 +63,7 @@ if (args.Length < 4 || args[0] != "cook")
     Console.Error.WriteLine("  sundex-cook cook scene <inputDir> <outputDir> [--float3]");
     Console.Error.WriteLine("  sundex-cook pack-lib <dir> <out.snx.lib> [--float3]");
     Console.Error.WriteLine("  sundex-cook bake-hlod <levelDir> [--max-tris 2500]");
+    Console.Error.WriteLine("  sundex-cook remip <dir>");
     return 1;
 }
 

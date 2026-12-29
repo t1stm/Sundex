@@ -122,19 +122,19 @@ public float4 RtSampleBindlessLod0(uint texturePlusOne, float2 uv)
     return sxTextures[NonUniformResourceIndex(texturePlusOne - 1u)].SampleLevel(sxSamplers[RtRepeatSampler], uv, 0.0);
 }
 
-// The mip whose texels are as wide as a ray at its hit. uvPerMeter is how fast the texture coordinates change there.
-float RtHitLod(uint texturePlusOne, float coneWidth, float uvPerMeter)
+// The mip whose texels are as wide as a ray at its hit. coneUvSq is (coneWidth * uvPerMeter)^2; <= 0 reads LOD 0.
+float RtHitLod(uint texturePlusOne, float coneUvSq)
 {
-    if (coneWidth <= 0.0) return 0.0;
+    if (coneUvSq <= 0.0) return 0.0;
     uint width, height;
     sxTextures[NonUniformResourceIndex(texturePlusOne - 1u)].GetDimensions(width, height);
-    return max(0.0, log2(max(coneWidth * uvPerMeter * sqrt(float(width) * float(height)), 1.0)));
+    return 0.5 * log2(max(coneUvSq * (float(width) * float(height)), 1.0));
 }
 
-float4 RtSampleHit(uint texturePlusOne, float2 uv, float coneWidth, float uvPerMeter)
+float4 RtSampleHit(uint texturePlusOne, float2 uv, float coneUvSq)
 {
     return sxTextures[NonUniformResourceIndex(texturePlusOne - 1u)]
-        .SampleLevel(sxSamplers[RtRepeatSampler], uv, RtHitLod(texturePlusOne, coneWidth, uvPerMeter));
+        .SampleLevel(sxSamplers[RtRepeatSampler], uv, RtHitLod(texturePlusOne, coneUvSq));
 }
 
 public float RtLuminance(float3 c)
@@ -286,12 +286,14 @@ public float TraceRtVisibility(
 }
 
 // Reconstructs unified surface material properties for any GeometryKind hit. coneWidth is how wide the ray is at the hit,
-// in meters, for picking the textures' mips; 0 reads the sharpest.
+// in meters, for picking the textures' mips; 0 reads the sharpest. Set sampleNormalMap = false on coarse diffuse bounces
+// to skip tangent loads, tangent-frame orthonormalization, and NormalTex fetches.
 public RtHitSurface FetchHitSurface(
     RtGeometryRecord rec,
     RtClosestHit hit,
     StructuredBuffer<RtMaterialRecord> materials,
-    float coneWidth = 0.0)
+    float coneWidth = 0.0,
+    bool sampleNormalMap = true)
 {
     RtHitSurface s = (RtHitSurface)0;
     uint kind = RtRecordKind(rec);
@@ -311,33 +313,33 @@ public RtHitSurface FetchHitSurface(
         float3 localGeoN = cross(p1 - p0, p2 - p0);
 
         float3 n0, n1, n2;
-        float4 t0, t1, t2;
         float2 u0, u1, u2;
-        LoadRtMeshPoolAttributes(rec, tri.x, n0, t0, u0);
-        LoadRtMeshPoolAttributes(rec, tri.y, n1, t1, u1);
-        LoadRtMeshPoolAttributes(rec, tri.z, n2, t2, u2);
+        LoadRtMeshPoolNormalUV(rec, tri.x, n0, u0);
+        LoadRtMeshPoolNormalUV(rec, tri.y, n1, u1);
+        LoadRtMeshPoolNormalUV(rec, tri.z, n2, u2);
         float3 localN = n0 * w.x + n1 * w.y + n2 * w.z;
-        float4 localT = float4(t0.xyz * w.x + t1.xyz * w.y + t2.xyz * w.z, t0.w);
         float2 uv = u0 * w.x + u1 * w.y + u2 * w.z;
 
         s.WorldPos = RtTransformPoint3x4(localPos, hit.ObjectToWorld);
-        s.GeoNormal = RtTransformNormal3x4(localGeoN, hit.ObjectToWorld);
-        s.Normal = RtTransformNormal3x4(localN, hit.ObjectToWorld);
+        float3x3 cof = RtNormalMatrix3x4(hit.ObjectToWorld);
+        float3 worldGeoN = mul(cof, localGeoN);
+        float worldAreaSq = dot(worldGeoN, worldGeoN);
+        float invWorldArea = rsqrt(max(worldAreaSq, 1e-18));
+        s.GeoNormal = worldAreaSq > 1e-12 ? worldGeoN * invWorldArea : float3(0.0, 1.0, 0.0);
+        s.Normal = RtSafeNormalize(mul(cof, localN), float3(0.0, 1.0, 0.0));
 
-        float uvPerMeter = 0.0;
+        float coneUvSq = 0.0;
         if (coneWidth > 0.0)
         {
-            float3x3 toWorld = (float3x3)hit.ObjectToWorld;
-            float worldArea = length(cross(mul(toWorld, p1 - p0), mul(toWorld, p2 - p0)));
             float2 du = u1 - u0;
             float2 dv = u2 - u0;
-            uvPerMeter = sqrt(abs(du.x * dv.y - du.y * dv.x) / max(worldArea, 1e-9));
+            coneUvSq = (coneWidth * coneWidth) * abs(du.x * dv.y - du.y * dv.x) * invWorldArea;
         }
 
         RtMaterialRecord mat = materials[rec.MaterialId];
         float4 baseColor = mat.BaseColorFactor;
         if (mat.BaseColorTex != RtNoTexture)
-            baseColor *= RtSampleHit(mat.BaseColorTex, uv, coneWidth, uvPerMeter);
+            baseColor *= RtSampleHit(mat.BaseColorTex, uv, coneUvSq);
         s.Albedo = clamp(baseColor.rgb, float3(0.0), float3(RtMaxEnergySum));
         if ((flags & RT_FLAG_THIN_DIELECTRIC) != 0u)
             s.TransmissionAlbedo = lerp(float3(1.0), s.Albedo, saturate(baseColor.a));
@@ -346,15 +348,19 @@ public RtHitSurface FetchHitSurface(
         s.Metallic = mat.MetallicFactor;
         if (mat.MrTex != RtNoTexture)
         {
-            float4 mr = RtSampleHit(mat.MrTex, uv, coneWidth, uvPerMeter);
+            float4 mr = RtSampleHit(mat.MrTex, uv, coneUvSq);
             s.Roughness *= mr.g;
             s.Metallic *= mr.b;
         }
         s.Roughness = clamp(s.Roughness, 0.045, 1.0);
         s.Metallic = saturate(s.Metallic);
 
-        if (mat.NormalTex != RtNoTexture)
+        if (sampleNormalMap && mat.NormalTex != RtNoTexture)
         {
+            float4 t0 = LoadRtMeshPoolTangent(rec, tri.x);
+            float4 t1 = LoadRtMeshPoolTangent(rec, tri.y);
+            float4 t2 = LoadRtMeshPoolTangent(rec, tri.z);
+            float4 localT = float4(t0.xyz * w.x + t1.xyz * w.y + t2.xyz * w.z, t0.w);
             float3 worldT = RtSafeNormalize(mul((float3x3)hit.ObjectToWorld, localT.xyz), float3(1.0, 0.0, 0.0));
             worldT = worldT - s.Normal * dot(s.Normal, worldT);
             float tLenSq = dot(worldT, worldT);
@@ -362,15 +368,15 @@ public RtHitSurface FetchHitSurface(
             {
                 worldT *= rsqrt(tLenSq);
                 float3 worldB = cross(s.Normal, worldT) * (localT.w >= 0.0 ? 1.0 : -1.0);
-                float2 xy = RtSampleHit(mat.NormalTex, uv, coneWidth, uvPerMeter).xy * 2.0 - 1.0;
+                float2 xy = RtSampleHit(mat.NormalTex, uv, coneUvSq).xy * 2.0 - 1.0;
                 float3 tn = float3(xy, sqrt(saturate(1.0 - dot(xy, xy))));
                 s.Normal = RtSafeNormalize(tn.x * worldT + tn.y * worldB + tn.z * s.Normal, s.Normal);
             }
         }
 
         s.Emissive = mat.EmissiveAndRoughness.xyz;
-        if (mat.EmissiveTex != RtNoTexture)
-            s.Emissive *= RtSampleHit(mat.EmissiveTex, uv, coneWidth, uvPerMeter).rgb;
+        if (mat.EmissiveTex != RtNoTexture && any(s.Emissive > 0.0))
+            s.Emissive *= RtSampleHit(mat.EmissiveTex, uv, coneUvSq).rgb;
         s.Emissive = max(s.Emissive, float3(0.0));
         return s;
     }
@@ -385,16 +391,14 @@ public RtHitSurface FetchHitSurface(
     float3 localN = UnpackRtOctNormal(v0.PackedOctNormal) * w.x
                   + UnpackRtOctNormal(v1.PackedOctNormal) * w.y
                   + UnpackRtOctNormal(v2.PackedOctNormal) * w.z;
-    float2 uv = UnpackRtHalfUV(v0.PackedHalfUV) * w.x
-              + UnpackRtHalfUV(v1.PackedHalfUV) * w.y
-              + UnpackRtHalfUV(v2.PackedHalfUV) * w.z;
     float4 tintAo = UnpackRtTintAo(v0.PackedTintAo) * w.x
                   + UnpackRtTintAo(v1.PackedTintAo) * w.y
                   + UnpackRtTintAo(v2.PackedTintAo) * w.z;
 
     s.WorldPos = RtTransformPoint3x4(localPos, hit.ObjectToWorld);
-    s.GeoNormal = RtTransformNormal3x4(localGeoN, hit.ObjectToWorld);
-    s.Normal = RtTransformNormal3x4(localN, hit.ObjectToWorld);
+    float3x3 cof = RtNormalMatrix3x4(hit.ObjectToWorld);
+    s.GeoNormal = RtSafeNormalize(mul(cof, localGeoN), float3(0.0, 1.0, 0.0));
+    s.Normal = RtSafeNormalize(mul(cof, localN), float3(0.0, 1.0, 0.0));
     s.Metallic = 0.0;
     s.Emissive = float3(0.0);
 
@@ -422,6 +426,9 @@ public RtHitSurface FetchHitSurface(
 
         if ((flags & RT_FLAG_ALPHA_TESTED) != 0u)
         {
+            float2 uv = UnpackRtHalfUV(v0.PackedHalfUV) * w.x
+                      + UnpackRtHalfUV(v1.PackedHalfUV) * w.y
+                      + UnpackRtHalfUV(v2.PackedHalfUV) * w.z;
             uint colorSlot = rec.MaterialId & 0xFFFFu;
             uint matSlot = (rec.MaterialId >> 16u) & 0xFFFFu;
             float4 texCol = sxTextures[NonUniformResourceIndex(colorSlot)].SampleLevel(sxSamplers[RtClampSampler], uv, 0.0);

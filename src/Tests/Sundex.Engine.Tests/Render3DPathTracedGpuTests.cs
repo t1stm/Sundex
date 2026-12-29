@@ -8,6 +8,7 @@ using Sundex.Engine.Backends.Vulkan;
 using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.Cameras;
 using Sundex.Engine.Renderer.Scene;
+using Sundex.Engine.Renderer.Textures;
 using Sundex.Reactive;
 using Sundex.Render3D;
 
@@ -306,6 +307,163 @@ public class Render3DPathTracedGpuTests(ITestOutputHelper output)
             Assert.True(afterToggleOn.MaxSpike < 15, $"Too much speckle noise right after toggling flashlight on (+{afterToggleOn.MaxSpike:F1}).");
             Assert.True(settled.MaxSpike < 10, $"Too much speckle noise on settled dark wall (+{settled.MaxSpike:F1}).");
             Assert.True(afterToggleOff.MaxSpike < 15, $"Too much speckle noise right after toggling flashlight off (+{afterToggleOff.MaxSpike:F1}).");
+            var problems = sink.Events.Where(e => e.Level >= LogEventLevel.Warning).Select(e => e.RenderMessage()).ToList();
+            Assert.True(problems.Count == 0, string.Join('\n', problems));
+        }
+        finally
+        {
+            SundexEnvironment.VulkanValidation = previousValidation;
+        }
+    }
+
+    /// <summary>
+    ///     Diffuse bounce rays must select coarser texture mips via ray-cone width rather than forcing MIP 0, while
+    ///     exercising textured BaseColor, MR, Normal, and Emissive fetches cleanly under Vulkan sync validation.
+    /// </summary>
+    [Theory]
+    [InlineData(RtGiQuality.PathTraced)]
+    [InlineData(RtGiQuality.FinalGatherFullRes)]
+    public void DiffuseBounce_SelectsCoarserMip_FromRayCone(RtGiQuality quality)
+    {
+        Assert.SkipUnless(!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DISPLAY")) ||
+                          !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")),
+            "No display server available for Vulkan GPU test.");
+        GLFWProvider.CheckForMainThread = false;
+        var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
+        Assert.SkipUnless(backend.Probe(out var reason), reason ?? "Vulkan device unavailable.");
+
+        var previousValidation = SundexEnvironment.VulkanValidation;
+        SundexEnvironment.VulkanValidation = new HashSet<string> { "sync" };
+        try
+        {
+            var sink = new CaptureSink();
+            using var logger = new LoggerConfiguration().MinimumLevel.Debug().WriteTo.Sink(sink).CreateLogger();
+            var settings = new NativeWindowSettings { ClientSize = new Vector2i(Size, Size), Title = "RayConeMipTest", StartVisible = false };
+            backend.ConfigureWindow(settings);
+            using var window = new NativeWindow(settings);
+            using var device = backend.CreateDevice(window, logger);
+            using var renderer = new ReferenceRenderer3D(device)
+            {
+                Samples = 1, AutoExposure = false, Exposure = 2f, BloomIntensity = 0f, RtGiQuality = quality
+            };
+            Assert.SkipUnless(renderer.SupportsRayTracing, "The device has no ray queries.");
+            renderer.Atmosphere.Enabled = false;
+
+            // Mip 0 is pure red; mips 1..8 are pure green. Ray-cone mip selection on bounce hits (~4 m away)
+            // must read the coarse green mips instead of MIP 0 red.
+            const int texSize = 256;
+            const int mipCount = 9;
+            var mipProbeTex = new GPUTexture
+            {
+                Width = texSize, Height = texSize, Format = TextureFormat.Rgba8Srgb,
+                MipLevels = mipCount, MipmapMode = MipmapMode.Disabled
+            };
+            var normalTex = new GPUTexture
+            {
+                Width = 64, Height = 64, Format = TextureFormat.Rgba8Unorm, MipmapMode = MipmapMode.Enabled
+            };
+            var mrTex = new GPUTexture
+            {
+                Width = 64, Height = 64, Format = TextureFormat.Rgba8Unorm, MipmapMode = MipmapMode.Enabled
+            };
+
+            for (var mip = 0; mip < mipCount; mip++)
+            {
+                var dim = Math.Max(1, texSize >> mip);
+                var data = new byte[dim * dim * 4];
+                var isMip0 = mip == 0;
+                for (var i = 0; i < data.Length; i += 4)
+                {
+                    data[i] = isMip0 ? (byte)255 : (byte)0;
+                    data[i + 1] = isMip0 ? (byte)0 : (byte)255;
+                    data[i + 2] = 0;
+                    data[i + 3] = 255;
+                }
+                mipProbeTex.QueueUpload(mip, 0, data);
+            }
+
+            var flatNormal = new byte[64 * 64 * 4];
+            var roughData = new byte[64 * 64 * 4];
+            for (var i = 0; i < flatNormal.Length; i += 4)
+            {
+                flatNormal[i] = 128; flatNormal[i + 1] = 128; flatNormal[i + 2] = 255; flatNormal[i + 3] = 255;
+                roughData[i] = 0; roughData[i + 1] = 230; roughData[i + 2] = 0; roughData[i + 3] = 255;
+            }
+            normalTex.QueueUpload(0, 0, flatNormal);
+            mrTex.QueueUpload(0, 0, roughData);
+            device.RegisterBindless(mipProbeTex);
+            device.RegisterBindless(normalTex);
+            device.RegisterBindless(mrTex);
+
+            var pool = new MeshPool();
+            var box = pool.Add(ProceduralSceneBuilder.CreateBoxMesh(1f, 1f, 1f));
+            var materials = new MaterialTable();
+            var receiverWall = materials.Add(new MaterialRecord
+            {
+                BaseColorFactor = new Vector4(0.75f, 0.75f, 0.75f, 1f),
+                NormalTex = MaterialRecord.Texture(normalTex),
+                MrTex = MaterialRecord.Texture(mrTex),
+                EmissiveAndRoughness = new Vector4(0f, 0f, 0f, 1f)
+            });
+            var emitterWall = materials.Add(new MaterialRecord
+            {
+                BaseColorFactor = Vector4.One,
+                BaseColorTex = MaterialRecord.Texture(mipProbeTex),
+                NormalTex = MaterialRecord.Texture(normalTex),
+                MrTex = MaterialRecord.Texture(mrTex),
+                EmissiveTex = MaterialRecord.Texture(mipProbeTex),
+                EmissiveAndRoughness = new Vector4(2f, 2f, 2f, 1f)
+            });
+
+            var opaque = new GpuScene(6);
+            for (var axis = 0; axis < 3; axis++)
+            {
+                foreach (var side in (ReadOnlySpan<float>)[-1f, 1f])
+                {
+                    var (size, center) = (new Vector3(5f), Vector3.Zero);
+                    size[axis] = 0.4f;
+                    center[axis] = side * 2.2f;
+                    var transform = Matrix4.CreateScale(size) * Matrix4.CreateTranslation(center);
+                    opaque.AddInstance(in transform, in box, axis == 2 && side > 0f ? emitterWall : receiverWall);
+                }
+            }
+
+            var lights = new LightTable { SunIntensity = 0f, AmbientIntensity = 0f };
+            using var scene = new Scene3DData
+            {
+                MeshPool = pool, OpaqueScene = opaque, TransparentScene = new GpuScene(1), Materials = materials,
+                Lights = lights, Textures = [mipProbeTex, normalTex, mrTex]
+            };
+            var camera = new PerspectiveCamera(new Vector3(0f, 0f, 1.5f), new Vector2i(Size, Size))
+            {
+                FieldOfViewY = MathHelper.DegreesToRadians(65f), NearPlane = 0.1f
+            };
+            camera.LookAt(new Vector3(0f, 0f, -2f));
+
+            var pixels = new byte[Size * Size * 4];
+            for (var f = 0; f < 32; f++)
+            {
+                var commands = device.BeginFrame();
+                renderer.RenderFrame(commands, scene, camera, Size, Size);
+                if (f == 31) device.ReadPixels(new Box2i(0, 0, Size, Size), pixels);
+                device.EndFrame();
+            }
+
+            double sumR = 0, sumG = 0;
+            var count = 0;
+            for (var y = Size / 4; y < Size * 3 / 4; y++)
+            for (var x = Size / 4; x < Size * 3 / 4; x++)
+            {
+                var idx = (y * Size + x) * 4;
+                sumR += pixels[idx];
+                sumG += pixels[idx + 1];
+                count++;
+            }
+            var meanR = sumR / count;
+            var meanG = sumG / count;
+            output.WriteLine($"{quality} textured bounce: R={meanR:F1}, G={meanG:F1}");
+            Assert.True(meanG > 30, $"Expected coarse green mip bounce on receiver wall, got R={meanR:F1}, G={meanG:F1}.");
+            Assert.True(meanG > meanR * 3.0, $"Bounce sampled MIP 0 red instead of coarser green mip (R={meanR:F1}, G={meanG:F1}).");
             var problems = sink.Events.Where(e => e.Level >= LogEventLevel.Warning).Select(e => e.RenderMessage()).ToList();
             Assert.True(problems.Count == 0, string.Join('\n', problems));
         }

@@ -140,6 +140,8 @@ public unsafe partial class VkGraphicsDevice
             // Only allowed with robustBufferAccess, which stays off.
             coopMatrixFeatures.cooperativeMatrixRobustBufferAccess = 0;
 
+            PrimitiveIdEnabled = enableMesh || (supported10.geometryShader & renderer3D) != 0;
+            SampleShadingEnabled = (supported10.sampleRateShading & renderer3D) != 0;
             var features10 = new VkPhysicalDeviceFeatures
             {
                 multiDrawIndirect = renderer3D,
@@ -154,6 +156,9 @@ public unsafe partial class VkGraphicsDevice
                 shaderStorageImageExtendedFormats = supported10.shaderStorageImageExtendedFormats,
                 shaderStorageImageWriteWithoutFormat = supported10.shaderStorageImageWriteWithoutFormat & renderer3D,
                 shaderInt16 = supported10.shaderInt16 & renderer3D,
+                // Not for geometry shaders: fragment shaders may read SV_PrimitiveID only with this or with mesh shaders.
+                geometryShader = supported10.geometryShader & renderer3D & (enableMesh ? 0 : 1),
+                sampleRateShading = supported10.sampleRateShading & renderer3D,
                 shaderInt64 = candidate.SupportsInt64 ? 1 : 0
             };
 

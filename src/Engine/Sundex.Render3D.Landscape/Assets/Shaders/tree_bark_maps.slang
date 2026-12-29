@@ -5,6 +5,8 @@ import r3d_common;
 import tree_common;
 import tree_bark;
 import tree_stems;
+import surface_materials;
+import seasons;
 
 // What tree_bark_surface and tree_bark_height bake: normal xy, height and occlusion, and the plates' tones.
 [[vk::binding(17, 0)]] Sampler2D OakSurface;
@@ -58,6 +60,44 @@ public BakedBark SampleBakedBark(uint variant, float2 uv, float2 dx, float2 dy, 
     bark.Occlusion = s.w;
     bark.Tone = spruce ? SpruceTone.SampleGrad(uv, dx, dy).r : OakTone.SampleGrad(uv, dx, dy).r;
     return bark;
+}
+
+// What the passes between the depth prepass and the shading get of a stem. normal, tangent and barkCoord are between the vertices',
+// and barkDx and barkDy are barkCoord's change across the pixel.
+public float4 StemNormalRoughness(TreeSpeciesGpu sp, uint meta, float seedHash, float3 worldPos, float3 normal, float3 tangent,
+    float3 barkCoord, float2 barkDx, float2 barkDy, float season)
+{
+    float3 n = normalize(normal);
+    float dist = length(Frame.CameraPosNear.xyz - worldPos);
+    // Bark normal ridges only matter for primary RT rays/reflections up close; skip procedural FBM on distant trunks.
+    float fade = 1.0 - smoothstep(12.0, 24.0, dist);
+    if (fade > 0.0)
+    {
+        float3 t = tangent - n * dot(n, tangent);
+        float tLenSq = dot(t, t);
+        if (tLenSq > 1e-8)
+        {
+            t *= rsqrt(tLenSq);
+            float3 mapped = n;
+            if (HasBakedBark(sp.BarkVariant))
+            {
+                float2 barkUv = BarkUv(sp, meta, seedHash, barkCoord.x, barkCoord.y);
+                float2 repeats = BarkRepeats(sp, meta); // BarkUv's scale
+                float3 tn = SampleBakedBarkNormal(sp.BarkVariant, barkUv, barkDx * repeats, barkDy * repeats,
+                    sp.BarkMaterial.NormalIntensity / StandardBarkIntensity(sp.BarkVariant));
+                float3 b = cross(n, t);
+                mapped = normalize(t * tn.x + b * tn.y + n * tn.z);
+            }
+            else
+            {
+                mapped = evaluateBirchBarkNormal(barkCoord, abs(barkDx) + abs(barkDy), seedHash,
+                    UnpackLevel(meta) == 0u, n, t, sp.BarkMaterial);
+            }
+            n = normalize(lerp(n, mapped, fade));
+        }
+    }
+    float snowAmt = seasonStemSnowMask(worldPos, n, season);
+    return float4(n, lerp(0.88, 0.65, snowAmt));
 }
 
 // Moves a tube's vertex down to the bark's surface.

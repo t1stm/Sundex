@@ -6,39 +6,27 @@ using Sundex.Engine.Renderer.Buffers;
 using Sundex.Engine.Renderer.RayTracing;
 using Sundex.Engine.Renderer.Shaders;
 using Sundex.Engine.Renderer.Textures;
-using BitOperations = System.Numerics.BitOperations;
 
 namespace Sundex.Render3D;
 
 /// <summary>
-///     Phase 5 real-time world-space spatial-hash radiance cache.
-///     Maintains a 1,048,576-slot open-addressed hash table indexed by camera-adaptive world cell, 6-axis normal face,
-///     and LOD level, updated via compute RayQuery passes and read by forward passes via Buffer Device Address.
+///     SHaRC-style real-time world-space spatial-hash radiance cache with split Accumulation -> Resolve passes and
+///     per-cell MSME temporal filtering. Maintains a 1,048,576-slot open-addressed hash table indexed by camera-adaptive
+///     world cell, 6-axis normal face, and LOD level, read by forward/RT passes via Buffer Device Address.
 /// </summary>
 public sealed class RtRadianceCache : IDisposable
 {
     public const int TableSize = 1 << 20; // 1,048,576 slots
-    public const int DefaultMaxUpdatesPerFrame = 20480; // 320 workgroups x 64 threads
-    public const int MaxActiveListCapacity = 32768;
     public const uint DefaultEvictAge = 160u;
     public const float DefaultMaxEvictDist = 145f;
-    // How long the cells take to replace most of their light, settled and after a change.
-    private const float SteadySeconds = 2.2f;
-    private const float DirectSeconds = 0.408f; // the direct light that they hold
+    // Steady-state alpha floor matches RT_CACHE_MAX_SAMPLES = 2048.0 so MSME locks still when lighting is steady.
+    private const float SteadyAlphaFloor = 1f / 2048f;
+    private const float DirectSeconds = 0.408f; // settled blend window for cached direct light
     private const float DynamicSeconds = 0.10255f;
     private const float MaxDynamicAlpha = 0.5f;
-    // What blocks of cells judge changes by.
-    private const float BlockSeconds = 0.1f;
-    private const float BlockNoiseSeconds = 1.1f;
-    // Must match RT_CACHE_BLOCKS and RtCacheBlock in r3d_rt_cache_common.
-    private const int Blocks = 4096;
-    private const int BlockStride = 32;
 
-    private readonly ComputePipeline _seedPipeline;
-    private readonly ComputePipeline _evictPipeline;
-    private readonly ComputePipeline[] _updatePipelines;
-    private readonly ComputePipeline _blocksPipeline;
-    private readonly GpuOnlyBuffer _blocks = new(BufferUsage.Storage, Blocks * BlockStride);
+    private readonly ComputePipeline[] _sparseUpdatePipelines;
+    private readonly ComputePipeline _resolvePipeline;
     private bool? _cacheDirectLight;
     private bool? _guiding;
     private bool _initialized;
@@ -49,23 +37,23 @@ public sealed class RtRadianceCache : IDisposable
     private float _prevSunIntensity;
     private Vector3 _prevSunColor;
     private float _lightingDelta;
+    private uint _prevRecordCount;
 
     internal RtRadianceCache(Render3DShaders shaders)
     {
-        _seedPipeline = new ComputePipeline(shaders.RtCacheSeed) { FixedSubgroupSize = true };
-        _evictPipeline = new ComputePipeline(shaders.RtCacheEvict);
-        _updatePipelines = CreateBouncePipelines(shaders.RtCacheUpdate);
-        _blocksPipeline = new ComputePipeline(shaders.RtCacheBlocks);
+        _sparseUpdatePipelines = CreateBouncePipelines(shaders.RtCacheSparseUpdate);
+        _resolvePipeline = new ComputePipeline(shaders.RtCacheResolve);
 
         // Storage | AccelerationStructureBuildInput guarantees SHADER_DEVICE_ADDRESS_BIT in VkBufferResource.
         const BufferUsage bdaStorage = BufferUsage.Storage | BufferUsage.AccelerationStructureBuildInput;
         HashKeyLo = new GpuOnlyBuffer(bdaStorage, TableSize * sizeof(uint));
         HashKeyHi = new GpuOnlyBuffer(bdaStorage, TableSize * sizeof(uint));
-        CellData = new GpuOnlyBuffer(bdaStorage, TableSize * 3 * 16); // two float4 per slot of bounced light, then one of direct light (r3d_rt_cache_common.slang)
-        CellMeta = new GpuOnlyBuffer(BufferUsage.Storage, TableSize * 16); // RtCacheMeta (16 bytes)
+        CellData = new GpuOnlyBuffer(bdaStorage, TableSize * 3 * 16); // [2*slot] bounce, [2*slot+1] gradient, [2M+slot] direct
+        CellCoords = new GpuOnlyBuffer(BufferUsage.Storage, TableSize * 2 * sizeof(uint)); // packed uint2 (int3, lod, faceId, flags)
         CellLastUsed = new GpuOnlyBuffer(BufferUsage.Storage, TableSize * sizeof(uint));
-        ActiveCellList = new GpuOnlyBuffer(BufferUsage.Storage, MaxActiveListCapacity * sizeof(uint));
-        DispatchArgs = new GpuOnlyBuffer(BufferUsage.Storage | BufferUsage.Indirect, 4 * sizeof(uint));
+        AccumBounce = new GpuOnlyBuffer(BufferUsage.Storage, TableSize * 16); // SharcAccumUint4 (R, G, B, Count)
+        MsmeState = new GpuOnlyBuffer(BufferUsage.Storage, TableSize * 16); // float4 (shortMean, shortVar, longMean, vbbr)
+        DummyBuffer = new GpuOnlyBuffer(BufferUsage.Storage, 64);
     }
 
     /// <summary>The variants of a shader that lights ray hits, for <see cref="BouncePipeline" /> to pick from.</summary>
@@ -86,25 +74,28 @@ public sealed class RtRadianceCache : IDisposable
     public GpuOnlyBuffer HashKeyLo { get; }
     public GpuOnlyBuffer HashKeyHi { get; }
     public GpuOnlyBuffer CellData { get; }
-    public GpuOnlyBuffer CellMeta { get; }
+    public GpuOnlyBuffer CellCoords { get; }
     public GpuOnlyBuffer CellLastUsed { get; }
-    public GpuOnlyBuffer ActiveCellList { get; }
-    public GpuOnlyBuffer DispatchArgs { get; }
+    public GpuOnlyBuffer AccumBounce { get; }
+    public GpuOnlyBuffer MsmeState { get; }
 
-    /// <summary>Where each cell's light comes from, once <see cref="Guiding" /> was on.</summary>
+    /// <summary>Per-frame direct light fixed-point accumulator, lazily allocated when <c>CacheDirectLight</c> is enabled.</summary>
+    public GpuOnlyBuffer? AccumDirect { get; private set; }
+
+    /// <summary>Where each cell's light comes from, lazily allocated once <see cref="Guiding" /> is enabled.</summary>
     internal GpuOnlyBuffer? Guides { get; private set; }
+
+    /// <summary>Per-frame vMF guiding fixed-point accumulator, lazily allocated once <see cref="Guiding" /> is enabled.</summary>
+    internal GpuOnlyBuffer? AccumGuides { get; private set; }
+
+    /// <summary>Per-frame normal-gradient fixed-point accumulator, lazily allocated once <see cref="Gradients" /> is enabled.</summary>
+    internal GpuOnlyBuffer? AccumGradients { get; private set; }
+
+    /// <summary>Tiny zeroed storage buffer bound to unused optional slots so descriptor bindings never alias.</summary>
+    internal GpuOnlyBuffer DummyBuffer { get; }
 
     /// <summary>Whether the cells also learn where their light comes from.</summary>
     internal bool Guiding { get; set; }
-
-    public int MaxUpdatesPerFrame { get; set; } = DefaultMaxUpdatesPerFrame;
-
-    /// <summary>Rays traced for a cell each time it is updated: 1, 2, 4 or 8.</summary>
-    public uint RaysPerCell
-    {
-        get;
-        set => field = BitOperations.RoundUpToPowerOf2(Math.Clamp(value, 1u, 8u));
-    } = 2u;
 
     /// <summary>
     ///     Makes cells also learn how their light changes with the surface's direction. Curved surfaces then show less of the six
@@ -114,7 +105,9 @@ public sealed class RtRadianceCache : IDisposable
 
     public bool IsInitialized => _initialized;
 
-    /// <summary>Schedules a full table clear on the next cache eviction pass.</summary>
+    internal bool HasPendingClear => _forceClearNextFrame;
+
+    /// <summary>Schedules a full table clear on the next cache resolve pass.</summary>
     public void RequestClear()
     {
         _forceClearNextFrame = true;
@@ -137,115 +130,84 @@ public sealed class RtRadianceCache : IDisposable
     ///     Lazily allocates and zeroes GPU cache buffers on first active use so disabled RTGI pays zero VRAM cost.
     ///     Must be called before <c>BuildFrameData</c> so buffer device addresses are populated on frame 1.
     /// </summary>
-    public void EnsureInitialized(ICommandList cmd)
+    public void EnsureInitialized(ICommandList cmd, bool cacheDirectLight = false, bool guiding = false, bool gradients = false)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        if (_initialized) return;
-
-        cmd.FillBuffer(HashKeyLo, 0, HashKeyLo.Capacity, 0u);
-        cmd.FillBuffer(HashKeyHi, 0, HashKeyHi.Capacity, 0u);
-        cmd.FillBuffer(CellData, 0, CellData.Capacity, 0u);
-        cmd.FillBuffer(CellMeta, 0, CellMeta.Capacity, 0u);
-        cmd.FillBuffer(CellLastUsed, 0, CellLastUsed.Capacity, 0u);
-        cmd.FillBuffer(ActiveCellList, 0, ActiveCellList.Capacity, 0u);
-        cmd.FillBuffer(DispatchArgs, 0, DispatchArgs.Capacity, 0u);
-        cmd.FillBuffer(_blocks, 0, _blocks.Capacity, 0u);
-        _initialized = true;
-    }
-
-    public void DispatchSeed(
-        ICommandList cmd,
-        GpuAccelerationStructure tlas,
-        GpuBuffer records,
-        GpuBuffer materials,
-        GPUTexture depthTex,
-        in Matrix4 invViewProj,
-        Vector4 cameraPosNear,
-        uint width,
-        uint height,
-        uint frameIndex,
-        uint recordCount)
-    {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        var tilesX = ((int)width + 3) >> 2;
-        var tilesY = ((int)height + 3) >> 2;
-        if (tilesX <= 0 || tilesY <= 0) return;
-
-        cmd.SetComputePipeline(_seedPipeline);
-        cmd.SetAccelerationStructure(0, tlas);
-        cmd.SetStorageBuffer(1, records, writable: false);
-        cmd.SetStorageBuffer(2, materials, writable: false);
-        cmd.SetTexture(3, depthTex, Sampler.NearestClamp);
-        cmd.SetStorageBuffer(4, HashKeyLo, writable: true);
-        cmd.SetStorageBuffer(5, HashKeyHi, writable: true);
-        cmd.SetStorageBuffer(6, CellData, writable: true);
-        cmd.SetStorageBuffer(7, CellMeta, writable: true);
-        cmd.SetStorageBuffer(8, CellLastUsed, writable: true);
-        cmd.PushConstants(new SeedPush
+        if (!_initialized)
         {
-            InvViewProj = invViewProj,
-            CameraPosNear = cameraPosNear,
-            Width = width,
-            Height = height,
-            FrameIndex = frameIndex,
-            RecordCount = recordCount,
-            SeedFrames = RenderRates.CacheSeedFrames
-        });
-        cmd.Dispatch((tilesX + 7) / 8, (tilesY + 7) / 8);
+            cmd.FillBuffer(HashKeyLo, 0, HashKeyLo.Capacity, 0u);
+            cmd.FillBuffer(HashKeyHi, 0, HashKeyHi.Capacity, 0u);
+            cmd.FillBuffer(CellData, 0, CellData.Capacity, 0u);
+            cmd.FillBuffer(CellCoords, 0, CellCoords.Capacity, 0u);
+            cmd.FillBuffer(CellLastUsed, 0, CellLastUsed.Capacity, 0u);
+            cmd.FillBuffer(AccumBounce, 0, AccumBounce.Capacity, 0u);
+            cmd.FillBuffer(MsmeState, 0, MsmeState.Capacity, 0u);
+            cmd.FillBuffer(DummyBuffer, 0, DummyBuffer.Capacity, 0u);
+            _initialized = true;
+        }
+
+        if (cacheDirectLight && AccumDirect is null)
+        {
+            AccumDirect = new GpuOnlyBuffer(BufferUsage.Storage, TableSize * 16);
+            cmd.FillBuffer(AccumDirect, 0, AccumDirect.Capacity, 0u);
+        }
+
+        if (guiding && Guides is null)
+        {
+            Guides = new GpuOnlyBuffer(BufferUsage.Storage, TableSize * 16);
+            AccumGuides = new GpuOnlyBuffer(BufferUsage.Storage, TableSize * 16);
+            cmd.FillBuffer(Guides, 0, Guides.Capacity, 0u);
+            cmd.FillBuffer(AccumGuides, 0, AccumGuides.Capacity, 0u);
+        }
+
+        if (gradients && AccumGradients is null)
+        {
+            AccumGradients = new GpuOnlyBuffer(BufferUsage.Storage, TableSize * 16);
+            cmd.FillBuffer(AccumGradients, 0, AccumGradients.Capacity, 0u);
+        }
+
+        // The cells would still hold stale direct light or guiding lobes from before these turned on.
+        if (cacheDirectLight && _cacheDirectLight == false || guiding && _guiding == false)
+            RequestClear();
+        _cacheDirectLight = cacheDirectLight;
+        _guiding = guiding;
     }
 
-    public void DispatchEvictAndCompact(
-        ICommandList cmd,
-        uint frameIndex,
-        Vector3 cameraPos,
-        float maxEvictDist = DefaultMaxEvictDist,
-        bool flushAllStride = false)
+    internal uint ResolvePassCount(float dt, LightChanges lightChanges)
+    {
+        if (lightChanges.HasDiscreteToggle)
+            return Math.Max(UpdatePasses(dt, true), 2u);
+        return UpdatePasses(dt, lightChanges.Current.Count > 0);
+    }
+
+    internal void DispatchClear(ICommandList cmd, LightChanges lightChanges, Vector3 cameraPos, uint frameIndex)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var maxUpdates = (uint)Math.Clamp(MaxUpdatesPerFrame, 64, MaxActiveListCapacity);
-        var forceClear = _forceClearNextFrame ? 1u : 0u;
         _forceClearNextFrame = false;
 
-        if (forceClear != 0u)
+        cmd.SetComputePipeline(_resolvePipeline);
+        BindResolveBuffers(cmd, lightChanges, useDirect: AccumDirect is not null, useGuides: Guides is not null,
+            useGradients: AccumGradients is not null);
+        uint flags = 1u
+            | (Guides is not null ? 8u : 0u)
+            | (AccumGradients is not null ? 16u : 0u)
+            | (AccumDirect is not null ? 32u : 0u);
+        cmd.PushConstants(new ResolvePush
         {
-            cmd.FillBuffer(_blocks, 0, _blocks.Capacity, 0u);
-            if (Guides is not null) cmd.FillBuffer(Guides, 0, Guides.Capacity, 0u);
-        }
-        cmd.FillBuffer(DispatchArgs, 0, DispatchArgs.Capacity, 0u);
-        cmd.SetComputePipeline(_evictPipeline);
-        cmd.SetStorageBuffer(0, HashKeyLo, writable: true);
-        cmd.SetStorageBuffer(1, HashKeyHi, writable: true);
-        cmd.SetStorageBuffer(2, CellData, writable: true);
-        cmd.SetStorageBuffer(3, CellMeta, writable: false);
-        cmd.SetStorageBuffer(4, CellLastUsed, writable: true);
-        cmd.SetStorageBuffer(5, ActiveCellList, writable: true);
-        cmd.SetStorageBuffer(6, DispatchArgs, writable: true);
-
-        var push = new EvictPush
-        {
-            CameraPosMaxDist = new Vector4(cameraPos, maxEvictDist),
+            CameraPosMaxDist = new Vector4(cameraPos, DefaultMaxEvictDist),
             FrameIndex = frameIndex,
-            MaxUpdates = maxUpdates,
             EvictAge = DefaultEvictAge,
-            Flags = forceClear | (flushAllStride ? 4u : 0u),
-            RaysPerCell = RaysPerCell
-        };
-
-        // Pass 1: Evict stale/distant cells (to TOMBSTONE, or EMPTY on ForceClear) and compact active cells.
-        cmd.PushConstants(push);
+            Flags = flags,
+            DeltaTime = 1f / 60f,
+            AlphaFloor = SteadyAlphaFloor,
+            DirectAlpha = 1f,
+            LightingDelta = 0f,
+            Pass = 0u
+        });
         cmd.Dispatch(TableSize / 256);
-
-        // Pass 2: Reclaim dead TOMBSTONE slots not crossed by any live probe chain back to EMPTY.
-        // VkCommandList automatically inserts a COMPUTE write->read/write barrier on HashKeyLo between dispatches.
-        if (forceClear == 0u)
-        {
-            push.Flags = 2u;
-            cmd.PushConstants(push);
-            cmd.Dispatch(TableSize / 256);
-        }
     }
 
-    internal void DispatchTraceUpdate<TFrameData>(
+    internal void DispatchSparseUpdate<TFrameData>(
         ICommandList cmd,
         GpuAccelerationStructure tlas,
         GpuBuffer records,
@@ -254,85 +216,152 @@ public sealed class RtRadianceCache : IDisposable
         GpuBuffer lightShades,
         GpuBuffer lightGrid,
         GPUTexture skyLut,
+        GPUTexture depthTex,
         GPUTexture shadowMap,
         LightChanges lightChanges,
         in TFrameData frameData,
-        float dt,
+        in Matrix4 invViewProj,
+        uint width,
+        uint height,
+        float passDt,
         uint frameIndex,
         uint recordCount,
         bool atmosphereEnabled,
         bool useShadowMap,
         bool cacheDirectLight,
-        bool shownDirectly)
+        uint pass,
+        bool dropStaleBounce,
+        bool forceCoarseDeposit)
         where TFrameData : unmanaged
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        var maxUpdates = (uint)Math.Clamp(MaxUpdatesPerFrame, 64, MaxActiveListCapacity);
-        var alphaFloor = ComputeAlphaFloor(in frameData, recordCount, dt);
+        var tileShift = Math.Max(width, height) < 512u ? 1 : 2;
+        var tileSize = 1 << tileShift;
+        var tilesX = ((int)width + tileSize - 1) >> tileShift;
+        var tilesY = ((int)height + tileSize - 1) >> tileShift;
+        if (tilesX <= 0 || tilesY <= 0) return;
 
-        // The cells would still hold direct light or stale guiding lobes from before these turned on.
-        if (cacheDirectLight && _cacheDirectLight == false || Guiding && _guiding == false) RequestClear();
-        _cacheDirectLight = cacheDirectLight;
-        _guiding = Guiding;
+        var useDirect = cacheDirectLight && AccumDirect is not null;
+        var useGuides = Guiding && AccumGuides is not null;
+        var useGradients = Gradients && AccumGradients is not null;
 
-        cmd.SetComputePipeline(_updatePipelines[BouncePipeline(useShadowMap, cacheDirectLight)]);
+        cmd.SetComputePipeline(_sparseUpdatePipelines[BouncePipeline(useShadowMap, useDirect)]);
         cmd.SetAccelerationStructure(0, tlas);
         cmd.SetStorageBuffer(1, records, writable: false);
         cmd.SetStorageBuffer(2, materials, writable: false);
         cmd.SetStorageBuffer(3, lightBounds, writable: false);
         cmd.SetStorageBuffer(4, lightShades, writable: false);
         cmd.SetTexture(5, skyLut, Sampler.LinearMipmapRepeat);
-        cmd.SetStorageBuffer(6, HashKeyLo, writable: true);
-        cmd.SetStorageBuffer(7, HashKeyHi, writable: true);
+        cmd.SetTexture(6, depthTex, Sampler.NearestClamp);
+        cmd.SetTexture(7, shadowMap, Sampler.ShadowCompare);
         cmd.PushUniforms(8, in frameData);
-        cmd.SetStorageBuffer(9, CellData, writable: true);
-        cmd.SetStorageBuffer(10, CellMeta, writable: true);
-        cmd.SetStorageBuffer(11, CellLastUsed, writable: true);
-        cmd.SetStorageBuffer(12, ActiveCellList, writable: false);
-        cmd.SetStorageBuffer(13, DispatchArgs, writable: false);
-        cmd.SetTexture(14, shadowMap, Sampler.ShadowCompare);
-        cmd.SetStorageBuffer(15, lightGrid, writable: false);
-        cmd.PushUniforms(16, lightChanges.Current);
-        cmd.SetStorageBuffer(17, _blocks, writable: true);
-        if (Guiding && Guides is null)
+        cmd.SetStorageBuffer(9, lightGrid, writable: false);
+        cmd.PushUniforms(10, lightChanges.Current);
+        cmd.SetStorageBuffer(11, CellData, writable: false);
+        cmd.SetStorageBuffer(12, HashKeyLo, writable: true);
+        cmd.SetStorageBuffer(13, HashKeyHi, writable: true);
+        cmd.SetStorageBuffer(14, CellCoords, writable: true);
+        cmd.SetStorageBuffer(15, CellLastUsed, writable: true);
+        cmd.SetStorageBuffer(16, AccumBounce, writable: true);
+        cmd.SetStorageBuffer(17, useDirect ? AccumDirect! : DummyBuffer, writable: useDirect);
+        cmd.SetStorageBuffer(18, useGuides ? AccumGuides! : DummyBuffer, writable: useGuides);
+        cmd.SetStorageBuffer(19, useGradients ? AccumGradients! : DummyBuffer, writable: useGradients);
+
+        uint flags = (useGuides ? 1u : 0u)
+                   | (useGradients ? 2u : 0u)
+                   | (dropStaleBounce ? 4u : 0u)
+                   | (forceCoarseDeposit ? 8u : 0u)
+                   | (tileShift == 1 ? 16u : 0u);
+        cmd.PushConstants(new SparseUpdatePush
         {
-            Guides = new GpuOnlyBuffer(BufferUsage.Storage, TableSize * 16);
-            cmd.FillBuffer(Guides, 0, Guides.Capacity, 0u);
-        }
-        cmd.SetStorageBuffer(18, Guides ?? _blocks, writable: true);
-        // On a discrete lamp toggle/note, flush 4 cache passes in the same frame (changed cells only): pass 0 drops stale
-        // bounce, passes 1-2 rebuild clean 2nd-3rd bounce around corners, and pass 3 blends 8 more rays into pass 2.
-        // Continuous camera/flashlight movement stays on the normal framerate-adaptive UpdatePasses (1 pass at 60 FPS).
-        var discreteToggle = lightChanges.HasDiscreteToggle;
-        var passes = discreteToggle
-            ? Math.Max(UpdatePasses(dt, true), 4u)
-            : UpdatePasses(dt, lightChanges.Current.Count > 0);
-        uint flushFlags = discreteToggle ? 3u : 0u;
-        var push = new UpdatePush
-        {
+            InvViewProj = invViewProj,
+            Width = width,
+            Height = height,
             FrameIndex = frameIndex,
             RecordCount = recordCount,
             AtmosphereEnabled = atmosphereEnabled ? 1u : 0u,
-            RaysPerCell = RaysPerCell,
-            MaxUpdates = maxUpdates,
-            AlphaFloor = alphaFloor,
-            DeltaTime = dt / passes,
-            DirectAlpha = SettledAlpha(dt, DirectSeconds),
-            Gradients = Gradients ? 1u : 0u,
-            Shown = shownDirectly ? 1u : 0u,
-            Guides = Guiding ? 1u : 0u,
-            FlushFlags = flushFlags
-        };
-        for (; push.Pass < passes; push.Pass++)
-        {
-            cmd.PushConstants(push);
-            cmd.DispatchIndirect(DispatchArgs, 0);
-        }
+            Flags = flags,
+            Pass = pass,
+            DeltaTime = passDt
+        });
+        cmd.Dispatch((tilesX + 7) / 8, (tilesY + 7) / 8);
+    }
 
-        cmd.SetComputePipeline(_blocksPipeline);
-        cmd.SetStorageBuffer(0, _blocks, writable: true);
-        cmd.PushConstants(new BlocksPush { Alpha = Alpha(dt, BlockSeconds), NoiseAlpha = Alpha(dt, BlockNoiseSeconds) });
-        cmd.Dispatch(Blocks / 64);
+    internal void DispatchResolve<TFrameData>(
+        ICommandList cmd,
+        LightChanges lightChanges,
+        in TFrameData frameData,
+        Vector3 cameraPos,
+        float totalDt,
+        float passDt,
+        uint frameIndex,
+        uint recordCount,
+        bool cacheDirectLight,
+        bool shownDirectly,
+        uint pass,
+        bool runTombstoneCleanup,
+        float maxEvictDist = DefaultMaxEvictDist)
+        where TFrameData : unmanaged
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        var alphaFloor = pass == 0u
+            ? ComputeAlphaFloor(in frameData, recordCount, totalDt)
+            : CurrentAlphaFloor(totalDt);
+
+        var useDirect = cacheDirectLight && AccumDirect is not null;
+        var useGuides = Guiding && Guides is not null && AccumGuides is not null;
+        var useGradients = Gradients && AccumGradients is not null;
+
+        cmd.SetComputePipeline(_resolvePipeline);
+        BindResolveBuffers(cmd, lightChanges, useDirect, useGuides, useGradients);
+
+        uint flags = (shownDirectly ? 4u : 0u)
+                   | (useGuides ? 8u : 0u)
+                   | (useGradients ? 16u : 0u)
+                   | (useDirect ? 32u : 0u)
+                   | (lightChanges.HasDiscreteToggle ? 64u : 0u);
+
+        var push = new ResolvePush
+        {
+            CameraPosMaxDist = new Vector4(cameraPos, maxEvictDist),
+            FrameIndex = frameIndex,
+            EvictAge = DefaultEvictAge,
+            Flags = flags,
+            DeltaTime = passDt,
+            AlphaFloor = alphaFloor,
+            DirectAlpha = SettledAlpha(totalDt, DirectSeconds),
+            LightingDelta = _lightingDelta,
+            Pass = pass
+        };
+
+        // Pass 1: Evict distant/stale cells, resolve Accum* with per-cell MSME + anti-firefly, and zero Accum*.
+        cmd.PushConstants(push);
+        cmd.Dispatch(TableSize / 256);
+
+        // Pass 2: Reclaim dead TOMBSTONE slots not crossed by any live probe chain back to EMPTY.
+        if (runTombstoneCleanup)
+        {
+            push.Flags = 2u;
+            cmd.PushConstants(push);
+            cmd.Dispatch(TableSize / 256);
+        }
+    }
+
+    private void BindResolveBuffers(ICommandList cmd, LightChanges lightChanges, bool useDirect, bool useGuides, bool useGradients)
+    {
+        cmd.SetStorageBuffer(0, HashKeyLo, writable: true);
+        cmd.SetStorageBuffer(1, HashKeyHi, writable: true);
+        cmd.SetStorageBuffer(2, CellData, writable: true);
+        cmd.SetStorageBuffer(3, CellCoords, writable: true);
+        cmd.SetStorageBuffer(4, CellLastUsed, writable: true);
+        cmd.SetStorageBuffer(5, AccumBounce, writable: true);
+        cmd.SetStorageBuffer(6, MsmeState, writable: true);
+        cmd.PushUniforms(7, lightChanges.Current);
+        cmd.SetStorageBuffer(8, useDirect ? AccumDirect! : DummyBuffer, writable: useDirect);
+        cmd.SetStorageBuffer(9, useGuides ? AccumGuides! : DummyBuffer, writable: useGuides);
+        cmd.SetStorageBuffer(10, useGuides ? Guides! : DummyBuffer, writable: useGuides);
+        cmd.SetStorageBuffer(11, useGradients ? AccumGradients! : DummyBuffer, writable: useGradients);
     }
 
     /// <summary>
@@ -340,8 +369,6 @@ public sealed class RtRadianceCache : IDisposable
     ///     long to follow a lamp that just changed.
     /// </summary>
     internal static uint UpdatePasses(float dt, bool lampsChanged) => lampsChanged ? (uint)Math.Clamp(MathF.Round(dt * 80f), 1f, 3f) : 1u;
-
-    private uint _prevRecordCount;
 
     /// <summary>The part of an average to replace each frame, for it to replace most of itself in this many seconds.</summary>
     internal static float Alpha(float dt, float seconds) => 1f - MathF.Exp(-dt / seconds);
@@ -352,11 +379,13 @@ public sealed class RtRadianceCache : IDisposable
     /// </summary>
     internal static float SettledAlpha(float dt, float seconds) => Alpha(MathF.Min(dt, 1f / 60f), seconds);
 
+    private float CurrentAlphaFloor(float dt) =>
+        float.Lerp(SteadyAlphaFloor, MathF.Min(Alpha(dt, DynamicSeconds), MaxDynamicAlpha), _lightingDelta);
+
     private float ComputeAlphaFloor<TFrameData>(in TFrameData frameData, uint recordCount, float dt) where TFrameData : unmanaged
     {
-        var steady = SettledAlpha(dt, SteadySeconds);
         if (Unsafe.SizeOf<TFrameData>() < Unsafe.SizeOf<FrameDataLightingPrefix>())
-            return steady;
+            return SteadyAlphaFloor;
 
         ref readonly var prefix = ref Unsafe.As<TFrameData, FrameDataLightingPrefix>(ref Unsafe.AsRef(in frameData));
         var sunDir = prefix.SunDirIntensity.Xyz;
@@ -399,7 +428,7 @@ public sealed class RtRadianceCache : IDisposable
         _prevRecordCount = recordCount;
         _hasPrevLighting = true;
 
-        return float.Lerp(steady, MathF.Min(Alpha(dt, DynamicSeconds), MaxDynamicAlpha), _lightingDelta);
+        return CurrentAlphaFloor(dt);
     }
 
     public void Dispose()
@@ -409,41 +438,43 @@ public sealed class RtRadianceCache : IDisposable
         HashKeyLo.Dispose();
         HashKeyHi.Dispose();
         CellData.Dispose();
-        CellMeta.Dispose();
+        CellCoords.Dispose();
         CellLastUsed.Dispose();
-        ActiveCellList.Dispose();
-        DispatchArgs.Dispose();
-        _blocks.Dispose();
+        AccumBounce.Dispose();
+        MsmeState.Dispose();
+        DummyBuffer.Dispose();
+        AccumDirect?.Dispose();
         Guides?.Dispose();
+        AccumGuides?.Dispose();
+        AccumGradients?.Dispose();
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct SeedPush
+    private struct SparseUpdatePush
     {
         public Matrix4 InvViewProj;
-        public Vector4 CameraPosNear;
         public uint Width;
         public uint Height;
         public uint FrameIndex;
         public uint RecordCount;
-        public uint SeedFrames;
+        public uint AtmosphereEnabled;
+        public uint Flags;
+        public uint Pass;
+        public float DeltaTime;
     }
 
     [StructLayout(LayoutKind.Sequential)]
-    private struct EvictPush
+    private struct ResolvePush
     {
         public Vector4 CameraPosMaxDist;
         public uint FrameIndex;
-        public uint MaxUpdates;
         public uint EvictAge;
         public uint Flags;
-        public uint RaysPerCell;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct BlocksPush
-    {
-        public float Alpha, NoiseAlpha;
+        public float DeltaTime;
+        public float AlphaFloor;
+        public float DirectAlpha;
+        public float LightingDelta;
+        public uint Pass;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -456,23 +487,5 @@ public sealed class RtRadianceCache : IDisposable
         public Vector4 CameraPosNear;
         public Vector4 SunDirIntensity;
         public Vector4 SunColor;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct UpdatePush
-    {
-        public uint FrameIndex;
-        public uint RecordCount;
-        public uint AtmosphereEnabled;
-        public uint RaysPerCell;
-        public uint MaxUpdates;
-        public float AlphaFloor;
-        public uint Pass;
-        public float DeltaTime;
-        public float DirectAlpha;
-        public uint Gradients;
-        public uint Shown;
-        public uint Guides;
-        public uint FlushFlags;
     }
 }

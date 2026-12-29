@@ -452,7 +452,7 @@ public class Render3DSkinningAndAnimationTests
     }
 
     /// <summary>Writes a valid binary glTF 2.0 (.glb) 3-joint skinned pillar/arm with Swing animation clip.</summary>
-    private static void WriteSkinnedArmGlb(string path)
+    internal static void WriteSkinnedArmGlb(string path)
     {
         // Build a 3-segment vertical column (y in 0..2.4) bound to 3 joints at y=0, y=0.8, y=1.6.
         var positions = new List<Vector3>();

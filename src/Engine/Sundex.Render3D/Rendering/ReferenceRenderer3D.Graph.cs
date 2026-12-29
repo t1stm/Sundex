@@ -21,13 +21,14 @@ public sealed partial class ReferenceRenderer3D
         _customPostProcessCount = !RtOverridesHdr && ShadingView == ShadingView.Lit ? CountCustomPostProcess(scene, in _customContext) : 0;
         const TextureUsage depthUsage = TextureUsage.DepthTarget | TextureUsage.Sampled;
         const TextureUsage hdrBaseUsage = TextureUsage.Sampled | TextureUsage.RenderTarget;
-        var hdrResolvedUsage = RtOverridesHdr || Multisampled || _customPostProcessCount > 0
+        var hdrResolvedUsage = RtOverridesHdr || Multisampled || VisBufferActive || _customPostProcessCount > 0
             ? hdrBaseUsage | TextureUsage.Storage
             : hdrBaseUsage;
         _hDepth = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Depth32Float, depthUsage, MsaaSamples));
         _hHdr = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Rgba16Float,
             Multisampled ? hdrBaseUsage : hdrResolvedUsage, MsaaSamples));
         _hVelocityResolved = _graph.Import(LastVelocityTexture!);
+        CreateVisBufferResources(width, height);
         // Multisampled depth resolves to a single sample for Hi-Z, and colour to one for post-processing.
         _hHiZDepth = Multisampled ? _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Depth32Float, depthUsage)) : _hDepth;
         _hHdrResolved = Multisampled ? _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Rgba16Float, hdrResolvedUsage)) : _hHdr;
@@ -49,7 +50,7 @@ public sealed partial class ReferenceRenderer3D
             _hHdrPostPong = default;
             _hHdrShaded = _hHdrResolved;
         }
-        _hVelocity = Multisampled
+        _hVelocity = Multisampled && (!VisBufferActive || scene.CustomGeometry.Count > 0)
             ? _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.Rg16Float, Samples: MsaaSamples))
             : _hVelocityResolved;
         _hShadow = _graph.Import(_cascades.ShadowMapArray);
@@ -77,7 +78,8 @@ public sealed partial class ReferenceRenderer3D
             ? _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.R32Float,
                 TextureUsage.Storage | TextureUsage.Sampled))
             : _hHiZDepth;
-        _hGatherDepth = _ssgiActive ? _hScreenDepth : _hHiZDepth;
+        _hSurfaceDepth = _dominantDepth is not null ? _hDominantDepth : _hHiZDepth;
+        _hGatherDepth = _ssgiActive && _dominantDepth is null ? _hScreenDepth : _hSurfaceDepth;
         CreateUpscaleTextures(width, height);
         // Bloom works from what Tonemap reads: the upscaled frame when an upscaler runs.
         var postWidth = Upscaling ? _outputSize.X : width;
@@ -114,10 +116,14 @@ public sealed partial class ReferenceRenderer3D
             _hRtCacheKeyLo = _graph.Import(_rtCache!.HashKeyLo);
             _hRtCacheKeyHi = _graph.Import(_rtCache.HashKeyHi);
             _hRtCacheCells = _graph.Import(_rtCache.CellData);
-            _hRtCacheMeta = _graph.Import(_rtCache.CellMeta);
+            _hRtCacheCoords = _graph.Import(_rtCache.CellCoords);
             _hRtCacheLastUsed = _graph.Import(_rtCache.CellLastUsed);
-            _hRtCacheActiveList = _graph.Import(_rtCache.ActiveCellList);
-            _hRtCacheDispatchArgs = _graph.Import(_rtCache.DispatchArgs);
+            _hRtCacheAccumBounce = _graph.Import(_rtCache.AccumBounce);
+            _hRtCacheMsme = _graph.Import(_rtCache.MsmeState);
+            _hRtCacheAccumDirect = _rtCache.AccumDirect is not null ? _graph.Import(_rtCache.AccumDirect) : default;
+            _hRtCacheGuides = _rtCache.Guides is not null ? _graph.Import(_rtCache.Guides) : default;
+            _hRtCacheAccumGuides = _rtCache.AccumGuides is not null ? _graph.Import(_rtCache.AccumGuides) : default;
+            _hRtCacheAccumGradients = _rtCache.AccumGradients is not null ? _graph.Import(_rtCache.AccumGradients) : default;
         }
         if (indirectGiActive)
         {
@@ -130,7 +136,9 @@ public sealed partial class ReferenceRenderer3D
         }
 
         var state = new PassState(this, 0);
-        var computeQueue = UseAsyncCompute ? PassQueue.AsyncCompute : PassQueue.Graphics;
+        // With async compute, the compute passes follow each other, as one batch. After them come the passes that can run beside
+        // it, and only then the first that reads what it writes. See GraphSchedule.
+        var computeQueue = OrdersForCompute ? PassQueue.AsyncCompute : PassQueue.Graphics;
         var hasOpaque = scene.OpaqueScene.InstanceCount > 0 && _culling.Opaque.BatchCount > 0;
         var hasTransparent = scene.TransparentScene.InstanceCount > 0 && _culling.TransparentBatches.BatchCount > 0;
         var hasSkinned = _skinningDispatches.Count > 0;
@@ -219,7 +227,8 @@ public sealed partial class ReferenceRenderer3D
                 static (cmd, in _, in s) => s.Renderer.BuildRtTlas(cmd));
         }
 
-        _graph.AddPass("DepthPrepass1", state,
+        if (VisBufferActive) AddVisBufferPass("VisBufferPhase1", 0);
+        else _graph.AddPass("DepthPrepass1", state,
             static (ref b, in s) =>
             {
                 var r = s.Renderer;
@@ -279,7 +288,8 @@ public sealed partial class ReferenceRenderer3D
 
         if (hasOpaque || _customTwoPhase)
         {
-            _graph.AddPass("DepthPrepass2", state,
+            if (VisBufferActive) AddVisBufferPass("VisBufferPhase2", 1);
+            else _graph.AddPass("DepthPrepass2", state,
                 static (ref b, in s) =>
                 {
                     var r = s.Renderer;
@@ -315,6 +325,8 @@ public sealed partial class ReferenceRenderer3D
                     s.Renderer._culling.BuildHiZ(cmd, res.GetTexture(s.Renderer._hHiZDepth), s.Renderer._culling.FinalHiZ!));
         }
 
+        if (VisBufferActive && !OrdersForCompute) AddVisClassifyPasses(state, computeQueue);
+
         if (scene.CustomGeometry.Count > 0)
         {
             _graph.AddPass("CustomPrepareForward", state,
@@ -322,9 +334,11 @@ public sealed partial class ReferenceRenderer3D
                 static (cmd, in _, in s) => s.Renderer.PrepareCustomForward(cmd));
         }
 
+        if (VisBufferActive && OrdersForCompute) AddVisClassifyPasses(state, computeQueue);
+
         if (Multisampled && _gtaoActive)
         {
-            _graph.AddPass("ScreenDepth", state,
+            _graph.AddPass("ScreenDepth", computeQueue, state,
                 static (ref b, in s) =>
                 {
                     b.Read(s.Renderer._hDepth);
@@ -336,7 +350,7 @@ public sealed partial class ReferenceRenderer3D
 
         if (_contactShadowsActive)
         {
-            _graph.AddPass("ContactShadows", state,
+            _graph.AddPass("ContactShadows", computeQueue, state,
                 static (ref b, in s) =>
                 {
                     b.Read(s.Renderer._hHiZDepth);
@@ -347,7 +361,7 @@ public sealed partial class ReferenceRenderer3D
 
         if (_gtaoActive)
         {
-            _graph.AddPass("XeGTAO", state,
+            _graph.AddPass("XeGTAO", computeQueue, state,
                 static (ref b, in s) =>
                 {
                     var r = s.Renderer;
@@ -365,7 +379,7 @@ public sealed partial class ReferenceRenderer3D
         {
             if (ClustersByDepth)
             {
-                _graph.AddPass("ClusterDepthBounds", state,
+                _graph.AddPass("ClusterDepthBounds", computeQueue, state,
                     static (ref b, in s) =>
                     {
                         b.Read(s.Renderer._hHiZDepth);
@@ -396,57 +410,9 @@ public sealed partial class ReferenceRenderer3D
                 static (cmd, in _, in s) => s.Renderer.ClusterLights(cmd));
         }
 
-        if (_lightShadowsTraced)
-        {
-            _graph.AddPass("RT_LightShadows", state,
-                static (ref b, in s) =>
-                {
-                    var r = s.Renderer;
-                    b.Read(r._hRtLightTlas);
-                    b.Read(r._hRtRecords, BufferAccess.Storage);
-                    b.Read(r._hHiZDepth);
-                    if (r.RtFinalGatherActive) b.Read(r._hNormalRoughnessResolved);
-                    b.Read(r._hClusterCounts);
-                    b.Read(r._hClusterIndices);
-                    b.Write(r._hLightShadows);
-                    if (r._softShadowsActive) b.Write(r._hSoftShadows);
-                },
-                static (cmd, in res, in s) => s.Renderer.TraceLightShadows(cmd, res));
-
-            if (_softShadowsActive)
-            {
-                _graph.AddPass("RT_SoftLightShadows", state,
-                    static (ref b, in s) =>
-                    {
-                        var r = s.Renderer;
-                        b.Read(r._hHiZDepth);
-                        b.Read(r._hNormalRoughnessResolved);
-                        b.Write(r._hSoftShadows);
-                    },
-                    static (cmd, in res, in s) => s.Renderer.SoftenLightShadows(cmd, res));
-            }
-        }
-        else if (_lightMapsActive)
-        {
-            if (_lightMaps!.DrawsThisFrame)
-            {
-                _graph.AddPass("LightShadowMaps", state,
-                    static (ref b, in s) => b.Depth(s.Renderer._hLightMaps),
-                    static (cmd, in _, in s) => s.Renderer._lightMaps!.Draw(cmd));
-            }
-
-            _graph.AddPass("LightShadows", state,
-                static (ref b, in s) =>
-                {
-                    var r = s.Renderer;
-                    b.Read(r._hLightMaps);
-                    b.Read(r._hHiZDepth);
-                    b.Read(r._hClusterCounts);
-                    b.Read(r._hClusterIndices);
-                    b.Write(r._hLightShadows);
-                },
-                static (cmd, in res, in s) => s.Renderer.LookUpLightShadows(cmd, res));
-        }
+        if (VisEmitsNormals) AddVisEmitPass(state, computeQueue);
+        if (OrdersForCompute) AddParticleSimPass(state, computeQueue);
+        else AddLightShadowPasses(state);
 
         // The shadow map is allocated on the first frame, so parallel recording starts on the second.
         var parallel = UseParallelShadows && _frameIndex > 1;
@@ -460,6 +426,7 @@ public sealed partial class ReferenceRenderer3D
                     b.Depth(r._hShadow, clear: 0f);
                     if (r._hasOpaqueGeometry) b.Read(r._hCascades[s.Index & 0xFF], BufferAccess.Indirect);
                     if ((s.Index & 0x100) != 0) b.Parallel();
+                    b.OverlapsCompute();
                 },
                 static (cmd, in res, in s) =>
                     s.Renderer.ShadowCascade(cmd, res.GetTexture(s.Renderer._hShadow), s.Index & 0xFF));
@@ -472,24 +439,25 @@ public sealed partial class ReferenceRenderer3D
                 {
                     b.Read(s.Renderer._hShadow);
                     b.Write(s.Renderer._hShadowTiles);
+                    b.OverlapsCompute();
                 },
                 static (cmd, in res, in s) => s.Renderer.BuildShadowTiles(cmd, res.GetTexture(s.Renderer._hShadow)));
         }
 
-        if (scene.Particles is not null)
-        {
-            _graph.AddPass("ParticleSim", computeQueue, state,
-                static (ref b, in s) => b.Write(s.Renderer._hParticles),
-                static (cmd, in _, in s) => s.Renderer.SimulateParticles(cmd));
-        }
+        if (!OrdersForCompute) AddParticleSimPass(state, computeQueue);
 
         if (Atmosphere.Enabled)
         {
             var skyChanged = _atmosphere.IsSkyLutDirty(Atmosphere, scene.Lights);
             if (skyChanged)
             {
+                // The sky's passes only share the depth with the compute passes.
                 _graph.AddPass("SkyLut", state,
-                    static (ref b, in _) => b.SideEffects(),
+                    static (ref b, in _) =>
+                    {
+                        b.SideEffects();
+                        b.OverlapsCompute();
+                    },
                     static (cmd, in _, in s) => s.Renderer.UpdateSkyLut(cmd));
             }
             AddSkyReflectionPass(state, skyChanged);
@@ -499,61 +467,82 @@ public sealed partial class ReferenceRenderer3D
                 {
                     b.Read(s.Renderer._hHiZDepth);
                     b.SideEffects();
+                    b.OverlapsCompute();
                 },
                 static (cmd, in res, in s) => s.Renderer.UpdateVolumetricClouds(cmd, res));
         }
 
-        if (rtCacheActive)
+        if (OrdersForCompute) AddLightShadowPasses(state);
+
+        if (rtCacheActive && _rtCache!.HasPendingClear)
         {
-            if (_frameIndex % RenderRates.CacheSeedFrames == 0)
+            _graph.AddPass("RT_CacheClear", state,
+                static (ref b, in s) =>
+                {
+                    var r = s.Renderer;
+                    b.Write(r._hRtCacheKeyLo);
+                    b.Write(r._hRtCacheKeyHi);
+                    b.Write(r._hRtCacheCells);
+                    b.Write(r._hRtCacheCoords);
+                    b.Write(r._hRtCacheLastUsed);
+                    b.Write(r._hRtCacheAccumBounce);
+                    b.Write(r._hRtCacheMsme);
+                    if (r._rtCache!.AccumDirect is not null) b.Write(r._hRtCacheAccumDirect);
+                    if (r._rtCache.Guides is not null) b.Write(r._hRtCacheGuides);
+                    if (r._rtCache.AccumGuides is not null) b.Write(r._hRtCacheAccumGuides);
+                    if (r._rtCache.AccumGradients is not null) b.Write(r._hRtCacheAccumGradients);
+                },
+                static (cmd, in _, in s) => s.Renderer.DispatchRtCacheClear(cmd));
+        }
+
+        // Sparse cache updater runs only when FinalGather / PathTraced is not active (CacheOnly / reflections-only).
+        // When FinalGather / PathTraced is active, path-driven SHaRC deposits happen directly inside RT_FinalGather
+        // and RT_CacheResolve runs immediately after RT_FinalGather.
+        if (rtCacheActive && !RtFinalGatherActive)
+        {
+            var cachePasses = (int)_rtCache!.ResolvePassCount(_rtDt, _scene.Lights.Changes);
+            for (var p = 0; p < cachePasses; p++)
             {
-                _graph.AddPass("RT_CacheSeed", state,
+                var passState = new PassState(this, (cachePasses << 8) | p);
+                _graph.AddPass("RT_CacheSparseUpdate", passState,
                     static (ref b, in s) =>
                     {
                         var r = s.Renderer;
                         b.Read(r._hRtTlas);
                         b.Read(r._hRtRecords, BufferAccess.Storage);
+                        b.Read(r._hShadow);
+                        if (r._frameData.MacroShadowTexture != 0) b.Read(r._hMacroShadow);
                         b.Read(r._hHiZDepth);
+                        b.Read(r._hRtCacheCells);
+                        b.Write(r._hRtCacheKeyLo);
+                        b.Write(r._hRtCacheKeyHi);
+                        b.Write(r._hRtCacheCoords);
+                        b.Write(r._hRtCacheLastUsed);
+                        b.Write(r._hRtCacheAccumBounce);
+                        if (r.RtCacheDirectDepositActive) b.Write(r._hRtCacheAccumDirect);
+                        if (r._rtCache!.Guiding && r._rtCache.AccumGuides is not null) b.Write(r._hRtCacheAccumGuides);
+                        if (r._rtCache.Gradients && r._rtCache.AccumGradients is not null) b.Write(r._hRtCacheAccumGradients);
+                    },
+                    static (cmd, in res, in s) => s.Renderer.DispatchRtCacheSparseUpdate(cmd, res, s.Index & 0xFF, s.Index >> 8));
+
+                _graph.AddPass("RT_CacheResolve", passState,
+                    static (ref b, in s) =>
+                    {
+                        var r = s.Renderer;
                         b.Write(r._hRtCacheKeyLo);
                         b.Write(r._hRtCacheKeyHi);
                         b.Write(r._hRtCacheCells);
-                        b.Write(r._hRtCacheMeta);
+                        b.Write(r._hRtCacheCoords);
                         b.Write(r._hRtCacheLastUsed);
+                        b.Write(r._hRtCacheAccumBounce);
+                        b.Write(r._hRtCacheMsme);
+                        if (r.RtCacheDirectDepositActive) b.Write(r._hRtCacheAccumDirect);
+                        if (r._rtCache!.Guiding && r._rtCache.Guides is not null) b.Write(r._hRtCacheGuides);
+                        if (r._rtCache.Guiding && r._rtCache.AccumGuides is not null) b.Write(r._hRtCacheAccumGuides);
+                        if (r._rtCache.Gradients && r._rtCache.AccumGradients is not null) b.Write(r._hRtCacheAccumGradients);
                     },
-                    static (cmd, in res, in s) => s.Renderer.DispatchRtCacheSeed(cmd, res));
+                    static (cmd, in _, in s) => s.Renderer.DispatchRtCacheResolve(cmd, s.Index & 0xFF, s.Index >> 8));
             }
-
-            _graph.AddPass("RT_CacheEvict", state,
-                static (ref b, in s) =>
-                {
-                    var r = s.Renderer;
-                    b.Read(r._hRtCacheMeta);
-                    b.Write(r._hRtCacheKeyLo);
-                    b.Write(r._hRtCacheKeyHi);
-                    b.Write(r._hRtCacheCells);
-                    b.Write(r._hRtCacheLastUsed);
-                    b.Write(r._hRtCacheActiveList);
-                    b.Write(r._hRtCacheDispatchArgs);
-                },
-                static (cmd, in _, in s) => s.Renderer.DispatchRtCacheEvict(cmd));
-
-            _graph.AddPass("RT_CacheUpdate", state,
-                static (ref b, in s) =>
-                {
-                    var r = s.Renderer;
-                    b.Read(r._hRtTlas);
-                    b.Read(r._hRtRecords, BufferAccess.Storage);
-                    b.Read(r._hShadow);
-                    if (r._frameData.MacroShadowTexture != 0) b.Read(r._hMacroShadow);
-                    b.Read(r._hRtCacheActiveList);
-                    b.Read(r._hRtCacheDispatchArgs, BufferAccess.Indirect);
-                    b.Write(r._hRtCacheKeyLo);
-                    b.Write(r._hRtCacheKeyHi);
-                    b.Write(r._hRtCacheCells);
-                    b.Write(r._hRtCacheMeta);
-                    b.Write(r._hRtCacheLastUsed);
-                },
-                static (cmd, in res, in s) => s.Renderer.DispatchRtCacheUpdate(cmd, res));
         }
 
         if (_ssgiActive)
@@ -563,6 +552,7 @@ public sealed partial class ReferenceRenderer3D
                 {
                     var r = s.Renderer;
                     b.Read(r._hScreenDepth);
+                    b.Read(r._hGatherDepth);
                     b.Read(r._hNormalRoughnessResolved);
                     b.Read(r._hGtao); // written with the depths and bent normals
                     b.Read(r._hGtaoBentNormal);
@@ -573,7 +563,7 @@ public sealed partial class ReferenceRenderer3D
                     }
                     b.SideEffects();
                 },
-                static (cmd, in _, in s) => s.Renderer.DispatchSsgi(cmd));
+                static (cmd, in res, in s) => s.Renderer.DispatchSsgi(cmd, res));
         }
         else if (indirectGiActive)
         {
@@ -585,15 +575,51 @@ public sealed partial class ReferenceRenderer3D
                     b.Read(r._hRtRecords, BufferAccess.Storage);
                     b.Read(r._hShadow);
                     if (r._frameData.MacroShadowTexture != 0) b.Read(r._hMacroShadow);
-                    b.Read(r._hHiZDepth);
+                    b.Read(r._hSurfaceDepth);
                     b.Read(r._hNormalRoughnessResolved);
-                    b.Read(r._hRtCacheKeyLo);
-                    b.Read(r._hRtCacheKeyHi);
                     b.Read(r._hRtCacheCells);
-                    if (r.RtPathsAveraged) b.Color(r._hIndirectGi);
+                    if (r._rtCache?.Guides is not null) b.Read(r._hRtCacheGuides);
+                    if (r.RtPathsAveraged)
+                    {
+                        b.Read(r._hRtCacheKeyLo);
+                        b.Read(r._hRtCacheKeyHi);
+                        b.Color(r._hIndirectGi);
+                    }
+                    else
+                    {
+                        b.Write(r._hRtCacheKeyLo);
+                        b.Write(r._hRtCacheKeyHi);
+                        b.Write(r._hRtCacheCoords);
+                        b.Write(r._hRtCacheLastUsed);
+                        b.Write(r._hRtCacheAccumBounce);
+                        if (r.RtCacheDirectDepositActive) b.Write(r._hRtCacheAccumDirect);
+                        if (r._rtCache!.Guiding && r._rtCache.AccumGuides is not null) b.Write(r._hRtCacheAccumGuides);
+                        if (r._rtCache.Gradients && r._rtCache.AccumGradients is not null) b.Write(r._hRtCacheAccumGradients);
+                    }
                     b.SideEffects();
                 },
                 static (cmd, in res, in s) => s.Renderer.DispatchRtFinalGather(cmd, res));
+
+            if (!RtPathsAveraged)
+            {
+                _graph.AddPass("RT_CacheResolve", state,
+                    static (ref b, in s) =>
+                    {
+                        var r = s.Renderer;
+                        b.Write(r._hRtCacheKeyLo);
+                        b.Write(r._hRtCacheKeyHi);
+                        b.Write(r._hRtCacheCells);
+                        b.Write(r._hRtCacheCoords);
+                        b.Write(r._hRtCacheLastUsed);
+                        b.Write(r._hRtCacheAccumBounce);
+                        b.Write(r._hRtCacheMsme);
+                        if (r.RtCacheDirectDepositActive) b.Write(r._hRtCacheAccumDirect);
+                        if (r._rtCache!.Guiding && r._rtCache.Guides is not null) b.Write(r._hRtCacheGuides);
+                        if (r._rtCache.Guiding && r._rtCache.AccumGuides is not null) b.Write(r._hRtCacheAccumGuides);
+                        if (r._rtCache.Gradients && r._rtCache.AccumGradients is not null) b.Write(r._hRtCacheAccumGradients);
+                    },
+                    static (cmd, in _, in s) => s.Renderer.DispatchRtCacheResolve(cmd, 0, 1));
+            }
 
             if (RtGatherMode == RtGatherMode.Reuse && !RtPathsActive)
             {
@@ -603,7 +629,7 @@ public sealed partial class ReferenceRenderer3D
                         var r = s.Renderer;
                         b.Read(r._hRtTlas);
                         b.Read(r._hRtRecords, BufferAccess.Storage);
-                        b.Read(r._hHiZDepth);
+                        b.Read(r._hSurfaceDepth);
                         b.Read(r._hNormalRoughnessResolved);
                         b.SideEffects();
                     },
@@ -617,7 +643,7 @@ public sealed partial class ReferenceRenderer3D
                         var r = s.Renderer;
                         b.Read(r._hRtTlas);
                         b.Read(r._hRtRecords, BufferAccess.Storage);
-                        b.Read(r._hHiZDepth);
+                        b.Read(r._hSurfaceDepth);
                         b.Read(r._hNormalRoughnessResolved);
                         b.SideEffects();
                     },
@@ -665,55 +691,28 @@ public sealed partial class ReferenceRenderer3D
         AddFogPass(state);
         AddReflectionsPass(state);
         AddShadingRatePass(state);
-        _graph.AddPass("OpaqueForward", state,
-            static (ref b, in s) =>
-            {
-                var r = s.Renderer;
-                b.Color(r._hHdr, new Vector4(0, 0, 0, 1));
-                b.Color(r._hVelocity, Vector4.Zero);
-                if (r.Multisampled) b.Color(r._hVelocityResolved);
-                b.Depth(r._hDepth, readOnly: !r.SimpleShading);
-                b.Read(r._hShadow);
-                if (r._frameData.ShadowTilesTexture != 0) b.Read(r._hShadowTiles);
-                if (r._contactShadowsActive) b.Read(r._hContactShadows);
-                if (r._lightShadowsActive) b.Read(r._hLightShadows);
-                if (r._softShadowsActive) b.Read(r._hSoftShadows);
-                if (r._gtaoActive) b.Read(r._hGtao);
-                if (r._gtaoActive && r._gtaoBentNormal is not null) b.Read(r._hGtaoBentNormal);
-                if (r._shadingRateActive) b.Read(r._hShadingRates);
-                if (r._fog is not null) b.Read(r._hFog);
-                if (r._frameData.MacroShadowTexture != 0) b.Read(r._hMacroShadow);
-                b.Read(r._hClusterCounts);
-                b.Read(r._hClusterIndices);
-                if (r._scene.Decals.Count > 0)
+        if (VisBufferActive) AddVisShadePasses(state);
+        if (!VisBufferActive || scene.CustomGeometry.Count > 0)
+        {
+            _graph.AddPass(VisBufferActive ? "OpaqueForwardHybridFallback" : "OpaqueForward", state,
+                static (ref b, in s) =>
                 {
-                    b.Read(r._hDecalClusterCounts);
-                    b.Read(r._hDecalClusterIndices);
-                }
-                if (r._scene.Probes.Count > 0)
-                {
-                    b.Read(r._hProbeClusterCounts);
-                    b.Read(r._hProbeClusterIndices);
-                }
-                if (r._hasOpaqueGeometry)
-                {
-                    b.Read(r._hPhase1, BufferAccess.Indirect);
-                    b.Read(r._hPhase2, BufferAccess.Indirect);
-                }
-                if (r.RtCacheActive)
-                {
-                    b.Read(r._hRtCacheKeyLo);
-                    b.Read(r._hRtCacheKeyHi);
-                    b.Read(r._hRtCacheCells);
-                }
-                if (r.IndirectGiActive)
-                {
-                    b.Read(r._hIndirectGi);
-                    b.Read(r._hNormalRoughnessResolved);
-                }
-                if (r._reflections is not null) b.Read(r._hReflections);
-            },
-            static (cmd, in res, in s) => s.Renderer.OpaqueForward(cmd, res));
+                    var r = s.Renderer;
+                    b.Color(r._hHdr, r.VisBufferActive ? null : new Vector4(0, 0, 0, 1));
+                    b.Color(r._hVelocity, r is { VisBufferActive: true, Multisampled: false } ? null : Vector4.Zero);
+                    if (r is { VisBufferActive: false, Multisampled: true }) b.Color(r._hVelocityResolved);
+                    b.Depth(r._hDepth, readOnly: !r.SimpleShading);
+                    if (r._shadingRateActive) b.Read(r._hShadingRates);
+                    if (r._hasOpaqueGeometry)
+                    {
+                        b.Read(r._hPhase1, BufferAccess.Indirect);
+                        b.Read(r._hPhase2, BufferAccess.Indirect);
+                    }
+                    r.ReadLighting(ref b);
+                },
+                static (cmd, in res, in s) => s.Renderer.OpaqueForward(cmd, res));
+            if (VisBufferActive && Multisampled) AddVisVelocityPass(state);
+        }
 
         if (_needsSceneColor || _needsSceneDepth)
         {
@@ -902,6 +901,69 @@ public sealed partial class ReferenceRenderer3D
         }
     }
 
+    private void AddLightShadowPasses(PassState state)
+    {
+        if (_lightShadowsTraced)
+        {
+            _graph.AddPass("RT_LightShadows", state,
+                static (ref b, in s) =>
+                {
+                    var r = s.Renderer;
+                    b.Read(r._hRtLightTlas);
+                    b.Read(r._hRtRecords, BufferAccess.Storage);
+                    b.Read(r._hSurfaceDepth);
+                    if (r.RtFinalGatherActive) b.Read(r._hNormalRoughnessResolved);
+                    b.Read(r._hClusterCounts);
+                    b.Read(r._hClusterIndices);
+                    b.Write(r._hLightShadows);
+                    if (r._softShadowsActive) b.Write(r._hSoftShadows);
+                },
+                static (cmd, in res, in s) => s.Renderer.TraceLightShadows(cmd, res));
+
+            if (_softShadowsActive)
+            {
+                _graph.AddPass("RT_SoftLightShadows", state,
+                    static (ref b, in s) =>
+                    {
+                        var r = s.Renderer;
+                        b.Read(r._hSurfaceDepth);
+                        b.Read(r._hNormalRoughnessResolved);
+                        b.Write(r._hSoftShadows);
+                    },
+                    static (cmd, in res, in s) => s.Renderer.SoftenLightShadows(cmd, res));
+            }
+        }
+        else if (_lightMapsActive)
+        {
+            if (_lightMaps!.DrawsThisFrame)
+            {
+                _graph.AddPass("LightShadowMaps", state,
+                    static (ref b, in s) => b.Depth(s.Renderer._hLightMaps),
+                    static (cmd, in _, in s) => s.Renderer._lightMaps!.Draw(cmd));
+            }
+
+            _graph.AddPass("LightShadows", state,
+                static (ref b, in s) =>
+                {
+                    var r = s.Renderer;
+                    b.Read(r._hLightMaps);
+                    b.Read(r._hHiZDepth);
+                    b.Read(r._hClusterCounts);
+                    b.Read(r._hClusterIndices);
+                    b.Write(r._hLightShadows);
+                },
+                static (cmd, in res, in s) => s.Renderer.LookUpLightShadows(cmd, res));
+        }
+    }
+
+    private void AddParticleSimPass(PassState state, PassQueue queue)
+    {
+        if (_scene.Particles is null) return;
+        _graph.AddPass("ParticleSim", queue, state,
+            static (ref b, in s) => b.Write(s.Renderer._hParticles),
+            static (cmd, in _, in s) => s.Renderer.SimulateParticles(cmd));
+    }
+
     private static bool HasOverlay(Scene3DData scene)
     {
         foreach (var custom in scene.CustomGeometry)
@@ -929,5 +991,43 @@ public sealed partial class ReferenceRenderer3D
         foreach (var custom in scene.CustomGeometry)
             if (custom.ShouldDrawPostProcess(in context)) count++;
         return count;
+    }
+
+    // What r3d_lighting reads to shade an opaque surface.
+    private void ReadLighting(ref PassBuilder b)
+    {
+        b.Read(_hShadow);
+        if (_frameData.ShadowTilesTexture != 0) b.Read(_hShadowTiles);
+        if (_contactShadowsActive) b.Read(_hContactShadows);
+        if (_lightShadowsActive) b.Read(_hLightShadows);
+        if (_softShadowsActive) b.Read(_hSoftShadows);
+        if (_gtaoActive) b.Read(_hGtao);
+        if (_gtaoActive && _gtaoBentNormal is not null) b.Read(_hGtaoBentNormal);
+        if (_fog is not null) b.Read(_hFog);
+        if (_frameData.MacroShadowTexture != 0) b.Read(_hMacroShadow);
+        b.Read(_hClusterCounts);
+        b.Read(_hClusterIndices);
+        if (_scene.Decals.Count > 0)
+        {
+            b.Read(_hDecalClusterCounts);
+            b.Read(_hDecalClusterIndices);
+        }
+        if (_scene.Probes.Count > 0)
+        {
+            b.Read(_hProbeClusterCounts);
+            b.Read(_hProbeClusterIndices);
+        }
+        if (RtCacheActive)
+        {
+            b.Read(_hRtCacheKeyLo);
+            b.Read(_hRtCacheKeyHi);
+            b.Read(_hRtCacheCells);
+        }
+        if (IndirectGiActive)
+        {
+            b.Read(_hIndirectGi);
+            b.Read(_hNormalRoughnessResolved);
+        }
+        if (_reflections is not null) b.Read(_hReflections);
     }
 }

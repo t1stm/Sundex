@@ -137,28 +137,39 @@ internal unsafe partial class VkCommandList
             texRes = texture.Backing.Get<VkTextureResource>(device)
                      ?? texture.Backing.Set(device, new VkTextureResource(device));
             texRes.Prepare(texture, this);
-            if (!InPass)
-            {
-                var expectedLayout = texRes.IsDepth
-                    ? VkImageLayout.ImageLayoutDepthReadOnlyOptimal
-                    : VkImageLayout.ImageLayoutShaderReadOnlyOptimal;
-                if (texRes.CurrentLayout != expectedLayout)
-                {
-                    var dstStage = VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit
-                                   | VkPipelineStageFlagBits2.PipelineStage2VertexShaderBit
-                                   | VkPipelineStageFlagBits2.PipelineStage2FragmentShaderBit;
-                    if (device.MeshShadersEnabled)
-                        dstStage |= VkPipelineStageFlagBits2.PipelineStage2TaskShaderBitExt
-                                    | VkPipelineStageFlagBits2.PipelineStage2MeshShaderBitExt;
-                    texRes.Transition(MainCommandBuffer, expectedLayout, dstStage,
-                        VkAccessFlagBits2.Access2ShaderReadBit);
-                }
-            }
+            if (!InPass) MakeReadable(texRes);
         }
 
         _textures[binding] = (texRes.View, device.GetSampler(sampler), texRes.IsDepth);
         _descriptorsDirty = true;
         _computeDescriptorsDirty = true;
+    }
+
+    /// <summary>Moves a texture to the layout that shaders sample it in, for passes that are recorded into another command buffer.</summary>
+    internal void MakeReadable(GPUTexture texture)
+    {
+        lock (texture.Backing)
+        {
+            var texRes = texture.Backing.Get<VkTextureResource>(device)
+                         ?? texture.Backing.Set(device, new VkTextureResource(device));
+            texRes.Prepare(texture, this);
+            MakeReadable(texRes);
+        }
+    }
+
+    private void MakeReadable(VkTextureResource texRes)
+    {
+        var expectedLayout = texRes.IsDepth
+            ? VkImageLayout.ImageLayoutDepthReadOnlyOptimal
+            : VkImageLayout.ImageLayoutShaderReadOnlyOptimal;
+        if (texRes.CurrentLayout == expectedLayout) return;
+        var dstStage = VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit
+                       | VkPipelineStageFlagBits2.PipelineStage2VertexShaderBit
+                       | VkPipelineStageFlagBits2.PipelineStage2FragmentShaderBit;
+        if (device.MeshShadersEnabled)
+            dstStage |= VkPipelineStageFlagBits2.PipelineStage2TaskShaderBitExt
+                        | VkPipelineStageFlagBits2.PipelineStage2MeshShaderBitExt;
+        texRes.Transition(MainCommandBuffer, expectedLayout, dstStage, VkAccessFlagBits2.Access2ShaderReadBit);
     }
 
     public void SetStorageBuffer(int binding, GpuBuffer buffer, bool writable)

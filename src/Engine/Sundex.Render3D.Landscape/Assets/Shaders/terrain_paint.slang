@@ -5,6 +5,7 @@ import sundex_bindless;
 import r3d_common;
 import world_terrain;
 import level_data;
+import seasons;
 
 [[vk::binding(23, 0)]] Sampler2DArray MaterialAtlas;
 
@@ -50,16 +51,18 @@ float4 sampleHexTiled(uint texIdx, float2 uv, float2 dx, float2 dy, bool shuffle
         w2 = 1.0 - f.y;
         w3 = 1.0 - f.x;
     }
-    float3 w = pow(max(float3(w1, w2, w3), 1e-4), 4.0);
+    float3 w = max(float3(w1, w2, w3), 1e-4);
+    w *= w;
+    w *= w;
     w /= (w.x + w.y + w.z);
-    float2 o1 = hash22(v1);
-    float2 o2 = hash22(v2);
-    float2 o3 = hash22(v3);
     let tex = sxTextures[NonUniformResourceIndex(texIdx - 1u)];
     let samp = sxSamplers[RepeatSampler];
-    return tex.SampleGrad(samp, uv + o1, dx, dy) * w.x
-         + tex.SampleGrad(samp, uv + o2, dx, dy) * w.y
-         + tex.SampleGrad(samp, uv + o3, dx, dy) * w.z;
+    float4 c = float4(0.0);
+    float wSum = 0.0;
+    if (w.x > 0.005) { c += tex.SampleGrad(samp, uv + hash22(v1), dx, dy) * w.x; wSum += w.x; }
+    if (w.y > 0.005) { c += tex.SampleGrad(samp, uv + hash22(v2), dx, dy) * w.y; wSum += w.y; }
+    if (w.z > 0.005) { c += tex.SampleGrad(samp, uv + hash22(v3), dx, dy) * w.z; wSum += w.z; }
+    return c / max(wSum, 1e-4);
 }
 
 public float4 sampleTriplanarHex(uint texIdx, float3 worldPos, float3 dpdx, float3 dpdy, float3 N, float invTile, bool shuffled)
@@ -68,20 +71,30 @@ public float4 sampleTriplanarHex(uint texIdx, float3 worldPos, float3 dpdx, floa
     if (an.y > 0.92)
         return sampleHexTiled(texIdx, worldPos.xz * invTile, dpdx.xz * invTile, dpdy.xz * invTile, shuffled);
 
-    float3 w = pow(an, 4.0);
+    float3 w = an * an;
+    w *= w;
     w /= max(w.x + w.y + w.z, 1e-4);
     float4 c = float4(0.0);
-    if (w.x > 0.01) c += sampleHexTiled(texIdx, worldPos.zy * invTile, dpdx.zy * invTile, dpdy.zy * invTile, shuffled) * w.x;
-    if (w.y > 0.01) c += sampleHexTiled(texIdx, worldPos.xz * invTile, dpdx.xz * invTile, dpdy.xz * invTile, shuffled) * w.y;
-    if (w.z > 0.01) c += sampleHexTiled(texIdx, worldPos.xy * invTile, dpdx.xy * invTile, dpdy.xy * invTile, shuffled) * w.z;
-    return c;
+    float wSum = 0.0;
+    if (w.x > 0.01) { c += sampleHexTiled(texIdx, worldPos.zy * invTile, dpdx.zy * invTile, dpdy.zy * invTile, shuffled) * w.x; wSum += w.x; }
+    if (w.y > 0.01) { c += sampleHexTiled(texIdx, worldPos.xz * invTile, dpdx.xz * invTile, dpdy.xz * invTile, shuffled) * w.y; wSum += w.y; }
+    if (w.z > 0.01) { c += sampleHexTiled(texIdx, worldPos.xy * invTile, dpdx.xy * invTile, dpdy.xy * invTile, shuffled) * w.z; wSum += w.z; }
+    return c / max(wSum, 1e-4);
 }
 
 // Green points up the image, against v.
 public float3 sampleTriplanarNormal(uint texIdx, float3 worldPos, float3 dpdx, float3 dpdy, float3 N, float invTile, bool shuffled, float strength)
 {
     float3 an = abs(N);
-    float3 w = pow(an, 4.0);
+    if (an.y > 0.92)
+    {
+        float2 t = (sampleHexTiled(texIdx, worldPos.xz * invTile, dpdx.xz * invTile, dpdy.xz * invTile, shuffled).xy * 2.0 - 1.0) * strength;
+        float nz = sqrt(saturate(1.0 - dot(t, t)));
+        return normalize(float3(t.x, nz * sign(N.y), -t.y));
+    }
+
+    float3 w = an * an;
+    w *= w;
     w /= max(w.x + w.y + w.z, 1e-4);
     float3 blended = float3(0.0);
     if (w.y > 0.01)
@@ -241,12 +254,137 @@ public GroundPaint paintAt(float3 position, uint level, float morph)
     return paint;
 }
 
-// The ground's normal with the normal maps of its textured materials.
-public float3 paintedNormal(StructuredBuffer<SurfaceMaterialGpu> materials, GroundPaint paint, float3 position, float3 dx, float3 dy, float3 normal)
+public struct TexturedGroundMacro
+{
+    public float3 AlbedoMul;
+    public float Damp;
+};
+
+// Low-frequency world-space mottling and wear/dampness variation for textured ground (breaks up plaza/road repetition).
+public TexturedGroundMacro texturedGroundMacro(float2 xz)
+{
+    float broad = valueNoise2D(xz * 0.085);
+    float medium = valueNoise2D(xz * 0.27 + float2(19.4, 37.8));
+    float damp = smoothstep(0.54, 0.84, broad * 0.62 + medium * 0.38);
+    TexturedGroundMacro m;
+    m.Damp = damp;
+    m.AlbedoMul = lerp(float3(0.93, 0.94, 0.97), float3(1.06, 1.04, 0.99), broad)
+                * (0.93 + 0.14 * medium);
+    return m;
+}
+
+// Enhances natural crown-vs-crevice roughness contrast on worn stone, cobbles and mud while leaving dry matte grounds untouched.
+public float texturedGroundRoughness(float baseRough, float ormAo, float heightVal, bool hasHeight, float damp)
+{
+    float sheenEligible = smoothstep(0.92, 0.65, baseRough);
+    if (sheenEligible <= 0.001) return clamp(baseRough, 0.05, 1.0);
+    float crown = hasHeight ? smoothstep(0.38, 0.78, heightVal) : smoothstep(0.55, 0.92, ormAo);
+    float polished = max(baseRough * lerp(0.70, 0.48, damp), 0.26);
+    float rough = lerp(baseRough, polished, crown * sheenEligible);
+    rough = lerp(rough, min(rough + 0.12, 0.98), (1.0 - crown) * sheenEligible * 0.7);
+    return clamp(rough, 0.05, 1.0);
+}
+
+float sampleHexHeightLevel(uint texIdx, float2 uv, float mip, bool shuffled)
+{
+    let tex = sxTextures[NonUniformResourceIndex(texIdx - 1u)];
+    let samp = sxSamplers[RepeatSampler];
+    if (!shuffled) return tex.SampleLevel(samp, uv, mip).r;
+    float2 skewed = float2(uv.x - uv.y * 0.57735027, uv.y * 1.15470054);
+    float2 cell = floor(skewed);
+    float2 f = frac(skewed);
+    float2 v1, v2, v3;
+    float w1, w2, w3;
+    if (f.x + f.y < 1.0)
+    {
+        v1 = cell; v2 = cell + float2(1.0, 0.0); v3 = cell + float2(0.0, 1.0);
+        w1 = 1.0 - f.x - f.y; w2 = f.x; w3 = f.y;
+    }
+    else
+    {
+        v1 = cell + float2(1.0, 1.0); v2 = cell + float2(1.0, 0.0); v3 = cell + float2(0.0, 1.0);
+        w1 = f.x + f.y - 1.0; w2 = 1.0 - f.y; w3 = 1.0 - f.x;
+    }
+    float3 w = max(float3(w1, w2, w3), 1e-4);
+    w *= w; w *= w;
+    w /= (w.x + w.y + w.z);
+    float h = 0.0;
+    float wSum = 0.0;
+    if (w.x > 0.005) { h += tex.SampleLevel(samp, uv + hash22(v1), mip).r * w.x; wSum += w.x; }
+    if (w.y > 0.005) { h += tex.SampleLevel(samp, uv + hash22(v2), mip).r * w.y; wSum += w.y; }
+    if (w.z > 0.005) { h += tex.SampleLevel(samp, uv + hash22(v3), mip).r * w.z; wSum += w.z; }
+    return h / max(wSum, 1e-4);
+}
+
+// Parallax offset (in world XZ) for textured ground where vertex relief is off or has faded out, plus micro sun self-shadowing.
+public float3 texturedGroundRelief(
+    uint heightTexIdx, float3 worldPos, float3 dpdx, float3 dpdy, float3 N,
+    float invTile, bool shuffled, float depthMetres, float3 viewDir, float3 sunL, float distance,
+    bool hasGeoRelief, out float sunVis)
+{
+    sunVis = 1.0;
+    if (heightTexIdx == NoTexture || depthMetres <= 0.001 || abs(N.y) < 0.70 || distance >= 32.0)
+        return worldPos;
+
+    float2 uv = worldPos.xz * invTile;
+    float2 dx = dpdx.xz * invTile;
+    float2 dy = dpdy.xz * invTile;
+    uint w, h;
+    sxTextures[NonUniformResourceIndex(heightTexIdx - 1u)].GetDimensions(w, h);
+    float mip = max(0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-12) * float(w) * float(h)), 0.0);
+
+    // Hand off seamlessly from geometric terrain tessellation (which fades out over 13..20 m) to POM up to 32 m.
+    float pomFade = (hasGeoRelief ? smoothstep(11.0, 19.0, distance) : 1.0) * (1.0 - smoothstep(22.0, 32.0, distance));
+    float vz = dot(viewDir, N);
+    float3 shiftedPos = worldPos;
+    if (pomFade > 0.01 && vz > 0.12)
+    {
+        float relief = depthMetres * pomFade * invTile;
+        float2 across = viewDir.xz / max(vz, 0.25) * relief;
+        const float stride = 1.0 / 6.0;
+        float2 top = uv + across * 0.5;
+        float below = 0.0;
+        while (below < 1.0 && sampleHexHeightLevel(heightTexIdx, top - across * below, mip, shuffled) < 1.0 - below)
+            below += stride;
+        float above = max(below - stride, 0.0);
+        for (int s = 0; s < 3; s++)
+        {
+            float mid = 0.5 * (above + below);
+            if (sampleHexHeightLevel(heightTexIdx, top - across * mid, mip, shuffled) < 1.0 - mid) above = mid;
+            else below = mid;
+        }
+        float2 newUv = top - across * below;
+        shiftedPos.xz += (newUv - uv) / invTile;
+        uv = newUv;
+    }
+
+    float shadowFade = 1.0 - smoothstep(18.0, 26.0, distance);
+    float sunZ = dot(sunL, N);
+    if (shadowFade > 0.01 && sunZ > 0.03)
+    {
+        float startH = sampleHexHeightLevel(heightTexIdx, uv, mip, shuffled);
+        float2 toSunUv = sunL.xz * invTile;
+        float rise = sunZ / max(depthMetres, 1e-4);
+        float shade = 0.0;
+        for (int k = 1; k <= 4; k++)
+        {
+            float reach = 0.004 * exp2(float(k) * 0.85);
+            float blocked = sampleHexHeightLevel(heightTexIdx, uv + toSunUv * reach, mip, shuffled) - startH - rise * reach;
+            shade = max(shade, saturate(blocked * depthMetres / (0.14 * reach + 0.0018)));
+        }
+        sunVis = 1.0 - 0.70 * shade * shadowFade;
+    }
+    return shiftedPos;
+}
+
+// The ground's normal and roughness with the maps of its textured materials.
+public float4 paintedNormalRoughness(StructuredBuffer<SurfaceMaterialGpu> materials, GroundPaint paint, float3 position, float3 dx, float3 dy, float3 normal)
 {
     float all = paint.Weights[0] + paint.Weights[1] + paint.Weights[2];
-    if (paint.Total <= 0.0005 || all <= 0.0005) return normal;
-    float3 sum = 0.0;
+    if (paint.Total <= 0.0005 || all <= 0.0005) return float4(normal, 0.90);
+    TexturedGroundMacro macro = texturedGroundMacro(position.xz);
+    float3 normSum = 0.0;
+    float roughSum = 0.0;
     float weights = 0.0;
     [unroll]
     for (int k = 0; k < 3; k++)
@@ -254,13 +392,56 @@ public float3 paintedNormal(StructuredBuffer<SurfaceMaterialGpu> materials, Grou
         float w = paint.Weights[k] / all;
         if (w <= 0.02) continue;
         w *= w; // as the forward pass weighs them
-        weights += w;
         SurfaceMaterialGpu m = materials[paint.Ids[k]];
-        sum += w * (m.Variant == VariantTextured && m.NormalTexIdx != NoTexture
-            ? sampleTriplanarNormal(m.NormalTexIdx, position, dx, dy, normal, 1.0 / max(m.TileMeters, 0.1), m.WarpStrength > 0.0, clamp(m.NormalIntensity * 24.0, 0.0, 2.0))
-            : normal);
+        float mRough = m.LowColorRoughness.w;
+        float3 mNorm = normal;
+        if (m.Variant == VariantTextured)
+        {
+            float invTile = 1.0 / max(m.TileMeters, 0.1);
+            bool shuffled = m.WarpStrength > 0.0;
+            float mAo = 1.0;
+            if (m.OrmTexIdx != NoTexture)
+            {
+                float4 orm = sampleTriplanarHex(m.OrmTexIdx, position, dx, dy, normal, invTile, shuffled);
+                mAo = orm.r;
+                mRough = clamp(mRough * orm.g, 0.05, 1.0);
+            }
+            bool hasHeight = m.HeightTexIdx != NoTexture;
+            float mHeight = hasHeight
+                ? sampleTriplanarHex(m.HeightTexIdx, position, dx, dy, normal, invTile, shuffled).r
+                : 0.5;
+            if (hasHeight)
+                w *= exp(4.5 * clamp(mHeight - 0.5, -0.5, 0.5));
+            mRough = texturedGroundRoughness(mRough, mAo, mHeight, hasHeight, macro.Damp);
+            if (m.NormalTexIdx != NoTexture)
+                mNorm = sampleTriplanarNormal(m.NormalTexIdx, position, dx, dy, normal, invTile, shuffled, clamp(m.NormalIntensity * 24.0, 0.0, 2.0));
+        }
+        weights += w;
+        normSum += w * mNorm;
+        roughSum += w * mRough;
     }
-    return normalize(lerp(normal, sum / max(weights, 1e-4), paint.Total));
+    float invW = 1.0 / max(weights, 1e-4);
+    float3 n = normalize(lerp(normal, normSum * invW, paint.Total));
+    float r = lerp(0.90, roughSum * invW, paint.Total);
+    return float4(n, r);
+}
+
+// The ground's normal and roughness for the passes before its shading.
+public float4 groundNormalRoughness(StructuredBuffer<SurfaceMaterialGpu> materials, float3 position, float3 normal, uint level, float morph,
+    float3 dx, float3 dy, float season, float snowLine, bool hasGroundEdits = true)
+{
+    float3 n = normal;
+    float rough = 0.90;
+    // The final gather lights the ground by this, as far as it reaches.
+    if (hasGroundEdits && length(position - Frame.CameraPosNear.xyz) < Frame.RtFgFadeEnd)
+    {
+        float4 nr = paintedNormalRoughness(materials, paintAt(position, level, morph), position, dx, dy, n);
+        n = nr.xyz;
+        rough = nr.w;
+    }
+    float snowCover = seasonGroundSnowCover(season, position.y, normal.y, 0.0, 0.5, snowLine);
+    n = normalize(lerp(n, normal, 0.75 * snowCover));
+    return float4(n, lerp(rough, 0.65, snowCover));
 }
 
 // How the ground's relief is drawn (GpuTerrain.AddReliefTiles): the depth of the deepest, and the camera's height over the ground.
@@ -313,9 +494,17 @@ public struct GroundVertex
     public float Morph;
 };
 
+public float3 groundVertexNormal(Sampler2DArray heights, float2 xz, uint level, float morph)
+{
+    float3 n = sampleClipmapNormal(heights, xz, level);
+    if (morph > 0.001 && level < ClipmapLevels - 1u)
+        n = normalize(lerp(n, sampleClipmapNormal(heights, xz, level + 1u), morph));
+    return n;
+}
+
 // A vertex of a terrain tile. Those of tiles finer than the ground's own grid show the relief of what's painted there.
 public GroundVertex groundVertex(Sampler2DArray heights, StructuredBuffer<SurfaceMaterialGpu> materials, float2 corner, uint2 local, float step,
-    uint level, float2 ringOrigin, float halfExtent, bool clamped, float4 bounds, ReliefView view)
+    uint level, float2 ringOrigin, float halfExtent, bool clamped, float4 bounds, ReliefView view, bool needNormal = true)
 {
     float2 xz = corner + float2(local) * step;
     int2 cell = int2(round(corner / step)) + int2(local);
@@ -329,9 +518,7 @@ public GroundVertex groundVertex(Sampler2DArray heights, StructuredBuffer<Surfac
 
     GroundVertex v;
     v.Morph = terrainRingMorph(xz, ringOrigin, halfExtent, level);
-    v.Normal = sampleClipmapNormal(heights, xz, level);
-    if (v.Morph > 0.001 && level < ClipmapLevels - 1u)
-        v.Normal = normalize(lerp(v.Normal, sampleClipmapNormal(heights, xz, level + 1u), v.Morph));
+    v.Normal = (needNormal || step < 1.0) ? groundVertexNormal(heights, xz, level, v.Morph) : float3(0.0, 1.0, 0.0);
     precise float h;
     if (step < 1.0)
     {

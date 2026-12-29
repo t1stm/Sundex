@@ -1,5 +1,7 @@
 using OpenTK.Graphics.Vulkan;
+using OpenTK.Mathematics;
 using Sundex.Engine.Renderer.Buffers;
+using Sundex.Engine.Renderer.Textures;
 
 namespace Sundex.Engine.Backends.Vulkan;
 
@@ -81,5 +83,31 @@ internal unsafe partial class VkCommandList
         Vk.CmdFillBuffer(MainCommandBuffer, res.ActiveBuffer, (ulong)byteOffset, (ulong)byteCount, value);
         MarkBufferWritten(res, VkPipelineStageFlagBits2.PipelineStage2ClearBit,
             VkAccessFlagBits2.Access2TransferWriteBit);
+    }
+
+    public void ClearTexture(GPUTexture texture, Vector4 color)
+    {
+        RequireOutsidePass();
+        lock (texture.Backing)
+        {
+            var res = texture.Backing.Get<VkTextureResource>(device)
+                      ?? texture.Backing.Set(device, new VkTextureResource(device));
+            res.Prepare(texture, this);
+            res.Transition(MainCommandBuffer, VkImageLayout.ImageLayoutGeneral,
+                VkPipelineStageFlagBits2.PipelineStage2ClearBit, VkAccessFlagBits2.Access2TransferWriteBit);
+            var value = new VkClearColorValue();
+            value.float32[0] = color.X;
+            value.float32[1] = color.Y;
+            value.float32[2] = color.Z;
+            value.float32[3] = color.W;
+            var range = new VkImageSubresourceRange
+            {
+                aspectMask = VkImageAspectFlagBits.ImageAspectColorBit,
+                levelCount = res.MipLevels,
+                layerCount = res.Layers
+            };
+            Vk.CmdClearColorImage(MainCommandBuffer, res.ImageHandle, VkImageLayout.ImageLayoutGeneral, &value, 1, &range);
+        }
+        if (texture.Usage.HasFlag(TextureUsage.Sampled)) _writtenStorageImages.Add(texture);
     }
 }

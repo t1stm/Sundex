@@ -26,6 +26,9 @@ public sealed partial class ReferenceRenderer3D
     private Vector2 _jitterPixels;
     private TextureHandle _hOpaqueColor, _hReactive, _hUpscaleDepth, _hUpscaled, _hPostColor;
 
+    /// <summary>The last upscaled frame's reactive mask, for tests.</summary>
+    internal GPUTexture? ReactiveTexture { get; private set; }
+
     /// <summary>The temporal upscaler that resolves the frame (overridable via <c>SUNDEX_UPSCALER</c>).</summary>
     public Upscaler Upscaler { get; set; }
 
@@ -89,6 +92,8 @@ public sealed partial class ReferenceRenderer3D
     }
 
     private bool Upscaling => _upscaler is not null;
+
+    internal bool ReusesSceneDepthForUpscale => _upscaler == _fsr4 && _needsSceneDepth;
 
     private static Upscaler ParseUpscalerEnv(string value) => value.Trim().ToLowerInvariant() switch
     {
@@ -167,8 +172,11 @@ public sealed partial class ReferenceRenderer3D
 
         _hReactive = _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.R8Unorm, storage));
         // The FSR 4 library views every input as a colour image, which a depth buffer can't be.
+        // When OpaqueColorSnapshot already copies depth into _hSceneDepthCopy, reuse it directly.
         _hUpscaleDepth = _upscaler == _fsr4
-            ? _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.R32Float, storage))
+            ? _needsSceneDepth
+                ? _hSceneDepthCopy
+                : _graph.CreateTexture(new TransientTexture(width, height, TextureFormat.R32Float, storage))
             : _hHiZDepth;
         _hUpscaled = _graph.CreateTexture(new TransientTexture(_outputSize.X, _outputSize.Y, TextureFormat.Rgba16Float, storage));
         _hPostColor = _hUpscaled;
@@ -187,7 +195,11 @@ public sealed partial class ReferenceRenderer3D
                 b.Read(r._hHdrShaded);
                 b.Write(r._hVelocityResolved);
                 b.Write(r._hReactive);
-                if (r._hUpscaleDepth != r._hHiZDepth) b.Write(r._hUpscaleDepth);
+                if (r._hUpscaleDepth != r._hHiZDepth)
+                {
+                    if (r.ReusesSceneDepthForUpscale) b.Read(r._hUpscaleDepth);
+                    else b.Write(r._hUpscaleDepth);
+                }
             },
             static (cmd, in res, in s) => s.Renderer.DispatchUpscaleInputs(cmd, res));
 
@@ -213,7 +225,8 @@ public sealed partial class ReferenceRenderer3D
         cmd.SetTexture(3, res.GetTexture(_hOpaqueColor), Sampler.NearestClamp);
         cmd.SetTexture(4, res.GetTexture(_hHdrShaded), Sampler.NearestClamp);
         cmd.SetStorageTexture(5, res.GetTexture(_hVelocityResolved));
-        cmd.SetStorageTexture(6, res.GetTexture(_hReactive));
+        ReactiveTexture = res.GetTexture(_hReactive);
+        cmd.SetStorageTexture(6, ReactiveTexture);
         cmd.PushConstants(new UpscaleInputsPush
         {
             // Row vectors: clip to world with this frame's camera, then world to last frame's clip.
@@ -224,7 +237,8 @@ public sealed partial class ReferenceRenderer3D
         });
         cmd.Dispatch((size.X + 7) / 8, (size.Y + 7) / 8);
 
-        if (_hUpscaleDepth != _hHiZDepth) CopySceneDepth(cmd, res.GetTexture(_hHiZDepth), res.GetTexture(_hUpscaleDepth));
+        if (_hUpscaleDepth != _hHiZDepth && !ReusesSceneDepthForUpscale)
+            CopySceneDepth(cmd, res.GetTexture(_hHiZDepth), res.GetTexture(_hUpscaleDepth));
     }
 
     private void DispatchUpscale(ICommandList cmd, in PassResources res)

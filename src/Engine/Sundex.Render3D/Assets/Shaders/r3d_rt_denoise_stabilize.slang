@@ -28,8 +28,8 @@ struct RtStabilizeParams
 [[vk::binding(2, 0)]] Sampler2D CurrDenoisedTex;
 [[vk::binding(3, 0)]] Sampler2D PrevStabilizedTex;
 [[vk::binding(4, 0)]] Sampler2D CurrMomentsTex;
-[[vk::binding(5, 0)]] Sampler2D CurrDepthNormalTex;
-[[vk::binding(6, 0)]] Sampler2D PrevDepthNormalTex;
+[[vk::binding(5, 0)]] Texture2D<uint2> CurrDepthNormalTex;
+[[vk::binding(6, 0)]] Texture2D<uint2> PrevDepthNormalTex;
 [[vk::binding(7, 0)]] Sampler2D NormalRoughnessTex;
 [[vk::binding(8, 0)]] RWTexture2D<float4> OutStabilized;
 [[vk::binding(9, 0)]] RWTexture2D<float4> OutIndirectGi;
@@ -54,8 +54,8 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     int2 px = int2(tid.xy);
     int2 traceMax = int2(int(Params.TraceWidth) - 1, int(Params.TraceHeight) - 1);
 
-    float4 centerDN = CurrDepthNormalTex.Load(int3(px, 0));
-    float centerDepth = centerDN.w;
+    uint2 centerDN = CurrDepthNormalTex.Load(int3(px, 0));
+    float centerDepth = asfloat(centerDN.y);
     if (centerDepth <= 1e-6)
     {
         OutStabilized[tid.xy] = float4(0.0);
@@ -64,7 +64,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     }
 
     int2 fullPx = FullPixel(px, Params.FrameIndex);
-    float3 N = centerDN.rgb;
+    float3 N = UnpackRtNormal(centerDN.x);
     float3 worldPos = WorldPos(fullPx, centerDepth, Params.InvViewProj);
     float viewDist = length(worldPos - Params.CameraPosNear.xyz);
     bool isFoliage = NormalRoughnessTex.Load(int3(fullPx, 0)).a > 1.1;
@@ -111,12 +111,13 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
                     int2 q = baseQ + off[k];
                     if (q.x < 0 || q.y < 0 || q.x > traceMax.x || q.y > traceMax.y) continue;
 
-                    float4 prevDN = PrevDepthNormalTex.Load(int3(q, 0));
-                    if (prevDN.w <= 1e-6) continue;
-                    float nDot = dot(N, prevDN.rgb);
+                    uint2 prevDN = PrevDepthNormalTex.Load(int3(q, 0));
+                    float prevDepth = asfloat(prevDN.y);
+                    if (prevDepth <= 1e-6) continue;
+                    float nDot = dot(N, UnpackRtNormal(prevDN.x));
                     if (nDot < 0.90) continue;
 
-                    float3 prevPos = WorldPos(FullPixel(q, Params.PrevFrameIndex), prevDN.w, Params.PrevInvViewProj);
+                    float3 prevPos = WorldPos(FullPixel(q, Params.PrevFrameIndex), prevDepth, Params.PrevInvViewProj);
                     float pDist = abs(dot(worldPos - prevPos, N));
                     if (pDist > maxPlaneDist || length(worldPos - prevPos) > maxWorldDist) continue;
 
@@ -145,9 +146,10 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
                             if (dx == 0 && dy == 0) continue;
                             int2 q = px + int2(dx, dy);
                             if (any(q < 0) || any(q > traceMax)) continue;
-                            float4 qDN = CurrDepthNormalTex.Load(int3(q, 0));
-                            if (qDN.w <= 1e-6 || dot(N, qDN.rgb) < 0.90) continue;
-                            float3 qPos = WorldPos(FullPixel(q, Params.FrameIndex), qDN.w, Params.InvViewProj);
+                            uint2 qDN = CurrDepthNormalTex.Load(int3(q, 0));
+                            float qDepth = asfloat(qDN.y);
+                            if (qDepth <= 1e-6 || dot(N, UnpackRtNormal(qDN.x)) < 0.90) continue;
+                            float3 qPos = WorldPos(FullPixel(q, Params.FrameIndex), qDepth, Params.InvViewProj);
                             if (abs(dot(qPos - worldPos, N)) > maxPlaneDist) continue;
 
                             float4 qVal = CurrDenoisedTex.Load(int3(q, 0));

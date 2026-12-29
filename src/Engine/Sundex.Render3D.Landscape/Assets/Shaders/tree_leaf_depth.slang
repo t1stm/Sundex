@@ -105,16 +105,38 @@ uint LeafCoverage(LeafDepthVertex i)
     TwigSampleGrad grad = TwigAtlasGrad(i.Uv, i.Meta);
     float alpha = TwigColor.SampleGrad(grad.AtlasUv, grad.Ddx, grad.Ddy).a;
     float edgeFade = TwigEdgeFade(i.WorldPos, i.FaceNormal, Frame.CameraPosNear.xyz);
+#ifdef SINGLE_SAMPLE
+    return TwigCoverage(alpha, grad.Lod, edgeFade, i.Weight, i.Pos.xy, 1u, i.Meta);
+#else
     return TwigCoverage(alpha, grad.Lod, edgeFade, i.Weight, i.Pos.xy, TreeDraw.Samples, i.Meta);
+#endif
 }
 
 #ifdef DEPTH_ONLY
+#ifdef SINGLE_SAMPLE
+[shader("fragment")]
+void fragmentMain(LeafDepthVertex i)
+{
+    if (LeafCoverage(i) == 0u) discard;
+}
+#else
 [shader("fragment")]
 uint fragmentMain(LeafDepthVertex i) : SV_Coverage
 {
     uint coverage = LeafCoverage(i);
     if (coverage == 0u) discard;
     return coverage;
+}
+#endif
+#else
+#ifdef SINGLE_SAMPLE
+[shader("fragment")]
+float4 fragmentMain(LeafDepthVertex i, bool isFrontFace : SV_IsFrontFace) : SV_Target0
+{
+    if (LeafCoverage(i) == 0u) discard;
+    float3 bladeN = isFrontFace ? i.FaceNormal : -i.FaceNormal;
+    float3 n = normalize(lerp(bladeN, normalize(i.CrownNormal), 0.58));
+    return float4(n, 2.0 + 0.82); // +2.0 tags wind-animated foliage
 }
 #else
 struct DepthNormalCoverageOutput
@@ -134,4 +156,5 @@ DepthNormalCoverageOutput fragmentMain(LeafDepthVertex i, bool isFrontFace : SV_
     o.NormalRoughness = float4(n, 2.0 + 0.82); // +2.0 tags wind-animated foliage
     return o;
 }
+#endif
 #endif

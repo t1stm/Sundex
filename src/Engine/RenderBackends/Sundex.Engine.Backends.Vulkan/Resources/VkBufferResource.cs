@@ -88,12 +88,16 @@ internal sealed unsafe partial class VkBufferResource : IDisposable
         if (_usage.HasFlag(BufferUsage.AccelerationStructureBuildInput) && _vk.SupportsAccelerationStructure)
             bufUsage |= VkBufferUsageFlagBits.BufferUsageAccelerationStructureBuildInputReadOnlyBitKhr;
 
+        var families = stackalloc uint[3];
+        var familyCount = _vk.SharingFamilies(families);
         var info = new VkBufferCreateInfo
         {
             sType = VkStructureType.StructureTypeBufferCreateInfo,
             size = (ulong)newCap,
             usage = bufUsage,
-            sharingMode = VkSharingMode.SharingModeExclusive
+            sharingMode = familyCount > 0 ? VkSharingMode.SharingModeConcurrent : VkSharingMode.SharingModeExclusive,
+            queueFamilyIndexCount = familyCount,
+            pQueueFamilyIndices = families
         };
 
         VkBuffer buf;

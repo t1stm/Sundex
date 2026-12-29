@@ -12,6 +12,7 @@ public sealed partial class RenderGraph : IDisposable
         public string Name = "";
         public PassQueue Queue;
         public bool IsParallel;
+        public bool OverlapsCompute;
         public bool HasSideEffects;
         public bool IsLive;
         public int AccessStart;
@@ -132,6 +133,7 @@ public sealed partial class RenderGraph : IDisposable
         pass.Name = name;
         pass.Queue = queue;
         pass.IsParallel = false;
+        pass.OverlapsCompute = false;
         pass.HasSideEffects = false;
         pass.IsLive = false;
         pass.AccessStart = _accesses.Count;

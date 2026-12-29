@@ -28,6 +28,7 @@ struct SsgiInfo
 [[vk::binding(13, 0)]] Sampler2D BentNormal;       // gtao_denoise, view space
 [[vk::binding(14, 0)]] Sampler2D SceneColor;       // scene_color_history's 5 mips, from half resolution
 [[vk::binding(15, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> OutRaw;
+[[vk::binding(16, 0)]] Sampler2D DominantDepth;    // of the surface that NormalRoughness is of, if Frame has it
 
 static const uint Slices = 2u; // one alone is ten times as noisy: two at right angles even out
 static const uint Steps = 4u;
@@ -74,7 +75,8 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
 {
     if (any(tid.xy >= Info.TraceSize)) return;
     int2 pixel = RtGatherFullPixel(int2(tid.xy), Info.FrameIndex, true, Info.FullSize);
-    float depth = ViewDepth.Load(int3(pixel, 0)).r;
+    float depth = Frame.DominantDepthTexture != 0u ? Frame.CameraPosNear.w / max(DominantDepth.Load(int3(pixel, 0)).r, 1e-20)
+        : ViewDepth.Load(int3(pixel, 0)).r;
     float4 nr = NormalRoughness.Load(int3(pixel, 0));
     if (depth > Info.MaxDistance || dot(nr.xyz, nr.xyz) < 1e-4)
     {

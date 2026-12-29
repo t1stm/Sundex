@@ -12,8 +12,9 @@ internal unsafe partial class VkPipelineManager
         bool pulled)
     {
         var isMesh = shader.MeshModule != VkShaderModule.Zero;
-        var vertName = Marshal.StringToHGlobalAnsi(pulled ? shader.PulledVertexEntry : shader.VertexEntry);
-        var fragName = Marshal.StringToHGlobalAnsi(shader.FragmentEntry);
+        var hasFrag = shader.FragmentModule != VkShaderModule.Zero;
+        var vertName = !isMesh ? Marshal.StringToHGlobalAnsi(pulled ? shader.PulledVertexEntry : shader.VertexEntry) : nint.Zero;
+        var fragName = hasFrag ? Marshal.StringToHGlobalAnsi(shader.FragmentEntry) : nint.Zero;
         var taskName = isMesh && shader.TaskModule != VkShaderModule.Zero
             ? Marshal.StringToHGlobalAnsi(shader.TaskEntry)
             : nint.Zero;
@@ -87,14 +88,17 @@ internal unsafe partial class VkPipelineManager
                     };
                 }
 
-                stages[stageCount++] = new VkPipelineShaderStageCreateInfo
+                if (hasFrag)
                 {
-                    sType = VkStructureType.StructureTypePipelineShaderStageCreateInfo,
-                    stage = VkShaderStageFlagBits.ShaderStageFragmentBit,
-                    module = shader.FragmentModule,
-                    pName = (byte*)fragName,
-                    pSpecializationInfo = fragSpecEntries.Length > 0 ? &fragSpecInfo : null
-                };
+                    stages[stageCount++] = new VkPipelineShaderStageCreateInfo
+                    {
+                        sType = VkStructureType.StructureTypePipelineShaderStageCreateInfo,
+                        stage = VkShaderStageFlagBits.ShaderStageFragmentBit,
+                        module = shader.FragmentModule,
+                        pName = (byte*)fragName,
+                        pSpecializationInfo = fragSpecEntries.Length > 0 ? &fragSpecInfo : null
+                    };
+                }
 
                 VkVertexInputBindingDescription[] bindings = [];
                 VkVertexInputAttributeDescription[] attributes = [];
@@ -239,8 +243,8 @@ internal unsafe partial class VkPipelineManager
         }
         finally
         {
-            Marshal.FreeHGlobal(vertName);
-            Marshal.FreeHGlobal(fragName);
+            if (vertName != nint.Zero) Marshal.FreeHGlobal(vertName);
+            if (fragName != nint.Zero) Marshal.FreeHGlobal(fragName);
             if (taskName != nint.Zero) Marshal.FreeHGlobal(taskName);
             if (meshName != nint.Zero) Marshal.FreeHGlobal(meshName);
         }

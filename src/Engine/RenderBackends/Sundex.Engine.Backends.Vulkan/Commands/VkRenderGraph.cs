@@ -19,6 +19,7 @@ internal sealed unsafe class VkRenderGraph : IDisposable
     private readonly List<GpuPassTiming> _lastTimings = [];
     private readonly List<(int Order, GpuPassTiming Timing)> _collectedScratch = [];
     private readonly List<int> _parallelBatch = [];
+    private readonly List<ScheduleStep> _schedule = [];
 
     private readonly string?[,] _timedNames = new string?[VkGraphicsDevice.FramesInFlight, MaxTimedPasses];
     private readonly GpuPassQueue[,] _timedQueues = new GpuPassQueue[VkGraphicsDevice.FramesInFlight, MaxTimedPasses];
@@ -33,6 +34,8 @@ internal sealed unsafe class VkRenderGraph : IDisposable
     private readonly int[] _computeTimedCounts = new int[VkGraphicsDevice.FramesInFlight];
     private readonly bool[] _computePoolResetThisFrame = new bool[VkGraphicsDevice.FramesInFlight];
 
+    private long _lastComputeFrame = -1; // the last frame that submitted work to the compute queue
+    private bool _saidNoComputeQueue;
     private bool _disposed;
 
     public IReadOnlyList<GpuPassTiming> LastPassTimings => _lastTimings;
@@ -73,55 +76,64 @@ internal sealed unsafe class VkRenderGraph : IDisposable
     public void Execute(RenderGraph graph, VkCommandList mainCommands)
     {
         var slot = _vk.CurrentFrameIndex;
-        CollectLastTimings(slot);
+        // A second graph of the same frame can't start the queries over once the first one's were submitted.
+        var timed = _lastComputeFrame != _vk.FrameCounter;
+        if (timed) CollectLastTimings(slot);
 
         var compiled = graph.CurrentCompiled;
         var live = compiled.LivePassIndices;
         var passes = graph.Passes;
         var res = new PassResources(graph);
 
-        _timedCounts[slot] = 0;
-        _computeTimedCounts[slot] = 0;
-        _computePoolResetThisFrame[slot] = false;
+        if (timed)
+        {
+            _timedCounts[slot] = 0;
+            _computeTimedCounts[slot] = 0;
+            _computePoolResetThisFrame[slot] = false;
+        }
         var orderCounter = 0;
 
         var qPool = _queryPools[slot];
-        if (live.Count > 0)
+        if (timed && live.Count > 0)
         {
             Vk.ResetQueryPool(_vk.Device, qPool, 0, MainQueryPoolCount);
             Vk.CmdWriteTimestamp2(mainCommands.MainCommandBuffer,
                 VkPipelineStageFlagBits2.PipelineStage2TopOfPipeBit, qPool, FrameStartQuery);
         }
 
-        var i = 0;
         var steps = _vk.FrameCounter < SundexEnvironment.GpuSteps;
         _vk.PassMarks?.BeginFrame(slot, _vk.FrameCounter);
         if (steps) _vk.FinishStep("Before the graph");
-        while (i < live.Count)
+        GraphSchedule.Build(graph, _vk.HasAsyncComputeQueue, serialize: steps, _schedule);
+        var computeRuns = false; // whether what is recorded now runs beside a compute batch
+        foreach (var step in _schedule)
         {
+            if (step.Kind == ScheduleStepKind.Join)
+            {
+                // Submissions wait for the compute queue unless they are told to overlap it, so the wait lands on the next one.
+                if (step.Count > 0) _vk.FlushGraphicsMidFrame(overlapsCompute: true);
+                computeRuns = false;
+                continue;
+            }
+
+            var i = step.First;
             var passIdx = live[i];
             var pass = passes[passIdx];
             if (steps && i > 0) _vk.FinishStep(passes[live[i - 1]].Name);
             if (steps) _logger.Information("[GPU] {Pass}", pass.Name);
 
-            if (pass.Queue == PassQueue.AsyncCompute && _vk.HasAsyncComputeQueue)
+            if (step.Kind == ScheduleStepKind.Compute)
             {
-                // Execute async compute pass on the compute queue after flushing prior graphics/upload work
-                ExecuteAsyncComputePass(pass, res, slot, orderCounter++);
-                EmitMainBarrier(mainCommands.MainCommandBuffer);
-                i++;
+                ExecuteComputeBatch(graph, step, res, mainCommands, slot, timed, ref orderCounter, computeRuns);
+                computeRuns = true;
                 continue;
             }
 
-            if (pass.IsParallel)
+            if (step.Kind == ScheduleStepKind.Parallel)
             {
                 _parallelBatch.Clear();
-                while (i < live.Count && passes[live[i]].IsParallel && passes[live[i]].Queue == PassQueue.Graphics)
-                {
-                    _parallelBatch.Add(live[i]);
-                    i++;
-                }
-                ExecuteParallelGraphicsBatch(_parallelBatch, passes, res, mainCommands, slot, qPool, orderCounter++);
+                for (; i < step.First + step.Count; i++) _parallelBatch.Add(live[i]);
+                ExecuteParallelGraphicsBatch(_parallelBatch, passes, res, mainCommands, slot, qPool, timed, orderCounter++);
                 continue;
             }
 
@@ -129,7 +141,7 @@ internal sealed unsafe class VkRenderGraph : IDisposable
             if (_vk.SupportsAccelerationStructure)
                 EmitPassRayTracingBarriers(graph, compiled, passIdx, pass, mainCommands);
 
-            var qSlot = _timedCounts[slot] < MaxTimedPasses ? _timedCounts[slot]++ : -1;
+            var qSlot = timed && _timedCounts[slot] < MaxTimedPasses ? _timedCounts[slot]++ : -1;
             if (qSlot >= 0)
             {
                 _timedNames[slot, qSlot] = pass.Name;
@@ -139,21 +151,31 @@ internal sealed unsafe class VkRenderGraph : IDisposable
                     VkPipelineStageFlagBits2.PipelineStage2BottomOfPipeBit, qPool, (uint)(qSlot * 2));
             }
 
+            // Compute passes rely on what is between the passes of a batch, also where no compute queue runs them.
+            var forCompute = pass.Queue == PassQueue.AsyncCompute;
+            if (forCompute)
+            {
+                if (!_saidNoComputeQueue)
+                    _logger.Information("Async compute runs on the graphics queue: there is no compute queue without SUNDEX_ASYNC_COMPUTE=1");
+                _saidNoComputeQueue = true;
+                mainCommands.FlushPendingForSplit();
+            }
+
             mainCommands.PushLabel(pass.Name);
             mainCommands.ForgetComputePipeline();
             _vk.PassMarks?.BeginPass(mainCommands.MainCommandBuffer, pass.Name);
             pass.Invoke?.Invoke(mainCommands, res);
             _vk.PassMarks?.EndPass(mainCommands.MainCommandBuffer);
             mainCommands.PopLabel();
+            if (forCompute) mainCommands.FlushPendingForSplit();
 
             if (qSlot >= 0)
                 Vk.CmdWriteTimestamp2(mainCommands.MainCommandBuffer,
                     VkPipelineStageFlagBits2.PipelineStage2BottomOfPipeBit, qPool, (uint)(qSlot * 2 + 1));
-
-            i++;
         }
 
         if (steps && live.Count > 0) _vk.FinishStep(passes[live[^1]].Name);
+        if (!timed) return;
         if (live.Count > 0)
         {
             Vk.CmdWriteTimestamp2(mainCommands.MainCommandBuffer,
@@ -167,32 +189,50 @@ internal sealed unsafe class VkRenderGraph : IDisposable
     }
 
     /// <summary>
-    ///     Runs a pass on the compute queue. The graphics work before it is submitted for it to wait on, and the next
-    ///     graphics submission waits for it in turn, both on the GPU.
+    ///     Runs passes on the compute queue. The graphics work before them is submitted for them to wait on, on the GPU. What is
+    ///     recorded after them waits for them once <see cref="GraphSchedule" /> says so.
     /// </summary>
-    private void ExecuteAsyncComputePass(RenderGraph.PassRecord pass, PassResources res, int slot, int order)
+    private void ExecuteComputeBatch(RenderGraph graph, ScheduleStep step, PassResources res, VkCommandList mainCommands, int slot,
+        bool timed, ref int order, bool overlapsEarlierBatch)
     {
-        var graphicsTimeline = _vk.FlushGraphicsMidFrame();
+        var live = graph.CurrentCompiled.LivePassIndices;
+        var passes = graph.Passes;
+        // Graphics passes may read the same textures beside the batch, so they change their layout here and not within it.
+        for (var i = step.First; i < step.First + step.Count; i++)
+        {
+            var pass = passes[live[i]];
+            for (var a = pass.AccessStart; a < pass.AccessStart + pass.AccessCount; a++)
+                if (graph.Accesses[a] is { Kind: GraphResourceKind.Texture, Access: GraphAccessKind.Read } read)
+                    mainCommands.MakeReadable(graph.ResolveTexture(read.ResourceIndex));
+        }
+        mainCommands.FlushPendingForSplit();
 
-        var frame = _vk.CurrentFrame;
-        var cmd = frame.RentComputeCommandBuffer();
+        var cmd = _vk.CurrentFrame.RentComputeCommandBuffer();
         var begin = new VkCommandBufferBeginInfo
         {
             sType = VkStructureType.StructureTypeCommandBufferBeginInfo,
             flags = VkCommandBufferUsageFlagBits.CommandBufferUsageOneTimeSubmitBit
         };
         VkGraphicsDevice.Check(Vk.BeginCommandBuffer(cmd, &begin), "vkBeginCommandBuffer(asyncCompute)");
+        _vk.ComputeCommandBuffer = cmd;
 
-        var cPool = _computeQueryPools[slot];
-        var cSlot = -1;
-        if (cPool != VkQueryPool.Zero)
+        var cPool = timed ? _computeQueryPools[slot] : VkQueryPool.Zero;
+        if (cPool != VkQueryPool.Zero && !_computePoolResetThisFrame[slot])
         {
-            if (!_computePoolResetThisFrame[slot])
-            {
-                Vk.CmdResetQueryPool(cmd, cPool, 0, ComputeQueryPoolCount);
-                _computePoolResetThisFrame[slot] = true;
-            }
-            if (_computeTimedCounts[slot] < MaxTimedPasses)
+            Vk.CmdResetQueryPool(cmd, cPool, 0, ComputeQueryPoolCount);
+            _computePoolResetThisFrame[slot] = true;
+        }
+
+        // The graphics queue isn't recording anything meanwhile, so its uploads can still go before what is submitted below.
+        var rec = RentWorkerCommandList(0, cmd);
+        rec.ResetForSubCommandBuffer(cmd, uploadsTo: mainCommands);
+        for (var i = step.First; i < step.First + step.Count; i++)
+        {
+            var pass = passes[live[i]];
+            // After the last batch, or the last pass. Everything waits, for what the passes read by address or bindless index.
+            EmitMainBarrier(cmd);
+            var cSlot = -1;
+            if (cPool != VkQueryPool.Zero && _computeTimedCounts[slot] < MaxTimedPasses)
             {
                 cSlot = _computeTimedCounts[slot]++;
                 _computeTimedNames[slot, cSlot] = pass.Name;
@@ -200,19 +240,27 @@ internal sealed unsafe class VkRenderGraph : IDisposable
                 Vk.CmdWriteTimestamp2(cmd,
                     VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit, cPool, (uint)(cSlot * 2));
             }
+            order++;
+
+            rec.PushLabel(pass.Name);
+            rec.ForgetComputePipeline();
+            _vk.PassMarks?.BeginPass(cmd, pass.Name, compute: true);
+            pass.Invoke?.Invoke(rec, res);
+            _vk.PassMarks?.EndPass(cmd, compute: true);
+            rec.PopLabel();
+            rec.FlushPendingForSplit();
+
+            if (cSlot >= 0)
+            {
+                Vk.CmdWriteTimestamp2(cmd,
+                    VkPipelineStageFlagBits2.PipelineStage2BottomOfPipeBit, cPool, (uint)(cSlot * 2 + 1));
+            }
         }
 
-        var rec = RentWorkerCommandList(0, cmd);
-        rec.ResetForSubCommandBuffer(cmd);
-        pass.Invoke?.Invoke(rec, res);
-
-        if (cSlot >= 0)
-        {
-            Vk.CmdWriteTimestamp2(cmd,
-                VkPipelineStageFlagBits2.PipelineStage2BottomOfPipeBit, cPool, (uint)(cSlot * 2 + 1));
-        }
-
+        _vk.ComputeCommandBuffer = VkCommandBuffer.Zero;
         VkGraphicsDevice.Check(Vk.EndCommandBuffer(cmd), "vkEndCommandBuffer(asyncCompute)");
+        var graphicsTimeline = _vk.FlushGraphicsMidFrame(overlapsEarlierBatch);
+        _lastComputeFrame = _vk.FrameCounter;
 
         var waitInfo = new VkSemaphoreSubmitInfo
         {
@@ -232,7 +280,8 @@ internal sealed unsafe class VkRenderGraph : IDisposable
             sType = VkStructureType.StructureTypeSemaphoreSubmitInfo,
             semaphore = _vk.ComputeTimelineSemaphore,
             value = sigVal,
-            stageMask = VkPipelineStageFlagBits2.PipelineStage2ComputeShaderBit
+            // The batch ends with barriers and can end with a copy or a clear.
+            stageMask = VkPipelineStageFlagBits2.PipelineStage2AllCommandsBit
         };
         var submit = new VkSubmitInfo2
         {
@@ -254,10 +303,11 @@ internal sealed unsafe class VkRenderGraph : IDisposable
         VkCommandList mainCommands,
         int slot,
         VkQueryPool qPool,
+        bool timed,
         int order)
     {
         var batchName = FormatParallelBatchName(batch, passes);
-        var qSlot = _timedCounts[slot] < MaxTimedPasses ? _timedCounts[slot]++ : -1;
+        var qSlot = timed && _timedCounts[slot] < MaxTimedPasses ? _timedCounts[slot]++ : -1;
         if (qSlot >= 0)
         {
             _timedNames[slot, qSlot] = batchName;

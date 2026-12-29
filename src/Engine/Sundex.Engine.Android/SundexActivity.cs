@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Runtime.Versioning;
 using Android.Content;
 using Android.Content.PM;
+using Android.Graphics.Drawables;
 using Android.OS;
 using Android.Runtime;
 using Android.Systems;
@@ -10,8 +11,10 @@ using Android.Widget;
 using Android.Window;
 using Serilog;
 using Sundex.Engine.Renderer.Assets;
+using Sundex.Reactive;
 using Activity = Android.App.Activity;
 using AlertDialog = Android.App.AlertDialog;
+using AndroidResource = Android.Resource;
 using Environment = System.Environment;
 using JavaObject = Java.Lang.Object;
 
@@ -61,6 +64,7 @@ public abstract class SundexActivity : Activity
         // time: flushall. Other drivers don't read this.
         Os.Setenv("TU_DEBUG", GraphicsDrivers.IsAdreno8() ? "nocb,sysmem,flushall" : "nocb,sysmem", overwrite: false);
         ReadVariables();
+        PublishLaunchOptionsShortcut();
         Environment.CurrentDirectory = FilesDir!.AbsolutePath;
         Window!.AddFlags(WindowManagerFlags.KeepScreenOn);
         if (OperatingSystem.IsAndroidVersionAtLeast(28))
@@ -168,9 +172,8 @@ public abstract class SundexActivity : Activity
     // Lines of NAME=value in the file "environment" in the app's external folder, which adb can write and other apps can't.
     private void ReadVariables()
     {
-        if (GetExternalFilesDir(null) is not { } folder) return;
-        var file = Path.Combine(folder.AbsolutePath, "environment");
-        if (!File.Exists(file)) return;
+        var file = LaunchOptionsActivity.EnvironmentFilePath(this);
+        if (file is null || !File.Exists(file)) return;
         foreach (var line in File.ReadLines(file))
             if (line.Split('=', 2) is [var name, var value] && name.Trim().Length > 0)
             {
@@ -178,6 +181,23 @@ public abstract class SundexActivity : Activity
                 // .NET keeps its own copy, which native code such as a graphics driver doesn't see.
                 Os.Setenv(name.Trim(), value.Trim(), true);
             }
+        SundexEnvironment.Probe();
+    }
+
+    private void PublishLaunchOptionsShortcut()
+    {
+        if (!OperatingSystem.IsAndroidVersionAtLeast(25)) return;
+        if (GetSystemService(ShortcutService) is not ShortcutManager shortcuts) return;
+        foreach (var existing in shortcuts.ManifestShortcuts)
+            if (existing.Id == "launch_options") return;
+        var intent = new Intent(this, typeof(LaunchOptionsActivity)).SetAction(Intent.ActionApplicationPreferences);
+        var shortcut = new ShortcutInfo.Builder(this, "launch_options")
+            .SetShortLabel("Launch options")
+            .SetLongLabel("Launch options")
+            .SetIcon(Icon.CreateWithResource(this, AndroidResource.Drawable.IcMenuPreferences))
+            .SetIntent(intent)
+            .Build();
+        shortcuts.SetDynamicShortcuts([shortcut]);
     }
 
     protected override void OnResume()

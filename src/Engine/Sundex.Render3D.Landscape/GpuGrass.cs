@@ -129,6 +129,7 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
     private readonly World _world;
     private readonly WindField _wind;
     private readonly GpuTerrain _terrain;
+    private readonly ShaderPool _shaders;
 
     private static readonly int MaxPendingBuilds = Math.Max(4, Environment.ProcessorCount / 2);
 
@@ -146,12 +147,15 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
 
     private readonly Pipeline _lod0Depth;
     private readonly Pipeline _lod0DepthOnly;
+    private readonly Pipeline _lod0VisFallback;
     private readonly LitPipeline _lod0Forward;
     private readonly Pipeline _lod1Depth;
     private readonly Pipeline _lod1DepthOnly;
+    private readonly Pipeline _lod1VisFallback;
     private readonly LitPipeline _lod1Forward;
     private readonly Pipeline _lod2Depth;
     private readonly Pipeline _lod2DepthOnly;
+    private readonly Pipeline _lod2VisFallback;
     private readonly LitPipeline _lod2Forward;
 
     private const int Buckets = 4;
@@ -179,10 +183,27 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
 
     // Without mesh shaders, grass_blades works the blades of each bucket out for the vertex shaders.
     private const int BladeBytes = 64;
+    private const int CompactBladeBytes = 40;
+    private const int VisBladeCapacity = 262_144; // GrassVisBladeCapacity in grass_common.slang
     private const int BladesPerGroup = 32;
     private readonly ComputePipeline? _bakeBlades;
     private readonly GpuOnlyBuffer? _blades;
     private readonly GpuOnlyBuffer? _bladeArgs;
+
+    // Compact 40-byte blade pool and pipelines for the visibility buffer (allocated lazily only in VisBuffer frames).
+    private ComputePipeline? _visBake, _visBakeArgs;
+    private GpuOnlyBuffer? _visBlades, _visBladeArgs;
+    private Pipeline[]? _visPipelines, _visDepthPipelines, _visDepthNrPipelines;
+    private VisPipelines? _visCompute;
+
+    /// <summary>Whether the visibility buffer shades grass in compute at 1x (default true).</summary>
+    internal bool VisBuffer { get; set; } = true;
+
+    /// <summary>
+    ///     Whether the visibility buffer also shades grass in compute at 4x MSAA (default false: stays on ForwardFallback at
+    ///     4x to avoid inflating edge pixels and edge-sample pool memory; enabled only for tests/timings).
+    /// </summary>
+    internal bool VisBufferMsaa { get; set; }
 
     private readonly List<DistantChunkEntry> _distantChunks = new(256);
     private readonly List<DistantChunkEntry> _stagedDistantChunks = new(256);
@@ -192,6 +213,7 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
         _world = world;
         _wind = wind;
         _terrain = terrain;
+        _shaders = shaders;
         // The cache may go over its limit by the builds that finish in one frame.
         var poolSlots = MaxCachedGrassChunks + MaxPendingBuilds;
         _patchPool = new GpuOnlyBuffer(BufferUsage.Storage, poolSlots * MaxPatchesPerChunk * PatchBytes);
@@ -218,12 +240,15 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
 
         _lod0Depth = CreateDepthPipeline(lod0DepthShader);
         _lod0DepthOnly = CreateDepthPipeline(lod0DepthOnlyShader);
+        _lod0VisFallback = CreateDepthPipeline(shaders.GetOrLoad("Assets/Shaders/grass_lod0_vis_fallback"));
         _lod0Forward = CreateForwardPipeline(lod0ForwardShader);
         _lod1Depth = CreateDepthPipeline(lod1DepthShader);
         _lod1DepthOnly = CreateDepthPipeline(lod1DepthOnlyShader);
+        _lod1VisFallback = CreateDepthPipeline(shaders.GetOrLoad("Assets/Shaders/grass_lod1_vis_fallback"));
         _lod1Forward = CreateForwardPipeline(lod1ForwardShader);
         _lod2Depth = CreateDepthPipeline(lod2DepthShader);
         _lod2DepthOnly = CreateDepthPipeline(lod2DepthOnlyShader);
+        _lod2VisFallback = CreateDepthPipeline(shaders.GetOrLoad("Assets/Shaders/grass_lod2_vis_fallback"));
         _lod2Forward = CreateForwardPipeline(lod2ForwardShader);
 
         // Pre-warm the immediate spawn ring in parallel (<15 ms) so Frame 1 already renders lush grass.
@@ -280,6 +305,11 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
 
     public void WarmPipelines(in PipelineWarmer3D warmer)
     {
+        if (warmer.VisBuffer && SupportsVisBufferFor(warmer.Multisampled ? 4 : 1))
+        {
+            (_visCompute ??= new VisPipelines(_shaders, "Assets/Shaders/grass_vis")).Warm(warmer);
+            return;
+        }
         warmer.Forward(_lod0Forward);
         warmer.Forward(_lod1Forward);
         warmer.Forward(_lod2Forward);
@@ -442,8 +472,34 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
         cmd.SetStorageBuffer(21, _drawArgs, writable: true);
         cmd.PushConstants(new Vector4i(1, 1, 1, FarPatchesPerGroup));
         cmd.Dispatch(1);
-        BakeBlades(cmd, ctx);
+        if (ctx.VisBuffer && SupportsVisBufferFor(ctx.Samples)) BakeVisBlades(cmd, ctx);
+        else BakeBlades(cmd, ctx);
         cmd.CopyToReadback(_drawArgs, 0, _drawArgsReadback[_frame % _drawArgsReadback.Length], Buckets * DrawArgsBytes);
+    }
+
+    private void BakeVisBlades(ICommandList cmd, in Render3DContext ctx)
+    {
+        _visBladeArgs ??= new GpuOnlyBuffer(BufferUsage.Storage | BufferUsage.Indirect, Buckets * DrawArgsBytes);
+        _visBakeArgs ??= new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/grass_vis_args"));
+        _visBlades ??= new GpuOnlyBuffer(BufferUsage.Storage, Buckets * VisBladeCapacity * CompactBladeBytes);
+        _visBake ??= new ComputePipeline(_shaders.GetOrLoad("Assets/Shaders/grass_vis_bake"));
+
+        cmd.FillBuffer(_visBladeArgs, 0, Buckets * DrawArgsBytes, 0);
+        cmd.SetComputePipeline(_visBake);
+        cmd.SetStorageBuffer(23, _visBlades, writable: true);
+        cmd.SetStorageBuffer(24, _visBladeArgs, writable: true);
+        for (var bucket = 0; bucket < Buckets; bucket++)
+        {
+            BindBucket(cmd, ctx, bucket, _drawArgs, previousWind: true);
+            cmd.DispatchIndirect(_drawArgs, bucket * DrawArgsBytes);
+        }
+
+        cmd.SetComputePipeline(_visBakeArgs);
+        cmd.SetStorageBuffer(21, _visBladeArgs, writable: true);
+        cmd.Dispatch(1);
+        if (!_terrain.Groups.HasMeshShaders)
+            for (var bucket = 0; bucket < Buckets; bucket++)
+                _terrain.Groups.Grass[Math.Min(bucket, 2)].PrepareIndirect(cmd, _visBladeArgs, bucket * DrawArgsBytes, draw: bucket == FarBucket ? 1 : 0);
     }
 
     private void BakeBlades(ICommandList cmd, in Render3DContext ctx)
@@ -650,10 +706,116 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
     {
         if (ctx.SimpleShading) return;
         var normals = ctx.WritesNormalRoughness;
+        if (ctx.VisBuffer && SupportsVisBufferFor(ctx.Samples))
+        {
+            var pipelines = normals
+                ? _visDepthNrPipelines ??=
+                [
+                    CreateDepthPipeline(_shaders.GetOrLoad("Assets/Shaders/grass_lod0_vis_depth_nr")),
+                    CreateDepthPipeline(_shaders.GetOrLoad("Assets/Shaders/grass_lod1_vis_depth_nr")),
+                    CreateDepthPipeline(_shaders.GetOrLoad("Assets/Shaders/grass_lod2_vis_depth_nr"))
+                ]
+                : _visDepthPipelines ??=
+                [
+                    CreateDepthPipeline(_shaders.GetOrLoad("Assets/Shaders/grass_lod0_vis_depth")),
+                    CreateDepthPipeline(_shaders.GetOrLoad("Assets/Shaders/grass_lod1_vis_depth")),
+                    CreateDepthPipeline(_shaders.GetOrLoad("Assets/Shaders/grass_lod2_vis_depth"))
+                ];
+            DrawVisPoolBuckets(cmd, ctx, pipelines);
+            return;
+        }
         DrawBucket(cmd, ctx, normals ? _lod0Depth : _lod0DepthOnly, 0);
         DrawBucket(cmd, ctx, normals ? _lod1Depth : _lod1DepthOnly, 1);
         DrawBucket(cmd, ctx, normals ? _lod2Depth : _lod2DepthOnly, 2);
         DrawBucket(cmd, ctx, normals ? _lod2Depth : _lod2DepthOnly, FarBucket);
+    }
+
+    public bool SupportsVisBuffer => VisBuffer;
+
+    public bool SupportsVisBufferFor(int samples) => VisBuffer && (samples == 1 || VisBufferMsaa);
+
+    public bool HasVisFallbackDepth => true;
+
+    public void DrawVisFallbackDepth(ICommandList cmd, in Render3DContext ctx)
+    {
+        DrawBucket(cmd, ctx, _lod0VisFallback, 0);
+        DrawBucket(cmd, ctx, _lod1VisFallback, 1);
+        DrawBucket(cmd, ctx, _lod2VisFallback, 2);
+        DrawBucket(cmd, ctx, _lod2VisFallback, FarBucket);
+    }
+
+    public void DrawVisBuffer(ICommandList cmd, in Render3DContext ctx)
+    {
+        if (!SupportsVisBufferFor(ctx.Samples)) return;
+        var suffix = _terrain.Groups.HasMeshShaders ? "" : "_vertex";
+        _visPipelines ??=
+        [
+            CreateDepthPipeline(_shaders.GetOrLoad($"Assets/Shaders/grass_lod0_vis{suffix}")),
+            CreateDepthPipeline(_shaders.GetOrLoad($"Assets/Shaders/grass_lod1_vis{suffix}")),
+            CreateDepthPipeline(_shaders.GetOrLoad($"Assets/Shaders/grass_lod2_vis{suffix}"))
+        ];
+        DrawVisPoolBuckets(cmd, ctx, _visPipelines);
+    }
+
+    private void DrawVisPoolBuckets(ICommandList cmd, in Render3DContext ctx, Pipeline[] pipelines)
+    {
+        if (_visibleChunks.Count == 0 || _visBlades is null || _visBladeArgs is null) return;
+        for (var bucket = 0; bucket < Buckets; bucket++)
+        {
+            cmd.SetPipeline(pipelines[Math.Min(bucket, 2)]);
+            BindBucket(cmd, ctx, bucket, _visBladeArgs, previousWind: false);
+            cmd.SetStorageBuffer(23, _visBlades, writable: false);
+            cmd.PushConstants(new DrawPush { FirstBatch = 0u, Cascade = NoCascade });
+            _terrain.Groups.Grass[Math.Min(bucket, 2)].DrawIndirect(cmd, _visBladeArgs, bucket * DrawArgsBytes, draw: bucket == FarBucket ? 1 : 0);
+        }
+    }
+
+    public void EmitVisNormals(ICommandList cmd, in Render3DContext ctx, in VisBufferContext pixels) =>
+        DispatchVis(cmd, ctx, pixels, emit: true);
+
+    public void ShadeVisBuffer(ICommandList cmd, in Render3DContext ctx, in VisBufferContext pixels) =>
+        DispatchVis(cmd, ctx, pixels, emit: false);
+
+    private void DispatchVis(ICommandList cmd, in Render3DContext ctx, in VisBufferContext pixels, bool emit)
+    {
+        if (_visibleChunks.Count == 0 || !SupportsVisBufferFor(ctx.Samples) || _visBlades is null) return;
+        var visCompute = _visCompute ??= new VisPipelines(_shaders, "Assets/Shaders/grass_vis");
+        var multisampled = pixels.EdgeWorklist is not null;
+        var handoff = HandoffParameters(ctx);
+        var drawUniforms = new GrassDrawUniforms
+        {
+            VistaFeatures = _world.FrameFeatures,
+            PatchPixelScale = handoff.W,
+            MinPatchPixels = handoff.Z,
+            TerrainSeed = _world.Seed,
+            LodDistances = new Vector4(DetailInnerEnd, DetailOuterEnd, Lod2StartFade, Lod2Cutoff),
+            BladeParams = new Vector4(BaseBladeHeight, BaseBladeWidth, BladeFlexibility, ctx.Time),
+            BucketOrChunkCount = 0u,
+            LodLevel = 0u,
+            Features = _world.Vegetation,
+            SeasonParams = new Vector4(_world.Season, ctx.Upscaling ? 1f : 0f, 1f, _world.SnowLine)
+        };
+        for (var edges = 0; edges < (multisampled ? 2 : 1); edges++)
+        {
+            cmd.SetComputePipeline(visCompute.Get(emit, multisampled, edges == 1, ctx.Scene.Probes.Count > 0));
+            cmd.SetStorageBuffer(10, _visiblePatches, writable: false);
+            cmd.PushUniforms(11, in drawUniforms);
+            if (!emit)
+            {
+                cmd.SetTexture(16, _terrain.HeightAtlas, Sampler.LinearMipmapRepeat);
+                cmd.SetTexture(19, _terrain.VistaAtlas, Sampler.LinearMipmapRepeat);
+            }
+            cmd.SetStorageBuffer(23, _visBlades, writable: false);
+            cmd.SetStorageTexture(24, (emit ? pixels.NormalRoughness : pixels.Color)!);
+            cmd.SetStorageTexture(25, pixels.Velocity);
+            cmd.SetTexture(28, pixels.Ids, Sampler.NearestClamp);
+            cmd.SetStorageBuffer(29, edges == 1 ? pixels.EdgeWorklist! : pixels.Worklist, writable: false);
+            cmd.SetStorageBuffer(30, pixels.Dispatches, writable: false);
+            if (multisampled && emit) cmd.SetStorageTexture(31, pixels.DominantDepth!);
+            else if (multisampled) cmd.SetStorageBuffer(31, pixels.EdgePool!, writable: true);
+            cmd.PushConstants(ctx.ViewProjection);
+            pixels.Dispatch(cmd, VisKind.Grass, edges == 1);
+        }
     }
 
     public void DrawShadow(ICommandList cmd, in Render3DContext ctx, int cascade)
@@ -770,6 +932,8 @@ public sealed class GpuGrass : ICustomGeometry3D, IDisposable
         _drawArgs.Dispose();
         _blades?.Dispose();
         _bladeArgs?.Dispose();
+        _visBlades?.Dispose();
+        _visBladeArgs?.Dispose();
         foreach (var readback in _drawArgsReadback) readback.Dispose();
     }
 }

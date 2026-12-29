@@ -53,14 +53,17 @@ internal sealed unsafe partial class VkCommandList(VkGraphicsDevice device, ILog
     internal Vector2i LastPassSize { get; private set; }
 
     private VkCommandBuffer? _subCmd = overrideCmd;
+    private VkCommandList? _uploadsTo;
 
     internal bool IsSubCommandBuffer => _subCmd.HasValue;
     public Vector2i TargetSize { get; private set; }
     internal VkCommandBuffer MainCommandBuffer => _subCmd ?? device.CurrentFrame.CurrentMainCommandBuffer;
 
-    internal void ResetForSubCommandBuffer(VkCommandBuffer cmd)
+    /// <param name="uploadsTo">The list whose uploads run before this one, to put its uploads there instead of into <paramref name="cmd" />.</param>
+    internal void ResetForSubCommandBuffer(VkCommandBuffer cmd, VkCommandList? uploadsTo = null)
     {
         _subCmd = cmd;
+        _uploadsTo = uploadsTo;
         InPass = false;
         _skipPass = false;
         _suspended.Clear();
@@ -94,6 +97,7 @@ internal sealed unsafe partial class VkCommandList(VkGraphicsDevice device, ILog
     {
         get
         {
+            if (_uploadsTo is not null) return _uploadsTo.UploadCommandBuffer;
             if (_subCmd.HasValue) return _subCmd.Value;
             var uploadCmd = device.CurrentFrame.CurrentUploadCommandBuffer;
             if (_uploadBegun) return uploadCmd;

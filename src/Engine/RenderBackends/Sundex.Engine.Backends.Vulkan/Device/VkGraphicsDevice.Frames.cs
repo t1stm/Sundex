@@ -81,17 +81,18 @@ public unsafe partial class VkGraphicsDevice
         _logger.Information("[GPU] {Name} took {Milliseconds:F1} ms", name, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
     }
 
-    internal ulong FlushGraphicsMidFrame()
+    /// <param name="overlapsCompute">Whether what was recorded can run while the compute queue still works.</param>
+    internal ulong FlushGraphicsMidFrame(bool overlapsCompute = false)
     {
         _commands.FlushPendingForSplit();
         _commands.InFrameEndSubmit = false;
-        var timeline = SubmitCurrentCommandBuffers();
+        var timeline = SubmitCurrentCommandBuffers(overlapsCompute);
         _commands.InFrameEndSubmit = true;
         _commands.BeginNextMainSegment(resetUpload: true);
         return timeline;
     }
 
-    private ulong SubmitCurrentCommandBuffers()
+    private ulong SubmitCurrentCommandBuffers(bool overlapsCompute = false)
     {
         _commands.FinishCommandBuffers();
 
@@ -149,7 +150,8 @@ public unsafe partial class VkGraphicsDevice
                           | VkPipelineStageFlagBits2.PipelineStage2BlitBit
             };
         }
-        if (_computeTimelineValue > _computeTimelineWaited)
+        // Uploads can go to anything, also to what the compute queue reads right now.
+        if (_computeTimelineValue > _computeTimelineWaited && (!overlapsCompute || HasRecordedUploadsThisFrame))
         {
             _computeTimelineWaited = _computeTimelineValue;
             waitSems[waitCount++] = new VkSemaphoreSubmitInfo

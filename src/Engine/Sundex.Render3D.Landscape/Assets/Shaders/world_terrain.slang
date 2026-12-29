@@ -287,11 +287,15 @@ public float4 applyVistaGrassSplat(float4 splat, float4 surface, uint features)
 
 public float3 sampleClipmapNormal(Sampler2DArray heightAtlas, float2 worldXZ, uint level)
 {
-    float eps = max(0.75, 0.5 * float(1u << level));
-    float hL = sampleClipmapHeight(heightAtlas, worldXZ - float2(eps, 0.0), level);
-    float hR = sampleClipmapHeight(heightAtlas, worldXZ + float2(eps, 0.0), level);
-    float hD = sampleClipmapHeight(heightAtlas, worldXZ - float2(0.0, eps), level);
-    float hU = sampleClipmapHeight(heightAtlas, worldXZ + float2(0.0, eps), level);
+    float texelSize = 0.5 * float(1u << level);
+    float eps = max(0.75, texelSize);
+    float2 uv = (worldXZ / texelSize + 0.5) * InvClipmapTexSize;
+    float du = (eps / texelSize) * InvClipmapTexSize;
+    float layer = float(level);
+    float hL = heightAtlas.SampleLevel(float3(uv.x - du, uv.y, layer), 0.0).r;
+    float hR = heightAtlas.SampleLevel(float3(uv.x + du, uv.y, layer), 0.0).r;
+    float hD = heightAtlas.SampleLevel(float3(uv.x, uv.y - du, layer), 0.0).r;
+    float hU = heightAtlas.SampleLevel(float3(uv.x, uv.y + du, layer), 0.0).r;
     return normalize(float3(hL - hR, 2.0 * eps, hD - hU));
 }
 

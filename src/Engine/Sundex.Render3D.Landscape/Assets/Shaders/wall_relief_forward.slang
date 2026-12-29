@@ -4,6 +4,16 @@ import r3d_common;
 import r3d_forward;
 import wall_relief;
 
+struct ReliefOcclusionUniforms
+{
+    float4x4 ViewProj;
+    float4 Info;
+};
+[[vk::binding(13, 0)]] ConstantBuffer<ReliefOcclusionUniforms> ReliefOcclusion;
+[[vk::binding(24, 0)]] Sampler2D ReliefOcclusionHiZ;
+
+groupshared bool sReliefSkip;
+
 ForwardVertex pieceVertex(uint group, uint lane)
 {
     uint2 piece = ReliefPieces[group];
@@ -28,6 +38,14 @@ ForwardVertex pieceVertex(uint group, uint lane)
 void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex,
     OutputVertices<ForwardVertex, PieceVertices> verts, OutputIndices<uint3, PieceTriangles> tris)
 {
+    if (lane == 0u)
+        sReliefSkip = ReliefPieceOccluded(groupId.x, ReliefOcclusionHiZ, ReliefOcclusion.ViewProj, ReliefOcclusion.Info);
+    GroupMemoryBarrierWithGroupSync();
+    if (sReliefSkip)
+    {
+        SetMeshOutputCounts(0u, 0u);
+        return;
+    }
     SetMeshOutputCounts(PieceVertices, PieceTriangles);
     if (lane < PieceVertices) verts[lane] = pieceVertex(groupId.x, lane);
     tris[lane] = reliefTriangle(lane);
@@ -37,11 +55,17 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex,
 [shader("vertex")]
 ForwardVertex vertexMain(uint vertex : SV_VertexID, uint group : SV_InstanceID)
 {
+    if (ReliefPieceOccluded(group, ReliefOcclusionHiZ, ReliefOcclusion.ViewProj, ReliefOcclusion.Info))
+    {
+        ForwardVertex o = (ForwardVertex)0;
+        o.Pos = OutsideClip;
+        return o;
+    }
     return pieceVertex(group, reliefTriangle(vertex / 3u)[vertex % 3u]);
 }
 
 [shader("fragment")]
 ForwardOutput fragmentMain(ForwardVertex i)
 {
-    return ShadeForward(i, false);
+    return ShadeForward(i, false, false);
 }

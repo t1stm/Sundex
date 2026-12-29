@@ -35,6 +35,7 @@ float grassSubpixelFactor(float camDist)
 // Distance-continuous rural grass shading: zero discrete jumps across LOD0 / LOD1 / LOD2 boundaries.
 void shadeGrassSurface(
     float2 uv,
+    float ribWidth,
     float lushness,
     float bladeHash,
     float trample,
@@ -66,10 +67,10 @@ void shadeGrassSurface(
         ? lerp(rootCol, midCol, tFilt / 0.45)
         : lerp(midCol, tipCol, (tFilt - 0.45) / 0.55);
 
-    // Procedural longitudinal fibrous blade ribs (anti-aliased via fwidth).
+    // Procedural longitudinal fibrous blade ribs (anti-aliased via fwidth or analytical derivative).
     float u = clamp(uv.x, -1.0, 1.0);
     float ribPhase = u * 16.0;
-    float ribMask = (1.0 - smoothstep(0.4, 1.8, fwidth(ribPhase))) * (1.0 - subpixel);
+    float ribMask = (1.0 - smoothstep(0.4, 1.8, ribWidth)) * (1.0 - subpixel);
     float ribs = lerp(1.0, 0.93 + 0.14 * (0.5 + 0.5 * cos(ribPhase)), ribMask);
     float midrib = 1.0 + 0.08 * exp(-abs(u) * 6.0) * ribMask;
 
@@ -89,16 +90,17 @@ void shadeGrassSurface(
     selfShadow = lerp(minSun, 1.0, saturate(tFilt * 0.85 + heightRatio * 0.35));
 }
 
-public float3 ShadeGrass(float3 normal, float2 uv, float4 meta, float4 meta2, float3 worldPos, float4 fragCoord,
-    uint features, float distantSunVisibility, float season = 2.0)
+void prepareGrassLighting(float3 normal, float2 uv, float ribWidth, float footprint, float4 meta, float4 meta2,
+    float3 worldPos, uint features, float season,
+    out Surface s, out float3 v, out float3 sunL, out DirectSurfaceLighting direct,
+    out float ambientOcclusion, out float selfShadow, out bool transmission)
 {
     float camDist = meta.w;
     float dryness = meta2.x;
     float subpixel = grassSubpixelFactor(camDist);
     float3 baseCol;
     float roughness;
-    float selfShadow;
-    shadeGrassSurface(uv, meta.x, meta.y, meta.z, dryness, meta2.y, meta2.z, meta2.w, camDist, season, subpixel,
+    shadeGrassSurface(uv, ribWidth, meta.x, meta.y, meta.z, dryness, meta2.y, meta2.z, meta2.w, camDist, season, subpixel,
         baseCol, roughness, selfShadow);
 
     float snowW = seasonSnowWeight(season);
@@ -115,7 +117,6 @@ public float3 ShadeGrass(float3 normal, float2 uv, float4 meta, float4 meta2, fl
 
     if (!SimpleShading)
     {
-        float footprint = max(length(ddx(worldPos.xz)), length(ddy(worldPos.xz)));
         float weight = distantMeadowWeight(camDist) * (1.0 - snowW * 0.85);
         if (weight > 0.0)
         {
@@ -125,7 +126,6 @@ public float3 ShadeGrass(float3 normal, float2 uv, float4 meta, float4 meta2, fl
         }
     }
 
-    Surface s;
     s.BaseColor = baseCol;
     s.Alpha = 1.0;
     s.Normal = normal;
@@ -133,12 +133,12 @@ public float3 ShadeGrass(float3 normal, float2 uv, float4 meta, float4 meta2, fl
     s.Roughness = roughness;
     s.Emissive = 0.0;
 
-    float3 v = normalize(Frame.CameraPosNear.xyz - worldPos);
-    float3 sunL = -normalize(Frame.SunDirIntensity.xyz);
+    v = normalize(Frame.CameraPosNear.xyz - worldPos);
+    sunL = -normalize(Frame.SunDirIntensity.xyz);
     float3 bladeN = OrientThinNormal(normal, v);
     float t = saturate(uv.y);
     float tFilt = lerp(t, 0.35, subpixel * 0.80);
-    DirectSurfaceLighting direct = (DirectSurfaceLighting)0;
+    direct = (DirectSurfaceLighting)0;
     // Blades stand in each other's shade and are ribbed. As flat strips they'd turn white against the sun.
     direct.SpecularDim = 0.82;
     if ((features & FoliageCuticleSpecular) != 0u)
@@ -149,7 +149,7 @@ public float3 ShadeGrass(float3 normal, float2 uv, float4 meta, float4 meta2, fl
         direct.SpecularRoughness = detail > 0.0 ? lerp(roughness, waxRoughness, detail) : 0.0;
     }
 
-    bool transmission = (features & FoliageTransmission) != 0u;
+    transmission = (features & FoliageTransmission) != 0u;
     if (transmission)
     {
         float thinness = lerp(0.09, 0.78, smoothstep(0.06, 0.92, tFilt)) * lerp(1.0, 0.50, dryness);
@@ -158,7 +158,7 @@ public float3 ShadeGrass(float3 normal, float2 uv, float4 meta, float4 meta2, fl
         direct.SunTransmission = VegetationTransmission(baseCol, thinness, bladeN, v, sunL, transTint);
     }
 
-    float ambientOcclusion = 1.0;
+    ambientOcclusion = 1.0;
     if ((features & GrassRootAo) != 0u)
     {
         float minRootAo = lerp(0.36, 1.0, smoothstep(12.0, 95.0, camDist));
@@ -171,9 +171,11 @@ public float3 ShadeGrass(float3 normal, float2 uv, float4 meta, float4 meta2, fl
         float stand = saturate((1.0 - meta2.z) / (1.0 - SurfaceTagTree));
         ambientOcclusion *= lerp(lerp(understorySkyVisibility(stand), 1.0, 0.30 * t), 1.0, rtGiWeight);
     }
+}
 
-    float3 lit = ShadeWithDirectLighting(s, worldPos, fragCoord, v, sunL, direct, ambientOcclusion,
-        transmission ? selfShadow : 1.0, distantSunVisibility);
+float3 finishGrassLighting(float3 lit, float3 baseCol, float3 v, float3 sunL, float3 worldPos,
+    float t, float camDist, float dryness, float selfShadow, bool transmission)
+{
     if (!transmission)
     {
         float back = pow(saturate(dot(v, -sunL)), 2.8) * (0.20 + 0.78 * t);
@@ -182,4 +184,38 @@ public float3 ShadeGrass(float3 normal, float2 uv, float4 meta, float4 meta2, fl
         lit = lit * selfShadow + baseCol * Frame.SunColor.rgb * (Frame.SunDirIntensity.w * back * transWeight * MacroSunVisibility(worldPos));
     }
     return lit;
+}
+
+public float3 ShadeGrass(float3 normal, float2 uv, float4 meta, float4 meta2, float3 worldPos, float4 fragCoord,
+    uint features, float distantSunVisibility, float season = 2.0)
+{
+    float ribWidth = fwidth(clamp(uv.x, -1.0, 1.0) * 16.0);
+    float footprint = SimpleShading ? 0.0 : max(length(ddx(worldPos.xz)), length(ddy(worldPos.xz)));
+    Surface s;
+    float3 v, sunL;
+    DirectSurfaceLighting direct;
+    float ambientOcclusion, selfShadow;
+    bool transmission;
+    prepareGrassLighting(normal, uv, ribWidth, footprint, meta, meta2, worldPos, features, season,
+        s, v, sunL, direct, ambientOcclusion, selfShadow, transmission);
+    float3 lit = ShadeWithDirectLighting(s, worldPos, fragCoord, v, sunL, direct, ambientOcclusion,
+        transmission ? selfShadow : 1.0, distantSunVisibility);
+    return finishGrassLighting(lit, s.BaseColor, v, sunL, worldPos, saturate(uv.y), meta.w, meta2.x, selfShadow, transmission);
+}
+
+public float3 ShadeGrassWithDerivatives(float3 normal, float2 uv, float ribWidth, float footprint,
+    float4 meta, float4 meta2, float3 worldPos, float4 fragCoord, PixelDerivatives pixel,
+    uint features, float distantSunVisibility, float season = 2.0)
+{
+    Surface s;
+    float3 v, sunL;
+    DirectSurfaceLighting direct;
+    float ambientOcclusion, selfShadow;
+    bool transmission;
+    prepareGrassLighting(normal, uv, ribWidth, footprint, meta, meta2, worldPos, features, season,
+        s, v, sunL, direct, ambientOcclusion, selfShadow, transmission);
+    if (Frame.Counts.y != 0u) return DebugShading(Frame.Counts.y, s, worldPos);
+    float3 lit = ShadeWithDerivatives(s, worldPos, fragCoord, v, sunL, direct, ambientOcclusion, pixel,
+        transmission ? selfShadow : 1.0, distantSunVisibility);
+    return finishGrassLighting(lit, s.BaseColor, v, sunL, worldPos, saturate(uv.y), meta.w, meta2.x, selfShadow, transmission);
 }

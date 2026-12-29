@@ -164,12 +164,208 @@ public class Render3DReflectionsGpuTests(ITestOutputHelper output)
         });
     }
 
+    /// <summary>
+    ///     Verifies active glossy tile compaction (0-tile frames and partial glossy scenes with stale skipped neighbor tiles)
+    ///     and Rg32Uint packed DepthNormal edge-stopping across both full-res and half-res modes under Vulkan sync validation.
+    /// </summary>
+    [Theory]
+    [InlineData(RtGiQuality.FinalGatherFullRes)]
+    [InlineData(RtGiQuality.FinalGatherHalfRes)]
+    public void GlossyTileCompaction_HandlesEmptyAndPartialScenesWithoutStaleBleed(RtGiQuality quality)
+    {
+        WithRenderer(1, (device, renderer) =>
+        {
+            renderer.RtGiQuality = quality;
+            renderer.RtReflections = true;
+            renderer.RtGlossyReflections = true;
+
+            var camera = new PerspectiveCamera(new Vector3(0f, 0f, 4f), new Vector2i(Size, Size))
+            {
+                FieldOfViewY = MathHelper.DegreesToRadians(65f), NearPlane = 0.1f
+            };
+            camera.LookAt(Vector3.Zero);
+
+            byte[] RenderScene(Scene3DData scene, int frames)
+            {
+                var pixels = new byte[Size * Size * 4];
+                for (var f = 0; f < frames; f++)
+                {
+                    var commands = device.BeginFrame();
+                    renderer.RenderFrame(commands, scene, camera, Size, Size);
+                    if (f == frames - 1) device.ReadPixels(new Box2i(0, 0, Size, Size), pixels);
+                    device.EndFrame();
+                }
+                return pixels;
+            }
+
+            // Phase 1: Full-screen glossy surface reflecting bright green to seed non-zero data across all tiles.
+            {
+                var pool = new MeshPool();
+                var wall = pool.Add(ProceduralSceneBuilder.CreateBoxMesh(12f, 12f, 0.2f));
+                var materials = new MaterialTable();
+                var glossy = materials.Add(new MaterialRecord
+                {
+                    BaseColorFactor = new Vector4(0.9f, 0.9f, 0.9f, 1f),
+                    EmissiveAndRoughness = new Vector4(0f, 0f, 0f, 0.25f),
+                    MetallicFactor = 1f
+                });
+                var greenGlow = materials.Add(new MaterialRecord
+                {
+                    BaseColorFactor = new Vector4(0f, 0f, 0f, 1f),
+                    EmissiveAndRoughness = new Vector4(0f, 12f, 0f, 1f)
+                });
+                var opaque = new GpuScene(2);
+                var frontAt = Matrix4.CreateTranslation(0f, 0f, -0.1f);
+                var backAt = Matrix4.CreateTranslation(0f, 0f, 7f);
+                opaque.AddInstance(in frontAt, in wall, glossy);
+                opaque.AddInstance(in backAt, in wall, greenGlow);
+                using var scene = new Scene3DData
+                {
+                    MeshPool = pool, OpaqueScene = opaque, TransparentScene = new GpuScene(1), Materials = materials,
+                    Lights = new LightTable { SunIntensity = 0f, AmbientIntensity = 0f }, Textures = []
+                };
+                var pixels = RenderScene(scene, 6);
+                var seedGreen = MeanAt(pixels, Size / 2, Size / 2, 1);
+                output.WriteLine($"[{quality}] phase1 full-glossy seedGreen={seedGreen:F1}");
+                Assert.True(seedGreen > 50, $"Expected bright green glossy reflection in phase 1, got {seedGreen:F1}.");
+            }
+
+            // Phase 2: 0-glossy-tile scene (all rough matte). Exercises indirect dispatch with activeTileCount == 0.
+            {
+                var pool = new MeshPool();
+                var wall = pool.Add(ProceduralSceneBuilder.CreateBoxMesh(12f, 12f, 0.2f));
+                var materials = new MaterialTable();
+                var matte = materials.Add(new MaterialRecord
+                {
+                    BaseColorFactor = new Vector4(0f, 0f, 0f, 1f),
+                    EmissiveAndRoughness = new Vector4(0f, 0f, 0f, 0.95f),
+                    MetallicFactor = 0f
+                });
+                var opaque = new GpuScene(1);
+                var frontAt = Matrix4.CreateTranslation(0f, 0f, -0.1f);
+                opaque.AddInstance(in frontAt, in wall, matte);
+                using var scene = new Scene3DData
+                {
+                    MeshPool = pool, OpaqueScene = opaque, TransparentScene = new GpuScene(1), Materials = materials,
+                    Lights = new LightTable { SunIntensity = 0f, AmbientIntensity = 0f }, Textures = []
+                };
+                var pixels = RenderScene(scene, 4);
+                var emptyMax = Math.Max(MeanAt(pixels, Size / 2, Size / 2, 0), MeanAt(pixels, Size / 2, Size / 2, 1));
+                output.WriteLine($"[{quality}] phase2 0-glossy-tile emptyMax={emptyMax:F1}");
+                Assert.True(emptyMax < 15, $"Expected dark frame with 0 glossy tiles, got {emptyMax:F1}.");
+            }
+
+            // Phase 3: Partial glossy scene — left half glossy reflecting bright red, right half rough matte (skipped tiles).
+            // Verifies active glossy pixels near the tile boundary reflect red with zero stale green bleed from skipped tiles.
+            {
+                var pool = new MeshPool();
+                var halfWall = pool.Add(ProceduralSceneBuilder.CreateBoxMesh(6f, 12f, 0.2f));
+                var backWall = pool.Add(ProceduralSceneBuilder.CreateBoxMesh(16f, 12f, 0.2f));
+                var materials = new MaterialTable();
+                var glossy = materials.Add(new MaterialRecord
+                {
+                    BaseColorFactor = new Vector4(0.9f, 0.9f, 0.9f, 1f),
+                    EmissiveAndRoughness = new Vector4(0f, 0f, 0f, 0.25f),
+                    MetallicFactor = 1f
+                });
+                var matte = materials.Add(new MaterialRecord
+                {
+                    BaseColorFactor = new Vector4(0f, 0f, 0f, 1f),
+                    EmissiveAndRoughness = new Vector4(0f, 0f, 0f, 0.95f),
+                    MetallicFactor = 0f
+                });
+                var redGlow = materials.Add(new MaterialRecord
+                {
+                    BaseColorFactor = new Vector4(0f, 0f, 0f, 1f),
+                    EmissiveAndRoughness = new Vector4(12f, 0f, 0f, 1f)
+                });
+                var opaque = new GpuScene(3);
+                var leftAt = Matrix4.CreateTranslation(-3f, 0f, -0.1f);
+                var rightAt = Matrix4.CreateTranslation(3f, 0f, -0.1f);
+                var backAt = Matrix4.CreateTranslation(0f, 0f, 7f);
+                opaque.AddInstance(in leftAt, in halfWall, glossy);
+                opaque.AddInstance(in rightAt, in halfWall, matte);
+                opaque.AddInstance(in backAt, in backWall, redGlow);
+                using var scene = new Scene3DData
+                {
+                    MeshPool = pool, OpaqueScene = opaque, TransparentScene = new GpuScene(1), Materials = materials,
+                    Lights = new LightTable { SunIntensity = 0f, AmbientIntensity = 0f }, Textures = []
+                };
+                var pixels = RenderScene(scene, 8);
+                var leftRed = MeanAt(pixels, Size / 4, Size / 2, 0);
+                var borderRed = MeanAt(pixels, Size / 2 - 4, Size / 2, 0);
+                var borderGreen = MeanAt(pixels, Size / 2 - 4, Size / 2, 1);
+                var rightRed = MeanAt(pixels, (Size * 3) / 4, Size / 2, 0);
+                var rightGreen = MeanAt(pixels, (Size * 3) / 4, Size / 2, 1);
+                output.WriteLine($"[{quality}] phase3 partial leftRed={leftRed:F1} border=({borderRed:F1},{borderGreen:F1}) right=({rightRed:F1},{rightGreen:F1})");
+                Assert.True(leftRed > 45, $"Expected bright red glossy reflection on left half, got {leftRed:F1}.");
+                Assert.True(borderRed > 40, $"Expected bright red glossy reflection near tile boundary, got {borderRed:F1}.");
+                Assert.True(borderGreen < 15, $"Stale green leaked across skipped tile boundary: {borderGreen:F1}.");
+                Assert.True(rightRed < 15 && rightGreen < 15, $"Non-glossy right half should stay dark, got ({rightRed:F1}, {rightGreen:F1}).");
+            }
+
+            // Phase 4: Normal-discontinuity edge-stopping with Rg32Uint packed octahedral normals — two angled glossy panes
+            // meeting at x = 0 reflecting opposite emissive walls (red on the left, blue on the right).
+            {
+                var pool = new MeshPool();
+                var pane = pool.Add(ProceduralSceneBuilder.CreateBoxMesh(5f, 10f, 0.2f));
+                var sideWall = pool.Add(ProceduralSceneBuilder.CreateBoxMesh(0.2f, 14f, 16f));
+                var materials = new MaterialTable();
+                var glossy = materials.Add(new MaterialRecord
+                {
+                    BaseColorFactor = new Vector4(0.9f, 0.9f, 0.9f, 1f),
+                    EmissiveAndRoughness = new Vector4(0f, 0f, 0f, 0.28f),
+                    MetallicFactor = 1f
+                });
+                var redGlow = materials.Add(new MaterialRecord
+                {
+                    BaseColorFactor = new Vector4(0f, 0f, 0f, 1f),
+                    EmissiveAndRoughness = new Vector4(12f, 0f, 0f, 1f)
+                });
+                var blueGlow = materials.Add(new MaterialRecord
+                {
+                    BaseColorFactor = new Vector4(0f, 0f, 0f, 1f),
+                    EmissiveAndRoughness = new Vector4(0f, 0f, 12f, 1f)
+                });
+                var opaque = new GpuScene(4);
+                // Left pane faces (-sin(35°), 0, cos(35°)) -> reflects view rays toward -X (red wall at x = -6).
+                // Right pane faces (+sin(35°), 0, cos(35°)) -> reflects view rays toward +X (blue wall at x = +6).
+                var angle = MathHelper.DegreesToRadians(35f);
+                var leftPaneAt = Matrix4.CreateRotationY(-angle) * Matrix4.CreateTranslation(-2.0f, 0f, -1.4f);
+                var rightPaneAt = Matrix4.CreateRotationY(angle) * Matrix4.CreateTranslation(2.0f, 0f, -1.4f);
+                var redWallAt = Matrix4.CreateTranslation(-6f, 0f, 2f);
+                var blueWallAt = Matrix4.CreateTranslation(6f, 0f, 2f);
+                opaque.AddInstance(in leftPaneAt, in pane, glossy);
+                opaque.AddInstance(in rightPaneAt, in pane, glossy);
+                opaque.AddInstance(in redWallAt, in sideWall, redGlow);
+                opaque.AddInstance(in blueWallAt, in sideWall, blueGlow);
+                using var scene = new Scene3DData
+                {
+                    MeshPool = pool, OpaqueScene = opaque, TransparentScene = new GpuScene(1), Materials = materials,
+                    Lights = new LightTable { SunIntensity = 0f, AmbientIntensity = 0f }, Textures = []
+                };
+                var pixels = RenderScene(scene, 8);
+                var leftRed = MeanAt(pixels, Size / 2 - 6, Size / 2, 0);
+                var leftBlue = MeanAt(pixels, Size / 2 - 6, Size / 2, 2);
+                var rightRed = MeanAt(pixels, Size / 2 + 6, Size / 2, 0);
+                var rightBlue = MeanAt(pixels, Size / 2 + 6, Size / 2, 2);
+                output.WriteLine($"[{quality}] phase4 crease left=({leftRed:F1},{leftBlue:F1}) right=({rightRed:F1},{rightBlue:F1})");
+                Assert.True(leftRed > 45 && leftBlue < leftRed * 0.25,
+                    $"Left glossy face bled across normal crease: R={leftRed:F1}, B={leftBlue:F1}.");
+                Assert.True(rightBlue > 45 && rightRed < rightBlue * 0.25,
+                    $"Right glossy face bled across normal crease: R={rightRed:F1}, B={rightBlue:F1}.");
+            }
+        });
+    }
+
     // The mean of a color channel over the 4x4 pixels around a place on the diagonal.
-    private static double Mean(byte[] pixels, int at, int channel)
+    private static double Mean(byte[] pixels, int at, int channel) => MeanAt(pixels, at, at, channel);
+
+    private static double MeanAt(byte[] pixels, int cx, int cy, int channel)
     {
         var sum = 0;
-        for (var y = at - 2; y < at + 2; y++)
-        for (var x = at - 2; x < at + 2; x++)
+        for (var y = cy - 2; y < cy + 2; y++)
+        for (var x = cx - 2; x < cx + 2; x++)
             sum += pixels[(y * Size + x) * 4 + channel];
         return sum / 16.0;
     }

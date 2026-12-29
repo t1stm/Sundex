@@ -42,19 +42,32 @@ internal unsafe partial class VkCommandList
 
             colorFormats[i] = texRes.VkFormat;
 
+            var isInteger = ca.Texture.Format is TextureFormat.R8Uint or TextureFormat.R32Uint or TextureFormat.Rg32Uint;
             var clearVal = default(VkClearValue);
             if (!forceLoad && ca.Clear is { } cv)
             {
-                clearVal.color.float32[0] = cv.X;
-                clearVal.color.float32[1] = cv.Y;
-                clearVal.color.float32[2] = cv.Z;
-                clearVal.color.float32[3] = cv.W;
+                if (isInteger)
+                {
+                    clearVal.color.uint32[0] = (uint)cv.X;
+                    clearVal.color.uint32[1] = (uint)cv.Y;
+                    clearVal.color.uint32[2] = (uint)cv.Z;
+                    clearVal.color.uint32[3] = (uint)cv.W;
+                }
+                else
+                {
+                    clearVal.color.float32[0] = cv.X;
+                    clearVal.color.float32[1] = cv.Y;
+                    clearVal.color.float32[2] = cv.Z;
+                    clearVal.color.float32[3] = cv.W;
+                }
             }
 
             var resolveMode = VkResolveModeFlagBits.ResolveModeNone;
             var resolveView = VkImageView.Zero;
             if (ca.Resolve is { } resTex)
             {
+                if (isInteger)
+                    throw new ArgumentException("An integer color attachment can't resolve, as its samples have no average.");
                 lock (resTex.Backing)
                 {
                     var resVk = resTex.Backing.Get<VkTextureResource>(device)

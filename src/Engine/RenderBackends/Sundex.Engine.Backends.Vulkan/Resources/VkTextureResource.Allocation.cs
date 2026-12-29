@@ -57,10 +57,8 @@ internal unsafe partial class VkTextureResource
             ? VkImageCreateFlagBits.ImageCreateCubeCompatibleBit
             : 0;
 
-        var qfams = stackalloc uint[2];
-        qfams[0] = vk.GraphicsFamily;
-        qfams[1] = vk.TransferFamily;
-        var useConcurrent = concurrentTransfer && vk.HasTransferQueue && vk.TransferFamily != vk.GraphicsFamily;
+        var qfams = stackalloc uint[3];
+        var qfamCount = vk.SharingFamilies(qfams, concurrentTransfer);
 
         var imgInfo = new VkImageCreateInfo
         {
@@ -74,9 +72,9 @@ internal unsafe partial class VkTextureResource
             samples = samples,
             tiling = VkImageTiling.ImageTilingOptimal,
             usage = usage,
-            sharingMode = useConcurrent ? VkSharingMode.SharingModeConcurrent : VkSharingMode.SharingModeExclusive,
-            queueFamilyIndexCount = useConcurrent ? 2u : 0u,
-            pQueueFamilyIndices = useConcurrent ? qfams : null,
+            sharingMode = qfamCount > 0 ? VkSharingMode.SharingModeConcurrent : VkSharingMode.SharingModeExclusive,
+            queueFamilyIndexCount = qfamCount,
+            pQueueFamilyIndices = qfamCount > 0 ? qfams : null,
             initialLayout = VkImageLayout.ImageLayoutUndefined
         };
 

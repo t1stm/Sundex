@@ -35,10 +35,10 @@ struct RtTemporalParams
 [[vk::binding(4, 0)]] Sampler2D RawGatherTex;
 [[vk::binding(5, 0)]] Sampler2D PrevIndirectTex;
 [[vk::binding(6, 0)]] Sampler2D PrevMomentsTex;
-[[vk::binding(7, 0)]] Sampler2D PrevDepthNormalTex;
+[[vk::binding(7, 0)]] Texture2D<uint2> PrevDepthNormalTex;
 [[vk::binding(8, 0)]] RWTexture2D<float4> OutIndirect;     // rgb = accumulated E/Pi, a = variance
 [[vk::binding(9, 0)]] RWTexture2D<float4> OutMoments;      // x = m1, y = m2, z = histLen, w = filteredHitT
-[[vk::binding(10, 0)]] RWTexture2D<float4> OutDepthNormal; // rgb = unit world N, w = float32 depth (0 = no surface)
+[[vk::binding(10, 0)]] [[vk::image_format("rg32ui")]] RWTexture2D<uint2> OutDepthNormal; // x = packed oct N, y = asuint(depth) (0 = no surface)
 [[vk::binding(11, 0)]] Sampler2D PrevFastTex;
 [[vk::binding(12, 0)]] RWTexture2D<float4> OutFast;        // rgb = E/Pi over a few frames, a = root mean square of its luminance
 [[vk::binding(13, 0)]] ConstantBuffer<RtLightChanges> Changes;
@@ -70,9 +70,12 @@ float AntiLag(int2 center, int2 traceMax, float3 worldPos, float3 N, float maxPl
         {
             int2 q = center + int2(x, y);
             if (any(q < 0) || any(q > traceMax)) continue;
-            float4 dn = PrevDepthNormalTex.Load(int3(q, 0));
-            if (dn.w <= 1e-6 || dot(N, dn.rgb) < 0.9) continue;
-            float3 p = WorldPos(FullPixel(q, Params.PrevFrameIndex), dn.w, Params.PrevInvViewProj);
+            uint2 dn = PrevDepthNormalTex.Load(int3(q, 0));
+            float qDepth = asfloat(dn.y);
+            if (qDepth <= 1e-6) continue;
+            float3 qN = UnpackRtNormal(dn.x);
+            if (dot(N, qN) < 0.9) continue;
+            float3 p = WorldPos(FullPixel(q, Params.PrevFrameIndex), qDepth, Params.PrevInvViewProj);
             if (abs(dot(worldPos - p, N)) > maxPlaneDist) continue;
             float4 fast = PrevFastTex.Load(int3(q, 0));
             float lumaFast = RtGatherLuma(fast.rgb);
@@ -116,7 +119,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     {
         OutIndirect[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
         OutMoments[tid.xy] = float4(0.0, 0.0, 0.0, 180.0);
-        OutDepthNormal[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+        OutDepthNormal[tid.xy] = uint2(0u, 0u);
         OutFast[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
         return;
     }
@@ -132,12 +135,12 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     {
         OutIndirect[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
         OutMoments[tid.xy] = float4(0.0, 0.0, 0.0, 180.0);
-        OutDepthNormal[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
+        OutDepthNormal[tid.xy] = uint2(0u, 0u);
         OutFast[tid.xy] = float4(0.0, 0.0, 0.0, 0.0);
         return;
     }
 
-    OutDepthNormal[tid.xy] = float4(N, depth);
+    OutDepthNormal[tid.xy] = PackRtDepthNormal(N, depth);
 
     float4 raw = RawGatherTex.Load(int3(px, 0));
     float3 rawRad = (any(isnan(raw.rgb)) || any(isinf(raw.rgb))) ? float3(0.0) : max(raw.rgb, float3(0.0));
@@ -251,10 +254,10 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
                     int2 q = baseQ + off[k];
                     if (q.x < 0 || q.y < 0 || q.x > traceMax.x || q.y > traceMax.y) continue;
 
-                    float4 prevDN = PrevDepthNormalTex.Load(int3(q, 0));
-                    float prevDepth = prevDN.w;
+                    uint2 prevDN = PrevDepthNormalTex.Load(int3(q, 0));
+                    float prevDepth = asfloat(prevDN.y);
                     if (prevDepth <= 1e-6) continue;
-                    float3 prevN = prevDN.rgb;
+                    float3 prevN = UnpackRtNormal(prevDN.x);
 
                     float nDot = dot(N, prevN);
                     if (nDot < 0.90) continue;

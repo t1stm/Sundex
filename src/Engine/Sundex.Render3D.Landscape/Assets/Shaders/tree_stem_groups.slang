@@ -49,27 +49,47 @@ struct StemPayload
 };
 
 groupshared StemPayload sPayload;
-groupshared uint sStemCount; // the segments in the top bits and their mesh groups below, counted together
-static const uint StemCountShift = 26u;
+groupshared uint2 sWaveTotals[StemTaskGroupSize / 4u]; // .x = segments, .y = mesh groups
 
 [shader("amplification")]
 [numthreads(StemTaskGroupSize, 1, 1)]
 void taskMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex)
 {
-    if (lane == 0u) sStemCount = 0u;
-    GroupMemoryBarrierWithGroupSync();
     uint idx;
-    if (DrawsStem((groupId.x + groupId.y * MaxGroupsPerDimension) * StemTaskGroupSize + lane, StemTaskGroupSize, idx))
+    bool visible = DrawsStem((groupId.x + groupId.y * MaxGroupsPerDimension) * StemTaskGroupSize + lane, StemTaskGroupSize, idx);
+    uint patches = visible ? StemPatches(idx) : 0u;
+
+    uint slot = WavePrefixCountBits(visible);
+    uint firstGroup = WavePrefixSum(patches);
+    uint2 waveTotal = uint2(WaveActiveCountBits(visible), WaveActiveSum(patches));
+
+    uint laneCount = WaveGetLaneCount();
+    uint2 total = waveTotal;
+    if (laneCount < StemTaskGroupSize)
     {
-        uint slot;
-        InterlockedAdd(sStemCount, (1u << StemCountShift) | StemPatches(idx), slot);
-        sPayload.FirstGroup[slot >> StemCountShift] = slot & ((1u << StemCountShift) - 1u);
-        sPayload.Indices[slot >> StemCountShift] = idx;
+        uint waveIdx = lane / laneCount;
+        uint waveCount = (StemTaskGroupSize + laneCount - 1u) / laneCount;
+        if (WaveIsFirstLane()) sWaveTotals[waveIdx] = waveTotal;
+        GroupMemoryBarrierWithGroupSync();
+        uint2 base = uint2(0u, 0u);
+        total = uint2(0u, 0u);
+        for (uint w = 0u; w < waveCount; w++)
+        {
+            uint2 wt = sWaveTotals[w];
+            if (w < waveIdx) base += wt;
+            total += wt;
+        }
+        slot += base.x;
+        firstGroup += base.y;
     }
-    GroupMemoryBarrierWithGroupSync();
-    if (lane == 0u) sPayload.Count = sStemCount >> StemCountShift;
-    GroupMemoryBarrierWithGroupSync();
-    DispatchMesh(sStemCount & ((1u << StemCountShift) - 1u), 1, 1, sPayload);
+
+    if (visible)
+    {
+        sPayload.FirstGroup[slot] = firstGroup;
+        sPayload.Indices[slot] = idx;
+    }
+    if (lane == 0u) sPayload.Count = total.x;
+    DispatchMesh(total.y, 1, 1, sPayload);
 }
 
 uint PayloadStem(in StemPayload payload, uint group, out uint patch)

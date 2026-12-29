@@ -15,13 +15,22 @@ namespace Sundex.Render3D;
 /// </summary>
 public sealed class RtSceneManager : IDisposable
 {
+    private const int MaxConsecutiveLightTlasRefits = 64;
+    private const AccelerationStructureFlags LightTlasFlags =
+        AccelerationStructureFlags.PreferFastTrace | AccelerationStructureFlags.AllowUpdate;
+
     private readonly RtMeshBlases _meshBlases;
     private readonly bool _ownsMeshBlases;
     private readonly RtInstanceCollector _collector = new();
+    private readonly RtLightReachFilter _lightReach = new();
     private int _seenMeshVersion;
     private TlasInstanceData[] _builtInstances = [];
     private int _builtCount;
-    private bool _blasesChanged;
+    private TlasInstanceData[] _builtLightInstances = [];
+    private int _builtLightCount;
+    private int _lightTlasRefitCount;
+    private bool _tlasBlasesChanged;
+    private bool _lightTlasBlasesChanged;
     private bool _disposed;
 
     /// <param name="sharesMeshesWith">Another manager of the same meshes, which must outlive this one. Both use and fill its BLASes.</param>
@@ -62,9 +71,13 @@ public sealed class RtSceneManager : IDisposable
     public bool IncludeTransparentScene { get; set; }
 
     public int InstanceCount { get; private set; }
+    public int LightInstanceCount { get; private set; }
     public int RecordCount { get; private set; }
     public int CachedMeshBlasCount => _meshBlases.Count;
     public bool HasBuiltTlas { get; private set; }
+    public bool HasBuiltLightTlas { get; private set; }
+    public bool LastLightTlasUpdated { get; private set; }
+    public bool LastLightTlasSkipped { get; private set; }
 
     /// <summary>Whether the last frame had nothing left to build, so that rays see everything there is.</summary>
     public bool IsSettled { get; private set; }
@@ -93,7 +106,9 @@ public sealed class RtSceneManager : IDisposable
                 provider.PrepareRtGeometry(commands, in context, ref budget);
         }
         IsSettled = budget.BuildsUsed == 0;
-        _blasesChanged |= !IsSettled || _seenMeshVersion != _meshBlases.Version;
+        var blasesChanged = !IsSettled || _seenMeshVersion != _meshBlases.Version;
+        _tlasBlasesChanged |= blasesChanged;
+        _lightTlasBlasesChanged |= blasesChanged;
         _seenMeshVersion = _meshBlases.Version;
     }
 
@@ -109,9 +124,12 @@ public sealed class RtSceneManager : IDisposable
         _collector.Clear();
 
         var scene = context.Scene;
-        CollectGpuSceneInstances(scene.MeshPool, scene.OpaqueScene, scene.Materials);
+        if (lightShadows)
+            _lightReach.Build(scene.Lights.Bounds, scene.Lights.Shades, context.Camera.Position, context.LightShadowDistance);
+
+        CollectGpuSceneInstances(scene.MeshPool, scene.OpaqueScene, scene.Materials, lightShadows);
         if (IncludeTransparentScene)
-            CollectGpuSceneInstances(scene.MeshPool, scene.TransparentScene, scene.Materials);
+            CollectGpuSceneInstances(scene.MeshPool, scene.TransparentScene, scene.Materials, lightShadows);
 
         foreach (var custom in scene.CustomGeometry)
         {
@@ -120,35 +138,80 @@ public sealed class RtSceneManager : IDisposable
         }
 
         InstanceCount = _collector.InstanceCount;
+        LightInstanceCount = _collector.LightInstances.Length;
         RecordCount = _collector.RecordCount;
 
         // Never empty, as an empty buffer has no address to build from or bind.
         RecordBuffer.SetData(RecordCount > 0 ? _collector.Records : [default]);
 
         var instances = _collector.Instances;
-        if (!HasBuiltTlas || _blasesChanged
+        if (!HasBuiltTlas || _tlasBlasesChanged
             || !MemoryMarshal.AsBytes(instances).SequenceEqual(MemoryMarshal.AsBytes(_builtInstances.AsSpan(0, _builtCount))))
         {
             if (_builtInstances.Length < instances.Length)
                 _builtInstances = new TlasInstanceData[Math.Max(instances.Length, _builtInstances.Length * 2)];
             instances.CopyTo(_builtInstances);
             _builtCount = instances.Length;
-            Build(commands, Tlas, InstanceBuffer, instances);
+            Build(commands, Tlas, InstanceBuffer, instances, AccelerationStructureFlags.PreferFastTrace, update: false);
             HasBuiltTlas = true;
-            _blasesChanged = false;
+            _tlasBlasesChanged = false;
         }
 
-        if (lightShadows) Build(commands, LightTlas, LightInstanceBuffer, _collector.LightInstances);
+        LastLightTlasUpdated = false;
+        LastLightTlasSkipped = false;
+        if (lightShadows)
+        {
+            var lightInstances = _collector.LightInstances;
+            var builtLight = _builtLightInstances.AsSpan(0, _builtLightCount);
+            if (HasBuiltLightTlas && !_lightTlasBlasesChanged
+                && MemoryMarshal.AsBytes(lightInstances).SequenceEqual(MemoryMarshal.AsBytes(builtLight)))
+            {
+                LastLightTlasSkipped = true;
+            }
+            else
+            {
+                var canUpdate = HasBuiltLightTlas
+                    && lightInstances.Length > 0
+                    && _lightTlasRefitCount < MaxConsecutiveLightTlasRefits
+                    && HasSameTopology(lightInstances, builtLight);
+
+                if (_builtLightInstances.Length < lightInstances.Length)
+                    _builtLightInstances = new TlasInstanceData[Math.Max(lightInstances.Length, _builtLightInstances.Length * 2)];
+                lightInstances.CopyTo(_builtLightInstances);
+                _builtLightCount = lightInstances.Length;
+
+                Build(commands, LightTlas, LightInstanceBuffer, lightInstances, LightTlasFlags, update: canUpdate);
+                HasBuiltLightTlas = true;
+                _lightTlasBlasesChanged = false;
+                _lightTlasRefitCount = canUpdate ? _lightTlasRefitCount + 1 : 0;
+                LastLightTlasUpdated = canUpdate;
+            }
+        }
 
         static void Build(ICommandList commands, GpuAccelerationStructure tlas, GpuBuffer<TlasInstanceData> buffer,
-            ReadOnlySpan<TlasInstanceData> instances)
+            ReadOnlySpan<TlasInstanceData> instances, AccelerationStructureFlags flags, bool update)
         {
             buffer.SetData(instances.Length > 0 ? instances : [default]);
-            commands.BuildTlas(tlas, buffer, instances.Length, AccelerationStructureFlags.PreferFastTrace);
+            commands.BuildTlas(tlas, buffer, instances.Length, flags, update);
         }
     }
 
-    private void CollectGpuSceneInstances(MeshPool pool, GpuScene gpuScene, MaterialTable materials)
+    private static bool HasSameTopology(ReadOnlySpan<TlasInstanceData> current, ReadOnlySpan<TlasInstanceData> previous)
+    {
+        if (current.Length != previous.Length) return false;
+        for (var i = 0; i < current.Length; i++)
+        {
+            ref readonly var a = ref current[i];
+            ref readonly var b = ref previous[i];
+            if (a.BlasDeviceAddress != b.BlasDeviceAddress
+                || a.CustomIndexAndMask != b.CustomIndexAndMask
+                || a.SbtOffsetAndFlags != b.SbtOffsetAndFlags)
+                return false;
+        }
+        return true;
+    }
+
+    private void CollectGpuSceneInstances(MeshPool pool, GpuScene gpuScene, MaterialTable materials, bool lightShadows)
     {
         var count = gpuScene.InstanceCount;
         if (count == 0) return;
@@ -162,6 +225,7 @@ public sealed class RtSceneManager : IDisposable
         var transforms = gpuScene.Transforms;
         var meshIndices = gpuScene.MeshIndices;
         var materialIndices = gpuScene.MaterialIndices;
+        var bounds = gpuScene.Bounds;
         var flags = gpuScene.Flags;
 
         for (var i = 0; i < count; i++)
@@ -218,7 +282,10 @@ public sealed class RtSceneManager : IDisposable
                 DequantOffset = new Vector4(mesh.DequantOffset, 0f)
             };
 
-            _collector.AddInstance(tlasInst, in record);
+            var inLightTlas = lightShadows
+                && (rayMask & RtRayMask.LightShadows) != 0
+                && _lightReach.Intersects(in bounds[i]);
+            _collector.AddInstance(tlasInst, in record, includeInLightTlas: inLightTlas);
         }
     }
 

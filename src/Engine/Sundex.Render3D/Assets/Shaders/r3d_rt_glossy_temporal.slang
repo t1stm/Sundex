@@ -23,14 +23,17 @@ struct GlossyTemporalInfo
 };
 [[vk::binding(1, 0)]] ConstantBuffer<GlossyTemporalInfo> Info;
 [[vk::binding(2, 0)]] Sampler2D RawTex;
-[[vk::binding(3, 0)]] Sampler2D DepthNormalTex;
+[[vk::binding(3, 0)]] Texture2D<uint2> DepthNormalTex;
 [[vk::binding(4, 0)]] Sampler2D NormalRoughnessTex;
 [[vk::binding(5, 0)]] Sampler2D PrevColorTex;
 [[vk::binding(6, 0)]] Sampler2D PrevMomentsTex;
-[[vk::binding(7, 0)]] Sampler2D PrevDepthNormalTex;
+[[vk::binding(7, 0)]] Texture2D<uint2> PrevDepthNormalTex;
 [[vk::binding(8, 0)]] RWTexture2D<float4> OutColor;   // rgb, variance
 [[vk::binding(9, 0)]] RWTexture2D<float4> OutMoments; // luminance, its square, frames, how far neighbours may blend: 2 is all
 [[vk::binding(10, 0)]] ConstantBuffer<RtLightChanges> Changes;
+[[vk::binding(11, 0)]] StructuredBuffer<uint> ActiveTiles;
+
+static const uint MaxTileGroupsX = 65535u;
 
 float3 PlaceOf(int2 px, float depth, uint frame, float4x4 invViewProj)
 {
@@ -57,9 +60,10 @@ bool History(float3 target, float3 p, float3 n, float reach, out float4 color, o
         int2 corner = int2(int(i & 1u), int(i >> 1u));
         int2 q = base + corner;
         if (any(q < 0) || any(q >= int2(Info.TraceSize))) continue;
-        float4 dn = PrevDepthNormalTex.Load(int3(q, 0));
-        if (dn.w <= 1e-6 || dot(dn.xyz, n) < 0.95) continue;
-        if (abs(dot(PlaceOf(q, dn.w, Info.PrevFrameIndex, Info.PrevInvViewProj) - p, n)) > reach) continue;
+        uint2 dn = PrevDepthNormalTex.Load(int3(q, 0));
+        float qDepth = asfloat(dn.y);
+        if (qDepth <= 1e-6 || dot(UnpackRtNormal(dn.x), n) < 0.95) continue;
+        if (abs(dot(PlaceOf(q, qDepth, Info.PrevFrameIndex, Info.PrevInvViewProj) - p, n)) > reach) continue;
         float w = (corner.x == 1 ? f.x : 1.0 - f.x) * (corner.y == 1 ? f.y : 1.0 - f.y);
         color += PrevColorTex.Load(int3(q, 0)) * w;
         moments += PrevMomentsTex.Load(int3(q, 0)).xyz * w;
@@ -73,19 +77,24 @@ bool History(float3 target, float3 p, float3 n, float reach, out float4 color, o
 
 [shader("compute")]
 [numthreads(8, 8, 1)]
-void computeMain(uint3 tid : SV_DispatchThreadID)
+void computeMain(uint3 groupId : SV_GroupID, uint3 gtid : SV_GroupThreadID)
 {
-    if (any(tid.xy >= Info.TraceSize)) return;
-    int2 px = int2(tid.xy);
-    float4 dn = DepthNormalTex.Load(int3(px, 0));
-    if (dn.w <= 1e-6)
+    uint tileIdx = groupId.y * MaxTileGroupsX + groupId.x;
+    if (tileIdx >= ActiveTiles[3]) return;
+    uint packedTile = ActiveTiles[4u + tileIdx];
+    uint2 tid = uint2(packedTile & 0xFFFFu, packedTile >> 16u) * 8u + gtid.xy;
+    if (any(tid >= Info.TraceSize)) return;
+    int2 px = int2(tid);
+    uint2 dn = DepthNormalTex.Load(int3(px, 0));
+    float depth = asfloat(dn.y);
+    if (depth <= 1e-6)
     {
-        OutColor[tid.xy] = float4(0.0);
-        OutMoments[tid.xy] = float4(0.0);
+        OutColor[tid] = float4(0.0);
+        OutMoments[tid] = float4(0.0);
         return;
     }
-    float3 n = dn.xyz;
-    float3 p = PlaceOf(px, dn.w, Info.FrameIndex, Info.InvViewProj);
+    float3 n = UnpackRtNormal(dn.x);
+    float3 p = PlaceOf(px, depth, Info.FrameIndex, Info.InvViewProj);
     float3 toSurface = p - Info.CameraPos.xyz;
     float dist = length(toSurface);
     float roughness = NormalRoughnessTex.Load(
@@ -102,9 +111,10 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
         {
             int2 q = px + int2(x, y);
             if (any(q < 0) || any(q >= int2(Info.TraceSize))) continue;
-            float4 qdn = DepthNormalTex.Load(int3(q, 0));
-            if (qdn.w <= 1e-6 || dot(qdn.xyz, n) < 0.95) continue;
-            if (abs(dot(PlaceOf(q, qdn.w, Info.FrameIndex, Info.InvViewProj) - p, n)) > reach) continue;
+            uint2 qdn = DepthNormalTex.Load(int3(q, 0));
+            float qDepth = asfloat(qdn.y);
+            if (qDepth <= 1e-6 || dot(UnpackRtNormal(qdn.x), n) < 0.95) continue;
+            if (abs(dot(PlaceOf(q, qDepth, Info.FrameIndex, Info.InvViewProj) - p, n)) > reach) continue;
             float4 c = RawTex.Load(int3(q, 0));
             float3 cr = max(c.rgb, float3(0.0));
             sum += cr;
@@ -166,6 +176,6 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
 
     // The surface's lobe covers this many traced pixels, which is how much its neighbours show the same.
     float lobe = hitDistance * roughness * roughness / ((dist + hitDistance) * Info.CameraPos.w * (Info.HalfRes != 0u ? 2.0 : 1.0));
-    OutColor[tid.xy] = float4(max(color, 0.0), min(variance, 64.0));
-    OutMoments[tid.xy] = float4(moments, frames, 2.0 * saturate(lobe / 8.0));
+    OutColor[tid] = float4(max(color, 0.0), min(variance, 64.0));
+    OutMoments[tid] = float4(moments, frames, 2.0 * saturate(lobe / 8.0));
 }

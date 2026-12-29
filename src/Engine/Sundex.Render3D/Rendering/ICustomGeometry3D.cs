@@ -1,5 +1,7 @@
+using System.Runtime.InteropServices;
 using OpenTK.Mathematics;
 using Sundex.Engine.Renderer;
+using Sundex.Engine.Renderer.Buffers;
 using Sundex.Engine.Renderer.Cameras;
 using Sundex.Engine.Renderer.Textures;
 
@@ -28,6 +30,9 @@ public readonly struct Render3DContext
 
     /// <summary>True when DepthPrepass has a NormalRoughness color attachment (Phase 6 Final Gather active).</summary>
     public bool WritesNormalRoughness { get; init; }
+
+    /// <summary>True when the current frame is shaded from the visibility buffer (<see cref="ReferenceRenderer3D.VisBufferActive" />).</summary>
+    public bool VisBuffer { get; init; }
 
     /// <summary>
     ///     How far from the camera the point and spot lights cast ray-traced shadows, in meters; 0 when they cast none.
@@ -127,6 +132,64 @@ public enum CustomOcclusion
     TwoPhase
 }
 
+/// <summary>What a pixel of the visibility buffer shows that compute shades. Matches vis_work.slang, and has to be below 8.</summary>
+public enum VisKind
+{
+    GltfOpaque = 1,
+    GltfAlphaMask = 2,
+
+    /// <summary>The trunks and branches of the landscape's near trees.</summary>
+    TreeStem = 3,
+
+    /// <summary>The landscape's terrain.</summary>
+    Terrain = 5,
+
+    /// <summary>The landscape's grass blades.</summary>
+    Grass = 6
+}
+
+/// <summary>
+///     The visibility buffer and what comes out of it, for <see cref="ICustomGeometry3D.EmitVisNormals" /> and
+///     <see cref="ICustomGeometry3D.ShadeVisBuffer" />. Multisampled, each has two dispatches: of the pixels that show one
+///     surface, and of the surfaces of the edge pixels.
+/// </summary>
+public readonly struct VisBufferContext
+{
+    /// <summary>The visibility buffer (vis_common.slang), with <see cref="Render3DContext.Samples" />.</summary>
+    public required GPUTexture Ids { get; init; }
+
+    /// <summary>The VisDispatch of each kind (vis_work.slang).</summary>
+    public required GpuBuffer Dispatches { get; init; }
+
+    /// <summary>The packed pixels to shade.</summary>
+    public required GpuBuffer Worklist { get; init; }
+
+    /// <summary>The surfaces of edge pixels to shade, two words each: the packed pixel, then the surface's place in the edge pool with bit 31 set if it covers most of the pixel. Null without multisampling.</summary>
+    public GpuBuffer? EdgeWorklist { get; init; }
+
+    /// <summary>The motion, <see cref="TextureFormat.Rg16Float" />. Of an edge pixel, that of the surface that covers most.</summary>
+    public required GPUTexture Velocity { get; init; }
+
+    /// <summary>The normal and roughness of the surface that covers most of each pixel, for <see cref="ICustomGeometry3D.EmitVisNormals" />.</summary>
+    public GPUTexture? NormalRoughness { get; init; }
+
+    /// <summary>The reversed-Z depth of the same surface, for the same hook. Null without multisampling.</summary>
+    public GPUTexture? DominantDepth { get; init; }
+
+    /// <summary>The shaded color of each pixel that isn't an edge, for <see cref="ICustomGeometry3D.ShadeVisBuffer" />.</summary>
+    public GPUTexture? Color { get; init; }
+
+    /// <summary>The shaded colors of the edge pixels' surfaces, as three half floats each, for the same hook. Null without multisampling.</summary>
+    public GpuBuffer? EdgePool { get; init; }
+
+    /// <summary>True when <see cref="ICustomGeometry3D.EmitVisNormals" /> already wrote <see cref="NormalRoughness" /> and <see cref="Velocity" /> for this frame.</summary>
+    public bool ReusePrepassNR { get; init; }
+
+    /// <summary>Runs the pipeline that is set over the pixels of a kind, 64 per group, or over its edge pixels' surfaces.</summary>
+    public void Dispatch(ICommandList commands, VisKind kind, bool edges) =>
+        commands.DispatchIndirect(Dispatches, (int)kind * Marshal.SizeOf<VisArchetypeDispatch>() + (edges ? 3 * sizeof(uint) : 0));
+}
+
 /// <summary>
 ///     Hooks custom GPU-driven geometry (such as compute-generated mesh shaders) into
 ///     <see cref="ReferenceRenderer3D" />: compute preparation before geometry passes, depth prepass, shadow
@@ -158,6 +221,61 @@ public interface ICustomGeometry3D
     ///     doesn't. View (binding 0) and Frame (binding 8) are bound.
     /// </summary>
     void DrawDepthLate(ICommandList commands, in Render3DContext context) { }
+
+    /// <summary>
+    ///     Whether <see cref="DrawVisFallbackDepth" /> takes the place of <see cref="DrawDepth" /> in
+    ///     <see cref="OpaquePipelineMode.VisibilityBuffer" /> frames with <see cref="Render3DContext.WritesNormalRoughness" />.
+    /// </summary>
+    bool HasVisFallbackDepth => false;
+
+    /// <summary>
+    ///     Draws depth, and VisForwardPixel (vis_forward.slang) into the <see cref="TextureFormat.Rg32Uint" /> visibility buffer.
+    ///     <see cref="DrawForward" /> then still shades it. View (binding 0) and Frame (binding 8) are bound.
+    /// </summary>
+    void DrawVisFallbackDepth(ICommandList commands, in Render3DContext context) { }
+
+    /// <summary>
+    ///     Whether the visibility buffer holds this geometry's triangles. While <see cref="ReferenceRenderer3D.VisBufferActive" />,
+    ///     <see cref="DrawVisBuffer" />, <see cref="EmitVisNormals" /> and <see cref="ShadeVisBuffer" /> then take the place of
+    ///     <see cref="DrawDepth" /> and <see cref="DrawForward" />. Without it, the forward pass draws over the shaded frame.
+    ///     It may hold only a part of it, whose rest <see cref="DrawRestDepth" /> and <see cref="DrawRestForward" /> draw.
+    /// </summary>
+    bool SupportsVisBuffer => false;
+
+    /// <summary>
+    ///     Whether the visibility buffer holds this geometry at <paramref name="samples" /> samples per pixel. Geometry whose
+    ///     thin silhouettes would inflate multisampled edge worklists can use compute shading at 1x and fall back at 4x.
+    /// </summary>
+    bool SupportsVisBufferFor(int samples) => SupportsVisBuffer;
+
+    /// <summary>
+    ///     Draws depth, and into the <see cref="TextureFormat.Rg32Uint" /> visibility buffer the triangle that each sample shows,
+    ///     with a <see cref="VisKind" /> in the upper 4 bits. View (binding 0) and Frame (binding 8) are bound. With
+    ///     <see cref="CustomOcclusion.TwoPhase" />, it runs in the late depth prepass and <see cref="DrawDepth" /> in the early one.
+    /// </summary>
+    void DrawVisBuffer(ICommandList commands, in Render3DContext context) { }
+
+    /// <summary>
+    ///     Draws what <see cref="DrawVisBuffer" /> leaves out, as <see cref="DrawDepth" /> would. With <see cref="CustomOcclusion.TwoPhase" />
+    ///     it doesn't run, as <see cref="DrawDepth" /> does.
+    /// </summary>
+    void DrawRestDepth(ICommandList commands, in Render3DContext context) { }
+
+    /// <summary>The same for <see cref="DrawForward" />.</summary>
+    void DrawRestForward(ICommandList commands, in Render3DContext context) { }
+
+    /// <summary>
+    ///     Writes the normal, roughness, motion and, multisampled, depth of the surface that covers most of a pixel, where that is this
+    ///     geometry's. Runs outside any render pass and only with <see cref="Render3DContext.WritesNormalRoughness" />. It may be on a
+    ///     compute queue, so it can only dispatch. Frame (binding 8) is bound.
+    /// </summary>
+    void EmitVisNormals(ICommandList commands, in Render3DContext context, in VisBufferContext pixels) { }
+
+    /// <summary>
+    ///     Shades this geometry's pixels as <see cref="DrawForward" /> would, and writes their motion. Runs outside any render
+    ///     pass. Lighting and shadow map (bindings 3..7), and Frame (binding 8) are bound; the camera's view isn't, as it's only there in render passes.
+    /// </summary>
+    void ShadeVisBuffer(ICommandList commands, in Render3DContext context, in VisBufferContext pixels) { }
 
     /// <summary>Draws into shadow cascade <paramref name="cascade" />. View (binding 0) and Frame (binding 8) are bound.</summary>
     void DrawShadow(ICommandList commands, in Render3DContext context, int cascade) { }

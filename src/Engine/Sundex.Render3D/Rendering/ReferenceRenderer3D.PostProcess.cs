@@ -52,6 +52,7 @@ public sealed partial class ReferenceRenderer3D
 
     private void ResolveMsaaHdr(ICommandList cmd, GPUTexture hdr, GPUTexture resolved)
     {
+        MultisampledColor = hdr;
         cmd.SetComputePipeline(_msaaResolve ??= new ComputePipeline(_shaders.MsaaResolve));
         cmd.SetTexture(2, hdr, Sampler.NearestClamp);
         cmd.SetStorageTexture(3, resolved);

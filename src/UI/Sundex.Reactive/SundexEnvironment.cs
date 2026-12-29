@@ -55,6 +55,10 @@ public static class SundexEnvironment
         Values = "async-compute|transfer-queue|mesh-shader|task-shader|acceleration-structure|ray-query|opacity-micromap|divisor|rebar|wave64|shading-rate|push-descriptor|block-compression")]
     public static IReadOnlySet<string> DisabledFeatures { get; set; } = Empty;
 
+    /// <summary>Opens the compute queue that async compute runs on, where the device has one.</summary>
+    [SundexVariable("SUNDEX_ASYNC_COMPUTE")]
+    public static bool AsyncCompute { get; set; }
+
     /// <summary>
     ///     How many of the first frames run one render pass at a time: each is submitted, waited for and logged, so the log's
     ///     last line names the pass that hangs the GPU.
@@ -153,6 +157,10 @@ public static class SundexEnvironment
     [SundexVariable("SUNDEX_RT_DEBUG", Values =
         "off|normals|normal|primarynormals|kind|geometrykind|pathtracer|referencepathtracer|average|averagedpaths")]
     public static string? RtDebug { get; set; }
+
+    /// <summary>How the 3D renderer shades opaque geometry.</summary>
+    [SundexVariable("SUNDEX_OPAQUE_PIPELINE", Values = "forward|visbuf")]
+    public static string? OpaquePipeline { get; set; }
 
     [SundexVariable("SUNDEX_UPSCALER", Values = "off|fsr3|fsr4")]
     public static string? Upscaler { get; set; }

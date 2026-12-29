@@ -1,13 +1,16 @@
-// Camera depth prepass of GPU-generated Hermite spline stem segments.
+// Camera depth prepass of GPU-generated Hermite spline stem segments. With VIS_IDS, it also writes which triangle each sample
+// shows into the visibility buffer; NO_MESH then says that the vertex stage draws them.
 import sundex;
 import r3d_common;
 import tree_common;
 import tree_stems;
 import tree_bark_maps;
 import tree_bark;
-import surface_materials;
 import seasons;
 import tree_occlusion;
+#ifdef VIS_IDS
+import vis_work;
+#endif
 
 #include "tree_stem_groups.slang"
 
@@ -17,6 +20,9 @@ struct StemDepthVertex
 {
     float4 Pos : SV_Position;
     nointerpolation float Weight : TEXCOORD0;
+#ifdef VIS_IDS
+    nointerpolation uint Stem : TEXCOORD1; // word 0 without the kind
+#endif
 #ifndef DEPTH_ONLY
     float3 Normal : TEXCOORD1;
     float3 WorldPos : TEXCOORD2;
@@ -46,6 +52,9 @@ StemDepthVertex tubeVertex(StemSegmentRecord seg, StemTube tube, uint lane, bool
     p.Position += snow;
 
     StemDepthVertex o;
+#ifdef VIS_IDS
+    o.Stem = 0u;
+#endif
     o.Pos = ViewClip(p.Position);
     o.Weight = float(TreeCameraCoverage(seg.Meta)) * (1.0 / 63.0);
 #ifndef DEPTH_ONLY
@@ -59,11 +68,22 @@ StemDepthVertex tubeVertex(StemSegmentRecord seg, StemTube tube, uint lane, bool
     return o;
 }
 
+#ifdef VIS_IDS
+struct StemPrimitive
+{
+    uint Triangle : SV_PrimitiveID; // VisStemTriangle
+};
+#endif
+
 [shader("mesh")]
 [outputtopology("triangle")]
 [numthreads(64, 1, 1)]
 void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, STEM_PAYLOAD
-    OutputVertices<StemDepthVertex, 64> verts, OutputIndices<uint3, 124> tris)
+    OutputVertices<StemDepthVertex, 64> verts,
+#ifdef VIS_IDS
+    OutputPrimitives<StemPrimitive, 124> prims,
+#endif
+    OutputIndices<uint3, 124> tris)
 {
     uint patch;
     uint idx = GROUP_STEM(patch);
@@ -84,23 +104,63 @@ void meshMain(uint3 groupId : SV_GroupID, uint lane : SV_GroupIndex, STEM_PAYLOA
     }
     SetMeshOutputCounts(tube.VertexCount, tube.TriangleCount);
 
-    if (lane < tube.VertexCount) verts[lane] = tubeVertex(seg, tube, lane, relief, species);
+    if (lane < tube.VertexCount)
+    {
+        StemDepthVertex v = tubeVertex(seg, tube, lane, relief, species);
+#ifdef VIS_IDS
+        v.Stem = idx | (relief ? VisStemRelief : 0u);
+#endif
+        verts[lane] = v;
+    }
 
     for (uint t = lane; t < tube.TriangleCount; t += 64u)
+    {
         tris[t] = StemTubeTriangle(tube, t);
+#ifdef VIS_IDS
+        prims[t].Triangle = VisStemTriangle(patch, t);
+#endif
+    }
 }
 
 // The same group as one instance, for GPUs without mesh shaders.
 [shader("vertex")]
 StemDepthVertex vertexMain(uint vertex : SV_VertexID, uint group : SV_InstanceID)
 {
-    StemSegmentRecord seg = Segments[DrawnStem(group)];
+    uint idx = DrawnStem(group);
+    StemSegmentRecord seg = Segments[idx];
     StemTube tube = CameraStemTube(seg, false, TreeDraw);
     tube.FitGrid();
-    return tubeVertex(seg, tube, tube.GridVertex(vertex, GridSides), false, Species[UnpackSpecies(seg.Meta)]);
+    StemDepthVertex v = tubeVertex(seg, tube, tube.GridVertex(vertex, GridSides), false, Species[UnpackSpecies(seg.Meta)]);
+#ifdef VIS_IDS
+    v.Stem = idx | VisStemGrid;
+#endif
+    return v;
 }
 
-#ifdef DEPTH_ONLY
+#ifdef VIS_IDS
+struct VisCoverageOutput
+{
+    uint2 Id : SV_Target0;
+    uint Coverage : SV_Coverage;
+};
+
+[shader("fragment")]
+VisCoverageOutput fragmentMain(StemDepthVertex i
+#ifdef NO_MESH
+    , uint triangle : SV_PrimitiveID
+#endif
+    )
+{
+#ifndef NO_MESH
+    uint triangle = MeshPrimitive();
+#endif
+    VisCoverageOutput o;
+    o.Coverage = OrderedTreeSamples(i.Weight, i.Pos.xy, TreeDraw.Samples);
+    if (o.Coverage == 0u) discard;
+    o.Id = uint2(VisTreeStem << 28u | i.Stem, triangle);
+    return o;
+}
+#elif defined(DEPTH_ONLY)
 [shader("fragment")]
 uint fragmentMain(StemDepthVertex i) : SV_Coverage
 {
@@ -123,39 +183,9 @@ DepthNormalCoverageOutput fragmentMain(StemDepthVertex i)
     float2 barkDy = ddy(i.BarkCoord.xy);
     uint coverage = OrderedTreeSamples(i.Weight, i.Pos.xy, TreeDraw.Samples);
     if (coverage == 0u) discard;
-    float3 n = normalize(i.Normal);
-    float dist = length(Frame.CameraPosNear.xyz - i.WorldPos);
-    // Bark normal ridges only matter for primary RT rays/reflections up close; skip procedural FBM on distant trunks.
-    float fade = 1.0 - smoothstep(12.0, 24.0, dist);
-    if (fade > 0.0)
-    {
-        TreeSpeciesGpu sp = Species[UnpackSpecies(i.Meta)];
-        float3 t = i.Tangent - n * dot(n, i.Tangent);
-        float tLenSq = dot(t, t);
-        if (tLenSq > 1e-8)
-        {
-            t *= rsqrt(tLenSq);
-            float3 mapped = n;
-            if (HasBakedBark(sp.BarkVariant))
-            {
-                float2 barkUv = BarkUv(sp, i.Meta, i.SeedHash, i.BarkCoord.x, i.BarkCoord.y);
-                float2 repeats = BarkRepeats(sp, i.Meta); // BarkUv's scale
-                float3 tn = SampleBakedBarkNormal(sp.BarkVariant, barkUv, barkDx * repeats, barkDy * repeats,
-                    sp.BarkMaterial.NormalIntensity / StandardBarkIntensity(sp.BarkVariant));
-                float3 b = cross(n, t);
-                mapped = normalize(t * tn.x + b * tn.y + n * tn.z);
-            }
-            else
-            {
-                mapped = evaluateBirchBarkNormal(i.BarkCoord, abs(barkDx) + abs(barkDy), i.SeedHash,
-                    UnpackLevel(i.Meta) == 0u, n, t, sp.BarkMaterial);
-            }
-            n = normalize(lerp(n, mapped, fade));
-        }
-    }
-    float snowAmt = seasonStemSnowMask(i.WorldPos, n, TreeDraw.Season);
     DepthNormalCoverageOutput o;
-    o.NormalRoughness = float4(n, lerp(0.88, 0.65, snowAmt));
+    o.NormalRoughness = StemNormalRoughness(Species[UnpackSpecies(i.Meta)], i.Meta, i.SeedHash, i.WorldPos, i.Normal, i.Tangent,
+        i.BarkCoord, barkDx, barkDy, TreeDraw.Season);
     o.Coverage = coverage;
     return o;
 }

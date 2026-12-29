@@ -48,6 +48,9 @@ public sealed class GpuScene : IDisposable
     /// <summary>The material table index of each instance, by instance index.</summary>
     public ReadOnlySpan<uint> MaterialIndices => _materialIndices.AsSpan(0, InstanceCount);
 
+    /// <summary>The world-space bounding sphere (xyz = center, w = radius) of each instance, by instance index.</summary>
+    public ReadOnlySpan<Vector4> Bounds => _bounds.AsSpan(0, InstanceCount);
+
     /// <summary>The packed instance flags (low 23 bits: instanceId, bit 23: noShadow, high 8 bits: rayMask), by instance index.</summary>
     public ReadOnlySpan<uint> Flags => _flags.AsSpan(0, InstanceCount);
 

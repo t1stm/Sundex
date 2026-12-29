@@ -42,6 +42,8 @@ public sealed partial class ReferenceRenderer3D
         public float CacheSamples;
         public float Blend;
         public float GuideChance;
+        public uint SharcFlags;
+        public float DeltaTime;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -68,6 +70,7 @@ public sealed partial class ReferenceRenderer3D
         public float MaxHistory;
     }
 
+    private ComputePipeline[]? _pathAveragedGatherPipelines;
     private ComputePipeline[]? _pathGatherPipelines;
     private ComputePipeline[]? _pathRestirGatherPipelines;
     private ComputePipeline? _ptRestirPipeline;
@@ -128,27 +131,45 @@ public sealed partial class ReferenceRenderer3D
         }
         var maxHits = Math.Clamp(RtPath.MaxHits, 1u, 16u);
         var paths = Math.Clamp(RtPath.Paths, 1u, 16u);
+        var cache = _rtCache!;
+        var sharcDeposit = !averaged;
+        var useDirect = RtCacheDirectLight && RtPath.CacheFrom <= maxHits && cache.AccumDirect is not null;
+        var useGuides = sharcDeposit && cache.Guiding && cache.AccumGuides is not null;
+        var useGradients = sharcDeposit && cache.Gradients && cache.AccumGradients is not null;
 
-        _pathGatherPipelines ??= RtRadianceCache.CreateBouncePipelines(_shaders.PathGather);
-        if (restir)
-            _pathRestirGatherPipelines ??= RtRadianceCache.CreateBouncePipelines(_shaders.PathGather, default(ShaderConstants).With("KeepSamples", true));
+        ComputePipeline[] pipelines;
+        if (averaged)
+        {
+            pipelines = _pathAveragedGatherPipelines ??= RtRadianceCache.CreateBouncePipelines(_shaders.PathGather);
+        }
+        else if (restir)
+        {
+            pipelines = _pathRestirGatherPipelines ??= RtRadianceCache.CreateBouncePipelines(_shaders.PathGather,
+                default(ShaderConstants).With("KeepSamples", true).With("SharcDeposit", true));
+        }
+        else
+        {
+            pipelines = _pathGatherPipelines ??= RtRadianceCache.CreateBouncePipelines(_shaders.PathGather,
+                default(ShaderConstants).With("SharcDeposit", true));
+        }
+
         // Paths that never end in the cache are to do without it entirely.
-        var variant = RtRadianceCache.BouncePipeline(RtUseShadowMapForBounceSun, RtCacheDirectLight && RtPath.CacheFrom <= maxHits);
-        cmd.SetComputePipeline((restir ? _pathRestirGatherPipelines! : _pathGatherPipelines)[variant]);
+        var variant = RtRadianceCache.BouncePipeline(RtUseShadowMapForBounceSun, useDirect);
+        cmd.SetComputePipeline(pipelines[variant]);
         cmd.SetAccelerationStructure(0, res.GetAccelerationStructure(_hRtTlas));
         cmd.SetStorageBuffer(1, res.GetBuffer(_hRtRecords), writable: false);
         cmd.SetStorageBuffer(2, _scene.Materials.Buffer, writable: false);
         cmd.SetStorageBuffer(3, _scene.Lights.BoundsBuffer, writable: false);
         cmd.SetStorageBuffer(4, _scene.Lights.ShadeBuffer, writable: false);
         cmd.SetTexture(5, _atmosphere.SkyLut, Sampler.LinearMipmapRepeat);
-        cmd.SetTexture(6, res.GetTexture(_hHiZDepth), Sampler.NearestClamp);
+        cmd.SetTexture(6, res.GetTexture(_hSurfaceDepth), Sampler.NearestClamp);
         cmd.SetTexture(7, gather.NormalRoughnessResolved, Sampler.NearestClamp);
         cmd.PushUniforms(8, in _frameData);
         cmd.SetStorageTexture(9, averaged ? gather.IndirectGi : gather.RawGather);
         cmd.SetTexture(10, res.GetTexture(_hShadow), Sampler.ShadowCompare);
         cmd.SetStorageBuffer(11, _scene.Lights.GridBuffer, writable: false);
         cmd.PushUniforms(12, _scene.Lights.Changes.Current);
-        cmd.SetStorageBuffer(13, _rtCache!.Guides ?? _rtCache.CellMeta, writable: false);
+        cmd.SetStorageBuffer(13, cache.Guides ?? cache.DummyBuffer, writable: false);
 
         var historyValid = restir && _ptRestirFrame == _frameIndex - 1;
         var prevSlot = _ptRestirSlot;
@@ -163,10 +184,21 @@ public sealed partial class ReferenceRenderer3D
             MaxCount = 4f,
             DeltaTime = _rtDt
         });
-        cmd.SetStorageBuffer(15, restir ? _ptReservoirs[prevSlot]! : _rtCache.CellMeta, writable: false);
-        cmd.SetStorageBuffer(16, restir ? _ptReservoirs[_ptRestirSlot]! : _rtCache.CellMeta, writable: restir);
+        cmd.SetStorageBuffer(15, restir ? _ptReservoirs[prevSlot]! : cache.DummyBuffer, writable: false);
+        cmd.SetStorageBuffer(16, restir ? _ptReservoirs[_ptRestirSlot]! : cache.DummyBuffer, writable: restir);
         cmd.SetTexture(17, gather.PrevDepthNormal, Sampler.NearestClamp);
+        cmd.SetStorageBuffer(18, sharcDeposit ? cache.HashKeyLo : cache.DummyBuffer, writable: sharcDeposit);
+        cmd.SetStorageBuffer(19, sharcDeposit ? cache.HashKeyHi : cache.DummyBuffer, writable: sharcDeposit);
+        cmd.SetStorageBuffer(20, sharcDeposit ? cache.CellCoords : cache.DummyBuffer, writable: sharcDeposit);
+        cmd.SetStorageBuffer(21, sharcDeposit ? cache.CellLastUsed : cache.DummyBuffer, writable: sharcDeposit);
+        cmd.SetStorageBuffer(22, sharcDeposit ? cache.AccumBounce : cache.DummyBuffer, writable: sharcDeposit);
+        cmd.SetStorageBuffer(23, sharcDeposit && useDirect ? cache.AccumDirect! : cache.DummyBuffer, writable: sharcDeposit && useDirect);
+        cmd.SetStorageBuffer(24, useGuides ? cache.AccumGuides! : cache.DummyBuffer, writable: useGuides);
+        cmd.SetStorageBuffer(25, useGradients ? cache.AccumGradients! : cache.DummyBuffer, writable: useGradients);
 
+        var changes = _scene.Lights.Changes;
+        var tightStride = changes.HasDiscreteToggle || Math.Max(size.X, size.Y) < 512;
+        var dropStale = changes.HasDiscreteToggle || changes.HasFreshJump;
         cmd.PushConstants(new PathPush
         {
             InvViewProj = _invViewProj,
@@ -177,13 +209,21 @@ public sealed partial class ReferenceRenderer3D
             RayTMax = Math.Clamp(RtFinalGatherRayMaxDistance, 8f, 300f),
             // Burst to 4 paths only on the single frame a lamp toggles on/off; keep 1 path during continuous camera/flashlight motion.
             PathCount = averaged ? paths
-                : (restir ? paths + (_scene.Lights.Changes.HasDiscreteToggle ? 3u : 0u)
-                    : paths + (_scene.Lights.Changes.HasDiscreteToggle ? 3u : (uint)MathF.Round(GatherDarkness))),
+                : (restir ? paths + (changes.HasDiscreteToggle ? 3u : 0u)
+                    : paths + (changes.HasDiscreteToggle ? 3u : (uint)MathF.Round(GatherDarkness))),
             MaxHits = maxHits,
             CacheFrom = RtPath.CacheFrom,
             CacheSamples = RtPath.CacheSamples,
             Blend = averaged ? 1f / Math.Min(_rtPathFrameCount, MaxAveragedFrames) : 1f,
-            GuideChance = PathGuideChance
+            GuideChance = PathGuideChance,
+            SharcFlags = sharcDeposit
+                ? (useGuides ? 1u : 0u)
+                  | (useGradients ? 2u : 0u)
+                  | (changes.HasDiscreteToggle ? 4u : 0u)
+                  | (tightStride ? 8u : 0u)
+                  | (dropStale ? 16u : 0u)
+                : 0u,
+            DeltaTime = _rtDt
         });
         cmd.Dispatch((size.X + 7) / 8, (size.Y + 7) / 8);
     }
@@ -196,7 +236,7 @@ public sealed partial class ReferenceRenderer3D
         cmd.SetAccelerationStructure(0, res.GetAccelerationStructure(_hRtTlas));
         cmd.SetStorageBuffer(1, res.GetBuffer(_hRtRecords), writable: false);
         cmd.SetStorageBuffer(2, _scene.Materials.Buffer, writable: false);
-        cmd.SetTexture(3, res.GetTexture(_hHiZDepth), Sampler.NearestClamp);
+        cmd.SetTexture(3, res.GetTexture(_hSurfaceDepth), Sampler.NearestClamp);
         cmd.SetTexture(4, gather.NormalRoughnessResolved, Sampler.NearestClamp);
         cmd.SetStorageBuffer(5, _ptReservoirs[_ptRestirSlot]!, writable: false);
         cmd.SetStorageTexture(6, gather.RawGather);

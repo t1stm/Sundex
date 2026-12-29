@@ -72,7 +72,7 @@ public sealed partial class ReferenceRenderer3D
         for (var c = 0; c < ShadowCascades.CascadeCount; c++)
         {
             if ((_drawnCascades & (1u << c)) == 0) continue;
-            _culling.Cull(cmd, CullingPipeline3D.CullFrustum, _scene.OpaqueScene, _culling.Opaque, _culling.Cascades[c], _cullCascades[c]);
+            _culling.Cull(cmd, CullingPipeline3D.CullFrustum, _scene.OpaqueScene, _culling.Opaque, _culling.Cascades[c], _cullCascades[c], (uint)c);
         }
     }
 
@@ -108,31 +108,14 @@ public sealed partial class ReferenceRenderer3D
     private void BuildRtTlas(ICommandList cmd) =>
         _rtScene!.BuildTlas(cmd, in _customContext, _lightShadowsTraced);
 
-    private void DispatchRtCacheSeed(ICommandList cmd, in PassResources res)
+    private void DispatchRtCacheClear(ICommandList cmd) =>
+        _rtCache!.DispatchClear(cmd, _scene.Lights.Changes, _frameData.CameraPosNear.Xyz, (uint)_frameIndex);
+
+    private void DispatchRtCacheSparseUpdate(ICommandList cmd, in PassResources res, int pass, int totalPasses)
     {
         var depthTex = res.GetTexture(_hHiZDepth);
-        _rtCache!.DispatchSeed(
-            cmd,
-            res.GetAccelerationStructure(_hRtTlas),
-            res.GetBuffer(_hRtRecords),
-            _scene.Materials.Buffer,
-            depthTex,
-            in _invViewProj,
-            _frameData.CameraPosNear,
-            (uint)depthTex.Width,
-            (uint)depthTex.Height,
-            (uint)_frameIndex,
-            (uint)_rtScene!.RecordCount);
-    }
-
-    private void DispatchRtCacheEvict(ICommandList cmd) =>
-        _rtCache!.DispatchEvictAndCompact(cmd, (uint)_frameIndex, _frameData.CameraPosNear.Xyz,
-            flushAllStride: _scene.Lights.Changes.HasDiscreteToggle || (_scene.Lights.Changes.HasFreshJump && _rtDt > 1f / 35f));
-
-    private void DispatchRtCacheUpdate(ICommandList cmd, in PassResources res)
-    {
-        _rtCache!.Guiding = PathGuideChance > 0f;
-        _rtCache.DispatchTraceUpdate(
+        var discreteToggle = _scene.Lights.Changes.HasDiscreteToggle;
+        _rtCache!.DispatchSparseUpdate(
             cmd,
             res.GetAccelerationStructure(_hRtTlas),
             res.GetBuffer(_hRtRecords),
@@ -141,16 +124,44 @@ public sealed partial class ReferenceRenderer3D
             _scene.Lights.ShadeBuffer,
             _scene.Lights.GridBuffer,
             _atmosphere.SkyLut,
+            depthTex,
             res.GetTexture(_hShadow),
             _scene.Lights.Changes,
             in _frameData,
-            _rtDt,
+            in _invViewProj,
+            (uint)depthTex.Width,
+            (uint)depthTex.Height,
+            _rtDt / Math.Max(totalPasses, 1),
             (uint)_frameIndex,
             (uint)_rtScene!.RecordCount,
             Atmosphere.Enabled,
             RtUseShadowMapForBounceSun,
             RtCacheDirectLight,
-            RtGiQuality == RtGiQuality.CacheOnly);
+            (uint)pass,
+            dropStaleBounce: pass == 0 && discreteToggle,
+            forceCoarseDeposit: discreteToggle);
+    }
+
+    private bool RtCacheDirectDepositActive =>
+        RtCacheDirectLight && _rtCache?.AccumDirect is not null
+        && (!RtPathsActive || RtPath.CacheFrom <= Math.Clamp(RtPath.MaxHits, 1u, 16u));
+
+    private void DispatchRtCacheResolve(ICommandList cmd, int pass, int totalPasses)
+    {
+        var runTombstoneCleanup = pass == totalPasses - 1 && (_frameIndex & 3) == 0;
+        _rtCache!.DispatchResolve(
+            cmd,
+            _scene.Lights.Changes,
+            in _frameData,
+            _frameData.CameraPosNear.Xyz,
+            _rtDt,
+            _rtDt / Math.Max(totalPasses, 1),
+            (uint)_frameIndex,
+            (uint)_rtScene!.RecordCount,
+            RtCacheDirectDepositActive,
+            RtGiQuality == RtGiQuality.CacheOnly,
+            (uint)pass,
+            runTombstoneCleanup);
     }
 
     private void DispatchRtFinalGather(ICommandList cmd, in PassResources res)
@@ -169,9 +180,10 @@ public sealed partial class ReferenceRenderer3D
             _scene.Lights.ShadeBuffer,
             _scene.Lights.GridBuffer,
             _atmosphere.SkyLut,
-            res.GetTexture(_hHiZDepth),
+            res.GetTexture(_hSurfaceDepth),
             res.GetTexture(_hShadow),
             _scene.Lights.Changes,
+            _rtCache!,
             in _frameData,
             in _invViewProj,
             in _prevViewProj,
@@ -192,7 +204,7 @@ public sealed partial class ReferenceRenderer3D
             res.GetAccelerationStructure(_hRtTlas),
             res.GetBuffer(_hRtRecords),
             _scene.Materials.Buffer,
-            res.GetTexture(_hHiZDepth),
+            res.GetTexture(_hSurfaceDepth),
             in _invViewProj,
             _frameData.CameraPosNear,
             (uint)_frameIndex,
@@ -362,15 +374,21 @@ public sealed partial class ReferenceRenderer3D
         for (var bucket = 0; bucket < 2; bucket++)
             DrawGeometry(cmd, _scene.OpaqueScene, _culling.Opaque, list, bucket, depthPipelines[bucket], NoCascade,
                 onlyDepth: normalRoughness is null);
-        if (drawsCustom)
-        {
-            foreach (var custom in _scene.CustomGeometry)
-            {
-                if (clear) custom.DrawDepth(cmd, in _customContext);
-                else custom.DrawDepthLate(cmd, in _customContext);
-            }
-        }
+        if (drawsCustom) DrawCustomDepth(cmd, late: !clear);
         cmd.EndPass();
+    }
+
+    // With visBuffer, without what goes into the visibility buffer in this phase.
+    private void DrawCustomDepth(ICommandList cmd, bool late, bool visBuffer = false)
+    {
+        foreach (var custom in _scene.CustomGeometry)
+        {
+            var inVisBuffer = visBuffer && InVisBuffer(custom);
+            if (late) custom.DrawDepthLate(cmd, in _customContext);
+            else if (inVisBuffer && !_customTwoPhase) custom.DrawRestDepth(cmd, in _customContext);
+            else if (inVisBuffer || !visBuffer || !(_hasVisFallbackDepth && custom.HasVisFallbackDepth))
+                custom.DrawDepth(cmd, in _customContext);
+        }
     }
 
     private void ShadowCascade(ICommandList cmd, GPUTexture shadowMap, int cascade)
@@ -450,12 +468,14 @@ public sealed partial class ReferenceRenderer3D
         _atmosphere.DispatchClouds(cmd, Atmosphere, _clipToWorldDirection, _viewProj,
             _customContext.Camera.Position, _scene.Lights, _time, _frameIndex, res.GetTexture(_hHiZDepth), _needsSceneColor);
 
+    // After the visibility buffer's shading, it draws what that leaves out: custom geometry.
     private void OpaqueForward(ICommandList cmd, in PassResources res)
     {
         var colors = new ColorAttachments();
-        colors[0] = new ColorAttachment(res.GetTexture(_hHdr), Clear: new Vector4(0, 0, 0, 1));
-        colors[1] = new ColorAttachment(res.GetTexture(_hVelocity), Clear: Vector4.Zero,
-            Resolve: Multisampled ? res.GetTexture(_hVelocityResolved) : null);
+        colors[0] = new ColorAttachment(res.GetTexture(_hHdr), Clear: VisBufferActive ? null : new Vector4(0, 0, 0, 1));
+        // Multisampled, the visibility buffer's pixels already have their motion, which an average would replace (AddVisVelocityPass).
+        colors[1] = new ColorAttachment(res.GetTexture(_hVelocity), Clear: VisBufferActive && !Multisampled ? null : Vector4.Zero,
+            Resolve: Multisampled && !VisBufferActive ? res.GetTexture(_hVelocityResolved) : null);
         cmd.BeginPass(new PassDescription
         {
             Colors = colors,
@@ -467,7 +487,7 @@ public sealed partial class ReferenceRenderer3D
         BindLighting(cmd, res);
         if (_scene.CustomGeometry.Count > 0)
             cmd.PushUniforms(8, _frameData);
-        for (var bucket = 0; bucket < 2; bucket++)
+        for (var bucket = VisBufferActive ? 2 : 0; bucket < 2; bucket++)
         {
             DrawGeometry(cmd, _scene.OpaqueScene, _culling.Opaque, _culling.Phase1, bucket, _forward[bucket].For(in _customContext), NoCascade);
             DrawGeometry(cmd, _scene.OpaqueScene, _culling.Opaque, _culling.Phase2, bucket, _forward[bucket].For(in _customContext), NoCascade);
@@ -475,7 +495,8 @@ public sealed partial class ReferenceRenderer3D
         if (_scene.CustomGeometry.Count > 0)
         {
             foreach (var custom in _scene.CustomGeometry)
-                custom.DrawForward(cmd, in _customContext);
+                if (InVisBuffer(custom)) custom.DrawRestForward(cmd, in _customContext);
+                else custom.DrawForward(cmd, in _customContext);
         }
         cmd.EndPass();
     }

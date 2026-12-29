@@ -43,7 +43,19 @@ struct PtRestirInfo
 [[vk::binding(14, 0)]] ConstantBuffer<PtRestirInfo> Restir;
 [[vk::binding(15, 0)]] StructuredBuffer<RtGiReservoir> PrevReservoirs;
 [[vk::binding(16, 0)]] RWStructuredBuffer<RtGiReservoir> OutReservoirs;
-[[vk::binding(17, 0)]] Sampler2D PrevDepthNormalTex;
+[[vk::binding(17, 0)]] Texture2D<uint2> PrevDepthNormalTex;
+
+// SHaRC Phase 2 path-driven back-propagation deposit buffers (disabled for AveragedPaths via SharcDeposit = false).
+// CellData stays strictly read-only via Frame.RtCacheCellAddr throughout this dispatch.
+[SpecializationConstant] const bool SharcDeposit = false;
+[[vk::binding(18, 0)]] RWStructuredBuffer<uint> HashKeyLo;
+[[vk::binding(19, 0)]] RWStructuredBuffer<uint> HashKeyHi;
+[[vk::binding(20, 0)]] RWStructuredBuffer<uint2> CellCoords;
+[[vk::binding(21, 0)]] RWStructuredBuffer<uint> CellLastUsed;
+[[vk::binding(22, 0)]] RWStructuredBuffer<SharcAccumUint4> AccumBounce;
+[[vk::binding(23, 0)]] RWStructuredBuffer<SharcAccumUint4> AccumDirect;
+[[vk::binding(24, 0)]] RWStructuredBuffer<SharcAccumInt4> AccumGuides;
+[[vk::binding(25, 0)]] RWStructuredBuffer<SharcAccumInt4> AccumGradients;
 
 // As in r3d_rt_final_gather.
 [SpecializationConstant] const bool UseShadowMap = false;
@@ -53,6 +65,20 @@ static const float SecondaryMaxRadiance = 6.0; // tames rare 2nd-bounce flashlig
 static const float MaxGlow = 10.0;
 static const uint FlagFoliage = 1u;
 static const uint FlagReusable = 2u;
+static const uint MaxSharcVerts = 4u;
+
+struct SharcVertex
+{
+    float3 WorldPos;
+    float3 Normal;        // surface normal of the side the outgoing ray left from
+    float3 OutDir;        // outgoing ray direction
+    float3 Direct;        // outgoing direct radiance toward the previous vertex (unclamped up to MaxRayRadiance)
+    float3 ScatterWeight; // throughput multiplier from next vertex's outgoing radiance to this vertex's outgoing radiance
+    float3 SegmentAtten;  // glass transmission attenuation along the segment leaving this vertex
+    float3 DirectIrrad;   // unmodulated direct irradiance / pi (valid when Flags bit 1 is set)
+    float  IrradWeight;   // up / (pi * pdf) for unbiased guided irradiance / pi deposit
+    uint   Flags;         // bit 0: CanDepositBounce, bit 1: HasDirect, bit 2: IsTlasOwned, bit 3: SkipIfTlasOwned
+};
 
 struct PathPush
 {
@@ -68,8 +94,19 @@ struct PathPush
     float CacheSamples; // how many samples make a cell settled
     float Blend;        // how much of the picture this frame replaces: below 1 it averages frames, for a still camera
     float GuideChance;  // how many of the rays prefer the directions that the cache's cells got their light from
+    uint  SharcFlags;   // bit 0: Guides, bit 1: Gradients, bit 2: DiscreteToggle, bit 3: TightStride (1-in-4), bit 4: DropStale
+    float DeltaTime;
 };
 [[vk::push_constant]] ConstantBuffer<PathPush> Push;
+
+float3 ClampPathRadiance(float3 rad)
+{
+    if (any(isnan(rad)) || any(isinf(rad)))
+        return float3(0.0);
+    rad = max(rad, float3(0.0));
+    float luma = RtLuminance(rad);
+    return luma > MaxRayRadiance ? rad * (MaxRayRadiance * rcp(luma)) : rad;
+}
 
 float PathRand01(inout uint state)
 {
@@ -99,7 +136,10 @@ bool CachedDirect(uint slot, out float3 light)
 
 // Traces one multi-bounce path, returning outgoing radiance along the initial ray, its first hit distance, and the
 // reconnection vertex (hit 1 if diffuse/rough and >= 0.15 m away, or sky miss).
-float3 TracePath(float3 origin, float3 rayDir, float3 camPos, inout uint random,
+// When SharcDeposit && doDeposit, records up to MaxSharcVerts path vertices and back-propagates unbiased bounce
+// radiance + direct light + guiding/gradient deposits into the SHaRC frame accumulators on termination.
+float3 TracePath(float3 primaryPos, float3 primaryN, bool primaryFoliage, float primaryIrradWeight, bool doDeposit,
+    float3 origin, float3 rayDir, float3 camPos, float viewDist, inout uint random,
     out float firstT, out float3 rcPos, out float3 rcNormal, out bool rcReusable)
 {
     float3 light = float3(0.0);
@@ -111,6 +151,48 @@ float3 TracePath(float3 origin, float3 rayDir, float3 camPos, inout uint random,
     bool recordedFirst = false;
     bool hitGlassBeforeFirst = false;
     uint glassPasses = 0u;
+    float pixelAngle = 2.0 / max(Frame.ScreenProj.y * Frame.ScreenProj.w, 1.0);
+    float coneWidth = pixelAngle * viewDist;
+    float coneSpread = pixelAngle + 0.25;
+
+    bool deposit = SharcDeposit && doDeposit;
+    // Update paths must trace past hit 1 whenever the cache is active so bounce-1 surfaces (including off-screen
+    // walls behind the camera) keep receiving fresh multi-bounce deposits and never freeze at a stale frame-1 value.
+    uint effCacheFrom = (deposit && Push.CacheFrom <= Push.MaxHits) ? max(Push.CacheFrom, 2u) : Push.CacheFrom;
+    bool dropStale = (Push.SharcFlags & 16u) != 0u && Changes.Count.x > 0u;
+    bool forceCoarse = (Push.SharcFlags & 4u) != 0u;
+
+    SharcVertex verts[MaxSharcVerts];
+    uint vertCount = 0u;
+    bool overflowed = false;
+    float3 tailRadiance = float3(0.0);
+    float3 tailThrough = float3(1.0);
+    float3 tailLight = float3(0.0);
+
+    if (deposit)
+    {
+        SharcVertex v0;
+        v0.WorldPos = primaryPos;
+        v0.Normal = primaryN;
+        v0.OutDir = rayDir;
+        v0.Direct = float3(0.0);
+        v0.ScatterWeight = float3(1.0);
+        v0.SegmentAtten = float3(1.0);
+        v0.DirectIrrad = float3(0.0);
+        if (CacheDirectLight && Push.RecordCount > 0u)
+        {
+            v0.DirectIrrad = ClampPathRadiance(EvaluateDirectHitRadianceWithShadowMap<1>(
+                MakeRtCellSurface(primaryPos, primaryN, primaryFoliage), -primaryN,
+                Frame, SceneTlas, RtRecords, Push.RecordCount,
+                Materials, LightBounds, LightShades, LightGrid, ShadowMap, UseShadowMap));
+        }
+        v0.IrradWeight = primaryIrradWeight;
+        v0.Flags = 1u
+            | (CacheDirectLight ? 2u : 0u)
+            | (!primaryFoliage ? 4u : 8u);
+        verts[0] = v0;
+        vertCount = 1u;
+    }
 
     [loop]
     for (uint hitIndex = 1u; hitIndex <= Push.MaxHits; hitIndex++)
@@ -124,17 +206,25 @@ float3 TracePath(float3 origin, float3 rayDir, float3 camPos, inout uint random,
                 SceneTlas, RtRecords, Push.RecordCount, Materials,
                 origin, rayDir, tMin, Push.RayTMax, RT_MASK_ALL, found, rayFlags))
         {
-            light += through * EvaluateRtSkyMiss(rayDir, Frame, SkyLut, Push.AtmosphereEnabled != 0u, false);
+            float3 skyRad = EvaluateRtSkyMiss(rayDir, Frame, SkyLut, Push.AtmosphereEnabled != 0u, false);
+            light += through * skyRad;
             if (!recordedFirst)
             {
                 rcPos = origin + rayDir * Push.RayTMax;
                 rcNormal = -rayDir;
                 rcReusable = !hitGlassBeforeFirst;
             }
+            if (deposit)
+            {
+                float3 clampedSky = ClampPathRadiance(skyRad);
+                if (overflowed) tailLight += tailThrough * clampedSky;
+                else tailRadiance = clampedSky;
+            }
             break;
         }
 
-        RtHitSurface hit = FetchHitSurface(RtRecords[found.RecordIndex], found, Materials);
+        coneWidth += found.T * coneSpread;
+        RtHitSurface hit = FetchHitSurface(RtRecords[found.RecordIndex], found, Materials, coneWidth, hitIndex == 1u);
         hit.Emissive = min(hit.Emissive, float3(MaxGlow));
         float3 geoN = dot(hit.GeoNormal, rayDir) > 0.0 ? -hit.GeoNormal : hit.GeoNormal;
         float3 hitN = dot(hit.Normal, geoN) < 0.0 ? -hit.Normal : hit.Normal;
@@ -154,6 +244,11 @@ float3 TracePath(float3 origin, float3 rayDir, float3 camPos, inout uint random,
             else
             {
                 through *= hit.TransmissionAlbedo;
+                if (deposit)
+                {
+                    if (overflowed) tailThrough *= hit.TransmissionAlbedo;
+                    else if (vertCount > 0u) verts[vertCount - 1u].SegmentAtten *= hit.TransmissionAlbedo;
+                }
                 origin = hit.WorldPos - geoN * 0.01;
             }
             glassPasses++;
@@ -176,21 +271,54 @@ float3 TracePath(float3 origin, float3 rayDir, float3 camPos, inout uint random,
         float3 back = thin ? hit.TransmissionAlbedo : float3(0.0);
         bool metallic = hit.Metallic > 0.25;
 
+        bool stale = dropStale && RtLightChangeFrames(Changes, hit.WorldPos, 8.0, max(Push.DeltaTime, 1e-4)) <= 1.05;
+
         float3 cachedLight, directLight;
         float samples, backSamples = 0.0;
         uint slot, backSlot = 0xFFFFFFFFu;
         bool settled = CachedBounce(hit.WorldPos, hitN, camPos, cachedLight, samples, slot);
+        if (stale)
+        {
+            cachedLight = float3(0.0);
+            settled = false;
+        }
         // Diffuse cache holds irradiance/pi; on metals this approximates multi-bounce tail on the final hit.
         float3 bounce = cachedLight * (metallic ? hit.Albedo : diffuseAlbedo);
-        // Metals reflect direct light specularly (not captured by diffuse direct cache), so evaluate exact BRDF on metals.
-        bool cached = CacheDirectLight && !metallic && !RtLightChangeNear(Changes, hit.WorldPos, 0.5) && CachedDirect(slot, directLight);
-        float3 direct = cached ? hit.Emissive + directLight * diffuseAlbedo : float3(0.0);
+
+        // On deposit paths, evaluate fresh direct irradiance on diffuse opaque hits so AccumDirect keeps refreshing.
+        float3 directIrrad = float3(0.0);
+        bool hasDirect = false;
+        bool cached = false;
+        float3 direct = float3(0.0);
+
+        if (deposit && CacheDirectLight && !thin && !metallic)
+        {
+            directIrrad = ClampPathRadiance(EvaluateDirectHitRadianceWithShadowMap<1>(
+                MakeRtCellSurface(hit.WorldPos, hitN, RtIsTree(hit.Kind)), -hitN,
+                Frame, SceneTlas, RtRecords, Push.RecordCount,
+                Materials, LightBounds, LightShades, LightGrid, ShadowMap, UseShadowMap));
+            direct = hit.Emissive + directIrrad * diffuseAlbedo;
+            hasDirect = true;
+            cached = true;
+        }
+        else if (!deposit && !stale)
+        {
+            // Metals reflect direct light specularly (not captured by diffuse direct cache), so evaluate exact BRDF on metals.
+            cached = CacheDirectLight && !metallic && !RtLightChangeNear(Changes, hit.WorldPos, 0.5) && CachedDirect(slot, directLight);
+            direct = cached ? hit.Emissive + directLight * diffuseAlbedo : float3(0.0);
+        }
+
         if (thin)
         {
-            CachedBounce(hit.WorldPos, -hitN, camPos, cachedLight, backSamples, backSlot);
-            bounce += cachedLight * back;
-            cached = cached && CachedDirect(backSlot, directLight);
-            if (cached) direct += directLight * back;
+            float3 backCachedLight;
+            CachedBounce(hit.WorldPos, -hitN, camPos, backCachedLight, backSamples, backSlot);
+            if (!stale)
+                bounce += backCachedLight * back;
+            if (!deposit && cached)
+            {
+                cached = CachedDirect(backSlot, directLight);
+                if (cached) direct += directLight * back;
+            }
         }
         if (!cached)
         {
@@ -208,13 +336,29 @@ float3 TracePath(float3 origin, float3 rayDir, float3 camPos, inout uint random,
 
         // From closer than a cell is wide, its one value for the whole cell shows: under furniture, in corners, far away.
         // Smooth metallic surfaces bounce instead of terminating into the diffuse cache early.
-        settled = settled && !(metallic && hit.Roughness < 0.5) && hitIndex >= Push.CacheFrom && samples >= Push.CacheSamples
+        settled = settled && !(metallic && hit.Roughness < 0.5) && hitIndex >= effCacheFrom && samples >= Push.CacheSamples
             && found.T > RtCacheCellSize(RtCacheComputeLod(length(hit.WorldPos - camPos)));
         bool last = hitIndex == Push.MaxHits;
         if (settled || last)
         {
+            float3 termBounce = (settled || Push.CacheFrom <= Push.MaxHits) ? bounce : float3(0.0);
             // The last hit takes what the cache has, settled or not.
             if (settled || Push.CacheFrom <= Push.MaxHits) light += through * bounce;
+            if (deposit)
+            {
+                if (CacheDirectLight && hasDirect)
+                {
+                    SharcDepositVertex(
+                        HashKeyLo, HashKeyHi, CellCoords, CellLastUsed,
+                        AccumBounce, AccumDirect, AccumGuides, AccumGradients,
+                        hit.WorldPos, hitN, camPos, Push.FrameIndex,
+                        float3(0.0), false, float3(0.0), directIrrad, true,
+                        SHARC_CELL_FLAG_TLAS, false, false, true, forceCoarse, false);
+                }
+                float3 termOut = ClampPathRadiance(direct + termBounce);
+                if (overflowed) tailLight += tailThrough * termOut;
+                else tailRadiance = termOut;
+            }
             break;
         }
 
@@ -227,37 +371,174 @@ float3 TracePath(float3 origin, float3 rayDir, float3 camPos, inout uint random,
         float metalLuma = RtLuminance(mirrored);
         float totalLuma = metalLuma + frontLuma + backLuma;
         float metalChance = metallic && totalLuma > 1e-6 ? metalLuma / totalLuma : 0.0;
+        float3 scatterWeight = float3(0.0);
+        float irradW = 1.0;
+        bool canDepositBounce = false;
+        float3 depNormal = hitN;
+        float3 nextRayDir = rayDir;
+        bool sampleValid = true;
+
         if (metallic && PathRand01(random) < metalChance)
         {
             float3 nextDir, weight;
-            if (!SampleRtMetal(hit, hitN, geoN, -rayDir, float2(PathRand01(random), PathRand01(random)), nextDir, weight)) break;
-            through *= weight / metalChance;
-            rayDir = nextDir;
-            origin = hit.WorldPos + geoN * 0.02;
+            if (!SampleRtMetal(hit, hitN, geoN, -rayDir, float2(PathRand01(random), PathRand01(random)), nextDir, weight))
+            {
+                sampleValid = false;
+            }
+            else
+            {
+                scatterWeight = weight / metalChance;
+                nextRayDir = nextDir;
+                origin = hit.WorldPos + geoN * 0.02;
+                coneSpread = min(coneSpread + 0.25 * hit.Roughness * hit.Roughness, 1.0);
+            }
         }
         else
         {
-            if (frontLuma + backLuma <= 1e-6) break;
-            float frontChance = frontLuma / (frontLuma + backLuma);
-            bool goFront = PathRand01(random) < frontChance;
-            float side = goFront ? 1.0 : -1.0;
-            float3 nextN = hitN * side;
-            RtGuide guide = CellGuide(goFront ? slot : backSlot, goFront ? samples : backSamples);
-            rayDir = guide.Direction(nextN, float2(PathRand01(random), PathRand01(random)));
-            float up = dot(rayDir, nextN);
-            if (up <= 1e-4) break;
-            through *= (goFront ? front / frontChance : back / (1.0 - frontChance)) / (1.0 - metalChance) * (up / (RtPi * guide.Density(nextN, rayDir)));
-            // A normal map can send it into the surface; the mirrored direction keeps its light.
-            float above = dot(rayDir, geoN) * side;
-            if (above < 0.0) rayDir -= geoN * (2.0 * above * side);
-            origin = hit.WorldPos + geoN * (side * 0.02);
+            if (frontLuma + backLuma <= 1e-6)
+            {
+                sampleValid = false;
+            }
+            else
+            {
+                float frontChance = frontLuma / (frontLuma + backLuma);
+                bool goFront = PathRand01(random) < frontChance;
+                float side = goFront ? 1.0 : -1.0;
+                float3 nextN = hitN * side;
+                RtGuide guide = CellGuide(goFront ? slot : backSlot, goFront ? samples : backSamples);
+                nextRayDir = guide.Direction(nextN, float2(PathRand01(random), PathRand01(random)));
+                float up = dot(nextRayDir, nextN);
+                if (up <= 1e-4)
+                {
+                    sampleValid = false;
+                }
+                else
+                {
+                    irradW = up / (RtPi * max(guide.Density(nextN, nextRayDir), 1e-6));
+                    scatterWeight = (goFront ? front / frontChance : back / (1.0 - frontChance)) / (1.0 - metalChance) * irradW;
+                    canDepositBounce = true;
+                    depNormal = nextN;
+                    // A normal map can send it into the surface; the mirrored direction keeps its light.
+                    float above = dot(nextRayDir, geoN) * side;
+                    if (above < 0.0) nextRayDir -= geoN * (2.0 * above * side);
+                    origin = hit.WorldPos + geoN * (side * 0.02);
+                    coneSpread = min(coneSpread + 0.25, 1.0);
+                }
+            }
         }
+
+        if (!sampleValid)
+        {
+            if (deposit)
+            {
+                if (CacheDirectLight && hasDirect)
+                {
+                    SharcDepositVertex(
+                        HashKeyLo, HashKeyHi, CellCoords, CellLastUsed,
+                        AccumBounce, AccumDirect, AccumGuides, AccumGradients,
+                        hit.WorldPos, hitN, camPos, Push.FrameIndex,
+                        float3(0.0), false, float3(0.0), directIrrad, true,
+                        SHARC_CELL_FLAG_TLAS, false, false, true, forceCoarse, false);
+                }
+                float3 directClamped = ClampPathRadiance(direct);
+                if (overflowed) tailLight += tailThrough * directClamped;
+                else tailRadiance = directClamped;
+            }
+            break;
+        }
+
+        through *= scatterWeight;
+        rayDir = nextRayDir;
 
         if (hitIndex >= 2u)
         {
             float keep = clamp(RtLuminance(through), 0.05, 1.0);
-            if (PathRand01(random) >= keep) break;
+            if (PathRand01(random) >= keep)
+            {
+                if (deposit)
+                {
+                    if (CacheDirectLight && hasDirect)
+                    {
+                        SharcDepositVertex(
+                            HashKeyLo, HashKeyHi, CellCoords, CellLastUsed,
+                            AccumBounce, AccumDirect, AccumGuides, AccumGradients,
+                            hit.WorldPos, hitN, camPos, Push.FrameIndex,
+                            float3(0.0), false, float3(0.0), directIrrad, true,
+                            SHARC_CELL_FLAG_TLAS, false, false, true, forceCoarse, false);
+                    }
+                    float3 directClamped = ClampPathRadiance(direct);
+                    if (overflowed) tailLight += tailThrough * directClamped;
+                    else tailRadiance = directClamped;
+                }
+                break;
+            }
             through /= keep;
+            scatterWeight /= keep;
+        }
+
+        if (deposit)
+        {
+            float3 directClamped = ClampPathRadiance(direct);
+            if (!overflowed && vertCount < MaxSharcVerts)
+            {
+                SharcVertex v;
+                v.WorldPos = hit.WorldPos;
+                v.Normal = depNormal;
+                v.OutDir = rayDir;
+                v.Direct = directClamped;
+                v.ScatterWeight = scatterWeight;
+                v.SegmentAtten = float3(1.0);
+                v.DirectIrrad = directIrrad;
+                v.IrradWeight = irradW;
+                v.Flags = (canDepositBounce ? 1u : 0u) | (hasDirect ? 2u : 0u) | 4u;
+                verts[vertCount] = v;
+                vertCount++;
+            }
+            else if (!overflowed)
+            {
+                overflowed = true;
+                tailLight = directClamped;
+                tailThrough = scatterWeight;
+            }
+            else
+            {
+                tailLight += tailThrough * directClamped;
+                tailThrough *= scatterWeight;
+            }
+        }
+    }
+
+    if (deposit && vertCount > 0u)
+    {
+        float3 incoming = overflowed ? ClampPathRadiance(tailLight) : tailRadiance;
+        bool doGuides = (Push.SharcFlags & 1u) != 0u;
+        bool doGradients = (Push.SharcFlags & 2u) != 0u;
+
+        [loop]
+        for (int i = int(vertCount) - 1; i >= 0; i--)
+        {
+            SharcVertex v = verts[i];
+            incoming *= v.SegmentAtten;
+
+            bool canBounce = (v.Flags & 1u) != 0u;
+            bool hasDirect = (v.Flags & 2u) != 0u;
+            uint cellFlags = (v.Flags & 4u) != 0u ? SHARC_CELL_FLAG_TLAS : 0u;
+            bool skipIfTlas = (v.Flags & 8u) != 0u;
+
+            if (canBounce || (CacheDirectLight && hasDirect))
+            {
+                float3 depBounce = ClampPathRadiance(incoming * v.IrradWeight);
+                SharcDepositVertex(
+                    HashKeyLo, HashKeyHi, CellCoords, CellLastUsed,
+                    AccumBounce, AccumDirect, AccumGuides, AccumGradients,
+                    v.WorldPos, v.Normal, camPos, Push.FrameIndex,
+                    depBounce, canBounce, v.OutDir, v.DirectIrrad, hasDirect,
+                    cellFlags, doGuides, doGradients, CacheDirectLight,
+                    forceCoarse, skipIfTlas);
+            }
+
+            if (i > 0)
+                incoming = ClampPathRadiance(v.Direct + v.ScatterWeight * incoming);
         }
     }
 
@@ -295,25 +576,30 @@ RtGiReservoir TemporalCombine(uint2 px, float3 p, float3 origin, float3 n, bool 
 
     if (Restir.HistoryValid != 0u && clip.w > 1e-5 && all(q >= 0) && all(q < int2(Push.Size)))
     {
-        float4 dn = PrevDepthNormalTex.Load(int3(q, 0));
-        float3 before = RtGatherWorldPos(q, dn.w, Push.Size, Restir.PrevInvViewProj);
-        float3 moved = before - p;
-        if (dn.w > 1e-6 && dot(dn.xyz, n) > 0.9 && abs(dot(moved, n)) < max(0.08, 0.02 * viewDist)
-            && length(moved) < max(0.45, 0.08 * viewDist))
+        uint2 dn = PrevDepthNormalTex.Load(int3(q, 0));
+        float prevDepth = asfloat(dn.y);
+        if (prevDepth > 1e-6)
         {
-            RtGiReservoir stored = PrevReservoirs[uint(q.y) * Push.Size.x + uint(q.x)];
-            RtGiSample s = UnpackReservoir(stored);
-            float changeCap = RtLightChangeFrames(Changes, p, 8.0, Restir.DeltaTime);
-            // Drop temporal reservoir right at a lamp jump, then ramp smoothly so frames after the toggle accumulate immediately.
-            mt = changeCap <= 1.05 ? 0.0 : min(s.Count, min(foliage ? 3.0 : Restir.MaxCount, changeCap - 1.0));
-            prevReusable = (stored.Foliage & FlagReusable) != 0u;
-            // Also with a sample that can't be moved here: the weights of the two have to add up to 1 whatever was found before.
-            if (mt > 0.0)
+            float3 prevN = UnpackRtNormal(dn.x);
+            float3 before = RtGatherWorldPos(q, prevDepth, Push.Size, Restir.PrevInvViewProj);
+            float3 moved = before - p;
+            if (dot(prevN, n) > 0.9 && abs(dot(moved, n)) < max(0.08, 0.02 * viewDist)
+                && length(moved) < max(0.45, 0.08 * viewDist))
             {
-                prevSample = s;
-                prevOrigin = RtGatherOrigin(before, dn.xyz, Restir.PrevCameraPos.xyz, (stored.Foliage & FlagFoliage) != 0u);
-                prevNormal = dn.xyz;
-                hasPrev = true;
+                RtGiReservoir stored = PrevReservoirs[uint(q.y) * Push.Size.x + uint(q.x)];
+                RtGiSample s = UnpackReservoir(stored);
+                float changeCap = RtLightChangeFrames(Changes, p, 8.0, Restir.DeltaTime);
+                // Drop temporal reservoir right at a lamp jump, then ramp smoothly so frames after the toggle accumulate immediately.
+                mt = changeCap <= 1.05 ? 0.0 : min(s.Count, min(foliage ? 3.0 : Restir.MaxCount, changeCap - 1.0));
+                prevReusable = (stored.Foliage & FlagReusable) != 0u;
+                // Also with a sample that can't be moved here: the weights of the two have to add up to 1 whatever was found before.
+                if (mt > 0.0)
+                {
+                    prevSample = s;
+                    prevOrigin = RtGatherOrigin(before, prevN, Restir.PrevCameraPos.xyz, (stored.Foliage & FlagFoliage) != 0u);
+                    prevNormal = prevN;
+                    hasPrev = true;
+                }
             }
         }
     }
@@ -398,17 +684,40 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     float3 worldPos = RtGatherWorldPos(px, depth, Push.Size, Push.InvViewProj);
     float3 camPos = Frame.CameraPosNear.xyz;
     float viewDist = length(worldPos - camPos);
-    // Further away the lit shaders read the cache instead.
+
+    bool isUpdatePixel = SharcDeposit && SharcIsUpdatePixel(tid.xy, Push.FrameIndex, (Push.SharcFlags & 8u) != 0u ? 1u : 0u);
+    float3 origin = RtGatherOrigin(worldPos, N, camPos, isFoliage);
+    // For everything after the first ray, whose directions have to cover the hemisphere evenly instead.
+    uint random = RtCacheHashMix(tid.x + tid.y * 8192u + Push.FrameIndex * 67108864u) ^ (Push.FrameIndex * 2654435769u);
+
+    // Further away the lit shaders read the cache instead; update pixels still trace 1 path out to RT_CACHE_FADE_END
+    // to keep distant LOD 3..5 voxels populated.
     if (viewDist > Frame.RtFgFadeEnd + 3.0)
     {
         OutLight[tid.xy] = float4(0.0, 0.0, 0.0, Push.RayTMax);
+        if (isUpdatePixel && viewDist <= RT_CACHE_FADE_END + 4.0)
+        {
+            float3 ownLight;
+            float ownSamples;
+            uint ownSlot;
+            CachedBounce(worldPos, N, camPos, ownLight, ownSamples, ownSlot);
+            RtGuide farGuide = CellGuide(ownSlot, ownSamples);
+            float2 xi = RtGatherNoise(tid.xy, Push.FrameIndex);
+            float3 rayDir = farGuide.Direction(N, xi);
+            float up = dot(rayDir, N);
+            if (up > 1e-4)
+            {
+                float invPdf = rcp(max(farGuide.Density(N, rayDir), 1e-6));
+                float firstT;
+                float3 rcPos, rcNormal;
+                bool rcReusable;
+                TracePath(worldPos, N, isFoliage, up * rcp(RtPi) * invPdf, true,
+                    origin, rayDir, camPos, viewDist, random, firstT, rcPos, rcNormal, rcReusable);
+            }
+        }
         return;
     }
 
-    float3 origin = RtGatherOrigin(worldPos, N, camPos, isFoliage);
-
-    // For everything after the first ray, whose directions have to cover the hemisphere evenly instead.
-    uint random = RtCacheHashMix(tid.x + tid.y * 8192u + Push.FrameIndex * 67108864u) ^ (Push.FrameIndex * 2654435769u);
     float3 ownLight;
     float ownSamples;
     uint ownSlot;
@@ -436,10 +745,16 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
         float invPdf = 0.0;
         if (up > 1e-4)
         {
-            rawRad = TracePath(origin, rayDir, camPos, random, firstT, rcPos, rcNormal, rcReusable);
             invPdf = rcp(max(guide.Density(N, rayDir), 1e-6));
+            float irradWeight0 = up * rcp(RtPi) * invPdf;
+            rawRad = TracePath(worldPos, N, isFoliage, irradWeight0, isUpdatePixel && path == 0u,
+                origin, rayDir, camPos, viewDist, random, firstT, rcPos, rcNormal, rcReusable);
+            sum += float4(rawRad * irradWeight0, firstT);
         }
-        sum += float4(rawRad * (up * rcp(RtPi) * invPdf), firstT);
+        else
+        {
+            sum += float4(0.0, 0.0, 0.0, firstT);
+        }
 
         if (KeepSamples)
         {

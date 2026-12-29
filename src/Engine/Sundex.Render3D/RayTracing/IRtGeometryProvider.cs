@@ -74,10 +74,11 @@ public sealed class RtInstanceCollector
     }
 
     /// <summary>Appends a single-geometry TLAS instance and its corresponding <see cref="RtGeometryRecord" />.</summary>
-    public void AddInstance(TlasInstanceData instance, in RtGeometryRecord record, Vector2 lightLean = default)
+    public void AddInstance(TlasInstanceData instance, in RtGeometryRecord record, Vector2 lightLean = default,
+        bool includeInLightTlas = true)
     {
         ReadOnlySpan<RtGeometryRecord> single = MemoryMarshal.CreateReadOnlySpan(in record, 1);
-        AddInstance(instance, single, lightLean);
+        AddInstance(instance, single, lightLean, includeInLightTlas);
     }
 
     /// <summary>
@@ -87,7 +88,8 @@ public sealed class RtInstanceCollector
     ///     <paramref name="lightLean" /> is how far the lights' shadow rays see it lean along x and z, per meter of height.
     ///     Bounced light keeps it upright, as its cache would pulse along with a swaying scene.
     /// </summary>
-    public void AddInstance(TlasInstanceData instance, ReadOnlySpan<RtGeometryRecord> records, Vector2 lightLean = default)
+    public void AddInstance(TlasInstanceData instance, ReadOnlySpan<RtGeometryRecord> records, Vector2 lightLean = default,
+        bool includeInLightTlas = true)
     {
         if (records.IsEmpty)
             throw new ArgumentException("At least one RtGeometryRecord is required per TLAS instance.", nameof(records));
@@ -102,7 +104,7 @@ public sealed class RtInstanceCollector
         instance.CustomIndexAndMask = TlasInstanceData.PackCustomIndexAndMask(recordBase, mask);
 
         if ((mask & RtRayMask.Bounces) != 0) _instances.Add(instance);
-        if ((mask & RtRayMask.LightShadows) != 0)
+        if (includeInLightTlas && (mask & RtRayMask.LightShadows) != 0)
         {
             instance.Row0 += lightLean.X * (instance.Row1 with { W = 0f });
             instance.Row2 += lightLean.Y * (instance.Row1 with { W = 0f });

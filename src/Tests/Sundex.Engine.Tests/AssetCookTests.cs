@@ -339,4 +339,99 @@ public class AssetCookTests
             try { tempDir.Delete(recursive: true); } catch { }
         }
     }
+
+    [Fact]
+    public void TextureCooker_SrgbMips_PreserveLinearEnergy()
+    {
+        var rgba = new byte[16 * 16 * 4];
+        for (var y = 0; y < 16; y++)
+        for (var x = 0; x < 16; x++)
+        {
+            var i = (y * 16 + x) * 4;
+            var bright = ((x + y) & 1) == 0 ? (byte)255 : (byte)0;
+            rgba[i + 0] = bright;
+            rgba[i + 1] = bright;
+            rgba[i + 2] = bright;
+            rgba[i + 3] = bright;
+        }
+
+        var ktx = TextureCooker.CookRgba8(rgba, 16, 16, srgb: true, isNormalMap: false, compression: TextureCompression.None);
+        var topMip = ktx.MipLevels[^1];
+        // Linear 0.5 encodes to ~188 in sRGB (naive sRGB box averaging would yield 128); alpha stays linear (~128).
+        Assert.InRange(topMip[0], 180, 196);
+        Assert.InRange(topMip[1], 180, 196);
+        Assert.InRange(topMip[2], 180, 196);
+        Assert.InRange(topMip[3], 122, 134);
+    }
+
+    [Fact]
+    public void TextureCooker_NormalMips_RenormalizeTangentVectors()
+    {
+        var rgba = new byte[8 * 8 * 4];
+        for (var y = 0; y < 8; y++)
+        for (var x = 0; x < 8; x++)
+        {
+            var i = (y * 8 + x) * 4;
+            // Alternate (+0.8, 0, +0.6) and (0, +0.8, +0.6); unnormalized average has length sqrt(0.16 + 0.16 + 0.36) = 0.825.
+            // Renormalized average has x = y = 0.4 / 0.8246 = 0.485 -> byte ~189 (vs unnormalized ~178).
+            var first = ((x + y) & 1) == 0;
+            rgba[i + 0] = first ? (byte)230 : (byte)128;
+            rgba[i + 1] = first ? (byte)128 : (byte)230;
+            rgba[i + 2] = 204;
+            rgba[i + 3] = 255;
+        }
+
+        var ktx = TextureCooker.CookRgba8(rgba, 8, 8, srgb: false, isNormalMap: true, compression: TextureCompression.None);
+        var mip1 = ktx.MipLevels[1];
+        var nx = mip1[0] * (2f / 255f) - 1f;
+        var ny = mip1[1] * (2f / 255f) - 1f;
+        var nz = mip1[2] * (2f / 255f) - 1f;
+        var len = MathF.Sqrt(nx * nx + ny * ny + nz * nz);
+        Assert.InRange(len, 0.98f, 1.02f);
+        Assert.True(nx > 0.45f && ny > 0.45f, $"Expected renormalized XY > 0.45, got ({nx:F3}, {ny:F3}).");
+    }
+
+    [Fact]
+    public void TextureCooker_Remip_PreservesMip0_AndUpgradesMips()
+    {
+        var rgba = new byte[16 * 16 * 4];
+        for (var y = 0; y < 16; y++)
+        for (var x = 0; x < 16; x++)
+        {
+            var i = (y * 16 + x) * 4;
+            var bright = ((x + y) & 1) == 0 ? (byte)255 : (byte)0;
+            rgba[i + 0] = bright;
+            rgba[i + 1] = bright;
+            rgba[i + 2] = bright;
+            rgba[i + 3] = 255;
+        }
+
+        var srgbKtx = TextureCooker.CookRgba8(rgba, 16, 16, srgb: true, isNormalMap: false);
+        // Simulate an older cooked texture with darkened sRGB mip levels.
+        srgbKtx.MipLevels[^1] = BlockCompressor.CompressBc7Mode6([128, 128, 128, 255], 1, 1);
+        var remipped = TextureCooker.Remip(srgbKtx);
+        Assert.NotNull(remipped);
+        Assert.Equal(srgbKtx.MipLevels[0], remipped!.MipLevels[0]);
+        Assert.True(BlockCompressor.TryDecompressBc7Mode6(remipped.MipLevels[^1], 1, 1, out var topRgba));
+        Assert.InRange(topRgba[0], 175, 198);
+
+        var normRgba = new byte[8 * 8 * 4];
+        for (var y = 0; y < 8; y++)
+        for (var x = 0; x < 8; x++)
+        {
+            var i = (y * 8 + x) * 4;
+            var first = ((x + y) & 1) == 0;
+            normRgba[i + 0] = first ? (byte)230 : (byte)128;
+            normRgba[i + 1] = first ? (byte)128 : (byte)230;
+            normRgba[i + 2] = 204;
+            normRgba[i + 3] = 255;
+        }
+
+        var bc5 = TextureCooker.CookRgba8(normRgba, 8, 8, srgb: false, isNormalMap: true);
+        var remippedNorm = TextureCooker.Remip(bc5);
+        Assert.NotNull(remippedNorm);
+        Assert.Equal(bc5.MipLevels[0], remippedNorm!.MipLevels[0]);
+        var mip1 = BlockCompressor.DecompressBc5(remippedNorm.MipLevels[1], 4, 4);
+        Assert.True(mip1[0] > 180 && mip1[1] > 180, $"Expected renormalized BC5 mip1 > 180, got ({mip1[0]}, {mip1[1]}).");
+    }
 }

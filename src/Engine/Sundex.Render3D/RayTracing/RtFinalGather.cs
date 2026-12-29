@@ -23,6 +23,7 @@ public sealed class RtFinalGather : IDisposable
     private readonly ComputePipeline _reusePipeline;
     private readonly ComputePipeline _temporalPipeline;
     private readonly ComputePipeline _atrousPipeline;
+    private readonly ComputePipeline _atrousIndirectPipeline;
     private readonly ComputePipeline _stabilizePipeline;
     private readonly ComputePipeline _upsamplePipeline;
 
@@ -58,11 +59,13 @@ public sealed class RtFinalGather : IDisposable
 
     internal RtFinalGather(Render3DShaders shaders)
     {
-        _gatherPipelines = RtRadianceCache.CreateBouncePipelines(shaders.RtFinalGather);
-        _keepingGatherPipelines = RtRadianceCache.CreateBouncePipelines(shaders.RtFinalGather, default(ShaderConstants).With("KeepSamples", true));
+        var deposit = default(ShaderConstants).With("SharcDeposit", true);
+        _gatherPipelines = RtRadianceCache.CreateBouncePipelines(shaders.RtFinalGather, deposit);
+        _keepingGatherPipelines = RtRadianceCache.CreateBouncePipelines(shaders.RtFinalGather, deposit.With("KeepSamples", true));
         _reusePipeline = new ComputePipeline(shaders.RtRestirGi) { FixedSubgroupSize = true };
         _temporalPipeline = new ComputePipeline(shaders.RtDenoiseTemporal);
         _atrousPipeline = new ComputePipeline(shaders.RtDenoiseAtrous);
+        _atrousIndirectPipeline = new ComputePipeline(shaders.RtDenoiseAtrous, default(ShaderConstants).With("IndirectTiles", true));
         _stabilizePipeline = new ComputePipeline(shaders.RtDenoiseStabilize);
         _upsamplePipeline = new ComputePipeline(shaders.RtBilateralUpsample);
     }
@@ -118,7 +121,7 @@ public sealed class RtFinalGather : IDisposable
                 Width = fullWidth,
                 Height = fullHeight,
                 Format = TextureFormat.Rgba16Float,
-                Usage = TextureUsage.RenderTarget | TextureUsage.Sampled,
+                Usage = TextureUsage.RenderTarget | TextureUsage.Sampled | TextureUsage.Storage,
                 MipLevels = 1,
                 MipmapMode = MipmapMode.Disabled
             };
@@ -151,7 +154,7 @@ public sealed class RtFinalGather : IDisposable
                 _temporalIndirect[i] = CreateStorageTexture(traceW, traceH, TextureFormat.Rgba16Float);
                 _temporalFast[i] = CreateStorageTexture(traceW, traceH, TextureFormat.Rgba16Float);
                 _temporalMoments[i] = CreateStorageTexture(traceW, traceH, TextureFormat.Rgba16Float);
-                _depthNormal[i] = CreateStorageTexture(traceW, traceH, TextureFormat.Rgba32Float);
+                _depthNormal[i] = CreateStorageTexture(traceW, traceH, TextureFormat.Rg32Uint);
                 _stabilized[i] = CreateStorageTexture(traceW, traceH, TextureFormat.Rgba16Float);
             }
             _atrousPing = CreateStorageTexture(traceW, traceH, TextureFormat.Rgba16Float);
@@ -192,6 +195,7 @@ public sealed class RtFinalGather : IDisposable
         GPUTexture depthTex,
         GPUTexture shadowMap,
         LightChanges lightChanges,
+        RtRadianceCache cache,
         in TFrameData frameData,
         in Matrix4 invViewProj,
         in Matrix4 prevViewProj,
@@ -207,8 +211,14 @@ public sealed class RtFinalGather : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
+        var useDirect = cacheDirectLight && cache.AccumDirect is not null;
+        var useGuides = cache.Guiding && cache.AccumGuides is not null;
+        var useGradients = cache.Gradients && cache.AccumGradients is not null;
+        var tightStride = lightChanges.HasDiscreteToggle || Math.Max(_fullWidth, _fullHeight) < 512;
+        var dropStale = lightChanges.HasDiscreteToggle;
+
         var pipelines = _mode == RtGatherMode.Reuse ? _keepingGatherPipelines : _gatherPipelines;
-        cmd.SetComputePipeline(pipelines[RtRadianceCache.BouncePipeline(useShadowMap, cacheDirectLight)]);
+        cmd.SetComputePipeline(pipelines[RtRadianceCache.BouncePipeline(useShadowMap, useDirect)]);
         cmd.SetAccelerationStructure(0, tlas);
         cmd.SetStorageBuffer(1, records, writable: false);
         cmd.SetStorageBuffer(2, materials, writable: false);
@@ -235,6 +245,14 @@ public sealed class RtFinalGather : IDisposable
         cmd.SetStorageBuffer(14, _reservoirs[_currSlot ^ 1]!, writable: false);
         cmd.SetStorageBuffer(15, _reservoirs[_currSlot]!, writable: true);
         cmd.SetTexture(16, PrevDepthNormal, Sampler.NearestClamp);
+        cmd.SetStorageBuffer(17, cache.HashKeyLo, writable: true);
+        cmd.SetStorageBuffer(18, cache.HashKeyHi, writable: true);
+        cmd.SetStorageBuffer(19, cache.CellCoords, writable: true);
+        cmd.SetStorageBuffer(20, cache.CellLastUsed, writable: true);
+        cmd.SetStorageBuffer(21, cache.AccumBounce, writable: true);
+        cmd.SetStorageBuffer(22, useDirect ? cache.AccumDirect! : cache.DummyBuffer, writable: useDirect);
+        cmd.SetStorageBuffer(23, useGuides ? cache.AccumGuides! : cache.DummyBuffer, writable: useGuides);
+        cmd.SetStorageBuffer(24, useGradients ? cache.AccumGradients! : cache.DummyBuffer, writable: useGradients);
         cmd.PushConstants(new FinalGatherPush
         {
             InvViewProj = invViewProj,
@@ -252,7 +270,13 @@ public sealed class RtFinalGather : IDisposable
                 RtGatherMode.Rays2 => Math.Max(1u + (uint)MathF.Round(darkness), lightChanges.HasDiscreteToggle ? 4u : 1u),
                 RtGatherMode.Reuse => 1u,
                 _ => Math.Max(1u + (uint)MathF.Round(3f * darkness), lightChanges.HasDiscreteToggle ? 4u : 1u)
-            }
+            },
+            SharcFlags = (useGuides ? 1u : 0u)
+                       | (useGradients ? 2u : 0u)
+                       | (lightChanges.HasDiscreteToggle ? 4u : 0u)
+                       | (tightStride ? 8u : 0u)
+                       | (dropStale ? 16u : 0u),
+            DeltaTime = dt
         });
         cmd.Dispatch((_traceWidth + 7) / 8, (_traceHeight + 7) / 8);
     }
@@ -453,11 +477,13 @@ public sealed class RtFinalGather : IDisposable
         in Matrix4 invViewProj,
         Vector4 cameraPosNear,
         uint frameIndex,
-        float exposure)
+        float exposure,
+        GpuBuffer? activeTiles = null)
     {
+        // Step 1 uses 5x5 to fill all intermediate pixels; steps 2 and 4 use 3x3 for continuous coverage at fewer fetches.
         ReadOnlySpan<(uint Step, uint Radius, GPUTexture Src, GPUTexture Dst)> passes =
-            [(1u, 2u, color, _atrousPing!), (2u, 2u, _atrousPing!, _atrousPong!), (4u, 2u, _atrousPong!, _atrousPing!)];
-        Filter(cmd, passes, moments, depthNormal, in invViewProj, cameraPosNear, frameIndex, exposure);
+            [(1u, 2u, color, _atrousPing!), (2u, 1u, _atrousPing!, _atrousPong!), (4u, 1u, _atrousPong!, _atrousPing!)];
+        Filter(cmd, passes, moments, depthNormal, in invViewProj, cameraPosNear, frameIndex, exposure, activeTiles);
         return _atrousPing!;
     }
 
@@ -469,11 +495,13 @@ public sealed class RtFinalGather : IDisposable
         in Matrix4 invViewProj,
         Vector4 cameraPosNear,
         uint frameIndex,
-        float exposure)
+        float exposure,
+        GpuBuffer? activeTiles = null)
     {
         var groupsX = (_traceWidth + 7) / 8;
         var groupsY = (_traceHeight + 7) / 8;
-        cmd.SetComputePipeline(_atrousPipeline);
+        cmd.SetComputePipeline(activeTiles is not null ? _atrousIndirectPipeline : _atrousPipeline);
+        cmd.SetStorageBuffer(6, activeTiles ?? _reservoirs[0]!, writable: false);
         foreach (var (step, radius, src, dst) in passes)
         {
             cmd.SetTexture(2, src, Sampler.NearestClamp);
@@ -494,7 +522,8 @@ public sealed class RtFinalGather : IDisposable
                 KernelRadius = radius,
                 InvExposure = 1f / MathF.Max(exposure, 1e-4f)
             });
-            cmd.Dispatch(groupsX, groupsY);
+            if (activeTiles is not null) cmd.DispatchIndirect(activeTiles, 0);
+            else cmd.Dispatch(groupsX, groupsY);
         }
     }
 
@@ -590,8 +619,8 @@ public sealed class RtFinalGather : IDisposable
         public uint HalfRes;
         public float RayTMax;
         public uint RayCount;
-        public uint Pad1;
-        public uint Pad2;
+        public uint SharcFlags;
+        public float DeltaTime;
     }
 
     [StructLayout(LayoutKind.Sequential)]

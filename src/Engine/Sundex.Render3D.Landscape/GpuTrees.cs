@@ -376,8 +376,12 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     private readonly Pipeline _stemDepthOnly;
     private readonly Pipeline _stemShadow;
     private readonly LitPipeline _stemForward;
+    private readonly Pipeline _stemVis;
+    private readonly VisPipelines _stemVisCompute;
     private readonly Pipeline _leafDepth;
+    private readonly Pipeline _leafDepthSingle;
     private readonly Pipeline _leafDepthOnly;
+    private readonly Pipeline _leafDepthOnlySingle;
     private readonly Pipeline _leafShadow;
     private readonly LitPipeline _leafForward;
     private readonly Pipeline _shrubDepth;
@@ -487,7 +491,9 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         var stemShadowShader = _shaders.GetOrLoad("Assets/Shaders/tree_stem_shadow" + noTask);
         var stemForwardShader = _shaders.GetOrLoad("Assets/Shaders/tree_stem_forward" + noTask);
         var leafDepthShader = _shaders.GetOrLoad("Assets/Shaders/tree_leaf_depth" + noTask);
+        var leafDepthSingleShader = _shaders.GetOrLoad("Assets/Shaders/tree_leaf_depth_single" + noTask);
         var leafDepthOnlyShader = _shaders.GetOrLoad("Assets/Shaders/tree_leaf_depth_only" + noTask);
+        var leafDepthOnlySingleShader = _shaders.GetOrLoad("Assets/Shaders/tree_leaf_depth_only_single" + noTask);
         var leafShadowShader = _shaders.GetOrLoad("Assets/Shaders/tree_leaf_shadow" + noTask);
         var leafForwardShader = _shaders.GetOrLoad("Assets/Shaders/tree_leaf_forward" + noTask);
 
@@ -512,12 +518,29 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             Raster = new RasterState(CullMode.Back),
             CoarseShading = true
         });
+        var stemVisShader = _shaders.GetOrLoad("Assets/Shaders/tree_stem_vis" + (device.Capabilities.SupportsMeshShaders ? noTask : "_vertex"));
+        _stemVis = new Pipeline(new PipelineDescription(stemVisShader, [], BlendMode.Opaque)
+        {
+            Depth = new DepthState(Test: true, Write: true, Compare: CompareOp.GreaterOrEqual),
+            Raster = new RasterState(CullMode.Back)
+        });
+        _stemVisCompute = new VisPipelines(_shaders, "Assets/Shaders/tree_stem_vis");
         _leafDepth = new Pipeline(new PipelineDescription(leafDepthShader, [], BlendMode.Opaque)
         {
             Depth = new DepthState(Test: true, Write: true, Compare: CompareOp.GreaterOrEqual),
             Raster = new RasterState(CullMode.None)
         });
+        _leafDepthSingle = new Pipeline(new PipelineDescription(leafDepthSingleShader, [], BlendMode.Opaque)
+        {
+            Depth = new DepthState(Test: true, Write: true, Compare: CompareOp.GreaterOrEqual),
+            Raster = new RasterState(CullMode.None)
+        });
         _leafDepthOnly = new Pipeline(new PipelineDescription(leafDepthOnlyShader, [], BlendMode.Opaque)
+        {
+            Depth = new DepthState(Test: true, Write: true, Compare: CompareOp.GreaterOrEqual),
+            Raster = new RasterState(CullMode.None)
+        });
+        _leafDepthOnlySingle = new Pipeline(new PipelineDescription(leafDepthOnlySingleShader, [], BlendMode.Opaque)
         {
             Depth = new DepthState(Test: true, Write: true, Compare: CompareOp.GreaterOrEqual),
             Raster = new RasterState(CullMode.None)
@@ -1304,7 +1327,8 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     public void WarmPipelines(in PipelineWarmer3D warmer)
     {
         warmer.Compute(_treeRtEmit);
-        warmer.Forward(_stemForward);
+        if (warmer.VisBuffer && VisBuffer) _stemVisCompute.Warm(warmer);
+        else warmer.Forward(_stemForward);
         warmer.Forward(_leafForward);
         warmer.Forward(_shrubForward);
     }
@@ -1709,10 +1733,15 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         }
     }
 
+    private Pipeline LeafDepthPipeline(in Render3DContext ctx) =>
+        ctx.WritesNormalRoughness
+            ? (ctx.Samples > 1 ? _leafDepth : _leafDepthSingle)
+            : (ctx.Samples > 1 ? _leafDepthOnly : _leafDepthOnlySingle);
+
     public void DrawDepth(ICommandList cmd, in Render3DContext ctx)
     {
         DrawAll(cmd, ctx, ctx.WritesNormalRoughness ? _stemDepth : _stemDepthOnly,
-            ctx.WritesNormalRoughness ? _leafDepth : _leafDepthOnly, NoCascade,
+            LeafDepthPipeline(ctx), NoCascade,
             occlusion: OcclusionCulling && CullsDepth(ctx) ? OcclusionEarly : OcclusionOff);
         DrawShrubs(cmd, ctx.WritesNormalRoughness ? _shrubDepth : _shrubDepthOnly);
     }
@@ -1721,7 +1750,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     {
         if (!OcclusionCulling || !CullsDepth(ctx)) return;
         DrawAll(cmd, ctx, ctx.WritesNormalRoughness ? _stemDepth : _stemDepthOnly,
-            ctx.WritesNormalRoughness ? _leafDepth : _leafDepthOnly, NoCascade, occlusion: OcclusionLate);
+            LeafDepthPipeline(ctx), NoCascade, occlusion: OcclusionLate);
     }
 
     public void DrawShadow(ICommandList cmd, in Render3DContext ctx, int cascade) =>
@@ -1732,6 +1761,61 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         DrawAll(cmd, ctx, _stemForward.For(ctx), _leafForward.For(ctx), NoCascade, bindHeightAtlas: true,
             occlusion: OcclusionCulling && ctx.OcclusionFinalDepth is not null ? OcclusionFinal : OcclusionOff);
         DrawShrubs(cmd, _shrubForward.For(ctx), forward: true);
+    }
+
+    /// <summary>Whether the visibility buffer takes the stems, for tests and timings. The leaves and shrubs aren't in it.</summary>
+    internal bool VisBuffer { get; set; } = true;
+
+    bool ICustomGeometry3D.SupportsVisBuffer => VisBuffer;
+
+    // In two phases, it comes last, and what is hidden behind the early depth stays so.
+    public void DrawVisBuffer(ICommandList cmd, in Render3DContext ctx) =>
+        DrawAll(cmd, ctx, _stemVis, null, NoCascade, occlusion: OcclusionCulling && CullsDepth(ctx) ? OcclusionFinal : OcclusionOff, finalDepth: ctx.OcclusionDepth);
+
+    public void DrawRestDepth(ICommandList cmd, in Render3DContext ctx)
+    {
+        DrawAll(cmd, ctx, null, LeafDepthPipeline(ctx), NoCascade);
+        DrawShrubs(cmd, ctx.WritesNormalRoughness ? _shrubDepth : _shrubDepthOnly);
+    }
+
+    public void DrawRestForward(ICommandList cmd, in Render3DContext ctx)
+    {
+        DrawAll(cmd, ctx, null, _leafForward.For(ctx), NoCascade, bindHeightAtlas: true,
+            occlusion: OcclusionCulling && ctx.OcclusionFinalDepth is not null ? OcclusionFinal : OcclusionOff);
+        DrawShrubs(cmd, _shrubForward.For(ctx), forward: true);
+    }
+
+    public void EmitVisNormals(ICommandList cmd, in Render3DContext ctx, in VisBufferContext pixels) => DispatchVis(cmd, ctx, pixels, emit: true);
+
+    public void ShadeVisBuffer(ICommandList cmd, in Render3DContext ctx, in VisBufferContext pixels) => DispatchVis(cmd, ctx, pixels, emit: false);
+
+    private void DispatchVis(ICommandList cmd, in Render3DContext ctx, in VisBufferContext pixels, bool emit)
+    {
+        if (_treeCount == 0) return;
+        var drawUniforms = DrawUniforms(ctx, NoCascade);
+        var multisampled = pixels.EdgeWorklist is not null;
+        for (var edges = 0; edges < (multisampled ? 2 : 1); edges++)
+        {
+            cmd.SetComputePipeline(_stemVisCompute.Get(emit, multisampled, edges == 1, ctx.Scene.Probes.Count > 0));
+            cmd.SetStorageBuffer(10, _speciesBuffer, writable: false);
+            cmd.SetStorageBuffer(11, _segments, writable: false);
+            cmd.PushUniforms(13, in drawUniforms);
+            if (!emit)
+            {
+                cmd.SetTexture(16, _terrain.HeightAtlas, Sampler.LinearMipmapRepeat);
+                cmd.SetStorageBuffer(LevelGpu.MaterialTableBinding, _terrain.LevelGpu.MaterialBuffer, writable: false);
+            }
+            _bark.Bind(cmd, shaded: !emit);
+            cmd.SetStorageTexture(15, (emit ? pixels.NormalRoughness : pixels.Color)!);
+            cmd.SetStorageTexture(21, pixels.Velocity);
+            cmd.SetTexture(28, pixels.Ids, Sampler.NearestClamp);
+            cmd.SetStorageBuffer(29, edges == 1 ? pixels.EdgeWorklist! : pixels.Worklist, writable: false);
+            cmd.SetStorageBuffer(30, pixels.Dispatches, writable: false);
+            if (multisampled && emit) cmd.SetStorageTexture(31, pixels.DominantDepth!);
+            else if (multisampled) cmd.SetStorageBuffer(31, pixels.EdgePool!, writable: true);
+            cmd.PushConstants(ctx.ViewProjection);
+            pixels.Dispatch(cmd, VisKind.TreeStem, edges == 1);
+        }
     }
 
     // Reads back last frame's occlusion counts and clears them for this frame's passes.
@@ -1815,11 +1899,8 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         return (axis * (0.35f + 0.65f * s) + perp * (c * 0.22f)) * (windAxisAmp.Z * h * h / (18f * 18f) / MathF.Max(height, 1e-4f));
     }
 
-    private void DrawAll(ICommandList cmd, in Render3DContext ctx, Pipeline stemPipeline, Pipeline leafPipeline, uint cascade,
-        bool bindHeightAtlas = false, uint occlusion = OcclusionOff)
+    private TreeDrawUniforms DrawUniforms(in Render3DContext ctx, uint cascade)
     {
-        if (_treeCount == 0) return;
-
         Vector4 windAxisAmp = Vector4.Zero;
         Vector4 windPhaseTime = Vector4.Zero;
         // Camera pass and near/mid shadow cascades (0..2, 0..55 m) evaluate draw-time wind sway;
@@ -1842,7 +1923,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         }
         windPhaseTime.Zw = _prevSwayPhase;
 
-        var drawUniforms = new TreeDrawUniforms
+        return new TreeDrawUniforms
         {
             PixelsPerTri = _world.TreeDetail.PixelsPerTri,
             Features = _world.Vegetation,
@@ -1851,10 +1932,19 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             TerrainSeed = _world.Seed,
             Samples = cascade == NoCascade ? (uint)ctx.Samples : 1u,
             Season = _world.Season,
-            OcclusionPhase = occlusion,
             WindAxisAmp = windAxisAmp,
             WindPhaseTime = windPhaseTime
         };
+    }
+
+    // Leaves out the stems or the leaves without a pipeline for them. finalDepth takes the place of the finished depth's pyramid.
+    private void DrawAll(ICommandList cmd, in Render3DContext ctx, Pipeline? stemPipeline, Pipeline? leafPipeline, uint cascade,
+        bool bindHeightAtlas = false, uint occlusion = OcclusionOff, GPUTexture? finalDepth = null)
+    {
+        if (_treeCount == 0) return;
+
+        var drawUniforms = DrawUniforms(ctx, cascade);
+        drawUniforms.OcclusionPhase = occlusion;
         // The early cull tests last frame's Hi-Z, the late and forward ones this frame's, all of them the frozen
         // history while it's frozen.
         GPUTexture? hiz = null;
@@ -1865,7 +1955,7 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             hizViewProj = ctx.OcclusionHistoryViewProjection;
         }
         else if (occlusion == OcclusionLate) hiz = ctx.OcclusionDepth;
-        else if (occlusion == OcclusionFinal) hiz = ctx.OcclusionFinalDepth;
+        else if (occlusion == OcclusionFinal) hiz = finalDepth ?? ctx.OcclusionFinalDepth;
         if (hiz is not null)
         {
             drawUniforms.OcclusionViewProj = hizViewProj;
@@ -1876,20 +1966,24 @@ public sealed class GpuTrees : ICustomGeometry3D, IRtGeometryProvider, IDisposab
 
         var groups = _terrain.Groups;
 
-        cmd.SetPipeline(stemPipeline);
-        cmd.SetStorageBuffer(10, _speciesBuffer, writable: false);
-        cmd.SetStorageBuffer(11, _segments, writable: false);
-        cmd.SetStorageBuffer(12, _counters, writable: false);
-        cmd.PushUniforms(13, in drawUniforms);
-        if (bindHeightAtlas)
+        if (stemPipeline is not null)
         {
-            cmd.SetTexture(16, _terrain.HeightAtlas, Sampler.LinearMipmapRepeat);
-            cmd.SetStorageBuffer(LevelGpu.MaterialTableBinding, _terrain.LevelGpu.MaterialBuffer, writable: false);
+            cmd.SetPipeline(stemPipeline);
+            cmd.SetStorageBuffer(10, _speciesBuffer, writable: false);
+            cmd.SetStorageBuffer(11, _segments, writable: false);
+            cmd.SetStorageBuffer(12, _counters, writable: false);
+            cmd.PushUniforms(13, in drawUniforms);
+            if (bindHeightAtlas)
+            {
+                cmd.SetTexture(16, _terrain.HeightAtlas, Sampler.LinearMipmapRepeat);
+                cmd.SetStorageBuffer(LevelGpu.MaterialTableBinding, _terrain.LevelGpu.MaterialBuffer, writable: false);
+            }
+            if (cameraPass) _bark.Bind(cmd, shaded: bindHeightAtlas);
+            if (cameraPass) BindOcclusion(cmd, hiz, occlusion);
+            cmd.PushConstants(in push);
+            DrawRecords(cameraPass ? groups.Stem : groups.StemShadow, isLeaves: false, LateStemArgsOffset, StemIndirectOffset);
         }
-        if (cameraPass) _bark.Bind(cmd, shaded: bindHeightAtlas);
-        if (cameraPass) BindOcclusion(cmd, hiz, occlusion);
-        cmd.PushConstants(in push);
-        DrawRecords(cameraPass ? groups.Stem : groups.StemShadow, isLeaves: false, LateStemArgsOffset, StemIndirectOffset);
+        if (leafPipeline is null) return;
 
         cmd.SetPipeline(leafPipeline);
         cmd.SetStorageBuffer(11, _leaves, writable: false);

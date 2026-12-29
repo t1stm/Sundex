@@ -40,10 +40,10 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
     [StructLayout(LayoutKind.Sequential)]
     private struct TexturesGpu
     {
-        public uint Color, Normal, Orm;
-        public float Tile;
+        public uint Color, Normal, Orm, Height;
+        public float Tile, HeightDepth, NormalScale, Roughness;
         public Vector3 Tint;
-        public float Roughness;
+        public float Pad;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -477,13 +477,13 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
 
     public void DrawDepth(ICommandList commands, in Render3DContext context)
     {
-        Draw(commands, context.WritesNormalRoughness ? _depthPipeline : _depthOnlyPipeline, null);
+        Draw(commands, context.WritesNormalRoughness ? _depthPipeline : _depthOnlyPipeline, null, bindUniforms: context.WritesNormalRoughness);
         _far.DrawDepth(commands, context);
     }
 
     public void DrawForward(ICommandList commands, in Render3DContext context)
     {
-        if (_visible.Count > 0) Draw(commands, _forwardPipeline.For(context), _world.GpuTerrain);
+        if (_visible.Count > 0) Draw(commands, _forwardPipeline.For(context), _world.GpuTerrain, bindUniforms: true);
         _far.DrawForward(commands, context);
     }
 
@@ -498,7 +498,7 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
         return new FarRoads.Look(textures.Color, textures.Tint, textures.Roughness);
     }
 
-    private void Draw(ICommandList commands, Pipeline pipeline, GpuTerrain? shadeWith)
+    private void Draw(ICommandList commands, Pipeline pipeline, GpuTerrain? shadeWith, bool bindUniforms = false)
     {
         if (_visible.Count == 0) return;
         commands.SetPipeline(pipeline);
@@ -520,6 +520,9 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
                 {
                     commands.SetStorageBuffer(10, buffers.Details, writable: false);
                     commands.SetStorageBuffer(12, buffers.Paint!, writable: false);
+                }
+                if (bindUniforms)
+                {
                     var uniforms = Uniforms(road);
                     commands.PushUniforms(11, in uniforms);
                 }
@@ -610,30 +613,34 @@ public sealed class GpuRoads : ICustomGeometry3D, IRtGeometryProvider, IDisposab
             if (own.Albedo != 0)
                 return new TexturesGpu
                 {
-                    Color = own.Albedo, Normal = own.Normal, Orm = own.Orm, Tile = MathF.Max(0.05f, material.TileMeters),
+                    Color = own.Albedo, Normal = own.Normal, Orm = own.Orm, Height = own.Height,
+                    Tile = MathF.Max(0.05f, material.TileMeters),
+                    HeightDepth = own.Height != 0 ? Math.Clamp(material.Settings.DisplacementHeight, 0f, 0.08f) : 0f,
+                    NormalScale = Math.Clamp(material.Settings.NormalIntensity * 24f, 0.25f, 2f),
+                    Roughness = material.Roughness,
                     // As the ground is drawn that's painted with it.
-                    Tint = Vector3.ComponentMax(material.High, new Vector3(0.01f)), Roughness = material.Roughness
+                    Tint = Vector3.ComponentMax(material.High, new Vector3(0.01f))
                 };
         }
         // The tile sizes are those of the photographed ground.
         return surface.Texture switch
         {
-            RoadTexture.Concrete => BuiltIn("concrete", 2f, 3f, 0.86f),
-            RoadTexture.Cobblestone => BuiltIn("cobblestone", 2.4f, 0.75f, 0.72f),
-            RoadTexture.Slabs => BuiltIn("slabs", 2f, 1.5f, 0.86f),
-            RoadTexture.Bricks => BuiltIn("bricks", 1.8f, 1.2f, 0.88f),
-            RoadTexture.Gravel => BuiltIn("gravel", 1.6f, 0.95f, 0.93f),
-            _ => BuiltIn("asphalt", 4f, 1.15f, 0.88f)
+            RoadTexture.Concrete => BuiltIn("concrete", 2f, 3f, 0.86f, 0.008f),
+            RoadTexture.Cobblestone => BuiltIn("cobblestone", 2.4f, 0.75f, 0.72f, 0.032f),
+            RoadTexture.Slabs => BuiltIn("slabs", 2f, 1.5f, 0.86f, 0.014f),
+            RoadTexture.Bricks => BuiltIn("bricks", 1.8f, 1.2f, 0.88f, 0.024f),
+            RoadTexture.Gravel => BuiltIn("gravel", 1.6f, 0.95f, 0.93f, 0.018f),
+            _ => BuiltIn("asphalt", 4f, 1.15f, 0.88f, 0f)
         };
     }
 
-    private TexturesGpu BuiltIn(string name, float tile, float brightness, float roughness)
+    private TexturesGpu BuiltIn(string name, float tile, float brightness, float roughness, float heightDepth = 0f)
     {
         if (_builtIn.TryGetValue(name, out var known)) return known;
         return _builtIn[name] = new TexturesGpu
         {
             Color = Load($"{name}_color", srgb: true), Normal = Load($"{name}_normal", srgb: false), Tile = tile,
-            Tint = new Vector3(brightness), Roughness = roughness
+            HeightDepth = heightDepth, NormalScale = 1f, Tint = new Vector3(brightness), Roughness = roughness
         };
     }
 

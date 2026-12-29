@@ -143,6 +143,7 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
             softened = !isFoliage && dot(nr.rgb, nr.rgb) > 0.9;
             if (!isFoliage && dot(nr.rgb, nr.rgb) > 0.95) normal = nr.rgb;
         }
+        float metersPerPixel = 2.0 * viewDistance / max(Frame.ScreenProj.y * Frame.ScreenProj.w, 1e-6);
         for (uint i = 0u; i < count; i++)
         {
             uint index = ClusterIndices[cluster * MaxLightsPerCluster + i];
@@ -155,20 +156,29 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
             float4 spot = LightShades[index].SpotDirScale;
             if (dot(-l, spot.xyz) + spot.w <= 0.0) continue;
 
-            // A light behind the surface can't light it, which the margin leaves to the ray at grazing angles.
             uint slot = 0u;
             while (slot < 4u && Push.SoftLights[slot] != index) slot++;
+            // A light behind the surface can't light it, which the margin leaves to the ray at grazing angles.
+            // Check before soft-shadow jitter so back-facing pixels skip noise, basis setup, and tracing.
+            if (dot(normal, l) < -0.1)
+            {
+                lit &= ~(1u << i);
+                if (slot < 4u) widths |= PackShadowWidth(slot, 0.0);
+                continue;
+            }
             // r3d_rt_soft_light_shadows skips foliage (leaves keep crisp hard shadows), so leaves use fast first-hit
             // shadow rays instead of closest-hit traversal through overlapping alpha-tested canopies. It also skips
-            // pixels of mixed normals (an MSAA edge), which would flicker with a jittered ray.
-            bool wantSoft = softened && slot < 4u && Push.SoftRadii[slot] > 1e-4;
+            // pixels of mixed normals (an MSAA edge), which would flicker with a jittered ray, and lights whose soft
+            // radius is below the denoiser's 0.25-pixel softening cutoff.
+            float softRadius = slot < 4u ? Push.SoftRadii[slot] : 0.0;
+            bool wantSoft = softened && softRadius > max(1e-4, 0.25 * metersPerPixel);
             float3 rayDir = l;
             float rayDist = dist;
             if (wantSoft)
             {
                 // Jitter shadow ray target over a disk perpendicular to L (SIGMA soft shadows).
                 float2 xi = RtGatherNoise(px, Frame.RtFrameIndex * 4u + slot);
-                float diskR = sqrt(xi.x) * Push.SoftRadii[slot];
+                float diskR = sqrt(xi.x) * softRadius;
                 float diskA = 2.0 * RtPi * xi.y;
                 float3 t, b;
                 RtCacheBuildOrthonormalBasis(l, t, b);
@@ -178,15 +188,14 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
                 rayDir = toTarget / max(rayDist, 1e-6);
             }
             float hitDistance = 0.0;
-            if (dot(normal, l) < -0.1
-                || !LightVisible(worldPos, rayDir, bias, rayDist - Frame.RtLightSourceRadius, wantSoft, hitDistance))
+            if (!LightVisible(worldPos, rayDir, bias, rayDist - Frame.RtLightSourceRadius, wantSoft, hitDistance))
             {
                 lit &= ~(1u << i);
                 // Always write a non-zero blocked byte for any light in SoftLights (even foliage or SoftRadii == 0 on
                 // frame 0) so r3d_rt_soft_light_shadows never mistakes a shadowed pixel for lit (0).
                 if (slot < 4u)
                 {
-                    float w = wantSoft ? Push.SoftRadii[slot] * hitDistance / max(rayDist - hitDistance, 0.05) : 0.0;
+                    float w = wantSoft ? softRadius * hitDistance / max(rayDist - hitDistance, 0.05) : 0.0;
                     widths |= PackShadowWidth(slot, w);
                 }
             }

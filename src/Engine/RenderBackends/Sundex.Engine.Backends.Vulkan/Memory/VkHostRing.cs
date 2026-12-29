@@ -72,6 +72,8 @@ internal sealed unsafe class VkHostRing : IDisposable
 
     private Chunk CreateChunk(int size)
     {
+        var families = stackalloc uint[3];
+        var familyCount = _allocator.Owner.SharingFamilies(families);
         var bufInfo = new VkBufferCreateInfo
         {
             sType = VkStructureType.StructureTypeBufferCreateInfo,
@@ -82,7 +84,9 @@ internal sealed unsafe class VkHostRing : IDisposable
                     | VkBufferUsageFlagBits.BufferUsageStorageBufferBit
                     | VkBufferUsageFlagBits.BufferUsageTransferSrcBit
                     | VkBufferUsageFlagBits.BufferUsageShaderDeviceAddressBit,
-            sharingMode = VkSharingMode.SharingModeExclusive
+            sharingMode = familyCount > 0 ? VkSharingMode.SharingModeConcurrent : VkSharingMode.SharingModeExclusive,
+            queueFamilyIndexCount = familyCount,
+            pQueueFamilyIndices = families
         };
 
         VkBuffer buffer;

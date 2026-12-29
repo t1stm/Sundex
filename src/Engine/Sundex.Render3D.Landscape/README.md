@@ -35,6 +35,7 @@ Debug builds reload edited shaders automatically.
 - `GpuTerrain.cs` draws the terrain.
 - `GpuTrees.cs` draws the nearby trees.
 - `TreeBark.cs` bakes the bark of oak and spruce.
+- `VisPipelines.cs` holds the compute pipelines that shade the ground and the trees' stems from the visibility buffer.
 - `GroundMaps.cs` bakes bare soil and rock.
 - `Water/` holds the lakes, rivers and oceans: their rendering, buoyancy and `WaterGenerator.cs`, which lays out natural lakes and streams.
 - `Roads/` holds the paved roads: their shape, the junctions where they meet and how lanes lead through them, how lanes line up from road to road, painted markings, bridges, mesh, height queries and rendering.

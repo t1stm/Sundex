@@ -5,6 +5,7 @@
 //      appends the visible ones phase 1 didn't draw.
 //   2: frustum only, for a shadow cascade.
 //   3: frustum and Hi-Z, for transparent instances.
+import r3d_shadow_receivers;
 
 struct CullData
 {
@@ -13,6 +14,7 @@ struct CullData
     float4 Proj;   // P00, P11, near plane, smallest instance to draw (SmallEnoughToSkip)
     float4 HiZ;    // width, height, mip count, how far off in metres a level of detail may be whatever its size on screen
     float4 LodCamera; // the main camera's position and P11, in every view
+    ShadowReceivers Receivers;
 };
 [[vk::binding(8, 0)]] ConstantBuffer<CullData> Cull;
 
@@ -28,10 +30,16 @@ struct CullData
 [[vk::binding(13, 0)]] StructuredBuffer<float> LodSizes; // per batch, the smallest screen size it draws at; 0 for its last level
 [[vk::binding(14, 0)]] StructuredBuffer<uint> Flags;     // low 23 bits: instanceId, bit 23: noShadow, high 8 bits: rayMask
 
+[[vk::binding(15, 0)]] RWStructuredBuffer<uint> InstanceFrameMeta; // CullingPipeline3D.InstanceFrameMeta
+
+// Whether to write InstanceFrameMeta: true only in the main view's opaque phases, 0 and 1, and only for the visibility buffer.
+[SpecializationConstant] const bool WriteFrameMeta = false;
+
 struct CullPush
 {
     uint Mode;
     uint InstanceCount;
+    uint Cascade;
 };
 [[vk::push_constant]] ConstantBuffer<CullPush> Push;
 
@@ -116,7 +124,9 @@ void Append(uint instance, uint batch, float morph)
     uint slot;
     // cull_finalize makes the draws from the counters.
     InterlockedAdd(Counters[batch], 1u, slot);
-    InstanceIds[Batches[batch].x + slot] = instance | (uint(morph * 255.0 + 0.5) << 24u);
+    uint quantizedMorph = uint(morph * 255.0 + 0.5);
+    InstanceIds[Batches[batch].x + slot] = instance | (quantizedMorph << 24u);
+    if (WriteFrameMeta) InstanceFrameMeta[instance] = (batch << 8u) | quantizedMorph;
 }
 
 void AddStat(uint index, bool counted)
@@ -152,7 +162,9 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
         }
         else if (Push.Mode == 2u)
         {
-            append = (Flags[i] & 0x00800000u) == 0u && InFrustum(sphere);
+            append = (Flags[i] & 0x00800000u) == 0u
+                && InFrustum(sphere)
+                && ShadowReceiverReachable(Cull.Receivers, Push.Cascade, sphere.xyz, sphere.w);
         }
         else
         {

@@ -19,6 +19,7 @@ The folders group code only. Every type stays in the `Sundex.Render3D` namespace
 - `Rendering/ReferenceRenderer3D.cs` holds the renderer's settings, debug shading views and frame setup.
 - `Rendering/ReferenceRenderer3D.Graph.cs` builds each frame's render graph.
 - `Rendering/ReferenceRenderer3D.Passes.cs` records the culling, depth, shadow, lighting and forward passes.
+- `Rendering/ReferenceRenderer3D.VisBuffer.cs` records the visibility buffer's passes, which `SUNDEX_OPAQUE_PIPELINE=visbuf` turns on.
 - `Rendering/ReferenceRenderer3D.LightShadows.cs` traces the point and spot lights' shadows.
 - `Rendering/ReferenceRenderer3D.ShadingRate.cs` picks how coarsely the forward pass shades each part of the picture.
 - `Rendering/RenderRates.cs` holds how often the passes at a reduced rate do their work.
@@ -40,5 +41,5 @@ The folders group code only. Every type stays in the `Sundex.Render3D` namespace
 - `Scene/ParticleSystem3D.cs` holds the particles and their emitter settings.
 - `Scene/ProceduralSceneBuilder.cs` builds the courtyard and the synthetic instancing scene.
 - `Scene/CookedSceneLoader.cs` loads a folder that `src/Tools/Sundex.Cook` cooked.
-- `Assets/Shaders/` holds the Slang shaders; `r3d_*.slang` are modules the others import.
+- `Assets/Shaders/` holds the Slang shaders; `r3d_*.slang`, `vis_common.slang`, `vis_forward.slang` and `vis_barycentrics.slang` are modules the others import.
 - `Assets/Luts/` holds Tony McMapface's LUT and its license.

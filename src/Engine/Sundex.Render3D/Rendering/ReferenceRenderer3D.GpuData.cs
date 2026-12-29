@@ -56,7 +56,9 @@ public sealed partial class ReferenceRenderer3D
         public float LightShadowFadeStart, LightShadowFadeEnd;
         public Vector4 PrevCameraPos;
         public Vector4i SoftLights;
-        public ulong SoftShadowsAddr, SoftShadowsPad;
+        public ulong SoftShadowsAddr;
+        public float MipLodBiasScale;
+        public uint DominantDepthTexture;
     }
 
     [StructLayout(LayoutKind.Sequential)]

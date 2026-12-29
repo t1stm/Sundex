@@ -92,7 +92,7 @@ public sealed partial class ReferenceRenderer3D
     private Vector2 JitteredNdcToViewAdd(in GtaoConstants consts) =>
         consts.NdcToViewAdd - _jitterPixels * consts.NdcToViewMulXPixelSize;
 
-    private void DispatchSsgi(ICommandList cmd)
+    private void DispatchSsgi(ICommandList cmd, in PassResources res)
     {
         var gather = _rtFinalGather!;
         var gtao = GtaoConstantsFor(gather.FullWidth, gather.FullHeight);
@@ -117,6 +117,7 @@ public sealed partial class ReferenceRenderer3D
         cmd.SetTexture(13, _gtaoBentNormal!, Sampler.NearestClamp);
         cmd.SetTexture(14, _sceneHistory!, Sampler.NearestClamp);
         cmd.SetStorageTexture(15, gather.RawGather);
+        cmd.SetTexture(16, res.GetTexture(_hGatherDepth), Sampler.NearestClamp);
         cmd.Dispatch((gather.TraceWidth + 7) / 8, (gather.TraceHeight + 7) / 8);
     }
 

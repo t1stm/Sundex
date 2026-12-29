@@ -81,7 +81,8 @@ public struct FrameData
     public float4 PrevCameraPos; // xyz, last frame's CameraPosNear
     public uint4 SoftLights; // indices of the lights whose traced shadows are softened (r3d_rt_soft_light_shadows), or ~0
     public uint64_t SoftShadowsAddr; // those shadows per pixel, or 0
-    public uint2 SoftShadowsPad;
+    public float MipLodBiasScale; // two to the power of the material sampler's level-of-detail bias, which an upscaler lowers
+    public uint DominantDepthTexture; // bindless index plus one of the depth of the surface that covers most of each pixel, or 0
 };
 [[vk::binding(8, 0)]] public ConstantBuffer<FrameData> Frame;
 
@@ -116,6 +117,10 @@ public struct MaterialRecord
     public float AlphaCutoff;
     public uint AlphaMode;
     public float DitherFade;
+    public uint HeightTex;
+    public float HeightDepth;
+    public uint Pad0;
+    public uint Pad1;
 };
 [[vk::binding(2, 0)]] public StructuredBuffer<MaterialRecord> Materials;
 
@@ -247,12 +252,47 @@ public float4 SampleBindless(uint texture, float2 uv)
     return sxTextures[NonUniformResourceIndex(texture - 1u)].Sample(sxSamplers[RepeatSampler], uv);
 }
 
+// Where a material's textures are read, and how wide: UvPixel takes the width from the pixels next to a fragment, and
+// UvGradient has it given, as compute shaders have no such neighbours.
+public interface IMaterialUv
+{
+    public float4 Sample(uint texture);
+};
+
+public struct UvPixel : IMaterialUv
+{
+    public float2 Uv;
+
+    public __init(float2 uv) { Uv = uv; }
+    public float4 Sample(uint texture) { return SampleBindless(texture, Uv); }
+};
+
+public struct UvGradient : IMaterialUv
+{
+    public float2 Uv;
+    public float2 Dx; // change to the pixel on the right
+    public float2 Dy; // and to the one below
+
+    public __init(float2 uv, float2 dx, float2 dy) { Uv = uv; Dx = dx; Dy = dy; }
+
+    // The sampler adds an upscaler's level-of-detail bias to gradients too, so Frame.MipLodBiasScale has no place here.
+    public float4 Sample(uint texture)
+    {
+        return sxTextures[NonUniformResourceIndex(texture - 1u)].SampleGrad(sxSamplers[RepeatSampler], Uv, Dx, Dy);
+    }
+};
+
 // The surface's normal with the material's normal map.
 public float3 MappedNormal(MaterialRecord mat, float2 uv, float3 normal, float4 tangent)
 {
+    return MappedNormal(mat, UvPixel(uv), normal, tangent);
+}
+
+public float3 MappedNormal<U : IMaterialUv>(MaterialRecord mat, U uv, float3 normal, float4 tangent)
+{
     float3 n = normalize(normal);
     if (mat.NormalTex == NoTexture) return n;
-    float2 xy = SampleBindless(mat.NormalTex, uv).xy * 2.0 - 1.0;
+    float2 xy = uv.Sample(mat.NormalTex).xy * 2.0 - 1.0;
     float3 t = tangent.xyz - n * dot(n, tangent.xyz);
     float lengthSq = dot(t, t);
     if (lengthSq <= 1e-8) return n;

@@ -265,10 +265,6 @@ internal unsafe partial class VkCommandList
             VkPipelineStageFlagBits2.PipelineStage2AccelerationStructureBuildBitKhr,
             VkAccessFlagBits2.Access2AccelerationStructureReadBitKhr | VkAccessFlagBits2.Access2ShaderReadBit);
 
-        // Synchronize any preceding BLAS builds/compactions or prior TLAS writes before building the TLAS.
-        if (_hasPendingAsWrite)
-            EmitAsBuildToAsBuildBarrier();
-
         var instancesData = new VkAccelerationStructureGeometryInstancesDataKHR
         {
             sType = VkStructureType.StructureTypeAccelerationStructureGeometryInstancesDataKhr,
@@ -304,22 +300,36 @@ internal unsafe partial class VkCommandList
             &buildInfo, &primCount, &sizeInfo);
 
         VkAccelerationStructureResource asRes;
+        VkAccelerationStructureKHR srcHandle;
+        VkAccelerationStructureKHR dstHandle;
         bool doUpdate;
+        bool needAsBarrier;
         lock (tlas.Backing)
         {
             asRes = tlas.Backing.Get<VkAccelerationStructureResource>(device)
                     ?? tlas.Backing.Set(device, new VkAccelerationStructureResource(device, isTopLevel: true));
 
+            srcHandle = asRes.Handle;
             doUpdate = update
+                       && instanceCount > 0
                        && asRes.HasBeenBuilt
-                       && asRes.Handle != VkAccelerationStructureKHR.Zero
-                       && asRes.SizeBytes >= sizeInfo.accelerationStructureSize
-                       && asRes.BuildFlags.HasFlag(AccelerationStructureFlags.AllowUpdate)
+                       && srcHandle != VkAccelerationStructureKHR.Zero
+                       && asRes.BuildFlags == flags
                        && flags.HasFlag(AccelerationStructureFlags.AllowUpdate)
                        && asRes.LastInstanceCount == instanceCount;
 
-            if (!doUpdate)
-                asRes.EnsureAllocated(sizeInfo.accelerationStructureSize);
+            // Rotate to the next free per-frame TLAS slot so updates never overwrite a slot that an in-flight frame
+            // is still tracing rays against.
+            asRes.EnsureAllocated(sizeInfo.accelerationStructureSize);
+            dstHandle = asRes.Handle;
+            if (doUpdate && (dstHandle == srcHandle || asRes.SizeBytes < sizeInfo.accelerationStructureSize))
+                doUpdate = false;
+
+            needAsBarrier = _hasPendingAsWrite
+                            || doUpdate
+                            || asRes.LastUpdateFrame >= device.FrameCounter - VkGraphicsDevice.FramesInFlight;
+            if (doUpdate)
+                asRes.LastUpdateFrame = device.FrameCounter;
 
             asRes.BuildFlags = flags;
             asRes.LastInstanceCount = instanceCount;
@@ -328,14 +338,18 @@ internal unsafe partial class VkCommandList
             tlas.SizeBytes = asRes.SizeBytes;
         }
 
+        // Synchronize any preceding BLAS builds/compactions, prior TLAS writes, or cross-frame TLAS update reads/writes.
+        if (needAsBarrier)
+            EmitAsBuildToAsBuildBarrier();
+
         var requiredScratch = doUpdate ? sizeInfo.updateScratchSize : sizeInfo.buildScratchSize;
         var scratchAddr = device.AsScratchPool!.Allocate(MainCommandBuffer, requiredScratch);
 
         buildInfo.mode = doUpdate
             ? VkBuildAccelerationStructureModeKHR.BuildAccelerationStructureModeUpdateKhr
             : VkBuildAccelerationStructureModeKHR.BuildAccelerationStructureModeBuildKhr;
-        buildInfo.srcAccelerationStructure = doUpdate ? asRes.Handle : VkAccelerationStructureKHR.Zero;
-        buildInfo.dstAccelerationStructure = asRes.Handle;
+        buildInfo.srcAccelerationStructure = doUpdate ? srcHandle : VkAccelerationStructureKHR.Zero;
+        buildInfo.dstAccelerationStructure = dstHandle;
         buildInfo.scratchData = new VkDeviceOrHostAddressKHR { deviceAddress = scratchAddr };
 
         var range = new VkAccelerationStructureBuildRangeInfoKHR

@@ -39,6 +39,7 @@ internal sealed unsafe partial class VkMemoryAllocator : IDisposable
     public bool DisableRebar { get; }
     public bool IsSharedMemory { get; }
     public VkDevice Device => _vk.Device;
+    public VkGraphicsDevice Owner => _vk;
 
     public VkMemoryAllocation AllocateBuffer(VkBuffer buffer, MemoryPlacement placement, bool deviceAddress = true, ulong minAlignment = 1)
     {

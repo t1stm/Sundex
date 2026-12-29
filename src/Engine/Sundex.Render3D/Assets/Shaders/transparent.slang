@@ -20,10 +20,11 @@ ForwardVertex vertexMain(uint vid : SV_VertexID, uint iid : SV_InstanceID,
 float4 fragmentMain(ForwardVertex i) : SV_Target0
 {
     MaterialRecord mat = Materials[i.Material];
-    Surface s = LoadSurface(mat, i.Uv, i.Normal, i.Tangent);
+    float materialAo = 1.0;
+    Surface s = LoadSurface(mat, i.Uv, i.Normal, i.Tangent, materialAo);
 #ifdef RT_REFLECTIONS
     float mirror = MirrorWeight(s.Roughness);
-    float4 color = float4(Shade(s, i.WorldPos, i.Pos, 1.0, 1.0, 1.0, float3(0.0), float4(0.0, 0.0, 0.0, mirror)), s.Alpha);
+    float4 color = float4(Shade(s, i.WorldPos, i.Pos, materialAo, 1.0, 1.0, float3(0.0), float4(0.0, 0.0, 0.0, mirror)), s.Alpha);
     if (mirror <= 0.0) return color;
 
     float3 toSurface = i.WorldPos - Frame.CameraPosNear.xyz;
@@ -40,6 +41,6 @@ float4 fragmentMain(ForwardVertex i) : SV_Target0
     float covers = 1.0 - (1.0 - s.Alpha) * (1.0 - max(share.r, max(share.g, share.b)));
     return float4((color.rgb * s.Alpha + reflected * share) / max(covers, 1e-4), covers);
 #else
-    return float4(Shade(s, i.WorldPos, i.Pos), s.Alpha);
+    return float4(Shade(s, i.WorldPos, i.Pos, materialAo), s.Alpha);
 #endif
 }
