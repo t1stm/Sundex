@@ -78,7 +78,11 @@ public struct RtMaterialRecord
     public float  MetallicFactor;
     public float  AlphaCutoff;
     public uint   AlphaMode;
-    public uint   Pad;
+    public float  DitherFade;
+    public uint   HeightTex;
+    public float  HeightDepth;
+    public uint   Pad0;
+    public uint   Pad1;
 };
 
 // How wide a light's shadow edge is where one of the four softened lights is blocked, in a byte each; 0 where it is lit.
