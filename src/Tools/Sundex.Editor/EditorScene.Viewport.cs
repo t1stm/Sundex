@@ -85,6 +85,7 @@ public sealed partial class EditorScene
     {
         _objects.DrainMainThreadQueue();
         UpdateMcp((float)updateArgs.Delta);
+        UpdateSession((float)updateArgs.Delta);
         DrainPendingThumbnails();
         _componentPlugins.PollPendingReloads();
         var dt = (float)updateArgs.Delta;
@@ -113,6 +114,8 @@ public sealed partial class EditorScene
         {
             if (!uiBlockingKeys && !_orbiting && (_rmbCaptured || !_lastPointer.IsButtonDown(MouseButton.Left)))
                 _editorCamera.Update(_keys, dt);
+            UpdateFollowing(dt);
+            FollowPerson(dt);
             _editorCamera.ApplyTo(_camera);
             // Orbiting, bookmarks and going to a spawn change it too, not only the button and key.
             _state.TopDownView.Value = _editorCamera.TopDown;
@@ -223,6 +226,8 @@ public sealed partial class EditorScene
             _fpsFrames = 0;
         }
         SyncComponentsHost();
+        UpdateAgents(dt);
+        PlacePersonLabels();
         _overlay.Layout();
         UpdateGraphPanel();
         UpdateHostCursor();
@@ -665,7 +670,7 @@ public sealed partial class EditorScene
     private bool PickObject(Vector3 origin, Vector3 direction, out Guid id)
     {
         var picked = _picker.Pick(_runtime, origin, direction,
-            candidate => _hidden.Contains(candidate) || _locked.Contains(candidate), out var hit);
+            candidate => _hidden.Contains(candidate) || _locked.Contains(candidate) || IsHeldByOthers(candidate), out var hit);
         id = hit.Id;
         return picked;
     }

@@ -54,6 +54,13 @@ internal sealed record EntityKind(
             () => new LevelSpawn(default) { Id = Guid.NewGuid().ToString("N")[..8] })
     ];
 
+    /// <summary>So many of them, in words: "3 water bodies".</summary>
+    public string Counted(int count)
+    {
+        var name = Name.Replace('_', ' ');
+        return count == 1 ? $"1 {name}" : $"{count} {(name.EndsWith('y') ? name[..^1] + "ies" : name + "s")}";
+    }
+
     public static EntityKind Named(string name) =>
         Array.Find(Everything, k => string.Equals(k.Name, name.Trim(), StringComparison.OrdinalIgnoreCase))
         ?? throw new ArgumentException($"There's no kind '{name}'. Kinds: {string.Join(", ", Everything.Select(k => k.Name))}.");
@@ -94,6 +101,9 @@ internal sealed class EntitiesCommand(LevelRuntime runtime, string description, 
 
     public string Description { get; } = description;
     public int Count => _changes.Count;
+
+    /// <summary>What it changes as it was after, or before if it took it out.</summary>
+    public IEnumerable<object> Items => _changes.Select(c => (c.After ?? c.Before)!);
     public IEnumerable<object> Touched => _changes.Select(c => Guid.TryParse(c.Kind.IdOf((c.After ?? c.Before)!), out var id) ? (object)id : c.Kind.IdOf((c.After ?? c.Before)!));
 
     /// <summary>Makes the change, and keeps it to undo.</summary>

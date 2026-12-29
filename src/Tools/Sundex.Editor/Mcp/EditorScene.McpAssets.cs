@@ -84,10 +84,12 @@ public sealed partial class EditorScene
         [McpServerTool, Description("Adds or removes a shared asset library: a folder or a .snx.lib file, whose assets the level can use as $alias/...")]
         public Task<string> set_library(string path, string? alias = null, bool remove = false) => Do(() =>
         {
+            if (scene.IsGuest) throw new InvalidOperationException("Only the host of the session can change the level's libraries.");
             if (remove) Level.Imports.RemoveAll(i => i.Path == path || i.Alias == alias && alias is not null);
             else if (Directory.Exists(path) || File.Exists(path)) Level.Imports.Add(new LevelImport(Level.FolderPath is { } folder ? Path.GetRelativePath(folder, path).Replace('\\', '/') : path, alias));
             else throw new ArgumentException($"There's no {path}.");
             scene._runtime.InvalidateAssetResolver();
+            scene.ShareEdit([LevelPatch.ImportsKey]);
             Stale();
             return new { libraries = Level.Imports };
         });

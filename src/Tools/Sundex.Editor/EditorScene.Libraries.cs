@@ -16,6 +16,7 @@ public sealed partial class EditorScene
 
     private void PromoteSelectedAssetToLibrary()
     {
+        if (LibrariesAreTheHosts()) return;
         var assetPath = _state.SelectedContentAsset.Peek;
         if (string.IsNullOrWhiteSpace(assetPath) || assetPath.StartsWith('$'))
         {
@@ -168,6 +169,7 @@ public sealed partial class EditorScene
 
     private void ShowLibraryImportsDialog()
     {
+        if (LibrariesAreTheHosts()) return;
         var lastSnapshot = ActiveLevel.Imports.ToArray();
         EditorDialogs.ShowLibraryImportsDialog(_ui, _overlay, ActiveLevel, ActiveLevel.FolderPath, () =>
         {

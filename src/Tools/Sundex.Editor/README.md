@@ -11,6 +11,7 @@ dotnet run --project src/Tools/Sundex.Editor/Sundex.Editor.csproj
 dotnet run --project src/Tools/Sundex.Editor/Sundex.Editor.csproj -- --level path/to/level
 dotnet run --project src/Tools/Sundex.Editor/Sundex.Editor.csproj -- --game-assembly path/to/Game.dll
 dotnet run --project src/Tools/Sundex.Editor/Sundex.Editor.csproj -- --mcp
+dotnet run --project src/Tools/Sundex.Editor/Sundex.Editor.csproj -- --join address
 ```
 
 `--game-assembly` loads a game's components into the Add Component menu and reloads them when the DLL changes. Pass it once per assembly.
@@ -49,17 +50,31 @@ Unsaved changes are autosaved to the level's `.autosave/` folder, and the editor
 
 ## Agents
 
-`--mcp [port]` lets AI agents edit the open level through an [MCP](https://modelcontextprotocol.io) server on this machine. Add it to Claude Code with:
+AI agents can edit the open level through an [MCP](https://modelcontextprotocol.io) server on this machine. Switch it on in **Agents**, the fourth tab of the left panel, or start the editor with `--mcp [port]`. Add it to Claude Code with **Copy setup** in that tab, or with:
 
 ```bash
 claude mcp add --transport http sundex http://127.0.0.1:7420/mcp
 ```
 
+Each client gets a number, or the name at the end of its URL, such as `http://127.0.0.1:7420/mcp/houses`.
+
 Agents can sculpt and paint terrain, lay roads and water, place and change everything in a level, build models, grow trees and garden plants, author and test node graphs, import CC0 models and textures from [Poly Haven](https://polyhaven.com) and [ambientCG](https://ambientcg.com) and CC0 sounds from [Openverse](https://openverse.org), change the environment and the graphics settings, and take screenshots. Several agents can work at the same time and leave each other notes. They have a camera of their own, so your view, selection and tool stay as they are. Their edits are in the same undo history as yours.
+
+The Agents tab shows the last picture and the latest calls of each client. Click a client to open its picture and list only its calls, and click **Follow** to look where it looks, in the view mode of its pictures, until you move the camera. Click a call to go to its place, and right-click an edit to undo it. The view marks where agents look and what they change, which **View > Hide what agents do** turns off.
+
+## People
+
+Several people can edit one level at once over the local network. Whoever has the level turns on **Open to LAN** in **People**, the last tab of the left panel, and lets each guest in. Guests pick the session under **Nearby** in the same tab, type its address, or start the editor with `--join address`. Everybody needs the same version of the editor.
+
+The view marks where the others look, what they selected and where they paint, and **Follow** in the People tab looks where somebody looks until you move the camera. Meanwhile the others see you as spectating, without your view. Undo takes back only your own edits.
+
+The level stays on the host's computer. A guest's **Save** writes a copy on the guest's own computer and never saves anything on the host's.
+
+The host's firewall has to let the local network in on TCP port 7430, and on UDP port 7431 on every computer for Nearby. The connection isn't encrypted, so open a level only on a network you trust.
 
 ## Files
 
-- `Program.cs` parses `--level`, `--game-assembly` and `--mcp` and launches the editor window.
+- `Program.cs` parses `--level`, `--game-assembly`, `--mcp` and `--join` and launches the editor window.
 - `EditorScene.cs` owns the 3D view, overlay and level lifecycle; `EditorScene.Viewport.cs` handles viewport input, camera modes and gizmo drags; `EditorScene.Objects.cs` manages selection, the outliner and inspector edits; `EditorScene.Overlay.cs` draws viewport debug overlays; `EditorScene.Terrain.cs` handles terrain brushes, materials, splines and prop scatter; `EditorScene.Roads.cs` handles paved roads and what's placed on them; `EditorScene.Lanes.cs` handles lanes, how they're connected, and junctions; `EditorScene.Components.cs` builds the component cards and loads game component assemblies.
 - `EditorScene.Environment.cs`, `EditorScene.Lights.cs`, `EditorScene.Volumes.cs`, `EditorScene.Audio.cs`, `EditorScene.Water.cs`, `EditorScene.Spawns.cs`, `EditorScene.Bookmarks.cs`, `EditorScene.Prefabs.cs`, `EditorScene.Graphs.cs` and `EditorScene.ObjectGraphs.cs` each handle authoring of what they're named after; `EditorScene.Markers.cs` holds the selection and gizmo drags that lights, volumes, audio emitters, water bodies and spawns share.
 - `EditorScene.ContentBrowser.cs` handles the Content Browser, its thumbnails and dragging assets into the level; `EditorScene.Libraries.cs` handles shared asset libraries and imports; `EditorScene.Export.cs` handles preflight validation and exporting; `EditorScene.CameraLink.cs` handles Live Camera Link.
@@ -84,7 +99,8 @@ Agents can sculpt and paint terrain, lay roads and water, place and change every
 - `OutlinerRowPanel.cs` defines the `outliner-row` markup tag for drag-and-drop reparenting.
 - `Graphs/` holds the node graph canvas, pure graph edits, link rules, layout boxes, searchable menus and graph undo commands.
 - `Terrain/` holds brush shaping options, alpha stamps, heightmap/splatmap I/O, auto-paint rules, spline authoring, road details, lanes and the prop scatter brush.
-- `Mcp/` holds the MCP server and its tools, the CC0 library search and the builders of models made from simple shapes and of plants.
+- `Session/` holds shared sessions: hosting, joining, finding them on the network, and the People tab.
+- `Mcp/` holds the MCP server and its tools, the Agents tab, the CC0 library search and the builders of models made from simple shapes and of plants.
 - `Gizmos/` holds the 3D move, rotate and scale gizmo, volume face-resize handles and selection transform math.
 - `Picking/` holds per-mesh triangle BVHs and ray picking for placed objects.
 - `Markup/` holds the Markup 2.0 overlay components and `Editor.snx.ss`, which styles the whole editor, the dialogs and component cards included.

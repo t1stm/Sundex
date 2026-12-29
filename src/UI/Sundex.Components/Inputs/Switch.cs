@@ -106,8 +106,23 @@ public sealed class Switch : FlexPanel
         }
     } = new(0.91f, 0.9f, 0.95f, 1);
 
+    /// <summary>The knob's width and height. A smaller switch sets it 4 below its own height.</summary>
+    [NamedSetting("knob-size")]
+    public float KnobSize
+    {
+        get;
+        set
+        {
+            field = value;
+            _knob.Width = value;
+            _knob.Height = value;
+            _knob.BorderRadius = value / 2;
+            if (Value && !_slide.IsRunning) _knob.TranslateX = _to = Travel;
+        }
+    } = 20;
+
     /// <summary>How far the knob moves: the track's width less the knob and its two insets.</summary>
-    private float Travel => Math.Max(0, (Computed.Width > 0 ? Computed.Width : 40) - 24);
+    private float Travel => Math.Max(0, (Computed.Width > 0 ? Computed.Width : Width.Auto ? 40 : Width.Value) - KnobSize - 4);
 
     private void Flip()
     {

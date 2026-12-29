@@ -26,6 +26,7 @@ public static class EditorSession
     private static string RecoveryPath => Path.Combine(DataFolder, "recovery.json");
     private static string GraphicsPath => Path.Combine(DataFolder, "graphics.json");
     private static string ControlsPath => Path.Combine(DataFolder, "controls.json");
+    private static string PersonPath => Path.Combine(DataFolder, "person.json");
 
     /// <summary>Recently opened or saved level folders, newest first, leaving out ones that no longer exist.</summary>
     public static List<string> LoadRecent()
@@ -54,6 +55,16 @@ public static class EditorSession
     public static EditorControlsSettings LoadControls() => Read<EditorControlsSettings>(ControlsPath) ?? EditorControlsSettings.Default;
 
     public static void SaveControls(EditorControlsSettings settings) => Write(ControlsPath, settings);
+
+    /// <summary>The name that others see in a shared session, which is the computer user's until it's changed.</summary>
+    public static string LoadPersonName() => Read<PersonSettings>(PersonPath)?.Name is { Length: > 0 } name ? name : Environment.UserName;
+
+    public static void SavePersonName(string name) => Write(PersonPath, new PersonSettings(name));
+
+    private sealed record PersonSettings(string Name);
+
+    /// <summary>Where the levels of other people's sessions are kept, each in a folder of its own.</summary>
+    public static string SessionsFolder => Path.Combine(DataFolder, "sessions");
 
     public static RecoveryInfo? LoadRecovery() => Read<RecoveryInfo>(RecoveryPath);
 

@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
 using Sundex.Cook;
+using Sundex.Editor.Session;
 using Sundex.Engine.Renderer.Assets;
 using Sundex.Render3D;
+using Sundex.Reactive;
 using Sundex.Render3D.Landscape.Levels;
 
 namespace Sundex.Editor;
@@ -53,6 +55,7 @@ public sealed class ObjectManager : IDisposable
         CopySubdir(fromRoot, destinationLevelFolder, LevelFile.AssetsDirName);
         CopySubdir(fromRoot, destinationLevelFolder, LevelPrefab.PrefabsDirName);
         CopySubdir(fromRoot, destinationLevelFolder, ModelRecipesDirName);
+        CopySubdir(fromRoot, destinationLevelFolder, SessionFiles.LibrariesDirName);
     }
 
     private static void CopySubdir(string fromRoot, string destinationLevelFolder, string subdir)
@@ -65,6 +68,8 @@ public sealed class ObjectManager : IDisposable
         foreach (var file in Directory.EnumerateFiles(src, "*", SearchOption.AllDirectories))
         {
             var dst = Path.Combine(dstDir, Path.GetRelativePath(src, file));
+            var (from, there) = (new FileInfo(file), new FileInfo(dst));
+            if (there.Exists && there.Length == from.Length && there.LastWriteTimeUtc == from.LastWriteTimeUtc) continue;
             Directory.CreateDirectory(Path.GetDirectoryName(dst)!);
             File.Copy(file, dst, overwrite: true);
         }
@@ -88,6 +93,13 @@ public sealed class ObjectManager : IDisposable
                 _mainThreadQueue.Enqueue(() => onError(ex));
             }
         });
+    }
+
+    /// <summary>Runs something on the main thread, soon.</summary>
+    public void OnMainThread(Action action)
+    {
+        _mainThreadQueue.Enqueue(action);
+        Frame.Wake?.Invoke();
     }
 
     public void DrainMainThreadQueue()

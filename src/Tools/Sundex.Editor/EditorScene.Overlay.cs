@@ -68,6 +68,8 @@ public sealed partial class EditorScene
             if (GizmoVisible) _gizmo.Draw(_debug, CurrentView());
             if (_boxSelecting) DrawSelectionBox();
             DrawDragDropGhost();
+            DrawAgentPlaces();
+            DrawPeople();
         }
 
         _wireTriangles = 0;

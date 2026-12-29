@@ -19,6 +19,7 @@ internal static class Program
         string? levelPath = null;
         var gameAssemblies = new List<string>();
         int? mcpPort = null;
+        string? joinAddress = null;
         string? exportPath = null;
         var maxTexture = 0;
         for (var i = 0; i < args.Length; i++)
@@ -33,6 +34,8 @@ internal static class Program
                 gameAssemblies.Add(args[++i]);
             else if (args[i].StartsWith("--game-assembly=", StringComparison.Ordinal))
                 gameAssemblies.Add(args[i]["--game-assembly=".Length..]);
+            else if (args[i] == "--join" && i + 1 < args.Length)
+                joinAddress = args[++i];
             else if (args[i] == "--mcp")
                 mcpPort = i + 1 < args.Length && int.TryParse(args[i + 1], out var port) && args[++i].Length > 0 ? port : EditorScene.DefaultMcpPort;
         }
@@ -67,7 +70,7 @@ internal static class Program
             "SundexEditor",
             [new VulkanBackend(DeviceRequirements.Renderer3D)]);
 
-        game.Runtime.Enqueue(runtime => runtime.SceneManager.LoadScene("editor", _ => new EditorScene(runtime, levelPath, gameAssemblies, mcpPort)));
+        game.Runtime.Enqueue(runtime => runtime.SceneManager.LoadScene("editor", _ => new EditorScene(runtime, levelPath, gameAssemblies, mcpPort, joinAddress)));
         game.Runtime.Enqueue(runtime => runtime.SceneManager.TransitionTo("editor"));
         game.Run();
     }

@@ -63,7 +63,7 @@ internal class Region
         return Feather <= 0f ? 0f : BrushOptions.EvaluateFalloff(edge, Feather, 0f, Falloff);
     }
 
-    private static float[][] CornersOf(float[] r)
+    internal static float[][] CornersOf(float[] r)
     {
         if (r.Length is not (4 or 5) || r[2] <= 0f || r[3] <= 0f) throw new ArgumentException("A rectangle is [x, z, width, depth, yaw].");
         var (sin, cos) = MathF.SinCos(MathHelper.DegreesToRadians(r.Length == 5 ? r[4] : 0f));

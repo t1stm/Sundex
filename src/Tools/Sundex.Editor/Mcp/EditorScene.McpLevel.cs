@@ -68,12 +68,12 @@ public sealed partial class EditorScene
             return new { level.Name };
         });
 
-        [McpServerTool, Description("Saves the level to its folder, or to another one. A level that was never saved needs a folder.")]
+        [McpServerTool, Description("Saves the level to its folder, or to another one. A level that was never saved needs a folder. In a session that somebody else hosts it saves a copy on this computer and never on theirs, and the first time that needs a folder.")]
         public Task<string> save_level([Description("Full path. The folder is made when it isn't there.")] string? folder = null) => Do(() =>
         {
-            folder ??= Level.FolderPath ?? throw new ArgumentException("The level has no folder yet. Give one.");
+            folder ??= scene.SaveFolder ?? throw new ArgumentException("The level has no folder yet. Give one.");
             if (!Path.IsPathFullyQualified(folder)) throw new ArgumentException("Give a full path.");
-            if (folder != Level.FolderPath && Directory.Exists(folder) && Directory.EnumerateFileSystemEntries(folder).Any())
+            if (folder != scene.SaveFolder && Directory.Exists(folder) && Directory.EnumerateFileSystemEntries(folder).Any())
                 throw new ArgumentException($"{folder} isn't empty. Give a new folder.");
             scene.WriteLevel(folder);
             scene.SyncAllUiState();
@@ -83,6 +83,7 @@ public sealed partial class EditorScene
         [McpServerTool, Description("Renames the level.")]
         public Task<string> rename_level(string name) => Do(() =>
         {
+            if (scene.IsGuest) throw new InvalidOperationException("The level is another person's, who hosts the session. Only they can rename it.");
             Level.Name = name;
             scene._state.LevelTitle.Value = name;
             return new { name };

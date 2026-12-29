@@ -722,6 +722,9 @@ public sealed class Level
     /// <summary>The ground of a chunk without the splines in it, or null when nothing has changed it.</summary>
     public LevelChunk? TryGetChunkUnder(Vector2i coord) => _under.GetValueOrDefault(coord);
 
+    /// <summary>What was edited on top of the splines of a chunk, or null when nothing was.</summary>
+    public LevelChunk? TryGetChunkOnTop(Vector2i coord) => _over.GetValueOrDefault(coord);
+
     // The level's ground without its chunks, for as long as what makes it is the same.
     private World Bare()
     {
@@ -1063,7 +1066,7 @@ public sealed class Level
         snapshot?.Sources is { } sources ? TrySetSources(coord, sources.Under, sources.Over, true, true)
             : TrySetSources(coord, snapshot, null, true, true);
 
-    private bool TrySetSources(Vector2i coord, LevelChunk? under, LevelChunk? over, bool heightChanged, bool surfaceChanged)
+    internal bool TrySetSources(Vector2i coord, LevelChunk? under, LevelChunk? over, bool heightChanged, bool surfaceChanged)
     {
         if (!CanEditChunk(coord))
             return false;

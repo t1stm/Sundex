@@ -25,7 +25,7 @@ public sealed partial class EditorScene
     private const float FarJump = 60f; // metres that the ground around the camera has to load again for
 
     private sealed record Shot(PerspectiveCamera Camera, ShadingView Mode, bool IsMap, Action<DebugDraw3D>? Lines, bool IsPng,
-        TaskCompletionSource<(byte[] Bytes, bool Settled)> Done);
+        TaskCompletionSource<(byte[] Bytes, bool Settled)> Done, AgentCall? For);
 
     private readonly Queue<Shot> _shots = new();
     private LevelView? _shotView;
@@ -105,7 +105,9 @@ public sealed partial class EditorScene
                         using var file = new MemoryStream();
                         if (shot.IsPng) image.SaveAsPng(file);
                         else image.SaveAsJpeg(file, new JpegEncoder { Quality = 88 });
-                        shot.Done.TrySetResult((file.ToArray(), isCalm));
+                        var bytes = file.ToArray();
+                        shot.Done.TrySetResult((bytes, isCalm));
+                        if (shot.For is { } call) KeepAgentPicture(call, bytes, shot.IsPng ? ".png" : ".jpg");
                     }).ContinueWith(t => shot.Done.TrySetException(t.Exception!.GetBaseException()), TaskContinuationOptions.OnlyOnFaulted);
                 }
             }
@@ -262,7 +264,8 @@ public sealed partial class EditorScene
         {
             if (scene._shots.Count >= 32) throw new InvalidOperationException("Too many screenshots are waiting. Try again in a while.");
             var done = new TaskCompletionSource<(byte[] Bytes, bool Settled)>(TaskCreationOptions.RunContinuationsAsynchronously);
-            scene._shots.Enqueue(new Shot(camera, mode, isMap, lines, png, done));
+            scene._shots.Enqueue(new Shot(camera, mode, isMap, lines, png, done, scene._acting));
+            if (scene._acting is { } call) call.Places = [new AgentPlace(PlaceShape.Camera, camera.Position, camera.Position) { Camera = camera, Mode = mode }];
             return done.Task;
         }
 

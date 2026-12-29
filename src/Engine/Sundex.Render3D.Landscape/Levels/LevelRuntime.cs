@@ -1228,7 +1228,7 @@ public sealed partial class LevelRuntime : IDisposable
         ObjectsVersion++;
         var wasMoved = _movedObjects > 0;
         ForgetMove(live);
-        if (!string.Equals(live.Data.Mesh, updated.Mesh, StringComparison.Ordinal))
+        if (live.LoadError is not null || !string.Equals(live.Data.Mesh, updated.Mesh, StringComparison.Ordinal))
         {
             Despawn(live);
             _objects.RemoveAt(index);
@@ -1364,6 +1364,29 @@ public sealed partial class LevelRuntime : IDisposable
         foreach (var (transparent, instance) in live.Handles)
             (transparent ? Scene.TransparentScene : Scene.OpaqueScene).UpdateTransform(instance, world);
         if (AppendLights is not null) _lightsDirty = true;
+    }
+
+    /// <summary>
+    ///     Draws the object with <paramref name="id" /> somewhere else, as while somebody drags it, or where the level has it
+    ///     when <paramref name="world" /> is null. The level and what collides stay as they are.
+    /// </summary>
+    public void PreviewObject(Guid id, Matrix4? world)
+    {
+        if (FindObject(id) is not { } live) return;
+        MoveInstances(live, world ?? live.Data.BuildWorldMatrix());
+        _renderer.RtCache?.RequestRefresh();
+    }
+
+    /// <summary>Looks again for the meshes and textures that weren't there, after files came into the level's folder.</summary>
+    public void RetryMissingAssets()
+    {
+        foreach (var (key, texture) in _textures.ToArray())
+            if (texture is null) _textures.Remove(key);
+        foreach (var live in _objects.ToArray())
+            if (live.LoadError is not null) UpdateObject(live.Data);
+        SyncDecals();
+        SyncProbes();
+        Level.NotifyMaterialChanged(affectsVegetation: false);
     }
 
     /// <summary>Stops drawing the object with <paramref name="id" />, or draws it again. It stays in the level.</summary>

@@ -53,8 +53,13 @@ public sealed partial class EditorScene
         Item("Open…", _state.OnOpenLevel),
         Item("Recent levels…", _state.OnRecentLevels),
         MenuItemSpec.Separator,
-        Item("Save", _state.OnSaveLevel, EditorKeys.Save),
-        Item("Save as…", _state.OnSaveLevelAs),
+        Item(IsSessionCopy ? "Save a copy" : "Save", _state.OnSaveLevel, EditorKeys.Save),
+        Item(IsSessionCopy ? "Save a copy as…" : "Save as…", _state.OnSaveLevelAs),
+        MenuItemSpec.Separator,
+        IsGuest ? Item("Leave the session", _state.OnLeaveSession)
+            : _state.SessionOpen.Peek ? Item("Close to LAN", () => _state.OnOpenToLan?.Invoke(false))
+            : Item("Open to LAN", () => _state.OnOpenToLan?.Invoke(true)),
+        Item("Join a session…", ShowPeopleTab),
         MenuItemSpec.Separator,
         Item("Export…", _state.OnExportLevel),
         Item("Bake", _state.OnBakeLevel, enabled: _state.CanBake.Peek),
@@ -106,6 +111,15 @@ public sealed partial class EditorScene
             _state.ShowScenePanel.Value = true;
         }),
         Item("Bookmark this view…", AddBookmark),
+        MenuItemSpec.Separator,
+        Item("People", ShowPeopleTab),
+        Item("Agents", () =>
+        {
+            _state.LeftTab.Value = "agents";
+            _state.ShowScenePanel.Value = true;
+        }),
+        Item(_state.WatchAgents.Peek ? "Hide what agents do" : "Show what agents do",
+            () => _state.WatchAgents.Value = !_state.WatchAgents.Peek),
         MenuItemSpec.Separator,
         Item("Graphics settings", () => ShowInInspector("graphics")),
         Item("Controls", () => ShowInInspector("controls")),

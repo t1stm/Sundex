@@ -33,6 +33,7 @@ public static class EditorIcons
     public const string SceneTab = "\uE408"; // list-tree
     public const string AssetsTab = "\uE5C4"; // images
     public const string BookmarksTab = "\uE060"; // bookmark
+    public const string PeopleTab = "\uE1A4"; // users
     public const string Object = "\uE061"; // box
     public const string Group = "\uE0D7"; // folder
     public const string Eye = "\uE0BA"; // eye
@@ -73,6 +74,9 @@ public static class EditorIcons
     public const string FrameAll = "\uE257"; // scan
     public const string Grow = "\uE113"; // maximize-2
     public const string Shrink = "\uE11B"; // minimize-2
+    public const string AgentsTab = "\uE1BB"; // bot
+    public const string Edit = "\uE1F9"; // pencil
+    public const string Follow = "\uE1A5"; // video
     public const string Check = "\uE06C"; // check
     public const string Warning = "\uE193"; // triangle-alert
     public const string Crosswalk = "\uE3B9"; // footprints

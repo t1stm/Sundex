@@ -5,6 +5,13 @@
     <!-- The 3D view fills the window behind this root; everything here floats over it. A click on the
          root itself, or on an empty part of the HUD, reaches the scene. -->
     <flex class="editor-root" pointer-events="Children">
+      <flex id="agent-labels" class="over-view" pointer-events="None"/>
+      <if condition="{Context.FollowedAgent.Value is not null}">
+        <flex class="over-view follow-frame" pointer-events="None" border-color="{Context.FollowedAgent.Value?.Color ?? default}"/>
+      </if>
+      <if condition="{Context.FollowedPerson.Value is not null}">
+        <flex class="over-view follow-frame" pointer-events="None" border-color="{Context.FollowedPerson.Value?.Color ?? default}"/>
+      </if>
       <if condition="{!(Context.Graphs.Open.Value &amp;&amp; Context.Graphs.Maximized.Value)}">
         <editor-viewport-hud/>
       </if>

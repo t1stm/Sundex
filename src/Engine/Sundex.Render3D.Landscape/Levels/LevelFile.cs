@@ -33,7 +33,7 @@ public static class LevelFile
     /// <summary>The editor's recovery snapshots inside a level folder, left out of exports.</summary>
     public const string AutosaveDirName = ".autosave";
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
+    internal static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -86,6 +86,12 @@ public static class LevelFile
             _plots = plots;
             _chunks = chunks;
             _onTop = onTop;
+        }
+
+        /// <summary>Changes the paths of the level's libraries in what is written.</summary>
+        public void ChangeImportPaths(Func<LevelImport, string> pathOf)
+        {
+            foreach (var import in _dto.Imports ?? []) import.Path = pathOf(new LevelImport(import.Path ?? "", import.Alias));
         }
 
         /// <summary>Serializes the level manifest JSON bytes.</summary>
@@ -506,7 +512,7 @@ public static class LevelFile
         catch { /* ignore cleanup failure */ }
     }
 
-    private static LevelDto ToDto(Level level)
+    internal static LevelDto ToDto(Level level)
     {
         var materials = new List<MaterialDto>();
         foreach (var mat in level.Materials.CustomMaterials)
@@ -948,7 +954,11 @@ public static class LevelFile
     }
 
     // Gives the stamps of splines from before the ground was graded along them as it's needed, too.
-    private static Level FromDto(LevelDto dto, out Dictionary<Guid, SampledStamp> stamps)
+    /// <param name="within">
+    ///     The level that <paramref name="dto" /> is a part of, or null when it's all of one. What the part names may be there,
+    ///     and nothing checks that its objects' parents exist.
+    /// </param>
+    internal static Level FromDto(LevelDto dto, out Dictionary<Guid, SampledStamp> stamps, Level? within = null)
     {
         stamps = [];
         if (dto.Version is not (1 or Level.FormatVersion))
@@ -1014,6 +1024,12 @@ public static class LevelFile
             if (!float.IsFinite(hr.Min) || !float.IsFinite(hr.Max) || hr.Min >= hr.Max)
                 throw new InvalidDataException($"Invalid heightRange [{hr.Min}, {hr.Max}].");
             level.HeightRange = new LevelHeightRange(hr.Min, hr.Max);
+        }
+
+        if (within is not null)
+        {
+            foreach (var material in within.Materials.CustomMaterials) level.Materials.Set(material);
+            if (dto.Imports is null) level.Imports.AddRange(within.Imports);
         }
 
         if (dto.Imports is { } imports)
@@ -1208,7 +1224,7 @@ public static class LevelFile
                     ParentId = o.ParentId,
                     PrefabInstanceId = o.PrefabInstanceId,
                     PrefabMemberId = o.PrefabMemberId,
-                    SplineLink = ReadSplineLink(o.Spline, dto.Splines),
+                    SplineLink = ReadSplineLink(o.Spline, dto.Splines, within is not null),
                     Name = string.IsNullOrWhiteSpace(o.Name)
                         ? o.Mesh.Length > 0 ? Path.GetFileNameWithoutExtension(o.Mesh) : "Group"
                         : o.Name,
@@ -1229,10 +1245,10 @@ public static class LevelFile
                 });
             }
 
-            foreach (var obj in level.Objects)
+            foreach (var obj in within is null ? level.Objects : [])
                 if (obj.ParentId is { } parent && !ids.Contains(parent))
                     throw new InvalidDataException($"Object '{obj.Name}' has unknown parent {parent}.");
-            foreach (var obj in level.Objects)
+            foreach (var obj in within is null ? level.Objects : [])
             {
                 if (obj.ParentId is not { } parent) continue;
                 // Walking up more parents than there are objects means the chain loops.
@@ -1527,7 +1543,7 @@ public static class LevelFile
                     Enabled = w.Enabled ?? true
                 });
             }
-            if (level.WaterBodies.Count > 0)
+            if (level.WaterBodies.Count > 0 && within is null)
                 level.NotifyWaterBodiesChanged();
         }
 
@@ -1668,7 +1684,7 @@ public static class LevelFile
                     Position = new Vector3(pi.Position[0], pi.Position[1], pi.Position[2]),
                     Rotation = rot,
                     Scale = scale,
-                    SplineLink = ReadSplineLink(pi.Spline, dto.Splines),
+                    SplineLink = ReadSplineLink(pi.Spline, dto.Splines, within is not null),
                     Overrides = overrides
                 });
             }
@@ -1705,8 +1721,8 @@ public static class LevelFile
     }
 
     // A link to a spline that's gone is dropped, which leaves the prop where it stands.
-    private static SplinePropLink? ReadSplineLink(SplinePropDto? link, List<SplineDto>? splines) =>
-        link is { Id: { } id, Set: { } set } && splines is not null && splines.Exists(s => s.Id == id)
+    private static SplinePropLink? ReadSplineLink(SplinePropDto? link, List<SplineDto>? splines, bool keepAll) =>
+        link is { Id: { } id, Set: { } set } && (keepAll || splines is not null && splines.Exists(s => s.Id == id))
             ? new SplinePropLink(id, set,
                 Math.Clamp(link.Spacing ?? 4f, 0.5f, 100f), ReadOffset(link.Offset), link.AlignTangent ?? true)
             : null;

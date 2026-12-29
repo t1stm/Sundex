@@ -1,0 +1,152 @@
+<sundex version="2.0" component="editor-people">
+  <style language="sundex" src="Markup/Editor.snx.ss"/>
+
+  <layout>
+    <flex class="agents">
+      <if condition="{Context.SessionView.Value == &quot;none&quot; || Context.SessionView.Value == &quot;lost&quot;}">
+        <flex class="agents-head">
+          <label class="agents-title grow" value="Open to LAN"/>
+          <switch id="lan-switch" class="small-switch" value="{Context.SessionOpen.Value}"
+                  on.value-changed="{s => { if (((Sundex.Components.Inputs.Switch)s).Value != Context.SessionOpen.Peek) Context.OnOpenToLan?.Invoke(((Sundex.Components.Inputs.Switch)s).Value); }}"/>
+        </flex>
+      </if>
+
+      <if condition="{Context.SessionProblem.Value.Length &gt; 0}">
+        <flex class="agents-problem">
+          <flex class="agents-problem-row">
+            <label class="icon agents-problem-icon" value="{EditorIcons.Warning}"/>
+            <label class="agents-problem-text" value="{Context.SessionProblem.Value}"/>
+          </flex>
+          <if condition="{Context.SessionView.Value == &quot;lost&quot;}">
+            <label class="agents-text" value="You still have the level as it was. Nobody else sees what you change now."/>
+            <flex class="people-buttons">
+              <button id="session-again" class="half-btn" on.click="{() => Context.OnJoinAgain?.Invoke()}"><label class="btn-small" value="Try again"/></button>
+              <button class="half-btn primary" on.click="{() => Context.OnSaveLevel?.Invoke()}"><label class="btn-small" value="Save a copy"/></button>
+            </flex>
+          </if>
+        </flex>
+      </if>
+
+      <if condition="{Context.SessionOpen.Value}">
+        <flex class="agents-address">
+          <flex class="agent-cell">
+            <clipped-label class="btn-small agents-url" value="{Context.SessionAddress.Value.Length &gt; 0 ? Context.SessionAddress.Value : &quot;Opening&quot;}"/>
+          </flex>
+          <button id="session-copy" class="agents-link" on.click="{() => Context.OnCopySessionAddress?.Invoke()}">
+            <label class="icon" value="{Context.SessionAddressCopied.Value ? EditorIcons.Check : EditorIcons.Duplicate}"/>
+            <label class="agents-small" value="{Context.SessionAddressCopied.Value ? &quot;Copied&quot; : &quot;Copy&quot;}"/>
+          </button>
+        </flex>
+        <flex class="agents-empty">
+          <label class="agents-text" value="Others on your network see it under Nearby. You let each of them in."/>
+        </flex>
+        <each items="{Context.SessionKnocks.Value}" as="knock" key="{knock}">
+          <flex class="people-knock">
+            <label class="agents-title people-wrap" value="{knock.Name + &quot; wants to join&quot;}"/>
+            <label class="agent-time" value="{&quot;From &quot; + knock.Address}"/>
+            <flex class="people-buttons">
+              <button class="half-btn" on.click="{() => Context.OnDecline?.Invoke(knock)}"><label class="btn-small" value="Decline"/></button>
+              <button class="half-btn primary" on.click="{() => Context.OnLetIn?.Invoke(knock)}"><label class="btn-small" value="Let in"/></button>
+            </flex>
+          </flex>
+        </each>
+      </if>
+
+      <if condition="{Context.SessionView.Value == &quot;inside&quot;}">
+        <flex class="agents-empty">
+          <label class="agents-title people-wrap" value="{Context.SessionTitle.Value}"/>
+          <label class="agents-text" value="{&quot;On &quot; + Context.SessionHostName.Value + &quot;'s computer&quot;}"/>
+        </flex>
+      </if>
+      <if condition="{Context.SessionOpen.Value || Context.SessionView.Value == &quot;inside&quot;}">
+        <flex class="agents-list">
+          <each items="{Context.SessionPeople.Value}" as="person" key="{person}">
+            <flex class="person-row">
+              <flex class="person-initial" fill="{person.Color}"><label class="agent-tag-name" value="{person.Initial}"/></flex>
+              <flex class="agent-lines">
+                <flex class="agent-line"><clipped-label class="agents-title" value="{person.Name}"/></flex>
+                <flex class="agent-line"><clipped-label class="agents-small agent-doing" value="{person.Doing.Value}"/></flex>
+              </flex>
+              <if condition="{person.IsYou.Value}">
+                <label class="agent-time person-you" value="You"/>
+              </if>
+              <else>
+                <tooltip text="Follow">
+                  <button class="person-btn" class.active="{Context.FollowedPerson.Value == person}" on.click="{() => Context.OnFollowPerson?.Invoke(person)}">
+                    <label class="icon" value="{EditorIcons.Follow}"/>
+                  </button>
+                </tooltip>
+                <if condition="{person.Seat is not null}">
+                  <tooltip text="Remove">
+                    <button class="person-btn" on.click="{() => Context.OnRemovePerson?.Invoke(person)}"><label class="icon" value="{EditorIcons.Close}"/></button>
+                  </tooltip>
+                </if>
+              </else>
+            </flex>
+          </each>
+        </flex>
+      </if>
+      <if condition="{Context.SessionView.Value == &quot;inside&quot;}">
+        <flex class="people-buttons">
+          <button class="half-btn" on.click="{() => Context.OnSaveLevel?.Invoke()}"><label class="btn-small" value="Save a copy"/></button>
+          <button id="session-leave" class="half-btn" on.click="{() => Context.OnLeaveSession?.Invoke()}"><label class="btn-small" value="Leave"/></button>
+        </flex>
+      </if>
+
+      <if condition="{Context.SessionView.Value == &quot;asking&quot;}">
+        <flex class="agents-empty">
+          <label class="agents-title people-wrap" value="{&quot;Asking &quot; + Context.SessionHostName.Value}"/>
+          <label class="agents-text" value="They have to let you in."/>
+        </flex>
+        <button class="full-btn" on.click="{() => Context.OnLeaveSession?.Invoke()}"><label class="btn-small" value="Cancel"/></button>
+      </if>
+      <if condition="{Context.SessionView.Value == &quot;getting&quot;}">
+        <flex class="agents-empty">
+          <label class="agents-title people-wrap" value="{&quot;Getting &quot; + Context.SessionTitle.Value}"/>
+          <flex class="people-bar"><panel class="people-bar-done" width="{Context.SessionProgress.Value * EditorState.PeopleBarWidth}"/></flex>
+          <label class="agents-text" value="{Context.SessionProgressText.Value}"/>
+          <label class="agents-text" value="Go on with your own level. The next time only what changed is copied."/>
+        </flex>
+        <button class="full-btn" on.click="{() => Context.OnLeaveSession?.Invoke()}"><label class="btn-small" value="Cancel"/></button>
+      </if>
+      <if condition="{Context.SessionView.Value == &quot;version&quot;}">
+        <flex class="agents-empty">
+          <label class="agents-text" value="{Context.SessionHostName.Value + &quot; has another version of the editor. Both of you need the same one.&quot;}"/>
+        </flex>
+        <button class="full-btn" on.click="{() => Context.OnLeaveSession?.Invoke()}"><label class="btn-small" value="Back"/></button>
+      </if>
+
+      <if condition="{!Context.SessionOpen.Value &amp;&amp; (Context.SessionView.Value == &quot;none&quot; || Context.SessionView.Value == &quot;lost&quot;)}">
+        <flex class="agents-head"><label class="agents-title" value="Nearby"/></flex>
+        <if condition="{Context.NearbySessions.Value.Count == 0}">
+          <flex class="agents-empty">
+            <label class="agents-text" value="Nobody has a level open on this network. If somebody does, a firewall may hide it: type their address."/>
+          </flex>
+        </if>
+        <each items="{Context.NearbySessions.Value}" as="nearby" key="{nearby}">
+          <flex class="nearby-card">
+            <if condition="{nearby.Picture.Value.Length &gt; 0}">
+              <image class="nearby-picture" decode-width="512" texture-fit="Cover" storage="Disk" src="{nearby.Picture.Value}"/>
+            </if>
+            <flex class="nearby-strip">
+              <flex class="agent-lines">
+                <flex class="agent-line"><clipped-label class="agents-title" value="{nearby.Title.Value}"/></flex>
+                <flex class="agent-line"><clipped-label class="agents-small agent-doing" value="{nearby.Who.Value}"/></flex>
+              </flex>
+              <button class="primary" on.click="{() => Context.OnJoin?.Invoke(nearby.Address)}"><label class="btn-small" value="Join"/></button>
+            </flex>
+          </flex>
+        </each>
+        <flex class="people-buttons">
+          <text-input id="join-address" class="search people-field" placeholder="Address" value="{Context.JoinAddress.Value}"
+                      on.value-changed="{t => Context.JoinAddress.Value = ((Sundex.Components.Inputs.TextInput)t).Value}"
+                      on.commit="{t => Context.OnJoin?.Invoke(((Sundex.Components.Inputs.TextInput)t).Value)}"/>
+          <button id="join" on.click="{() => Context.OnJoin?.Invoke(Context.JoinAddress.Peek)}"><label class="btn-small" value="Join"/></button>
+        </flex>
+        <flex class="agents-head"><label class="agents-title" value="Your name"/></flex>
+        <text-input id="person-name" class="search" value="{Context.PersonName.Value}"
+                    on.value-changed="{t => { Context.PersonName.Value = ((Sundex.Components.Inputs.TextInput)t).Value; Context.OnPersonNameChanged?.Invoke(); }}"/>
+      </if>
+    </flex>
+  </layout>
+</sundex>

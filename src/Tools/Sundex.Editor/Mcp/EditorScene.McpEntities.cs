@@ -89,7 +89,7 @@ public sealed partial class EditorScene
             if (of.Name == EntityKind.SplineName) throw new ArgumentException("Use create_spline.");
             var ids = new HashSet<Guid>();
             var made = Items(items).Select((item, i) => Checked(of, i, () => Create(of, item, alignToSlope, ids))).ToArray();
-            var command = new EntitiesCommand(scene._runtime, $"Add {made.Length} {of.Name}", Stale);
+            var command = new EntitiesCommand(scene._runtime, $"Add {of.Counted(made.Length)}", Stale);
             foreach (var item in made) command.Apply(of, null, item);
             var edit = Commit(command.Description, [command]);
             var errors = made.OfType<LevelObject>().Select(o => scene._runtime.FindObject(o.Id)?.LoadError).OfType<string>().Distinct().ToArray();
@@ -115,7 +115,7 @@ public sealed partial class EditorScene
             }
 
             var steps = new List<IUndoCommand>();
-            var command = new EntitiesCommand(scene._runtime, $"Edit {changes.Count} {(changes.Count > 0 ? changes[0].Kind.Name : "")}", Stale);
+            var command = new EntitiesCommand(scene._runtime, $"Edit {(changes.Count > 0 ? changes[0].Kind.Counted(changes.Count) : "")}", Stale);
             var listed = changes.Select(c => c.Kind.IdOf(c.Before)).ToHashSet();
             foreach (var (kind, before, after) in changes)
             {
@@ -381,8 +381,7 @@ public sealed partial class EditorScene
             if (scene._undo.Last is not { } command || scene._undo.Count == depth && _edits.ContainsValue(command)) return 0;
             scene._undo.EndGesture();
             Stale();
-            _edits[++_lastEdit] = command;
-            return _lastEdit;
+            return Number(command);
         }
 
         private int ChangeObject(LevelObject before, LevelObject after, string description)
@@ -412,13 +411,15 @@ public sealed partial class EditorScene
             }
         }
 
-        private (EntityKind Kind, object Item) Find(string id)
+        private (EntityKind Kind, object Item) Find(string id) => TryFind(id) ?? throw new ArgumentException($"There's no entity with id {id}.");
+
+        private (EntityKind Kind, object Item)? TryFind(string id)
         {
             if (Guid.TryParse(id, out var guid) && scene._runtime.FindObject(guid) is { } live) return (EntityKind.Named("object"), live.Data);
             foreach (var kind in EntityKind.Everything)
                 foreach (var item in kind.All(Level))
                     if (string.Equals(kind.IdOf(item), id, StringComparison.OrdinalIgnoreCase)) return (kind, item);
-            throw new ArgumentException($"There's no entity with id {id}.");
+            return null;
         }
 
         private object Create(EntityKind kind, JsonObject item, bool alignToSlope, HashSet<Guid> madeWithIt)

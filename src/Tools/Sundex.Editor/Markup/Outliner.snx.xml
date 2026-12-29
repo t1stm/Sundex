@@ -5,18 +5,34 @@
     <flex class="scene-column">
       <flex id="scene-panel" class="scene-panel glass" visible="{Context.ShowScenePanel.Value}">
         <flex class="mode-row">
-          <button class="mode-btn" class.active="{Context.LeftTab.Value == &quot;scene&quot;}"
-                  on.click="{() => Context.LeftTab.Value = &quot;scene&quot;}">
-            <label class="icon" value="{EditorIcons.SceneTab}"/><label class="btn-small" value="Scene"/>
-          </button>
-          <button class="mode-btn" class.active="{Context.LeftTab.Value == &quot;assets&quot;}"
-                  on.click="{() => Context.LeftTab.Value = &quot;assets&quot;}">
-            <label class="icon" value="{EditorIcons.AssetsTab}"/><label class="btn-small" value="Assets"/>
-          </button>
-          <tooltip text="Bookmarks">
-            <button class="mode-btn" class.active="{Context.LeftTab.Value == &quot;bookmarks&quot;}"
+          <tooltip class="tab-slot" text="Scene">
+            <button class="tab-btn" class.active="{Context.LeftTab.Value == &quot;scene&quot;}"
+                    on.click="{() => Context.LeftTab.Value = &quot;scene&quot;}">
+              <label class="icon" value="{EditorIcons.SceneTab}"/>
+            </button>
+          </tooltip>
+          <tooltip class="tab-slot" text="Assets">
+            <button class="tab-btn" class.active="{Context.LeftTab.Value == &quot;assets&quot;}"
+                    on.click="{() => Context.LeftTab.Value = &quot;assets&quot;}">
+              <label class="icon" value="{EditorIcons.AssetsTab}"/>
+            </button>
+          </tooltip>
+          <tooltip class="tab-slot" text="Bookmarks">
+            <button class="tab-btn" class.active="{Context.LeftTab.Value == &quot;bookmarks&quot;}"
                     on.click="{() => Context.LeftTab.Value = &quot;bookmarks&quot;}">
               <label class="icon" value="{EditorIcons.BookmarksTab}"/>
+            </button>
+          </tooltip>
+          <tooltip class="tab-slot" text="Agents">
+            <button id="agents-tab" class="tab-btn" class.active="{Context.LeftTab.Value == &quot;agents&quot;}"
+                    on.click="{() => Context.LeftTab.Value = &quot;agents&quot;}">
+              <label class="icon" value="{EditorIcons.AgentsTab}"/>
+            </button>
+          </tooltip>
+          <tooltip class="tab-slot" text="People">
+            <button id="people-tab" class="tab-btn" class.active="{Context.LeftTab.Value == &quot;people&quot;}"
+                    on.click="{() => Context.LeftTab.Value = &quot;people&quot;}">
+              <label class="icon" value="{EditorIcons.PeopleTab}"/>
             </button>
           </tooltip>
         </flex>
@@ -167,6 +183,14 @@
 
         <if condition="{Context.LeftTab.Value == &quot;assets&quot;}">
           <editor-content-browser/>
+        </if>
+
+        <if condition="{Context.LeftTab.Value == &quot;agents&quot;}">
+          <editor-agents/>
+        </if>
+
+        <if condition="{Context.LeftTab.Value == &quot;people&quot;}">
+          <editor-people/>
         </if>
 
         <if condition="{Context.LeftTab.Value == &quot;bookmarks&quot;}">

@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using OpenTK.Mathematics;
 using Sundex.Editor.Terrain;
@@ -115,7 +116,7 @@ public sealed class MaterialEditCommand(Level level, SurfaceMaterial? before, Su
     private readonly SurfaceMaterial? _before = before;
     private SurfaceMaterial? _after = after;
 
-    public IEnumerable<object>? Touched => [$"material {(_after ?? _before)!.Id}"];
+    public IEnumerable<object>? Touched => [LevelPatch.MaterialKey((_after ?? _before)!.Id)];
     public string Description => _before is null ? $"Add material {_after?.Name}" : $"Edit material {_before.Name}";
 
     public void Undo() => Apply(_after, _before);
@@ -150,7 +151,7 @@ public sealed class EnvironmentEditCommand(
 {
     private LevelEnvironment _after = after;
 
-    public IEnumerable<object>? Touched => ["environment"];
+    public IEnumerable<object>? Touched => [LevelPatch.EnvironmentKey];
     public string Description => "Edit environment";
 
     public void Undo() => Apply(before);
@@ -185,6 +186,7 @@ public sealed class CompositeUndoCommand(string description, IReadOnlyList<IUndo
 {
     public IEnumerable<object>? Touched => commands.Any(c => c.Touched is null) ? null : commands.SelectMany(c => c.Touched!);
     public string Description { get; } = description;
+    public IReadOnlyList<IUndoCommand> Commands => commands;
 
     public void Undo()
     {
@@ -202,6 +204,7 @@ public sealed class CompositeUndoCommand(string description, IReadOnlyList<IUndo
 /// <summary>Changes the bark material ID assigned to one tree species (0=Oak, 1=Birch, 2=Spruce).</summary>
 public sealed class TreeBarkEditCommand(Level level, int speciesIndex, byte before, byte after, Action onApplied) : IUndoCommand
 {
+    public IEnumerable<object>? Touched => [LevelPatch.TreeBarkKey];
     public string Description => "Change tree bark";
 
     public void Undo()
@@ -341,6 +344,7 @@ public sealed class HeightRangeEditCommand(Level level, LevelHeights before, Lev
 {
     private LevelHeights _after = after;
 
+    public IEnumerable<object>? Touched => [LevelPatch.HeightsKey];
     public string Description => "Edit height range";
 
     public void Undo()
@@ -613,7 +617,7 @@ public sealed class ExclusionsEditCommand(
     IReadOnlyList<VegetationExclusion> after,
     Action? onApplied = null) : IUndoCommand
 {
-    public IEnumerable<object>? Touched => ["cleared vegetation"];
+    public IEnumerable<object>? Touched => [LevelPatch.ExclusionsKey];
     public string Description { get; } = description;
 
     public void Undo() => Apply(before);
@@ -636,6 +640,7 @@ public sealed class ImportsEditCommand(
     IReadOnlyList<LevelImport> after,
     Action onApplied) : IUndoCommand
 {
+    public IEnumerable<object>? Touched => [LevelPatch.ImportsKey];
     public string Description { get; } = description;
 
     public void Undo() => Apply(before);
@@ -719,6 +724,13 @@ public sealed class PrefabStateCommand(
     PrefabLevelSnapshot after,
     Action onApplied) : IUndoCommand
 {
+    private readonly HashSet<Guid> _changed =
+    [
+        .. Changed(before.Objects, after.Objects, o => o.Id, ReferenceEquals), .. Changed(before.Lights, after.Lights, l => l.Id, ReferenceEquals),
+        .. Changed(before.Volumes, after.Volumes, v => v.Id, ReferenceEquals), .. Changed(before.Instances, after.Instances, i => i.Id, Same)
+    ];
+
+    public IEnumerable<object>? Touched => _changed.Select(id => (object)id);
     public string Description { get; } = description;
 
     public void Undo() => Apply(before, after);
@@ -739,11 +751,18 @@ public sealed class PrefabStateCommand(
             }
         }
 
-        runtime.Level.PrefabInstances.Clear();
+        // Only what the edit changed: agents and others in the session may have changed the rest since.
+        var instances = runtime.Level.PrefabInstances;
+        foreach (var inst in from.Instances)
+            if (_changed.Contains(inst.Id) && !snap.Instances.Any(i => i.Id == inst.Id)) instances.RemoveAll(i => i.Id == inst.Id);
         foreach (var inst in snap.Instances)
-            runtime.Level.PrefabInstances.Add(CloneInstance(inst));
+        {
+            if (!_changed.Contains(inst.Id)) continue;
+            var at = instances.FindIndex(i => i.Id == inst.Id);
+            if (at >= 0) instances[at] = CloneInstance(inst);
+            else instances.Add(CloneInstance(inst));
+        }
 
-        // Only what the edit added goes: anything else that isn't in the snapshot was streamed in since.
         var kept = new HashSet<Guid>();
         foreach (var obj in snap.Objects) kept.Add(obj.Id);
         foreach (var light in snap.Lights) kept.Add(light.Id);
@@ -757,21 +776,44 @@ public sealed class PrefabStateCommand(
 
         foreach (var obj in snap.Objects)
         {
+            if (!_changed.Contains(obj.Id)) continue;
             if (runtime.FindObject(obj.Id) is not null) runtime.UpdateObject(obj);
             else runtime.AddObject(obj);
         }
         foreach (var light in snap.Lights)
         {
+            if (!_changed.Contains(light.Id)) continue;
             if (runtime.Level.FindLight(light.Id) is not null) runtime.UpdateLight(light);
             else runtime.AddLight(light);
         }
         foreach (var vol in snap.Volumes)
         {
+            if (!_changed.Contains(vol.Id)) continue;
             if (runtime.Level.FindVolume(vol.Id) is not null) runtime.UpdateVolume(vol);
             else runtime.AddVolume(vol);
         }
 
         onApplied();
+    }
+
+    // The IDs of what's only on one side, or not the same on both.
+    private static IEnumerable<Guid> Changed<T>(IReadOnlyList<T> before, IReadOnlyList<T> after, Func<T, Guid> idOf, Func<T, T, bool> same)
+    {
+        var old = before.ToDictionary(idOf);
+        foreach (var item in after)
+            if (!old.Remove(idOf(item), out var was) || !same(was, item)) yield return idOf(item);
+        foreach (var id in old.Keys) yield return id;
+    }
+
+    // Snapshots hold copies of the instances, whose overrides are changed in place.
+    private static bool Same(LevelPrefabInstance a, LevelPrefabInstance b)
+    {
+        if (a with { Overrides = b.Overrides } != b || a.Overrides.Count != b.Overrides.Count) return false;
+        foreach (var (member, change) in a.Overrides)
+            if (!b.Overrides.TryGetValue(member, out var other) || change with { Tags = null, Properties = null } != other with { Tags = null, Properties = null } ||
+                !(change.Tags ?? []).SequenceEqual(other.Tags ?? []) || change.Tags is null != other.Tags is null ||
+                JsonSerializer.Serialize(change.Properties) != JsonSerializer.Serialize(other.Properties)) return false;
+        return true;
     }
 
     public static PrefabLevelSnapshot Capture(
@@ -814,6 +856,18 @@ public sealed class PrefabInstanceCommand(
     PrefabInstantiation instantiation,
     Action onApplied) : IUndoCommand
 {
+    public IEnumerable<object>? Touched
+    {
+        get
+        {
+            yield return instantiation.Instance.Id;
+            foreach (var obj in instantiation.Objects) yield return obj.Id;
+            foreach (var light in instantiation.Lights) yield return light.Id;
+            foreach (var volume in instantiation.Volumes) yield return volume.Id;
+            if (instantiation.Exclusions.Count > 0) yield return LevelPatch.ExclusionsKey;
+        }
+    }
+
     public string Description => $"Place prefab {instantiation.Instance.Name}";
 
     public void Undo()
@@ -852,6 +906,9 @@ public sealed class PrefabInstanceCommand(
 /// </summary>
 public sealed class UndoStack(int maxDepth = 128)
 {
+    /// <summary>How many edits it keeps.</summary>
+    public int MaxDepth { get; set; } = maxDepth;
+
     // The saved state can no longer be reached by undo or redo.
     private const int Unreachable = -1;
 
@@ -859,6 +916,14 @@ public sealed class UndoStack(int maxDepth = 128)
     private readonly List<IUndoCommand> _redo = [];
     private int _savedIndex;
     private bool _gestureOpen;
+
+    // When each command was last done or undone, and when others last changed each thing.
+    private readonly ConditionalWeakTable<IUndoCommand, StrongBox<long>> _doneAt = [];
+    private readonly Dictionary<object, (long At, string Who)> _others = [];
+    private long _clock;
+
+    /// <summary>Raised with the things of the level that an edit, an undo or a redo changed, or null when it can't tell which.</summary>
+    public event Action<IReadOnlyCollection<object>?>? Changed;
 
     public bool CanUndo => _undo.Count > 0;
     public bool CanRedo => _redo.Count > 0;
@@ -878,21 +943,26 @@ public sealed class UndoStack(int maxDepth = 128)
     public void Push(IUndoCommand command)
     {
         _redo.Clear();
+        // What the gesture's last step changed may not be what this one does.
+        var last = Changed is not null && _gestureOpen ? Last?.Touched?.ToArray() : null;
         if (_gestureOpen && command is IMergeableUndoCommand && _undo.Count > 0 &&
             _undo[^1] is IMergeableUndoCommand top && top.TryMerge(command))
         {
             if (_savedIndex == _undo.Count) _savedIndex = Unreachable;
+            if (last is not null) Changed?.Invoke(last);
+            Tell(command);
             return;
         }
 
         if (_savedIndex > _undo.Count) _savedIndex = Unreachable;
-        if (_undo.Count >= maxDepth)
+        if (_undo.Count >= MaxDepth)
         {
             _undo.RemoveAt(0);
             _savedIndex = _savedIndex <= 0 ? Unreachable : _savedIndex - 1;
         }
         _undo.Add(command);
         _gestureOpen = command is IMergeableUndoCommand;
+        Tell(command);
     }
 
     /// <summary>Stops the next mergeable command from folding into the last one, as releasing a slider does.</summary>
@@ -906,6 +976,7 @@ public sealed class UndoStack(int maxDepth = 128)
         _undo.RemoveAt(_undo.Count - 1);
         cmd.Undo();
         _redo.Add(cmd);
+        Tell(cmd);
         return true;
     }
 
@@ -945,7 +1016,54 @@ public sealed class UndoStack(int maxDepth = 128)
         _redo.RemoveAt(_redo.Count - 1);
         cmd.Redo();
         _undo.Add(cmd);
+        Tell(cmd);
         return true;
+    }
+
+    private void Tell(IUndoCommand command)
+    {
+        _doneAt.AddOrUpdate(command, new StrongBox<long>(++_clock));
+        Changed?.Invoke(command.Touched?.ToArray());
+    }
+
+    /// <summary>Notes that somebody else changed these things. Undoing an edit of them from before would take that back too.</summary>
+    public void NoteOthers(IEnumerable<object> things, string who)
+    {
+        _clock++;
+        foreach (var thing in things) _others[thing] = (_clock, who);
+        _gestureOpen = false;
+        MarkUnsaved();
+    }
+
+    /// <summary>Who changed what <paramref name="edit" /> touches after it was done or undone, or null.</summary>
+    public string? ChangedSince(IUndoCommand edit)
+    {
+        if (_others.Count == 0) return null;
+        var at = _doneAt.TryGetValue(edit, out var done) ? done.Value : 0;
+        if (edit.Touched is { } touched)
+        {
+            foreach (var thing in touched)
+                if (_others.TryGetValue(thing, out var other) && other.At > at) return other.Who;
+            return null;
+        }
+        foreach (var other in _others.Values)
+            if (other.At > at) return other.Who;
+        return null;
+    }
+
+    /// <summary>
+    ///     Forgets the edit that is next to undo or redo when somebody else changed the same things since. Returns who did,
+    ///     or null when it can be undone or redone.
+    /// </summary>
+    public string? DropChangedByOthers(bool redo = false)
+    {
+        var from = redo ? _redo : _undo;
+        if (from.Count == 0 || ChangedSince(from[^1]) is not { } who) return null;
+        var edit = from[^1];
+        from.RemoveAt(from.Count - 1);
+        // Edits from before it would take back what it did.
+        NoteOthers(edit.Touched ?? [], who);
+        return who;
     }
 
     public void MarkSaved()
@@ -961,6 +1079,7 @@ public sealed class UndoStack(int maxDepth = 128)
     {
         _undo.Clear();
         _redo.Clear();
+        _others.Clear();
         _savedIndex = 0;
         _gestureOpen = false;
     }

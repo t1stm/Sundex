@@ -274,7 +274,7 @@ public sealed class LevelChunkStore : IDisposable
         }
     }
 
-    private static LevelChunk DecodeChunk(Vector2i coord, ReadOnlySpan<byte> body, Level level)
+    internal static LevelChunk DecodeChunk(Vector2i coord, ReadOnlySpan<byte> body, Level level)
     {
         var heights = new float[LevelChunk.SampleCount];
         var surfaces = new uint[LevelChunk.SampleCount];

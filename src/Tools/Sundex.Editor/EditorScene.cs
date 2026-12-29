@@ -28,7 +28,8 @@ public sealed partial class EditorScene(
     GameRuntime runtime,
     string? initialLevelPath = null,
     IReadOnlyList<string>? gameAssemblyPaths = null,
-    int? mcpPort = null) : Scene(runtime)
+    int? mcpPort = null,
+    string? joinAddress = null) : Scene(runtime)
 {
     // Seconds between autosaves of unsaved changes.
     private const float AutosaveSeconds = 60f;
@@ -37,8 +38,7 @@ public sealed partial class EditorScene(
     private readonly PerspectiveCamera _camera = new(Vector3.Zero, (1, 1));
     private readonly EditorCamera _editorCamera = new();
     private readonly TerrainBrush _brush = new();
-    // Agents make many small edits, which shouldn't push out the user's.
-    private readonly UndoStack _undo = new(mcpPort is null ? 128 : 1024);
+    private readonly UndoStack _undo = new();
     private readonly EditorState _state = new();
     private readonly ObjectManager _objects = new();
     private readonly ScenePicker _picker = new();
@@ -111,6 +111,7 @@ public sealed partial class EditorScene(
         SyncAllUiState();
         OfferRecovery();
         if (mcpPort is { } port) StartMcp(port);
+        if (joinAddress is not null) Join(joinAddress);
     }
 
     private static Level CreateDefaultForestLevel() => LevelRuntime.CreateProceduralLevel(1337, "Forest spawn");
@@ -125,7 +126,13 @@ public sealed partial class EditorScene(
 
         _state.OnSaveLevel = SaveCurrentLevel;
 
-        _state.OnSaveLevelAs = () => EditorDialogs.ShowFolderSave(_ui, _overlay, SanitizeFolderName(ActiveLevel.Name),
+        _state.OnSaveLevelAs = () =>
+        {
+            if (IsSessionCopy) SaveSessionCopy(askWhere: true);
+            else ShowSaveAs();
+        };
+
+        void ShowSaveAs() => EditorDialogs.ShowFolderSave(_ui, _overlay, SanitizeFolderName(ActiveLevel.Name),
             ActiveLevel.FolderPath is { } folder ? Path.GetDirectoryName(folder) : Environment.CurrentDirectory,
             SaveToFolder);
 
@@ -137,7 +144,12 @@ public sealed partial class EditorScene(
 
         _state.OnUndo = () =>
         {
-            if (_undo.Undo())
+            if (_undo.DropChangedByOthers() is { } who)
+            {
+                ShowToast($"{who} changed that since, so it can't be undone", ToastSeverity.Warning);
+                SyncUndoAndChunksUi();
+            }
+            else if (_undo.Undo())
             {
                 _state.StatusMessage.Value = "Undone";
                 AfterUndoRedo();
@@ -146,7 +158,12 @@ public sealed partial class EditorScene(
 
         _state.OnRedo = () =>
         {
-            if (_undo.Redo())
+            if (_undo.DropChangedByOthers(redo: true) is { } who)
+            {
+                ShowToast($"{who} changed that since, so it can't be redone", ToastSeverity.Warning);
+                SyncUndoAndChunksUi();
+            }
+            else if (_undo.Redo())
             {
                 _state.StatusMessage.Value = "Redone";
                 AfterUndoRedo();
@@ -207,6 +224,8 @@ public sealed partial class EditorScene(
         WireWaterCallbacks();
         WireSpawnCallbacks();
         WireBookmarkCallbacks();
+        WireAgentCallbacks();
+        WireSessionCallbacks();
         WirePrefabCallbacks();
         WireContentBrowserCallbacks();
         WireGraphCallbacks();
@@ -228,6 +247,8 @@ public sealed partial class EditorScene(
     // Puts a level in the view without touching the undo history, which baking and undoing a bake need.
     private void ShowLevel(Level level, bool jumpToSpawn)
     {
+        // A session is about the level that was open.
+        if (!_opensSharedLevel) EndSession();
         StopWalking();
         Simulate(false);
         _hidden.Clear();
@@ -238,6 +259,7 @@ public sealed partial class EditorScene(
         _selectedSpawnIndex = -1;
         SelectJunction(null);
         SetSelection([]);
+        _shownCalls.Clear();
         _runtime.SwitchLevel(level);
         foreach (var meshRef in level.Objects.Select(o => o.Mesh).Where(m => m.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase))
             _picker.PrebuildAsync(_runtime, meshRef);
@@ -266,6 +288,11 @@ public sealed partial class EditorScene(
 
     public void SaveCurrentLevel()
     {
+        if (IsSessionCopy)
+        {
+            SaveSessionCopy();
+            return;
+        }
         if (string.IsNullOrWhiteSpace(ActiveLevel.FolderPath))
         {
             _state.OnSaveLevelAs?.Invoke();
@@ -293,6 +320,11 @@ public sealed partial class EditorScene(
 
     private void WriteLevel(string folderPath)
     {
+        if (IsGuest)
+        {
+            WriteSessionCopy(folderPath);
+            return;
+        }
         var oldRoot = _objects.GetAssetsRoot(ActiveLevel);
         _autosave?.Wait();
         Directory.CreateDirectory(folderPath);
@@ -311,6 +343,11 @@ public sealed partial class EditorScene(
     {
         var before = ActiveLevel;
         if (!CanBake(before) || before.Bounds is not { } bounds) return;
+        if (InSessionWithOthers || IsGuest)
+        {
+            ShowToast("A level can't be baked while others edit it", ToastSeverity.Warning);
+            return;
+        }
         try
         {
             var baked = Level.BakeFixedToFlat(_runtime.World, bounds, before.Name, before.Outside);
@@ -380,10 +417,19 @@ public sealed partial class EditorScene(
 
     private void GuardUnsaved(string actionLabel, Action proceed)
     {
-        if (_undo.IsDirty)
-            EditorDialogs.ShowUnsavedConfirm(_ui, _overlay, actionLabel, proceed);
-        else
-            proceed();
+        if (InSessionWithOthers)
+            EditorDialogs.ShowChoice(_ui, _overlay, IsGuest ? "Leave the session?" : "End the session?", IsGuest
+                ? $"You leave the session if you {actionLabel}."
+                : $"The session ends for everybody if you {actionLabel}.", IsGuest ? "Leave" : "End session", Check, danger: true);
+        else Check();
+
+        void Check()
+        {
+            if (_undo.IsDirty)
+                EditorDialogs.ShowUnsavedConfirm(_ui, _overlay, actionLabel, proceed);
+            else
+                proceed();
+        }
     }
 
     private void SyncAllUiState()
@@ -424,6 +470,8 @@ public sealed partial class EditorScene(
         _overlay.DrawTo(_ui);
         _ui.OverlayHost = _overlay;
         _toastHost = FindById(_overlay, "toasts") as ToastHost;
+        _agentLabels.Clear();
+        ForgetSessionLabels();
         SetUpChrome();
         ResizeUi(clientSize, framebufferSize);
     }
@@ -498,6 +546,16 @@ public sealed partial class EditorScene(
             return;
         }
 
+        if (_wantsSessionPicture)
+        {
+            _wantsSessionPicture = false;
+            _debug.Clear();
+            _runtime.PrepareFrame(_camera.Position);
+            _renderer.RenderFrame(renderArgs.Commands, _runtime.Scene, _camera, size.X, size.Y, (float)renderArgs.Delta, _frame);
+            if (CaptureCleanFramePng(size) is { } picture) KeepSessionPicture(picture);
+            return;
+        }
+
         DrawViewportOverlay();
         _runtime.PrepareFrame(_camera.Position);
         _renderer.RenderFrame(renderArgs.Commands, _runtime.Scene, _camera, size.X, size.Y, (float)renderArgs.Delta, _frame);
@@ -541,9 +599,9 @@ public sealed partial class EditorScene(
 
     public override bool CloseRequested()
     {
-        if (_closeConfirmed || !_undo.IsDirty) return true;
+        if (_closeConfirmed || !_undo.IsDirty && !InSessionWithOthers) return true;
         if (!HasOpenModal())
-            EditorDialogs.ShowUnsavedConfirm(_ui, _overlay, "quit", () =>
+            GuardUnsaved("quit", () =>
             {
                 _closeConfirmed = true;
                 Runtime.Host.Close();
@@ -554,7 +612,8 @@ public sealed partial class EditorScene(
     public override void Shutdown()
     {
         // Closing goes through CloseRequested, so whatever is unsaved now was discarded on purpose.
-        StopMcp();
+        ShutDownMcp();
+        ShutDownSession();
         StopWalking();
         ResetAutosave();
         _cameraLink?.Dispose();
@@ -615,7 +674,8 @@ public sealed partial class EditorScene(
     // Writes unsaved changes to the level's .autosave folder off the main thread; the snapshot is taken here.
     private void Autosave()
     {
-        if (!_undo.IsDirty || _autosave is { IsCompleted: false }) return;
+        // A guest's work is with the host.
+        if (!_undo.IsDirty || IsGuest || _autosave is { IsCompleted: false }) return;
         var level = ActiveLevel;
         LevelFile.LevelSnapshot snapshot;
         try

@@ -4,6 +4,8 @@ using Sundex.Audio;
 using Sundex.Components.Panels;
 using Sundex.Editor.Gizmos;
 using Sundex.Editor.Graphs;
+using Sundex.Editor.Mcp;
+using Sundex.Editor.Session;
 using Sundex.Editor.Terrain;
 using Sundex.Render3D;
 using Sundex.Render3D.Landscape;
@@ -548,6 +550,78 @@ public sealed class EditorState
     public State<IReadOnlyList<SpawnRow>> SpawnRows { get; } = Rx.State<IReadOnlyList<SpawnRow>>([]);
     public State<string> BookmarkFilter { get; } = Rx.State("");
     public State<IReadOnlyList<BookmarkRow>> BookmarkRows { get; } = Rx.State<IReadOnlyList<BookmarkRow>>([]);
+
+    // Agents
+    /// <summary>Whether the MCP server is switched on. It may still be starting.</summary>
+    public State<bool> McpOn { get; } = Rx.State(false);
+    public State<int> McpPort { get; } = Rx.State(EditorScene.DefaultMcpPort);
+
+    /// <summary>The server and who uses it in a word or two, beside its switch.</summary>
+    public State<string> McpWord { get; } = Rx.State("Off");
+
+    /// <summary>Why the server couldn't start, or empty.</summary>
+    public State<string> McpProblem { get; } = Rx.State("");
+    public State<bool> McpPortIsTaken { get; } = Rx.State(false);
+    public State<bool> McpSetupCopied { get; } = Rx.State(false);
+    internal State<IReadOnlyList<AgentConnection>> AgentRows { get; } = Rx.State<IReadOnlyList<AgentConnection>>([]);
+    internal State<IReadOnlyList<AgentCall>> AgentCalls { get; } = Rx.State<IReadOnlyList<AgentCall>>([]);
+
+    /// <summary>The agent whose picture is open, and whose calls alone are listed.</summary>
+    internal State<AgentConnection?> OpenAgent { get; } = Rx.State<AgentConnection?>(null);
+
+    /// <summary>The agent that the user's camera follows.</summary>
+    internal State<AgentConnection?> FollowedAgent { get; } = Rx.State<AgentConnection?>(null);
+
+    internal static readonly Vector4 AgentErrorColor = new(1f, 0.553f, 0.522f, 1f);
+
+    /// <summary>Whether the view marks where agents look and what they change.</summary>
+    public State<bool> WatchAgents { get; } = Rx.State(true);
+    public Action<bool>? OnSwitchMcp { get; set; }
+    public Action? OnUseNextMcpPort { get; set; }
+    public Action? OnCopyMcpSetup { get; set; }
+    internal Action<AgentConnection>? OnAgentClick { get; set; }
+    internal Action<AgentConnection>? OnAgentPictureClick { get; set; }
+    internal Action<AgentConnection>? OnFollowAgent { get; set; }
+    internal Action<AgentCall>? OnAgentCallClick { get; set; }
+    internal Action<AgentCall>? OnAgentCallMenu { get; set; }
+    public Action? OnShowAllAgentCalls { get; set; }
+
+    // People: a level that several edit over the local network
+    /// <summary>Which of the People tab's views shows: none, asking, getting, inside, lost or version.</summary>
+    public State<string> SessionView { get; } = Rx.State("none");
+
+    /// <summary>Whether others can join this level.</summary>
+    public State<bool> SessionOpen { get; } = Rx.State(false);
+
+    /// <summary>What went wrong, or empty.</summary>
+    public State<string> SessionProblem { get; } = Rx.State("");
+
+    /// <summary>The host of the session that this editor joins or is in.</summary>
+    public State<string> SessionHostName { get; } = Rx.State("");
+    public State<string> SessionTitle { get; } = Rx.State("");
+    public State<string> SessionAddress { get; } = Rx.State("");
+    public State<bool> SessionAddressCopied { get; } = Rx.State(false);
+    public State<float> SessionProgress { get; } = Rx.State(0f);
+    public const float PeopleBarWidth = 184f; // people-bar in Editor.snx.ss
+    public State<string> SessionProgressText { get; } = Rx.State("");
+    public State<string> JoinAddress { get; } = Rx.State("");
+    public State<string> PersonName { get; } = Rx.State("");
+    internal State<IReadOnlyList<NearbySession>> NearbySessions { get; } = Rx.State<IReadOnlyList<NearbySession>>([]);
+    internal State<IReadOnlyList<SessionPersonRow>> SessionPeople { get; } = Rx.State<IReadOnlyList<SessionPersonRow>>([]);
+    internal State<IReadOnlyList<SessionGuestSeat>> SessionKnocks { get; } = Rx.State<IReadOnlyList<SessionGuestSeat>>([]);
+
+    /// <summary>The person that the user's camera follows.</summary>
+    internal State<SessionPersonRow?> FollowedPerson { get; } = Rx.State<SessionPersonRow?>(null);
+    public Action<bool>? OnOpenToLan { get; set; }
+    public Action<string>? OnJoin { get; set; }
+    public Action? OnJoinAgain { get; set; }
+    public Action? OnLeaveSession { get; set; }
+    public Action? OnCopySessionAddress { get; set; }
+    public Action? OnPersonNameChanged { get; set; }
+    internal Action<SessionGuestSeat>? OnLetIn { get; set; }
+    internal Action<SessionGuestSeat>? OnDecline { get; set; }
+    internal Action<SessionPersonRow>? OnFollowPerson { get; set; }
+    internal Action<SessionPersonRow>? OnRemovePerson { get; set; }
 
     // Status bar & toolbar state
     public State<string> LevelTitle { get; } = Rx.State("Untitled");

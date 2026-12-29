@@ -152,6 +152,8 @@ class tooltip-text {
 // ---------------------------------------------------------------- frame
 
 class editor-root {
+    // Leaves depths for over-view below the panels.
+    z-index = 10;
     width = 100%;
     height = 100%;
 }
@@ -1617,4 +1619,439 @@ class info-chip {
 class info-chip-label {
     font-size = 11px;
     font-color = $chip_ink;
+}
+
+// ---------------------------------------------------------------- agents
+
+class agents {
+    width = 100%;
+    min-height = 0px;
+    direction = "vertical";
+    gap = 6px;
+}
+
+class agents-head {
+    width = 100%;
+    direction = "horizontal";
+    align-items = "center";
+    gap = 6px;
+    min-height = 26px;
+    padding-left = 8px;
+    padding-right = 2px;
+}
+
+class agents-title {
+    font = "Lato Bold";
+    font-size = 12px;
+}
+
+class agents-small {
+    font-size = 11px;
+}
+
+class small-switch {
+    width = 30px;
+    height = 18px;
+    border-radius = 9px;
+    knob-size = 14px;
+    on-fill = $accent;
+    off-fill = #ffffff38;
+    knob-color = $ink;
+}
+
+class agents-text {
+    width = 100%;
+    font-size = 12px;
+    font-color = $dim;
+    wrap = true;
+}
+
+class agents-empty {
+    width = 100%;
+    direction = "vertical";
+    gap = 3px;
+    padding-left = 8px;
+    padding-right = 8px;
+    padding-bottom = 6px;
+}
+
+class agents-problem {
+    width = 100%;
+    direction = "vertical";
+    gap = 8px;
+    padding = 8px;
+    fill = #c8463f38;
+    border-width = 1px;
+    border-color = $danger_lit;
+    border-radius = 8px;
+}
+
+class agents-problem-row {
+    width = 100%;
+    direction = "horizontal";
+    align-items = "start";
+    gap = 7px;
+}
+
+class agents-problem-icon {
+    font-size = 14px;
+    font-color = #ff8d85;
+}
+
+class agents-problem-text {
+    width = 0px;
+    grow = 1;
+    font-size = 12px;
+    wrap = true;
+}
+
+class agents-address {
+    width = 100%;
+    height = 24px;
+    direction = "horizontal";
+    align-items = "center";
+    padding-left = 8px;
+    fill = $field_bg;
+    border-width = 1px;
+    border-color = $rim;
+    border-radius = 6px;
+}
+
+class agents-url {
+    font-color = $chip_ink;
+}
+
+// A button that is only text until the pointer is on it.
+class agents-link {
+    min-height = 22px;
+    gap = 4px;
+    padding-left = 3px;
+    padding-right = 6px;
+    padding-top = 0px;
+    padding-bottom = 0px;
+    fill = $clear;
+    border-color = $clear;
+    border-radius = 6px;
+}
+
+class agents-list {
+    width = 100%;
+    direction = "vertical";
+    gap = 3px;
+}
+
+class agent-card {
+    width = 100%;
+    direction = "vertical";
+    gap = 6px;
+    border-radius = 9px;
+}
+
+class agent-card-open {
+    padding = 5px;
+    fill = $surface;
+}
+
+class agent-picture {
+    width = 100%;
+    height = 111px;
+    cursor = "pointer";
+    border-radius = 6px;
+}
+
+class agent-picture-image {
+    width = 100%;
+    height = 100%;
+    border-radius = 6px;
+}
+
+class agent-picture-tag {
+    position = "absolute";
+    left = 6px;
+    top = 6px;
+}
+
+class agent-foot {
+    width = 100%;
+    direction = "horizontal";
+    align-items = "center";
+    gap = 6px;
+    padding-left = 4px;
+}
+
+class agent-follow {
+    gap = 5px;
+    padding-left = 7px;
+    padding-right = 9px;
+}
+
+class agent-row {
+    width = 100%;
+    height = 36px;
+    justify = "start";
+    gap = 8px;
+    padding-left = 3px;
+    padding-right = 4px;
+    padding-top = 0px;
+    padding-bottom = 0px;
+    fill = $clear;
+    border-width = 0px;
+    border-radius = 6px;
+}
+
+class agent-thumb {
+    width = 50px;
+    height = 30px;
+    shrink = 0;
+    border-radius = 4px;
+}
+
+class agent-no-picture {
+    align-items = "center";
+    justify = "center";
+    fill = $surface;
+}
+
+class agent-lines {
+    width = 0px;
+    grow = 1;
+    direction = "vertical";
+    gap = 3px;
+}
+
+class agent-line {
+    width = 100%;
+    direction = "horizontal";
+    align-items = "center";
+}
+
+class agent-time {
+    shrink = 0;
+    font-size = 11px;
+    font-color = $dim;
+}
+
+class agent-doing {
+    font-color = $chip_ink;
+}
+
+// The left panel's tabs share its width.
+class tab-slot {
+    width = 0px;
+    grow = 1;
+}
+
+class tab-btn {
+    grow = 1;
+    padding-left = 0px;
+    padding-right = 0px;
+    min-height = 24px;
+}
+
+// People tab
+class people-wrap {
+    width = 100%;
+    wrap = true;
+}
+
+class people-buttons {
+    width = 100%;
+    direction = "horizontal";
+    align-items = "center";
+    gap = 6px;
+}
+
+class half-btn {
+    width = 0px;
+    grow = 1;
+    padding-left = 4px;
+    padding-right = 4px;
+}
+
+class people-field {
+    width = 0px;
+    grow = 1;
+}
+
+class people-knock {
+    width = 100%;
+    direction = "vertical";
+    gap = 6px;
+    padding = 8px;
+    fill = $surface;
+    border-width = 1px;
+    border-color = $accent;
+    border-radius = 8px;
+}
+
+class people-bar {
+    width = 184px;
+    height = 6px;
+    fill = $field_bg;
+    border-radius = 3px;
+}
+
+class people-bar-done {
+    height = 6px;
+    fill = $accent;
+    border-radius = 3px;
+}
+
+class person-row {
+    width = 100%;
+    height = 36px;
+    direction = "horizontal";
+    align-items = "center";
+    gap = 8px;
+    padding-left = 4px;
+}
+
+class person-initial {
+    width = 24px;
+    height = 24px;
+    shrink = 0;
+    align-items = "center";
+    justify = "center";
+    border-radius = 12px;
+}
+
+class person-you {
+    padding-right = 6px;
+}
+
+class person-btn {
+    width = 26px;
+    min-height = 26px;
+    shrink = 0;
+    padding-left = 0px;
+    padding-right = 0px;
+}
+
+class nearby-card {
+    width = 100%;
+    height = 104px;
+    shrink = 0;
+    fill = $surface;
+    border-radius = 8px;
+}
+
+class nearby-picture {
+    width = 100%;
+    height = 100%;
+    border-radius = 8px;
+}
+
+class nearby-strip {
+    z-index = 1;
+    position = "absolute";
+    left = 0px;
+    bottom = 0px;
+    width = 100%;
+    height = 42px;
+    direction = "horizontal";
+    align-items = "center";
+    gap = 6px;
+    padding-left = 8px;
+    padding-right = 6px;
+    fill = #0b1014d9;
+    border-radius = 8px;
+}
+
+// An agent's name on its own colour, wherever it shows.
+class agent-tag {
+    height = 18px;
+    direction = "horizontal";
+    align-items = "center";
+    gap = 4px;
+    padding-left = 6px;
+    padding-right = 6px;
+    border-radius = 3px;
+}
+
+class agent-row-tag {
+    max-width = 100%;
+    height = 15px;
+    padding-left = 5px;
+    padding-right = 5px;
+}
+
+class agent-tag-name {
+    font = "Lato Bold";
+    font-size = 11px;
+    font-color = $dock_ink;
+}
+
+class agent-tag-word {
+    font-size = 11px;
+    font-color = $dock_ink;
+}
+
+class agents-feed {
+    width = 100%;
+    direction = "vertical";
+}
+
+class agent-call {
+    width = 100%;
+    min-height = 25px;
+    justify = "start";
+    gap = 8px;
+    padding-left = 8px;
+    padding-right = 6px;
+    padding-top = 0px;
+    padding-bottom = 0px;
+    fill = $clear;
+    border-width = 0px;
+    border-radius = 6px;
+}
+
+class agent-call-icon {
+    width = 14px;
+    font = "Lucide";
+    font-size = 13px;
+}
+
+// Takes the room that is left in its row, and cuts its text off there.
+class agent-cell {
+    width = 0px;
+    grow = 1;
+    direction = "horizontal";
+}
+
+class agent-error {
+    font-color = #ffb1ab;
+}
+
+// Over the whole scene, under the panels.
+class over-view {
+    z-index = -8;
+    position = "absolute";
+    left = 0px;
+    right = 0px;
+    top = 0px;
+    bottom = 0px;
+}
+
+class follow-frame {
+    border-width = 3px;
+}
+
+class follow-note {
+    direction = "horizontal";
+    align-items = "center";
+    gap = 8px;
+}
+
+class agent-mark {
+    position = "absolute";
+    left = 0px;
+    top = 0px;
+    direction = "vertical";
+    align-items = "start";
+}
+
+class agent-stem {
+    width = 1.5px;
+    height = 12px;
+    margin-left = 8px;
 }

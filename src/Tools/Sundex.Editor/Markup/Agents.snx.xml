@@ -1,0 +1,121 @@
+<sundex version="2.0" component="editor-agents">
+  <style language="sundex" src="Markup/Editor.snx.ss"/>
+
+  <layout>
+    <flex class="agents">
+      <flex class="agents-head">
+        <label class="agents-title" value="MCP server"/>
+        <flex class="agent-cell"><clipped-label class="agent-time" value="{Context.McpWord.Value}"/></flex>
+        <switch id="mcp-switch" class="small-switch" value="{Context.McpOn.Value}"
+                on.value-changed="{s => { if (((Sundex.Components.Inputs.Switch)s).Value != Context.McpOn.Peek) Context.OnSwitchMcp?.Invoke(((Sundex.Components.Inputs.Switch)s).Value); }}"/>
+      </flex>
+
+      <if condition="{Context.McpProblem.Value.Length &gt; 0}">
+        <flex class="agents-problem">
+          <flex class="agents-problem-row">
+            <label class="icon agents-problem-icon" value="{EditorIcons.Warning}"/>
+            <label class="agents-problem-text" value="{Context.McpProblem.Value}"/>
+          </flex>
+          <if condition="{Context.McpPortIsTaken.Value}">
+            <button id="mcp-next-port" class="full-btn" on.click="{() => Context.OnUseNextMcpPort?.Invoke()}">
+              <label class="btn-small" value="{&quot;Use port &quot; + (Context.McpPort.Value + 1)}"/>
+            </button>
+          </if>
+        </flex>
+      </if>
+      <if condition="{!Context.McpOn.Value &amp;&amp; Context.McpProblem.Value.Length == 0}">
+        <flex class="agents-empty">
+          <label class="agents-text" value="Turn it on to let AI agents edit this level and to watch what they do. Only programs on this computer can connect."/>
+        </flex>
+      </if>
+
+      <if condition="{Context.McpOn.Value}">
+        <flex class="agents-address">
+          <flex class="agent-cell">
+            <clipped-label class="btn-small agents-url" value="{&quot;127.0.0.1:&quot; + Context.McpPort.Value + &quot;/mcp&quot;}"/>
+          </flex>
+          <button id="mcp-copy" class="agents-link" on.click="{() => Context.OnCopyMcpSetup?.Invoke()}">
+            <label class="icon" value="{Context.McpSetupCopied.Value ? EditorIcons.Check : EditorIcons.Duplicate}"/>
+            <label class="agents-small" value="{Context.McpSetupCopied.Value ? &quot;Copied&quot; : &quot;Copy setup&quot;}"/>
+          </button>
+        </flex>
+      </if>
+      <if condition="{Context.McpOn.Value &amp;&amp; Context.AgentRows.Value.Count == 0}">
+        <flex class="agents-empty">
+          <label class="agents-title" value="No agents yet"/>
+          <label class="agents-text" value="Copy the setup command, run it in a terminal, then start Claude Code. In a session that is already open, type /mcp to connect."/>
+        </flex>
+      </if>
+
+      <flex class="agents-list">
+        <each items="{Context.AgentRows.Value}" as="agent" key="{agent}">
+          <flex class="agent-card" class.agent-card-open="{Context.OpenAgent.Value == agent}">
+            <if condition="{Context.OpenAgent.Value == agent &amp;&amp; agent.Picture.Value.Length &gt; 0}">
+              <flex class="agent-picture" on.click="{() => Context.OnAgentPictureClick?.Invoke(agent)}">
+                <image class="agent-picture-image" decode-width="640" texture-fit="Cover" storage="Disk" src="{agent.Picture.Value}"/>
+                <flex class="agent-tag agent-picture-tag" fill="{agent.Color}"><clipped-label class="agent-tag-name" value="{agent.Name}"/></flex>
+              </flex>
+              <flex class="agent-foot">
+                <flex class="agent-lines">
+                  <flex class="agent-line"><clipped-label class="btn-small" value="{agent.Doing.Value}"/></flex>
+                  <label class="agent-time" value="{agent.Time.Value}"/>
+                </flex>
+                <button class="agent-follow" class.active="{Context.FollowedAgent.Value == agent}" on.click="{() => Context.OnFollowAgent?.Invoke(agent)}">
+                  <label class="icon" value="{EditorIcons.Follow}"/><label class="btn-small" value="Follow"/>
+                </button>
+              </flex>
+            </if>
+            <else>
+              <button class="agent-row" on.click="{() => Context.OnAgentClick?.Invoke(agent)}">
+                <if condition="{agent.Picture.Value.Length &gt; 0}">
+                  <image class="agent-thumb" decode-width="160" texture-fit="Cover" storage="Disk" src="{agent.Picture.Value}"/>
+                </if>
+                <else>
+                  <flex class="agent-thumb agent-no-picture"><label class="icon" value="{EditorIcons.AgentsTab}"/></flex>
+                </else>
+                <flex class="agent-lines">
+                  <flex class="agent-line">
+                    <flex class="agent-cell">
+                      <flex class="agent-tag agent-row-tag" fill="{agent.Color}"><clipped-label class="agent-tag-name" value="{agent.Name}"/></flex>
+                    </flex>
+                    <label class="agent-time" value="{agent.Time.Value}"/>
+                  </flex>
+                  <flex class="agent-line"><clipped-label class="agents-small agent-doing" value="{agent.Doing.Value}"/></flex>
+                </flex>
+              </button>
+              <if condition="{Context.OpenAgent.Value == agent}">
+                <button class="full-btn" class.active="{Context.FollowedAgent.Value == agent}" on.click="{() => Context.OnFollowAgent?.Invoke(agent)}">
+                  <label class="icon" value="{EditorIcons.Follow}"/><label class="btn-small" value="Follow"/>
+                </button>
+              </if>
+            </else>
+          </flex>
+        </each>
+      </flex>
+
+      <if condition="{Context.AgentRows.Value.Count &gt; 0}">
+        <flex class="agents-head">
+          <label class="agents-title grow" value="Activity"/>
+          <if condition="{Context.OpenAgent.Value is not null}">
+            <button class="agents-link" on.click="{() => Context.OnShowAllAgentCalls?.Invoke()}"><label class="agents-small" value="Show all"/></button>
+          </if>
+        </flex>
+        <scroll-view class="list-scroll">
+          <flex class="agents-feed">
+            <each items="{Context.AgentCalls.Value}" as="call" key="{call.Id}">
+              <button class="agent-call" on.click="{() => Context.OnAgentCallClick?.Invoke(call)}"
+                      on.right-click="{() => Context.OnAgentCallMenu?.Invoke(call)}">
+                <label class="agent-call-icon" font-color="{call.Failed.Value ? EditorState.AgentErrorColor : call.By.Color}"
+                       value="{call.Failed.Value ? EditorIcons.Warning : call.Icon}"/>
+                <flex class="agent-cell">
+                  <clipped-label class="btn-small" class.agent-error="{call.Failed.Value}" value="{call.ShownText.Value}"/>
+                </flex>
+                <label class="agent-time" value="{call.ShownTime.Value}"/>
+              </button>
+            </each>
+          </flex>
+        </scroll-view>
+      </if>
+    </flex>
+  </layout>
+</sundex>

@@ -4,12 +4,14 @@ using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol;
+using ModelContextProtocol.AspNetCore;
 using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using OpenTK.Windowing.GraphicsLibraryFramework;
@@ -37,9 +39,18 @@ public sealed partial class EditorScene
     private const float HiddenFrameSeconds = 0.5f;
     private const float McpActiveSeconds = 30f; // since the last call
 
+    // Agents make many small edits, which shouldn't push out the user's.
+    private const int McpUndoDepth = 1024;
+
     private readonly BlockingCollection<Action> _mcpQueue = new();
-    private WebApplication? _mcpHost;
-    private McpTools? _mcpTools;
+    private readonly AgentActivity _agents = new();
+    private readonly AsyncLocal<AgentCall?> _mcpCall = new(); // that this code runs for
+    private AgentCall? _acting; // the call whose work runs on the main thread now
+    private Task<WebApplication>? _mcpHost; // from switching on to switching off
+    private Task _mcpStopping = Task.CompletedTask;
+    private bool _mcpListens;
+    private volatile bool _mcpIsOff;
+    private McpTools? _mcpTools; // stay when the server goes off, with the edits that can be undone
     private bool _mcpUiStale;
     private float _sinceMcpUi;
     private double _mcpSeconds; // that the last frame spent on calls
@@ -47,93 +58,216 @@ public sealed partial class EditorScene
     private int _hiddenFrames;
     private float _sinceMcpCall = McpActiveSeconds;
 
-    private void StartMcp(int port)
+    /// <summary>Switches the server on. It listens a moment later, or <see cref="UpdateMcp" /> says why it couldn't.</summary>
+    internal void StartMcp(int port)
     {
-        try
+        if (_mcpHost is not null) return;
+        _mcpTools ??= new McpTools(this);
+        _undo.MaxDepth = McpUndoDepth;
+        _mcpIsOff = false;
+        _state.McpPort.Value = port;
+        _state.McpProblem.Value = "";
+        _state.McpOn.Value = true;
+        _mcpHost = Task.Run(async () =>
         {
-            _mcpTools = new McpTools(this);
-            var builder = WebApplication.CreateSlimBuilder();
-            builder.Logging.ClearProviders();
-            builder.WebHost.ConfigureKestrel(kestrel =>
+            // The one before may still hold the port.
+            await _mcpStopping;
+            var host = BuildMcpHost(port);
+            try
             {
-                kestrel.ListenLocalhost(port);
-                kestrel.Limits.MaxRequestBodySize = 64L * 1024 * 1024;
-            });
-            // The usual one takes Ctrl+C and SIGTERM for itself, and the editor would go on running.
-            builder.Services.AddSingleton<IHostLifetime, NoHostLifetime>();
-            builder.Services
-                .AddMcpServer(server =>
+                await host.StartAsync();
+                return host;
+            }
+            catch
+            {
+                await host.DisposeAsync();
+                throw;
+            }
+            finally
+            {
+                Frame.Wake?.Invoke();
+            }
+        });
+    }
+
+    private WebApplication BuildMcpHost(int port)
+    {
+        var builder = WebApplication.CreateSlimBuilder();
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(kestrel =>
+        {
+            kestrel.ListenLocalhost(port);
+            kestrel.Limits.MaxRequestBodySize = 64L * 1024 * 1024;
+        });
+        // The usual one takes Ctrl+C and SIGTERM for itself, and the editor would go on running.
+        builder.Services.AddSingleton<IHostLifetime, NoHostLifetime>();
+        builder.Services
+            .AddMcpServer(server =>
+            {
+                server.ServerInfo = new Implementation { Name = "sundex-editor", Version = "1.0" };
+                server.ServerInstructions = McpTools.Instructions;
+            })
+            // A session is what tells one client from another.
+            .WithHttpTransport(http => http.SessionMode = HttpServerSessionMode.Stateful)
+            .WithTools(_mcpTools!, McpJson.Options)
+            .WithRequestFilters(filters =>
+            {
+                // Clients ask for the tools as they connect.
+                filters.AddListToolsFilter(next => (request, cancelled) =>
                 {
-                    server.ServerInfo = new Implementation { Name = "sundex-editor", Version = "1.0" };
-                    server.ServerInstructions = McpTools.Instructions;
-                })
-                .WithHttpTransport(http => http.Stateless = true)
-                .WithTools(_mcpTools, McpJson.Options)
-                .WithRequestFilters(filters => filters.AddCallToolFilter(next => async (request, cancelled) =>
+                    ConnectionOf(request.Server);
+                    return next(request, cancelled);
+                });
+                filters.AddCallToolFilter(next => async (request, cancelled) =>
                 {
+                    var isReadOnly = request.MatchedPrimitive is McpServerTool { ProtocolTool.Annotations.ReadOnlyHint: true };
+                    var call = _agents.Begin(ConnectionOf(request.Server), request.Params?.Name ?? "", isReadOnly, request.Params?.Arguments);
+                    _mcpCall.Value = call;
+                    string? error = null;
                     try
                     {
-                        return await next(request, cancelled);
+                        var result = await next(request, cancelled);
+                        if (result.IsError == true) error = result.Content.OfType<TextContentBlock>().FirstOrDefault()?.Text ?? "It failed.";
+                        return result;
                     }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    catch (OperationCanceledException)
+                    {
+                        error = "The agent cancelled it.";
+                        throw;
+                    }
+                    catch (Exception ex)
                     {
                         // The agent has to read what it did wrong, which the server hides by default.
                         var cause = ex.GetBaseException();
                         if (cause is not (ArgumentException or InvalidOperationException or JsonException or IOException or McpException))
                             Logger.Warning(ex, "MCP tool '{Tool}' failed", request.Params?.Name);
+                        error = cause.Message;
                         return new CallToolResult { IsError = true, Content = [new TextContentBlock { Text = cause.Message }] };
                     }
-                }));
-
-            _mcpHost = builder.Build();
-            // A web page in the user's browser can reach this port too. It sends where it's from, which other clients don't.
-            _mcpHost.Use(async (HttpContext http, RequestDelegate next) =>
-            {
-                if (http.Request.Headers.Origin.Count > 0 || http.Request.Host.Host is not ("127.0.0.1" or "localhost" or "[::1]"))
-                {
-                    http.Response.StatusCode = StatusCodes.Status403Forbidden;
-                    return;
-                }
-                await next(http);
+                    finally
+                    {
+                        _agents.End(call, error);
+                        Frame.Wake?.Invoke();
+                    }
+                });
             });
-            _mcpHost.MapMcp("/mcp");
-            ((IHost)_mcpHost).Start();
-            // While the editor starts, nobody minds the wait for its shaders.
-            _shots.Enqueue(new Shot(new PerspectiveCamera(_camera.Position, new Vector2i(64)), ShadingView.Lit, false, null, false,
-                new TaskCompletionSource<(byte[] Bytes, bool Settled)>()));
-            Logger.Information("MCP server listening on http://127.0.0.1:{Port}/mcp", port);
-            _state.StatusMessage.Value = $"Agents can edit this level at http://127.0.0.1:{port}/mcp";
-        }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException)
+
+        var host = builder.Build();
+        host.Use(async (HttpContext http, RequestDelegate next) =>
         {
-            Logger.Error(ex, "Couldn't start the MCP server on port {Port}", port);
-            _state.StatusMessage.Value = $"Couldn't start the MCP server on port {port}: {ex.Message}";
-        }
+            // A web page in the user's browser can reach this port too. It sends where it's from, which other clients don't.
+            if (http.Request.Headers.Origin.Count > 0 || http.Request.Host.Host is not ("127.0.0.1" or "localhost" or "[::1]"))
+            {
+                http.Response.StatusCode = StatusCodes.Status403Forbidden;
+                return;
+            }
+            var session = http.Request.Headers["Mcp-Session-Id"].ToString();
+            if (session.Length > 0) _agents.Seen(session, http.Request.Path.Value?.Split('/').ElementAtOrDefault(2), hasLeft: false);
+            try
+            {
+                await next(http);
+            }
+            finally
+            {
+                // A client holds a GET open for as long as it's there.
+                if (session.Length > 0 && (HttpMethods.IsGet(http.Request.Method) || HttpMethods.IsDelete(http.Request.Method)))
+                    _agents.Seen(session, null, hasLeft: true);
+            }
+        });
+        host.MapMcp("/mcp");
+        host.MapMcp("/mcp/{agent}");
+        return host;
+
+        AgentConnection ConnectionOf(McpServer server) => _agents.Connect(server.SessionId ?? "", server.ClientInfo?.Title ?? server.ClientInfo?.Name ?? "Agent");
     }
 
-    private void StopMcp()
+    /// <summary>Switches the server off. Calls that wait fail, and what agents have done stays.</summary>
+    internal void StopMcp()
     {
-        if (_mcpHost is null) return;
-        using (var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1)))
-            _mcpHost.StopAsync(timeout.Token).Wait(TimeSpan.FromSeconds(2));
+        if (_mcpHost is not { } starting) return;
         _mcpHost = null;
-        _mcpTools?.Dispose();
+        _mcpListens = false;
+        _mcpIsOff = true;
+        while (_mcpQueue.TryTake(out var action)) action();
+        while (_shots.TryDequeue(out var shot)) shot.Done.TrySetException(new InvalidOperationException(McpOffMessage));
+        _shotFrames = _shotCalmFrames = 0;
         _shotView?.Dispose();
-        _shotView = null;
         _shotTarget?.Dispose();
-        _shotTarget = null;
+        (_shotView, _shotTarget, _shotLines, _lastShotAt) = (null, null, null, null);
+        _agents.EveryoneLeft();
+        StopFollowing();
+        _state.McpOn.Value = false;
+        _state.StatusMessage.Value = "MCP server off";
+        // Not here: it waits for the streams that clients hold open.
+        _mcpStopping = Task.Run(async () =>
+        {
+            try
+            {
+                await using var host = await starting;
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(1));
+                await host.StopAsync(timeout.Token);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidOperationException or OperationCanceledException)
+            {
+                Logger.Debug(ex, "The MCP server didn't stop cleanly");
+            }
+        });
+    }
+
+    private void ShutDownMcp()
+    {
+        StopMcp();
+        _mcpStopping.Wait(TimeSpan.FromSeconds(2));
+        _mcpTools?.Dispose();
+        DeleteAgentPictures();
+    }
+
+    // Says how switching it on went.
+    private void FinishMcpStart(Task<WebApplication> starting)
+    {
+        var port = _state.McpPort.Peek;
+        if (starting.IsCompletedSuccessfully)
+        {
+            _mcpListens = true;
+            // Better now than in the middle of the user's work: the view for pictures takes seconds to make.
+            _shots.Enqueue(new Shot(new PerspectiveCamera(_camera.Position, new Vector2i(64)), ShadingView.Lit, false, null, false,
+                new TaskCompletionSource<(byte[] Bytes, bool Settled)>(), null));
+            Logger.Information("MCP server listening on http://127.0.0.1:{Port}/mcp", port);
+            _state.StatusMessage.Value = "Agents can edit this level";
+            return;
+        }
+
+        var cause = starting.Exception!.GetBaseException();
+        var isTaken = starting.Exception.InnerException?.InnerException is AddressInUseException;
+        if (isTaken) Logger.Warning("The MCP server's port {Port} is in use", port);
+        else Logger.Error(cause, "Couldn't start the MCP server on port {Port}", port);
+        _mcpHost = null;
+        _state.McpOn.Value = false;
+        _state.McpPortIsTaken.Value = isTaken;
+        _state.McpProblem.Value = isTaken
+            ? $"Port {port} is in use, probably by another editor. Close it, or use another port."
+            : $"The server couldn't start: {cause.Message}";
+        _state.StatusMessage.Value = $"Couldn't start the MCP server on port {port}";
     }
 
     // Clients give up on a call after a minute. One that ran after that would be done twice when the agent tries again.
     private static readonly TimeSpan LongestMcpWait = TimeSpan.FromSeconds(50);
+    private const string McpOffMessage = "The user switched the editor's MCP server off, so nothing was done.";
 
     private async Task<T> OnMainThread<T>(Func<T> work)
     {
         var isTaken = 0;
+        var call = _mcpCall.Value;
         var done = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
         _mcpQueue.Add(() =>
         {
             if (Interlocked.Exchange(ref isTaken, 1) != 0) return;
+            if (_mcpIsOff)
+            {
+                done.SetException(new InvalidOperationException(McpOffMessage));
+                return;
+            }
+            _acting = call;
             try
             {
                 done.SetResult(work());
@@ -141,6 +275,11 @@ public sealed partial class EditorScene
             catch (Exception ex)
             {
                 done.SetException(ex);
+            }
+            finally
+            {
+                _acting = null;
+                if (call is not null) ShowPlaces(call);
             }
         });
         Frame.Wake?.Invoke();
@@ -151,6 +290,7 @@ public sealed partial class EditorScene
 
     private void UpdateMcp(float dt)
     {
+        if (_mcpHost is { IsCompleted: true } starting && !_mcpListens) FinishMcpStart(starting);
         if (_mcpHost is null && _mcpQueue.Count == 0) return;
         _sinceMcpCall += dt;
         // An edit in the middle of the user's stroke or drag would end up inside it.
@@ -177,18 +317,24 @@ public sealed partial class EditorScene
         _sinceMcpUi += dt;
         if (_mcpUiStale && _sinceMcpUi > 0.5f)
         {
-            _mcpUiStale = false;
             _sinceMcpUi = 0f;
-            AfterUndoRedo();
-            _state.SyncMaterialsFromLevel(ActiveLevel);
-            RefreshOutliner();
-            SyncSplineUi();
-            SyncBookmarksUi();
-            RefreshContentBrowser();
+            ShowAgentsEdits();
         }
     }
 
-    private sealed class NoHostLifetime : IHostLifetime
+    // The panels show what agents changed.
+    private void ShowAgentsEdits()
+    {
+        _mcpUiStale = false;
+        AfterUndoRedo();
+        _state.SyncMaterialsFromLevel(ActiveLevel);
+        RefreshOutliner();
+        SyncSplineUi();
+        SyncBookmarksUi();
+        RefreshContentBrowser();
+    }
+
+    internal sealed class NoHostLifetime : IHostLifetime
     {
         public Task WaitForStartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
         public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
@@ -248,7 +394,17 @@ public sealed partial class EditorScene
             scene._undo.Push(command);
             scene._undo.EndGesture();
             Stale();
+            return Number(command);
+        }
+
+        // The number to undo an edit by. The call that made it shows what it was and where.
+        private int Number(IUndoCommand command)
+        {
             _edits[++_lastEdit] = command;
+            if (scene._acting is not { } call) return _lastEdit;
+            call.Edit = _lastEdit;
+            call.Text = AgentActivity.Short(command.Description);
+            call.Places = [.. call.Places, .. PlacesOf(command, call)];
             return _lastEdit;
         }
 
@@ -273,13 +429,22 @@ public sealed partial class EditorScene
             return Array.Exists(results, r => r.error is null) ? results : throw new InvalidOperationException(string.Join(' ', results.Select(r => r.error)));
         });
 
-        private string TakeBack(int edit)
+        internal bool CanTakeBack(int edit) => _edits.TryGetValue(edit, out var command) && scene._undo.Done.Contains(command);
+
+        internal string TakeBack(int edit)
         {
-            if (!_edits.TryGetValue(edit, out var command) || !scene._undo.Done.Contains(command))
+            if (!CanTakeBack(edit) || !_edits.TryGetValue(edit, out var command))
                 throw new InvalidOperationException($"There's no edit {edit}. It was undone already, or is too long ago.");
+            if (scene._undo.ChangedSince(command) is { } who)
+                throw new InvalidOperationException($"Edit {edit} has to stay: {who} changed the same things since. Change things back with another edit.");
             if (scene._undo.TakeBack(command) is { } later)
                 throw new InvalidOperationException($"Edit {edit} has to stay: '{later.Description}' came later and may build on it. Change things back with another edit.");
             _edits.Remove(edit);
+            if (scene._acting is { } call)
+            {
+                call.Text = AgentActivity.Short($"Undo: {command.Description}");
+                call.Places = [.. call.Places, .. PlacesOf(command, call)];
+            }
             return command.Description;
         }
 

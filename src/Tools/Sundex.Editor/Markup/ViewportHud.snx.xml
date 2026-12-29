@@ -58,6 +58,22 @@
           </tooltip>
         </flex>
       </flex>
+      <if condition="{Context.FollowedAgent.Value is not null}">
+        <flex class="follow-note" pointer-events="None">
+          <flex class="agent-tag" fill="{Context.FollowedAgent.Value?.Color ?? default}">
+            <label class="agent-tag-name" value="{&quot;Following &quot; + Context.FollowedAgent.Value?.Name}"/>
+          </flex>
+          <label class="hud-text" value="Move the camera to stop"/>
+        </flex>
+      </if>
+      <if condition="{Context.FollowedPerson.Value is not null}">
+        <flex class="follow-note" pointer-events="None">
+          <flex class="agent-tag" fill="{Context.FollowedPerson.Value?.Color ?? default}">
+            <label class="agent-tag-name" value="{&quot;Following &quot; + Context.FollowedPerson.Value?.Name}"/>
+          </flex>
+          <label class="hud-text" value="Move the camera to stop"/>
+        </flex>
+      </if>
       <label class="hud-text" pointer-events="None" value="{Context.HudText.Value}"/>
       <if condition="{Context.ShowGpuTimings.Value}">
         <frame-profiler snapshot="{Context.ProfilerSnapshot.Value}"/>

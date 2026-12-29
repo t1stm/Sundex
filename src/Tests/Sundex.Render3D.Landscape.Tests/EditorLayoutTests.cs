@@ -9,11 +9,14 @@ using Sundex.Components.Panels;
 using Sundex.Components.Scroll;
 using Sundex.Editor;
 using Sundex.Editor.Markup;
+using Sundex.Editor.Mcp;
+using Sundex.Editor.Session;
 using Sundex.Editor.Terrain;
 using Sundex.Markup;
 using Sundex.Reactive;
 using Sundex.Render3D.Landscape.Levels;
 using Sundex.Testing;
+using Region = Sundex.Components.Panels.Region;
 
 namespace Sundex.Render3D.Landscape.Tests;
 
@@ -58,6 +61,102 @@ public sealed class EditorLayoutTests : IDisposable
                     GraphicsOption.CreateSlider("slider", "Render scale", () => 0.5f, _ => { }, 33, 100)];
             });
             AssertLaidOutCleanly(overlay, width, height, $"inspector tab '{tab}'");
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Sizes))]
+    public void PeopleTab_FitsInEveryState(int width, int height)
+    {
+        const string longName = "A name of thirty-two characters!";
+        SessionGuestSeat Seat(int id) => new(id, "192.168.100.134", null!) { Name = longName };
+        SessionPersonRow Person(int id, bool isYou, SessionGuestSeat? seat)
+        {
+            var person = new SessionPersonRow(id, id % 2 == 0 ? longName : "Mira", AgentActivity.Colors[id], seat);
+            person.IsYou.Value = isYou;
+            person.Doing.Value = "Moving the old mill house beside the long stream";
+            return person;
+        }
+        var nearby = new NearbySession(Guid.NewGuid(), "192.168.100.134:7430", longName);
+        nearby.Title.Value = "The old village beside the long and winding stream";
+        nearby.Who.Value = longName + " and 7 more";
+        nearby.Picture.Value = "no-such-picture.jpg";
+
+        Check("nobody", _ => { });
+        Check("nearby", state => state.NearbySessions.Value = [nearby, new NearbySession(Guid.NewGuid(), "192.168.100.135:7430", "Ines")]);
+        Check("problem", state => state.SessionProblem.Value = "No editor answers at 192.168.100.134:7430. A firewall may be in the way.");
+        foreach (var view in (string[])["asking", "getting", "version", "lost", "inside"])
+            Check(view, state =>
+            {
+                state.SessionView.Value = view;
+                state.SessionHostName.Value = longName;
+                state.SessionTitle.Value = nearby.Title.Peek;
+                state.SessionProgress.Value = 1f;
+                state.SessionProgressText.Value = "1023 MB of 12.6 GB";
+                if (view == "lost") state.SessionProblem.Value = $"{longName}'s editor is gone.";
+                if (view == "inside") state.SessionPeople.Value = [.. Enumerable.Range(0, 8).Select(i => Person(i, i == 0, null))];
+            });
+        Check("hosting", state =>
+        {
+            state.SessionOpen.Value = true;
+            state.SessionAddress.Value = "192.168.100.134:7430";
+            state.SessionKnocks.Value = [Seat(8)];
+            state.SessionPeople.Value = [.. Enumerable.Range(0, 7).Select(i => Person(i, i == 0, i == 0 ? null : Seat(i)))];
+            state.FollowedPerson.Value = state.SessionPeople.Peek[1];
+        });
+
+        void Check(string what, Action<EditorState> setup)
+        {
+            var (overlay, _) = Build(width, height, state =>
+            {
+                state.LeftTab.Value = "people";
+                state.PersonName.Value = longName;
+                setup(state);
+            });
+            AssertLaidOutCleanly(overlay, width, height, $"people tab, {what}");
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Sizes))]
+    public void AgentsTab_FitsInEveryState(int width, int height)
+    {
+        var agents = Enumerable.Range(0, 5).Select(i => new AgentConnection($"{i}", i == 0 ? "a name of twenty-four le" : $"Claude Code {i}", new Vector4(1f, 0.6f, 0.3f, 1f))).ToArray();
+        foreach (var agent in agents)
+        {
+            agent.Doing.Value = "Add 14 objects around the market square of the old village";
+            agent.Time.Value = "12 min";
+        }
+        agents[1].Picture.Value = "no-such-picture.jpg";
+        var calls = Enumerable.Range(1, 40).Select(i => new AgentCall(i, agents[i % 5], "paint", $"Paint {i} of the meadows beside the long and winding stream", i % 7 == 0, null)).ToArray();
+        foreach (var call in calls) call.ShownTime.Value = "12 min";
+
+        Check("off", _ => { });
+        Check("port taken", state =>
+        {
+            state.McpProblem.Value = "Port 65535 is in use, probably by another editor. Close it, or use another port.";
+            state.McpPortIsTaken.Value = true;
+        });
+        Check("waiting", state => state.McpOn.Value = true);
+        foreach (var open in (AgentConnection?[])[null, agents[0], agents[1]])
+            Check($"busy with {open?.Name ?? "nobody"} open", state =>
+            {
+                state.McpOn.Value = true;
+                state.McpPort.Value = 65535;
+                state.AgentRows.Value = agents;
+                state.AgentCalls.Value = calls;
+                state.OpenAgent.Value = state.FollowedAgent.Value = open;
+            });
+
+        void Check(string what, Action<EditorState> setup)
+        {
+            var (overlay, _) = Build(width, height, state =>
+            {
+                state.LeftTab.Value = "agents";
+                state.McpWord.Value = "Couldn't start";
+                setup(state);
+            });
+            AssertLaidOutCleanly(overlay, width, height, $"agents tab, {what}");
         }
     }
 
