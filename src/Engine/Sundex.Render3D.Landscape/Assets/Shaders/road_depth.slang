@@ -6,25 +6,8 @@ import road_common;
 import surface_noise;
 
 #ifndef DEPTH_ONLY
-struct RoadDepthTextures
-{
-    uint Color, Normal, Orm, Height;
-    float Tile, HeightDepth, NormalScale, Roughness;
-    float3 Tint;
-    float Pad;
-};
-
-struct RoadDepthUniforms
-{
-    float Length;
-    uint LaneCount, Flags;
-    float RailGauge;
-    float Wear, Season, Wet, SnowLine;
-    RoadDepthTextures Road, Sidewalk, Curb, Gravel, Manhole, Drain;
-};
-
 static const uint DepthFlagCracks = 4u;
-[[vk::binding(11, 0)]] ConstantBuffer<RoadDepthUniforms> Info;
+[[vk::binding(11, 0)]] ConstantBuffer<RoadUniforms> Info;
 #endif
 
 struct RoadDepthVertex
@@ -68,7 +51,7 @@ float4 fragmentMain(RoadDepthVertex i) : SV_Target0
     if (!isRoadway && i.Part != PartSidewalk)
         return float4(n, 0.85);
 
-    RoadDepthTextures t = i.Part == PartSidewalk ? Info.Sidewalk
+    RoadTextures t = i.Part == PartSidewalk ? Info.Sidewalk
         : (i.Extra > 0.5 || i.EdgeX > 0.0) ? Info.Road : Info.Gravel;
     float2 at = isRoadway ? i.At : float2(i.Extra, i.At.y);
     float scale = 1.0 / max(t.Tile, 0.05);

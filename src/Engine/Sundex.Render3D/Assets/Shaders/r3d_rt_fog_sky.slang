@@ -13,8 +13,8 @@ static const uint SkyMask = RT_MASK_MESH_POOL | RT_MASK_TERRAIN;
 
 [[vk::binding(0, 0)]] RaytracingAccelerationStructure SceneTlas;
 [[vk::binding(1, 0)]] StructuredBuffer<RtGeometryRecord> RtRecords;
-[[vk::binding(2, 0)]] StructuredBuffer<RtMaterialRecord> Materials;
-[[vk::binding(8, 0)]] ConstantBuffer<RtFrameData> Frame;
+[[vk::binding(2, 0)]] StructuredBuffer<MaterialRecord> Materials;
+[[vk::binding(8, 0)]] ConstantBuffer<FrameData> Frame;
 struct FogSkyInfo
 {
     float Blend; // how much is new each frame, 1 without history

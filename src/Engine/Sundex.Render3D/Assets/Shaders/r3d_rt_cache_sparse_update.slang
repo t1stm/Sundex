@@ -11,13 +11,13 @@ import r3d_rt_light_changes;
 
 [[vk::binding(0, 0)]] RaytracingAccelerationStructure SceneTlas;
 [[vk::binding(1, 0)]] StructuredBuffer<RtGeometryRecord> RtRecords;
-[[vk::binding(2, 0)]] StructuredBuffer<RtMaterialRecord> Materials;
+[[vk::binding(2, 0)]] StructuredBuffer<MaterialRecord> Materials;
 [[vk::binding(3, 0)]] StructuredBuffer<float4> LightBounds;
 [[vk::binding(4, 0)]] StructuredBuffer<RtLightShade> LightShades;
 [[vk::binding(5, 0)]] Sampler2D SkyLut;
 [[vk::binding(6, 0)]] Sampler2D DepthTex;
 [[vk::binding(7, 0)]] Sampler2DArrayShadow ShadowMap;
-[[vk::binding(8, 0)]] ConstantBuffer<RtFrameData> Frame;
+[[vk::binding(8, 0)]] ConstantBuffer<FrameData> Frame;
 [[vk::binding(9, 0)]] StructuredBuffer<uint> LightGrid;
 [[vk::binding(10, 0)]] ConstantBuffer<RtLightChanges> Changes;
 [[vk::binding(11, 0)]] StructuredBuffer<float4> CellData; // immutable resolved cache from previous frame / pass

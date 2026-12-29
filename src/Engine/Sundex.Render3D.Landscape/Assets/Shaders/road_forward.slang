@@ -11,43 +11,6 @@ import seasons;
 import world_terrain;
 import distant_lighting;
 
-public struct RoadTextures
-{
-    public uint Color;  // bindless index plus one, like the others; alpha is height, cracks for asphalt, or opacity
-    public uint Normal;
-    public uint Orm;    // 0 uses Roughness
-    public uint Height; // dedicated height map (custom ground materials); 0 reads Color.a when HeightDepth > 0
-    public float Tile;  // metres
-    public float HeightDepth; // metres of relief for POM & self-shadowing
-    public float NormalScale;
-    public float Roughness;
-    public float3 Tint;
-    public float Pad;
-};
-
-public struct RoadUniforms
-{
-    public float Length;
-    public uint LaneCount;
-    public uint Flags;
-    public float RailGauge; // 0 without rails
-    public float Wear;
-    public float Season;
-    public float Wet;
-    public float SnowLine;
-    public RoadTextures Road, Sidewalk, Curb, Gravel, Manhole, Drain;
-    public float4 LevelBounds;
-    public uint LevelFlags;
-    public int Seed;
-    public uint Features;
-    public float MaxTerrainHeight;
-    public float StartTaper;  // how long the lanes take to get to where they are at the road's ends; 0 for none
-    public float FinishTaper;
-    public float Pad0, Pad1;
-    public float4 LeftEdge;   // of the first lane: along the road, at its start and at its end
-    public float4 Lanes[16];  // the right edge of each as LeftEdge, and what it is
-};
-
 static const uint FlagEdgeLines = 1u;
 static const uint FlagYellowCentre = 2u;
 static const uint FlagCracks = 4u;      // the road's texture has cracks in its alpha

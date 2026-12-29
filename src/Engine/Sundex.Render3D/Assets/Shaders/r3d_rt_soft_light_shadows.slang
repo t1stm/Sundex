@@ -26,7 +26,7 @@ struct SoftShadowInfo
 };
 [[vk::binding(1, 0)]] ConstantBuffer<SoftShadowInfo> Info;
 [[vk::binding(7, 0)]] Sampler2D DepthTex;
-[[vk::binding(8, 0)]] ConstantBuffer<RtFrameData> Frame;
+[[vk::binding(8, 0)]] ConstantBuffer<FrameData> Frame;
 [[vk::binding(9, 0)]] ConstantBuffer<RtLightChanges> Changes;
 [[vk::binding(10, 0)]] RWStructuredBuffer<uint2> SoftShadows; // x: raw widths from r3d_rt_light_shadows, y: denoised lit [0..255]
 [[vk::binding(11, 0)]] StructuredBuffer<uint4> PrevHistory;   // x: packed vis, y: packed widths, z: frames of history per light, w: asuint(depth)

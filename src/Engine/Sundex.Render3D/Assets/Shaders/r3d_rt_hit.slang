@@ -8,7 +8,7 @@ import sundex_bindless;
 import r3d_rt_common;
 import r3d_atmosphere;
 import r3d_macro_shadow;
-import r3d_shadow_receivers;
+__exported import r3d_types;
 
 public static const float RtPi            = 3.14159265359;
 public static const uint  RtNoTexture     = 0u;
@@ -20,70 +20,6 @@ public static const float RtMaxEnergySum  = 0.92;
 static const uint  RtLightGridSize   = 32u;
 static const float RtLightGridMeters = 16.0;
 static const uint  RtLightGridHeader = RtLightGridSize * RtLightGridSize + 1u;
-
-// Binary-identical to ReferenceRenderer3D.FrameData / r3d_common.FrameData.
-public struct RtFrameData
-{
-    public float4x4 PrevViewProj;
-    public float4x4 ViewMatrix;
-    public float4x4 CascadeVP[4];
-    public float4   CascadeBias;
-    public float4   CameraPosNear;      // xyz, near plane
-    public float4   SunDirIntensity;    // direction light travels, intensity
-    public float4   SunColor;           // rgb, w = scale on the haze glow around the key light
-    public float4   AmbientSky;         // rgb, intensity
-    public float4   AmbientGround;      // rgb
-    public float4   ScreenProj;         // width, height, P00, P11
-    public float4   Cluster;            // far, 1 / log(far / near)
-    public uint4    Counts;             // x = light count, z = one in this many pixels has light shadows
-    public float4   AtmosphereFog;      // x = hazeDensity, y = heightFalloff, z = baseHeight, w = mieStrength
-    public float4   CloudShadowInfo;    // xy = windOffsetXZ, z = cloudCoverage, w = cloudShadowStrength
-    public float4   HorizonColor;       // rgb = physical horizon in-scatter color, w = cloudAltitude
-    public float4   ZenithColor;        // rgb = physical zenith color, w = time
-    public float4   ValleyHaze;         // density, inverse height scale, base altitude, cool tint
-    public uint     CustomLightingFeatures;
-    public float    LastCascadeFadeFraction;
-    public float    LastCascadePlaneBias;
-    public float    CloudShadowContrast;
-    public uint64_t RtCacheKeyLoAddr;
-    public uint64_t RtCacheKeyHiAddr;
-    public uint64_t RtCacheCellAddr;
-    public uint     RtGiFlags;
-    public uint     RtFrameIndex;
-    public uint     RtIndirectGiTex;
-    public uint     RtNormalRoughnessTex;
-    public float    RtFgFadeStart;
-    public float    RtFgFadeEnd;
-    public float4 MacroShadowAxes; // world-to-U and world-to-V axes
-    public float2 MacroShadowOrigin;
-    public uint MacroShadowTexture; // bindless index plus one
-    public uint ShadowTilesTexture;
-    public float4x4 ViewProjNoJitter;
-    public ShadowReceivers Receivers;
-    public uint ContactShadowTexture;
-    public uint AmbientOcclusionTexture;
-    public float AmbientOcclusionReach;
-    public float RtLightSourceRadius;
-};
-
-// Binary-identical to MaterialRecord in r3d_common.slang.
-public struct RtMaterialRecord
-{
-    public float4 BaseColorFactor;
-    public float4 EmissiveAndRoughness; // xyz = emissive, w = roughness
-    public uint   BaseColorTex;
-    public uint   NormalTex;
-    public uint   MrTex;
-    public uint   EmissiveTex;
-    public float  MetallicFactor;
-    public float  AlphaCutoff;
-    public uint   AlphaMode;
-    public float  DitherFade;
-    public uint   HeightTex;
-    public float  HeightDepth;
-    public uint   Pad0;
-    public uint   Pad1;
-};
 
 // How wide a light's shadow edge is where one of the four softened lights is blocked, in a byte each; 0 where it is lit.
 static const float WidestShadowEdge = 0.25; // meters
@@ -155,7 +91,7 @@ float3 RtSafeNormalize(float3 v, float3 fallback)
 public bool EvaluateRtAlphaCandidate(
     StructuredBuffer<RtGeometryRecord> records,
     uint recordCount,
-    StructuredBuffer<RtMaterialRecord> materials,
+    StructuredBuffer<MaterialRecord> materials,
     uint candIdx,
     uint primIdx,
     float2 bary,
@@ -167,7 +103,7 @@ public bool EvaluateRtAlphaCandidate(
     {
         if (!passThinDielectric) return true;
         // Thin architectural glass lets shadow & diffuse rays pass unless nearly opaque.
-        RtMaterialRecord mat = materials[rec.MaterialId];
+        MaterialRecord mat = materials[rec.MaterialId];
         float alpha = mat.BaseColorFactor.a;
         if (mat.BaseColorTex != RtNoTexture)
             alpha *= RtSampleBindlessLod0(mat.BaseColorTex, RtInterpolateHitUV(rec, primIdx, bary)).a;
@@ -186,7 +122,7 @@ public bool EvaluateRtAlphaCandidate(
 
     if (kind == RT_KIND_MESH_POOL)
     {
-        RtMaterialRecord mat = materials[rec.MaterialId];
+        MaterialRecord mat = materials[rec.MaterialId];
         float alpha = mat.BaseColorFactor.a;
         if (mat.BaseColorTex != RtNoTexture)
         {
@@ -204,7 +140,7 @@ public bool TraceRtClosestHit(
     RaytracingAccelerationStructure tlas,
     StructuredBuffer<RtGeometryRecord> records,
     uint recordCount,
-    StructuredBuffer<RtMaterialRecord> materials,
+    StructuredBuffer<MaterialRecord> materials,
     float3 origin,
     float3 dir,
     float tMin,
@@ -255,7 +191,7 @@ public float TraceRtVisibility(
     RaytracingAccelerationStructure tlas,
     StructuredBuffer<RtGeometryRecord> records,
     uint recordCount,
-    StructuredBuffer<RtMaterialRecord> materials,
+    StructuredBuffer<MaterialRecord> materials,
     float3 origin,
     float3 dir,
     float tMin,
@@ -295,7 +231,7 @@ public float TraceRtVisibility(
 public RtHitSurface FetchHitSurface(
     RtGeometryRecord rec,
     RtClosestHit hit,
-    StructuredBuffer<RtMaterialRecord> materials,
+    StructuredBuffer<MaterialRecord> materials,
     float coneWidth = 0.0,
     bool sampleNormalMap = true)
 {
@@ -340,7 +276,7 @@ public RtHitSurface FetchHitSurface(
             coneUvSq = (coneWidth * coneWidth) * abs(du.x * dv.y - du.y * dv.x) * invWorldArea;
         }
 
-        RtMaterialRecord mat = materials[rec.MaterialId];
+        MaterialRecord mat = materials[rec.MaterialId];
         float4 baseColor = mat.BaseColorFactor;
         if (mat.BaseColorTex != RtNoTexture)
             baseColor *= RtSampleHit(mat.BaseColorTex, uv, coneUvSq);
@@ -590,7 +526,7 @@ public bool SampleRtMetal(RtHitSurface s, float3 n, float3 geoN, float3 toEye, f
 // On secondary diffuse bounce rays, clamps radiance to avoid double-counting the solar disk.
 public float3 EvaluateRtSkyMiss(
     float3 rayDir,
-    RtFrameData frame,
+    FrameData frame,
     Sampler2D skyLut,
     bool atmosphereEnabled,
     bool isPrimary)
@@ -635,7 +571,7 @@ public float3 EvaluateRtSkyMiss(
 // Returns false if samplePos falls outside all 4 cascades so the caller can fall back to TraceRtVisibility.
 public bool TrySampleRtShadowMap(
     Sampler2DArrayShadow shadowMap,
-    RtFrameData frame,
+    FrameData frame,
     float3 samplePos,
     out float visibility)
 {
@@ -692,7 +628,7 @@ float3 EvalRtHitBrdf(RtHitSurface hit, RtHitFrame f, float3 L)
     return f.ThinTransmissive ? hit.TransmissionAlbedo * (-nl / RtPi) : float3(0.0);
 }
 
-RtShadowRay SampleRtHitSun(RtHitSurface hit, RtHitFrame f, RtFrameData frame)
+RtShadowRay SampleRtHitSun(RtHitSurface hit, RtHitFrame f, FrameData frame)
 {
     RtShadowRay ray;
     ray.Radiance = float3(0.0);
@@ -741,7 +677,7 @@ float RtHitRandom(inout uint state)
 void SampleRtHitLights<let Count : int>(
     RtHitSurface hit,
     RtHitFrame f,
-    RtFrameData frame,
+    FrameData frame,
     StructuredBuffer<float4> lightBounds,
     StructuredBuffer<RtLightShade> lightShades,
     StructuredBuffer<uint> lightGrid,
@@ -826,7 +762,7 @@ float3 TraceRtShadowRays<let Count : int>(
     RaytracingAccelerationStructure tlas,
     StructuredBuffer<RtGeometryRecord> records,
     uint recordCount,
-    StructuredBuffer<RtMaterialRecord> materials)
+    StructuredBuffer<MaterialRecord> materials)
 {
     float3 radiance = float3(0.0);
     [loop]
@@ -847,11 +783,11 @@ float3 TraceRtShadowRays<let Count : int>(
 public float3 EvaluateDirectHitRadiance(
     RtHitSurface hit,
     float3 rayDir,
-    RtFrameData frame,
+    FrameData frame,
     RaytracingAccelerationStructure tlas,
     StructuredBuffer<RtGeometryRecord> records,
     uint recordCount,
-    StructuredBuffer<RtMaterialRecord> materials,
+    StructuredBuffer<MaterialRecord> materials,
     StructuredBuffer<float4> lightBounds,
     StructuredBuffer<RtLightShade> lightShades,
     StructuredBuffer<uint> lightGrid)
@@ -870,11 +806,11 @@ public float3 EvaluateDirectHitRadiance(
 public float3 EvaluateDirectHitRadianceWithShadowMap<let Lights : int>(
     RtHitSurface hit,
     float3 rayDir,
-    RtFrameData frame,
+    FrameData frame,
     RaytracingAccelerationStructure tlas,
     StructuredBuffer<RtGeometryRecord> records,
     uint recordCount,
-    StructuredBuffer<RtMaterialRecord> materials,
+    StructuredBuffer<MaterialRecord> materials,
     StructuredBuffer<float4> lightBounds,
     StructuredBuffer<RtLightShade> lightShades,
     StructuredBuffer<uint> lightGrid,

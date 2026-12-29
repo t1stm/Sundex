@@ -10,13 +10,13 @@ import r3d_rt_cache_common;
 
 [[vk::binding(20, 0)]] RaytracingAccelerationStructure ReflectedScene;
 [[vk::binding(21, 0)]] StructuredBuffer<RtGeometryRecord> ReflectedRecords;
-[[vk::binding(22, 0)]] StructuredBuffer<RtMaterialRecord> ReflectedMaterials;
+[[vk::binding(22, 0)]] StructuredBuffer<MaterialRecord> ReflectedMaterials;
 [[vk::binding(23, 0)]] StructuredBuffer<float4> ReflectedLightBounds;
 [[vk::binding(24, 0)]] StructuredBuffer<RtLightShade> ReflectedLightShades;
 [[vk::binding(25, 0)]] StructuredBuffer<uint> ReflectedLightGrid;
 [[vk::binding(26, 0)]] Sampler2DArrayShadow ReflectedShadowMap;
 [[vk::binding(27, 0)]] Sampler2D ReflectedSky;
-[[vk::binding(28, 0)]] ConstantBuffer<RtFrameData> ReflectionFrame;
+[[vk::binding(28, 0)]] ConstantBuffer<FrameData> ReflectionFrame;
 
 static const float ReflectionReach = 1000.0; // meters
 public static const int MirrorLamps = 4; // how many lamps light what a mirror shows, those that add the most

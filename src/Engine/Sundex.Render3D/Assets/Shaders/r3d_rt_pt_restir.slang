@@ -10,7 +10,7 @@ import r3d_rt_restir_common;
 
 [[vk::binding(0, 0)]] RaytracingAccelerationStructure SceneTlas;
 [[vk::binding(1, 0)]] StructuredBuffer<RtGeometryRecord> RtRecords;
-[[vk::binding(2, 0)]] StructuredBuffer<RtMaterialRecord> Materials;
+[[vk::binding(2, 0)]] StructuredBuffer<MaterialRecord> Materials;
 [[vk::binding(3, 0)]] Sampler2D DepthTex;
 [[vk::binding(4, 0)]] Sampler2D NormalRoughnessTex;
 [[vk::binding(5, 0)]] StructuredBuffer<RtGiReservoir> InReservoirs;

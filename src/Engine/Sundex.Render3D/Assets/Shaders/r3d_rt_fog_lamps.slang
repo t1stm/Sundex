@@ -15,12 +15,12 @@ static const uint LampMask = RT_MASK_MESH_POOL | RT_MASK_TREE_STEM_DETAIL | RT_M
 
 [[vk::binding(0, 0)]] RaytracingAccelerationStructure LightTlas;
 [[vk::binding(1, 0)]] StructuredBuffer<RtGeometryRecord> RtRecords;
-[[vk::binding(2, 0)]] StructuredBuffer<RtMaterialRecord> Materials;
+[[vk::binding(2, 0)]] StructuredBuffer<MaterialRecord> Materials;
 [[vk::binding(3, 0)]] StructuredBuffer<float4> LightBounds;
 [[vk::binding(4, 0)]] StructuredBuffer<RtLightShade> LightShades;
 [[vk::binding(5, 0)]] StructuredBuffer<uint> ClusterCounts;
 [[vk::binding(6, 0)]] StructuredBuffer<uint> ClusterIndices;
-[[vk::binding(8, 0)]] ConstantBuffer<RtFrameData> Frame;
+[[vk::binding(8, 0)]] ConstantBuffer<FrameData> Frame;
 [[vk::binding(9, 0)]] ConstantBuffer<RtLightChanges> Changes;
 struct FogLampInfo
 {

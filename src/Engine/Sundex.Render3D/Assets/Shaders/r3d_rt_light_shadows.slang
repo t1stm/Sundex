@@ -19,13 +19,13 @@ static const uint LightShadowMask = ClosedMask | RT_MASK_TERRAIN | RT_MASK_TREE_
 
 [[vk::binding(0, 0)]] RaytracingAccelerationStructure SceneTlas;
 [[vk::binding(1, 0)]] StructuredBuffer<RtGeometryRecord> RtRecords;
-[[vk::binding(2, 0)]] StructuredBuffer<RtMaterialRecord> Materials;
+[[vk::binding(2, 0)]] StructuredBuffer<MaterialRecord> Materials;
 [[vk::binding(3, 0)]] StructuredBuffer<float4> LightBounds;
 [[vk::binding(4, 0)]] StructuredBuffer<RtLightShade> LightShades;
 [[vk::binding(5, 0)]] StructuredBuffer<uint> ClusterCounts;
 [[vk::binding(6, 0)]] StructuredBuffer<uint> ClusterIndices;
 [[vk::binding(7, 0)]] Sampler2D DepthTex;
-[[vk::binding(8, 0)]] ConstantBuffer<RtFrameData> Frame;
+[[vk::binding(8, 0)]] ConstantBuffer<FrameData> Frame;
 [[vk::binding(9, 0)]] RWStructuredBuffer<uint2> OutShadows; // light bits, depth they were traced for
 [[vk::binding(10, 0)]] RWStructuredBuffer<uint2> OutSoftShadows; // x: PackShadowWidth of the soft lights
 
