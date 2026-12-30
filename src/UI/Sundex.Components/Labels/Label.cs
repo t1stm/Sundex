@@ -144,7 +144,8 @@ public class Label : UIElement
     /// <summary>
     ///     Optional horizontal wipe progress (0–1) from <see cref="TextFillColor" /> on the left into
     ///     <see cref="Color" /> on the right, with a soft edge of <see cref="TextFillSoftEm" /> ems
-    ///     (word-timed lyrics gradient fill). Null draws uniform <see cref="Color" />.
+    ///     (word-timed lyrics gradient fill). Null draws uniform <see cref="Color" />, eased back
+    ///     from the fill over the <c>font-color</c> transition.
     /// </summary>
     [NamedSetting("text-fill-progress")]
     public float? TextFillProgress
@@ -153,7 +154,16 @@ public class Label : UIElement
         set
         {
             if (_textFillProgress == value) return;
+            var ended = value == null ? _textFillProgress : null;
             _textFillProgress = value;
+            if (ended is { } filled)
+            {
+                // From what the fill had reached back to the plain colour, over font-color's transition.
+                _colorShown = Vector4.Lerp(_colorShown, _textFillColor, Math.Clamp(filled, 0f, 1f));
+                Color = Color;
+                return;
+            }
+
             ApplyColor();
         }
     }

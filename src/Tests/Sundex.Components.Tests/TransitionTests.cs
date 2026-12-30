@@ -26,6 +26,11 @@ public class TransitionTests
         Frame.Pump();
     }
 
+    private sealed class ShownLabel(TestUIContext context) : Label(context, "x")
+    {
+        public Vector4 ShownColor => TextSlice!.Color;
+    }
+
     private static Vector4 Box(Panel panel) => ((BoxPlane)panel.Background!).Color;
 
     [Fact]
@@ -108,6 +113,32 @@ public class TransitionTests
         Assert.Equal(0, panel.EffectiveOpacity);
         Assert.Equal(40, panel.ShownTranslateY);
         Assert.False(label.IsTransitioning("font-color"));
+    }
+
+    [Fact]
+    public void ATextFillThatEnds_EasesBackToTheFontColour_AlsoWhenTheSheetSetsThatAgain()
+    {
+        var context = new TestUIContext();
+        var label = new ShownLabel(context) { Color = Dark, TextFillColor = Light, Transition = All(200) };
+        label.DrawTo(context);
+
+        label.TextFillProgress = 1;
+        label.TextFillProgress = null;
+        label.Color = Dark;
+        Run(100);
+        Assert.InRange(label.ShownColor.X, 0.2f, 0.8f);
+        Run(150);
+        Assert.Equal(Dark, label.ShownColor);
+
+        // Nothing was filled, so there is nothing to ease from.
+        label.TextFillProgress = 0;
+        label.TextFillProgress = null;
+        Assert.False(label.IsTransitioning("font-color"));
+
+        context.ReducedMotion = true;
+        label.TextFillProgress = 1;
+        label.TextFillProgress = null;
+        Assert.Equal(Dark, label.ShownColor);
     }
 
     [Fact]
