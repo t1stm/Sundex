@@ -41,7 +41,7 @@ public abstract class SundexActivity : Activity
 
     private AndroidGame? _game;
     private CrashReport? _crashes;
-    private ProgressBar? _loading;
+    private View? _loading;
     private FrameLayout? _layout;
     private bool _isResumed;
     private Display.Mode? _firstMode;
@@ -68,6 +68,15 @@ public abstract class SundexActivity : Activity
     ///     Whether the display runs at the mode the app started with. Otherwise Android picks one for the frames that it gets.
     /// </summary>
     protected virtual bool HoldsDisplayMode => true;
+
+    /// <summary>What lies over the game until its first scene is on the screen. Without layout parameters it fills the screen.</summary>
+    protected virtual View CreateLoadingView() => new ProgressBar(this)
+    {
+        LayoutParameters = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent, GravityFlags.Center)
+    };
+
+    /// <summary>The first scene is on the screen. An override can take the loading view away in its own time.</summary>
+    protected virtual void EndLoading(View loading) => loading.Visibility = ViewStates.Gone;
 
     /// <summary>Queues the first scene. It runs on the game's thread, once there is something to draw on.</summary>
     protected abstract void Start(GameRuntime runtime);
@@ -126,8 +135,7 @@ public abstract class SundexActivity : Activity
             .WriteTo.File(_crashes!.StartLog()).CreateLogger();
         _game = new AndroidGame(this, logger, Assemblies, Start);
         _layout!.AddView(_game.View);
-        _loading = new ProgressBar(this);
-        _layout.AddView(_loading, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent, GravityFlags.Center));
+        _layout.AddView(_loading = CreateLoadingView());
         if (OperatingSystem.IsAndroidVersionAtLeast(33))
             OnBackInvokedDispatcher.RegisterOnBackInvokedCallback(IOnBackInvokedDispatcher.PriorityDefault, new BackCallback(_game));
         _game.SetRunsInBackground(_runsInBackground);
@@ -183,13 +191,16 @@ public abstract class SundexActivity : Activity
     /// <summary>Says why the game stopped, such as a graphics driver without a needed feature, and closes the app.</summary>
     internal void ShowError(Exception exception)
     {
-        HideLoading();
+        _loading?.Visibility = ViewStates.Gone;
         if (IsFinishing) return;
         new AlertDialog.Builder(this).SetTitle($"{Name} stopped")!.SetMessage(exception.Message)!.SetCancelable(false)!
             .SetPositiveButton("Close", (_, _) => FinishAndRemoveTask())!.Show();
     }
 
-    internal void HideLoading() => _loading?.Visibility = ViewStates.Gone;
+    internal void HideLoading()
+    {
+        if (_loading is { } loading) EndLoading(loading);
+    }
 
     /// <summary>
     ///     Mounts the archives in a folder of the APK's assets as files in the same folder of the app's own, and returns
