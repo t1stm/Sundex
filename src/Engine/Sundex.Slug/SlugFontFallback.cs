@@ -1,3 +1,4 @@
+using System.Runtime.Versioning;
 using System.Text;
 using SixLabors.Fonts;
 using SixLabors.Fonts.Unicode;
@@ -21,11 +22,14 @@ public sealed class SlugFontFallback
 
     private static readonly string?[] CjkFamilies = ["Noto Sans CJK JP", .. Families];
 
+    /// <summary>Android goes through its own fallback list, whichever family it is asked for.</summary>
+    private static readonly string?[] AndroidFamilies = [null];
+
     private readonly Lock _lock = new();
     private readonly List<Entry> _explicit = [];
     private readonly bool _useSystemFonts;
 
-    /// <summary>The system fonts parsed so far; null for one that wouldn't load.</summary>
+    /// <summary>The system fonts parsed so far, by family or, on Android, by file; null for one that wouldn't load.</summary>
     private readonly Dictionary<(string Family, FontStyle Style), Entry?> _systemEntries = [];
 
     /// <summary>What each of <see cref="Families" /> last matched, tried again before asking the OS.</summary>
@@ -73,7 +77,8 @@ public sealed class SlugFontFallback
             // Never pull random glyphs for private-use icon codepoints from arbitrary system fonts.
             if (!_useSystemFonts || IsPrivateUse(codePoint)) return false;
 
-            foreach (var family in IsCjk(codePoint) ? CjkFamilies : Families)
+            var families = OperatingSystem.IsAndroid() ? AndroidFamilies : IsCjk(codePoint) ? CjkFamilies : Families;
+            foreach (var family in families)
             {
                 var key = family ?? "";
                 if (_lastMatches.TryGetValue(key, out var last) && TryEntry(last, codePoint, isWhiteSpace, shape, out advance))
@@ -96,6 +101,7 @@ public sealed class SlugFontFallback
     {
         try
         {
+            if (OperatingSystem.IsAndroid()) return MatchAndroidFont(codePoint);
             if (!SystemFonts.TryMatchCharacter(new CodePoint(codePoint), FontStyle.Regular, family, null, out var match))
                 return null;
 
@@ -109,6 +115,20 @@ public sealed class SlugFontFallback
         {
             return null;
         }
+    }
+
+    [SupportedOSPlatform("android")]
+    private Entry? MatchAndroidFont(int codePoint)
+    {
+        if (AndroidFontMatcher.Match(char.ConvertFromUtf32(codePoint), IsCjk(codePoint) ? "ja" : null) is not var (path, face)) return null;
+
+        var key = ($"{path}#{face}", FontStyle.Regular);
+        if (_systemEntries.TryGetValue(key, out var entry)) return entry;
+
+        _systemEntries[key] = null;
+        var fonts = new FontCollection();
+        var family = Path.GetExtension(path) is ".ttc" or ".otc" ? fonts.AddCollection(path).Span[face] : fonts.Add(path);
+        return _systemEntries[key] = Entry.Create(SlugFont.FromFamily(family, family.GetAvailableStyles().Span[0]));
     }
 
     private static bool TryEntry(Entry entry, int codePoint, bool isWhiteSpace, Shape shape, out double advance)
