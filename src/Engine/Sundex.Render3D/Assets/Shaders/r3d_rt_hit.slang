@@ -103,7 +103,9 @@ public bool EvaluateRtAlphaCandidate(
     {
         if (!passThinDielectric) return true;
         // Thin architectural glass lets shadow & diffuse rays pass unless nearly opaque.
-        MaterialRecord mat = materials[rec.MaterialId];
+        uint3 tri = LoadRtTriangleIndices(rec, primIdx);
+        uint matId = RtRecordKind(rec) == RT_KIND_MESH_POOL ? LoadRtMeshPoolMaterialId(rec, tri.x) : rec.MaterialId;
+        MaterialRecord mat = materials[matId];
         float alpha = mat.BaseColorFactor.a;
         if (mat.BaseColorTex != RtNoTexture)
             alpha *= RtSampleBindlessLod0(mat.BaseColorTex, RtInterpolateHitUV(rec, primIdx, bary)).a;
@@ -122,7 +124,8 @@ public bool EvaluateRtAlphaCandidate(
 
     if (kind == RT_KIND_MESH_POOL)
     {
-        MaterialRecord mat = materials[rec.MaterialId];
+        uint3 tri = LoadRtTriangleIndices(rec, primIdx);
+        MaterialRecord mat = materials[LoadRtMeshPoolMaterialId(rec, tri.x)];
         float alpha = mat.BaseColorFactor.a;
         if (mat.BaseColorTex != RtNoTexture)
         {
@@ -276,7 +279,7 @@ public RtHitSurface FetchHitSurface(
             coneUvSq = (coneWidth * coneWidth) * abs(du.x * dv.y - du.y * dv.x) * invWorldArea;
         }
 
-        MaterialRecord mat = materials[rec.MaterialId];
+        MaterialRecord mat = materials[LoadRtMeshPoolMaterialId(rec, tri.x)];
         float4 baseColor = mat.BaseColorFactor;
         if (mat.BaseColorTex != RtNoTexture)
             baseColor *= RtSampleHit(mat.BaseColorTex, uv, coneUvSq);
@@ -307,7 +310,8 @@ public RtHitSurface FetchHitSurface(
             if (tLenSq > 1e-8)
             {
                 worldT *= rsqrt(tLenSq);
-                float3 worldB = cross(s.Normal, worldT) * (localT.w >= 0.0 ? 1.0 : -1.0);
+                float detSign = RtMatrixDetSign3x4(hit.ObjectToWorld);
+                float3 worldB = cross(s.Normal, worldT) * ((localT.w >= 0.0 ? 1.0 : -1.0) * detSign);
                 float2 xy = RtSampleHit(mat.NormalTex, uv, coneUvSq).xy * 2.0 - 1.0;
                 float3 tn = float3(xy, sqrt(saturate(1.0 - dot(xy, xy))));
                 s.Normal = RtSafeNormalize(tn.x * worldT + tn.y * worldB + tn.z * s.Normal, s.Normal);

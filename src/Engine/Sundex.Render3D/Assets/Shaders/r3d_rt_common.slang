@@ -226,6 +226,14 @@ public float2 LoadRtMeshPoolUV(RtGeometryRecord rec, uint vertex)
     return UnpackRtHalfUV(a[2]);
 }
 
+// Per-vertex material slot offset packed into the low 16 bits of attribute word 3 by CookedMesh.MergeSubmeshes (0 otherwise).
+public uint LoadRtMeshPoolMaterialId(RtGeometryRecord rec, uint vertex)
+{
+    if (rec.AttributeAddr == 0ull) return rec.MaterialId;
+    uint* a = (uint*)rec.AttributeAddr + vertex * 4u;
+    return rec.MaterialId + (a[3] & 0xFFFFu);
+}
+
 public RtVertex LoadRtVertex(RtGeometryRecord rec, uint vertex)
 {
     uint* w = (uint*)rec.PositionAddr + vertex * 6u;
@@ -256,14 +264,22 @@ public float3 RtTransformPoint3x4(float3 p, float3x4 m)
     return mul(m, float4(p, 1.0));
 }
 
-// Cofactor of the upper-left 3x3 of objToWorld, preserving normal direction under non-uniform scale
-// and mapping local cross(e1, e2) to world cross(M*e1, M*e2).
+// Sign of det(upper-3x3(objToWorld)): -1 for mirrored instances, +1 otherwise.
+public float RtMatrixDetSign3x4(float3x4 m)
+{
+    return dot(m[0].xyz, cross(m[1].xyz, m[2].xyz)) < 0.0 ? -1.0 : 1.0;
+}
+
+// Signed cofactor of the upper-left 3x3 of objToWorld: preserves outward normal direction under both
+// non-uniform scale and negative-determinant (mirrored) transforms.
 public float3x3 RtNormalMatrix3x4(float3x4 m)
 {
     float3 r0 = m[0].xyz;
     float3 r1 = m[1].xyz;
     float3 r2 = m[2].xyz;
-    return float3x3(cross(r1, r2), cross(r2, r0), cross(r0, r1));
+    float3 c0 = cross(r1, r2);
+    float s = dot(r0, c0) < 0.0 ? -1.0 : 1.0;
+    return float3x3(c0 * s, cross(r2, r0) * s, cross(r0, r1) * s);
 }
 
 // Transforms an object-space normal using the cofactor of the upper-left 3x3 of objToWorld,

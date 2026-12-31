@@ -135,7 +135,7 @@ internal sealed class ModelPart
         Walls: four walls around 'size' [x, y, z] (outside), 'thickness', with 'openings' by side.
         Roof: over 'size' [x, rise, z], its eaves at the height of 'position', 'style' Gable (ridge along X), Hip or Shed (rises to -Z), 'overhang', 'thickness', 'gableMaterial', 'rafterMaterial', 'gutterMaterial'. The eaves come down below 'position' by overhang * rise / half the depth.
         Tube: along 'points' [[x, y, z],...], 'radius', 'sides': pipes, rails, cables, branches.
-        Card: a flat 'size' [width, height] facing +Z, seen from both sides: signs, cloth, foliage.
+        Card: a flat 'size' [width, height] facing +Z, seen from both sides: signs, cloth, foliage. It shows its texture once and whole, unless the material has 'tileMeters'.
         Mesh: 'points' [[x, y, z],...] and 'triangles' [a, b, c, a, b, c,...], counterclockwise from outside.
         """)]
     public PartShape Shape { get; set; }
@@ -176,6 +176,12 @@ internal sealed class ModelPart
 
     [Description("Turns the texture by 90 degrees, such as for planks that run the other way")]
     public bool TurnTexture { get; set; }
+
+    [Description("Shows the whole texture once on each flat face, such as a sign or a book cover on a Box or a Card")]
+    public bool FitTexture { get; set; }
+
+    [Description("Off, things go through this part with colliders Convex and TriMesh: cloth, leaves, ropes. The rest of the model still collides.")]
+    public bool Collides { get; set; } = true;
 }
 
 /// <summary>Builds a model from simple parts and writes it as glTF. Textures run in metres over every part, so they fit at the seams.</summary>
@@ -185,7 +191,7 @@ internal sealed partial class ModelBuilder
     // Deeper relief than this would cover what stands out from the walls, in metres.
     private const float MostRelief = 0.03f;
 
-    public readonly record struct Finish(ModelMaterial Material, TextureMaps? Maps);
+    public readonly record struct Finish(ModelMaterial Material, TextureMaps? Maps, bool Collides = true);
 
     private const int MaxVertices = 600_000;
     private const string DarkGlass = "dark glass";
@@ -207,6 +213,8 @@ internal sealed partial class ModelBuilder
     private Matrix3 _normalTransform = Matrix3.Identity;
     private bool _mirrored;
     private bool _turned;
+    private bool _fits;
+    private bool _collides = true;
     private string _material;
     private int _vertices;
 
@@ -232,7 +240,7 @@ internal sealed partial class ModelBuilder
             var shift = (part.Repeat is { } a ? Vector(a.Step, 3, Vector3.Zero, "step") * i : Vector3.Zero)
                         + (part.RepeatAcross is { } b ? Vector(b.Step, 3, Vector3.Zero, "step") * j : Vector3.Zero);
             Place(Loose(part, i, j) * place * Matrix4.CreateTranslation(shift));
-            _turned = part.TurnTexture;
+            (_turned, _fits, _collides) = (part.TurnTexture, part.FitTexture, part.Collides);
             Use(part.Material);
             Emit(part);
             if (_vertices > MaxVertices) throw new ArgumentException($"The model has more than {MaxVertices} corners. Use fewer or simpler parts.");
@@ -759,11 +767,22 @@ internal sealed partial class ModelBuilder
         var finish = _finishes[_material];
         var perMetre = 1f / MathF.Max(0.01f, finish.Material.TileMeters ?? finish.Maps?.TileMetres ?? 1f);
         var first = (uint)surface.Positions.Count;
+        var (corner, size) = (new Vector2(float.MaxValue), new Vector2(float.MinValue));
+        if (_fits)
+        {
+            foreach (var point in points)
+            {
+                var at = new Vector2(Vector3.Dot(point, across), -Vector3.Dot(point, up));
+                (corner, size) = (Vector2.ComponentMin(corner, at), Vector2.ComponentMax(size, at));
+            }
+            size = Vector2.ComponentMax(size - corner, new Vector2(1e-5f));
+        }
         for (var i = 0; i < points.Length; i++)
         {
-            var uv = uvs is not null ? uvs[i] * (uvsInMetres ? perMetre : 1f) : new Vector2(Vector3.Dot(points[i], across), -Vector3.Dot(points[i], up)) * perMetre;
+            var uv = _fits ? (new Vector2(Vector3.Dot(points[i], across), -Vector3.Dot(points[i], up)) - corner) / size
+                : uvs is not null ? uvs[i] * (uvsInMetres ? perMetre : 1f) : new Vector2(Vector3.Dot(points[i], across), -Vector3.Dot(points[i], up)) * perMetre;
             var normal = normals is null ? flat : normals[i];
-            var tangent = uvs is null || !uvsInMetres ? across : TangentOf(points, uvs, across);
+            var tangent = _fits || uvs is null || !uvsInMetres ? across : TangentOf(points, uvs, across);
             if (_turned) (uv, tangent) = (new Vector2(uv.Y, -uv.X), Vector3.Cross(tangent, flat));
             normal = Vector3.Normalize(normal * _normalTransform);
             tangent = Vector3.TransformNormal(tangent, _transform);
@@ -802,8 +821,12 @@ internal sealed partial class ModelBuilder
     private void Use(string? material)
     {
         material ??= _first;
-        if (!_finishes.ContainsKey(material)) throw new ArgumentException($"There's no material '{material}'. Materials: {string.Join(", ", _finishes.Keys)}.");
+        if (!_finishes.ContainsKey(material)) throw new ArgumentException($"There's no material '{material}'. Materials: {string.Join(", ", _finishes.Where(f => f.Value.Collides).Select(f => f.Key))}.");
         _material = material;
+        if (_collides) return;
+        // Whether a triangle collides goes with its material, so soft parts get one of their own.
+        _material += " (soft)";
+        _finishes.TryAdd(_material, _finishes[material] with { Collides = false });
     }
 
     /// <summary>Writes the model as glTF that refers to its images where they are.</summary>
@@ -811,6 +834,7 @@ internal sealed partial class ModelBuilder
     {
         CutOverlaps();
         if (_surfaces.Count == 0) throw new ArgumentException("The model has no parts.");
+        if (_surfaces.Keys.All(name => !_finishes[name].Collides)) throw new ArgumentException("No part collides. Leave 'collides' out, and give the objects the collider None.");
         using var data = new MemoryStream();
         JsonArray views = [], accessors = [], primitives = [], materials = [], images = [], textures = [];
         foreach (var (name, surface) in _surfaces)
@@ -856,7 +880,7 @@ internal sealed partial class ModelBuilder
 
         JsonObject MaterialOf(Finish finish)
         {
-            var (material, maps) = finish;
+            var (material, maps, collides) = finish;
             var color = material.Color is { } hex ? Linear(hex) : maps is null ? new Vector3(0.6f) : Vector3.One;
             var pbr = new JsonObject
             {
@@ -876,6 +900,11 @@ internal sealed partial class ModelBuilder
                         ["heightTexture"] = Texture(maps.Height),
                         ["heightDepth"] = MathF.Min(maps.HeightDepth * (material.TileMeters ?? maps.TileMetres) / maps.TileMetres, MostRelief)
                     };
+            }
+            if (!collides)
+            {
+                if (node["extras"] is not JsonObject extras) node["extras"] = extras = [];
+                extras["collides"] = false;
             }
             if (material.Emissive is { } glow)
             {

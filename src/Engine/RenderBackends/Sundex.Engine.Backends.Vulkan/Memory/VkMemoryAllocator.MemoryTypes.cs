@@ -10,8 +10,11 @@ internal partial class VkMemoryAllocator
         for (var i = 0; i < _memProps.memoryTypeCount; i++)
         {
             var flags = _memProps.memoryTypes[i].propertyFlags;
+            // Lazily allocated memory only takes a render pass's transient attachments, and mobile GPUs have it beside
+            // memory that is all shared.
             if (flags.HasFlag(VkMemoryPropertyFlagBits.MemoryPropertyDeviceLocalBit) &&
-                !flags.HasFlag(VkMemoryPropertyFlagBits.MemoryPropertyHostVisibleBit))
+                !flags.HasFlag(VkMemoryPropertyFlagBits.MemoryPropertyHostVisibleBit) &&
+                !flags.HasFlag(VkMemoryPropertyFlagBits.MemoryPropertyLazilyAllocatedBit))
                 return false;
         }
 

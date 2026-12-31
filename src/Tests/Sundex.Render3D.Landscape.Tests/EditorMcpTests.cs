@@ -238,4 +238,182 @@ public class EditorMcpTests
         while (undo.CanRedo) undo.Redo();
         Assert.Empty(level.Splines);
     }
+
+    private static CookedMesh Built(params string[] parts)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"sundex-model-{Guid.NewGuid():N}.gltf");
+        try
+        {
+            var builder = new ModelBuilder([new ModelBuilder.Finish(new ModelMaterial { Name = "a", TileMeters = 0.7f }, null)]);
+            foreach (var part in parts) builder.Add((ModelPart)McpJson.Patched(new ModelPart(), typeof(ModelPart), JsonNode.Parse(part)!.AsObject()));
+            builder.Write(path);
+            return GltfCooker.Cook(path, quantizePositions: false);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void Soft_parts_stay_out_of_the_collider()
+    {
+        // A washing line: two posts, and a sheet between them.
+        var mesh = Built("""{"shape":"Box","size":[0.1,2,0.1],"position":[-1,0,0]}""", """{"shape":"Box","size":[0.1,2,0.1],"position":[1,0,0]}""",
+            """{"shape":"Card","size":[1.6,1.2],"position":[0,0.7,0],"collides":false}""");
+        Assert.All(mesh.ColliderVertices, v => Assert.InRange(MathF.Abs(v.X), 0.94f, 1.06f));
+        Assert.Equal(24, mesh.ColliderIndices.Length / 3);
+        Assert.Contains(mesh.FloatPositions, p => MathF.Abs(p.X) is > 0.7f and < 0.9f);
+        Assert.Throws<ArgumentException>(() => Built("""{"shape":"Card","collides":false}"""));
+    }
+
+    [Theory]
+    [InlineData("""{"shape":"Card","size":[0.6,0.3],"fitTexture":true}""")]
+    [InlineData("""{"shape":"Box","size":[0.6,0.3,0.1],"position":[3,1,2],"fitTexture":true}""")]
+    public void A_texture_can_fit_each_face(string part)
+    {
+        var uvs = Built(part).UVs.Select(uv => new Vector2((float)uv.U, (float)uv.V)).ToArray();
+        Assert.All(uvs, uv => Assert.True(uv.X is < 0.001f or > 0.999f && uv.Y is < 0.001f or > 0.999f, $"{uv}"));
+        Assert.All(uvs, uv => Assert.InRange(uv.X + uv.Y, -0.001f, 2.001f));
+        Assert.Contains(uvs, uv => uv.X + uv.Y > 1.99f);
+    }
+
+    [Fact]
+    public void Floors_and_shelves_of_detailed_models_keep_their_collision()
+    {
+        // A floor of boards, a mantel, and enough round things to go over the limit.
+        var mesh = Built("""{"shape":"Box","size":[0.19,0.03,4],"position":[-2,0,0],"repeat":{"count":21,"step":[0.2,0,0]}}""",
+            """{"shape":"Box","size":[1.5,0.05,0.2],"position":[0,1.4,-1.8]}""",
+            """{"shape":"Sphere","radius":0.05,"sides":24,"position":[-1.8,0.4,-1.5],"repeat":{"count":12,"step":[0.3,0,0]},"repeatAcross":{"count":6,"step":[0,0,0.5]}}""");
+        var triangles = LevelPhysics.CollisionAsset.Triangles(mesh).Length / 3;
+        Assert.True(triangles > 10_000);
+        Assert.True(mesh.ColliderIndices.Length / 3 < triangles / 2);
+        using var collider = LevelPhysics.CollisionAsset.MeshOf(mesh)!;
+        Assert.InRange(LevelValidator.FindGaps(mesh, collider).Area, 0f, 0.05f);
+
+        // Without the mantel's triangles it's noticed, with its place.
+        var kept = new List<uint>();
+        for (var i = 0; i < mesh.ColliderIndices.Length; i += 3)
+            if (mesh.ColliderVertices[mesh.ColliderIndices[i]].Y < 1.35f) kept.AddRange(mesh.ColliderIndices.AsSpan(i, 3));
+        mesh.ColliderIndices = [.. kept];
+        using var broken = LevelPhysics.CollisionAsset.MeshOf(mesh)!;
+        var gaps = LevelValidator.FindGaps(mesh, broken);
+        Assert.InRange(gaps.Area, 0.28f, 0.32f);
+        Assert.Equal(1.45f, gaps.At.Y, 0.01f);
+    }
+
+    [Fact]
+    public void Surfaces_of_a_model_are_found_with_their_place()
+    {
+        // A room with a floor of boards, a table and a window sill. The top of the beam under the floor isn't free.
+        var mesh = Built("""{"shape":"Box","size":[0.19,0.03,4],"position":[-1.9,0,0],"repeat":{"count":20,"step":[0.2,0,0]}}""", """{"shape":"Box","size":[4,0.2,0.2],"position":[0,-0.22,0]}""",
+            """{"shape":"Box","size":[1.2,0.04,0.8],"position":[0.5,0.71,0.3]}""", """{"shape":"Box","size":[1,0.04,0.2],"position":[0,1,-1.9]}""", """{"shape":"Box","size":[4,0.1,4],"position":[0,2.5,0]}""");
+        var place = new LevelObject { Position = new Vector3(100f, 10f, -50f), Rotation = new Vector3(0f, 90f, 0f) }.BuildWorldMatrix();
+        var found = LevelSurface.Of(mesh, place, 90f, 0.02f, 0.1f);
+        Assert.True(found.Count == 4, string.Join("\n", found));
+        var floor = found.Single(s => MathF.Abs(s.At.Y - 10.03f) < 0.005f);
+        Assert.Equal(2.47f, floor.Free, 0.01f);
+        Assert.Equal((3.99f, 4f), (floor.Size.X, floor.Size.Y), (l, r) => MathF.Abs(l.Item1 - r.Item1) < 0.02f && MathF.Abs(l.Item2 - r.Item2) < 0.02f);
+        var table = found.Single(s => MathF.Abs(s.At.Y - 10.75f) < 0.005f);
+        Assert.Equal((0.96f, 1.2f, 0.8f), (MathF.Round(table.Area, 2), MathF.Round(table.Size.X, 2), MathF.Round(table.Size.Y, 2)));
+        // The model's +X points to -Z there, and its +Z to +X.
+        Assert.True((table.Middle - new Vector2(100.3f, -50.5f)).Length < 0.01f, $"{table.Middle}");
+        Assert.Contains(found, s => MathF.Abs(s.At.Y - 11.04f) < 0.005f && MathF.Abs(s.Free - 1.46f) < 0.01f);
+    }
+
+    [Fact]
+    public void Settling_drops_things_onto_what_is_there()
+    {
+        var level = new Level { Generator = LevelGenerator.Flat };
+        var world = new World(1);
+        world.SetLevel(level);
+        var ground = world.HeightAt(0f, 0f);
+        var meshes = new Dictionary<string, byte[]>();
+        foreach (var (name, part) in new[] { ("table", """{"shape":"Box","size":[1,0.8,1]}"""), ("cup", """{"shape":"Box","size":[0.1,0.1,0.1]}""") })
+        {
+            using var stream = new MemoryStream();
+            Built(part).Write(stream);
+            meshes[name] = stream.ToArray();
+        }
+        var table = new LevelObject { Mesh = "table", Collider = ColliderMode.TriMesh, Position = new Vector3(0f, ground, 0f) };
+        var cup = new LevelObject { Mesh = "cup", Collider = ColliderMode.None, Static = true, Position = new Vector3(0.2f, ground + 0.9f, 0f) };
+        var beside = cup with { Id = Guid.NewGuid(), Position = new Vector3(2f, ground + 0.3f, 0f) };
+        var gone = cup with { Id = Guid.NewGuid(), Mesh = "nothing" };
+        using var settling = new Settling(world, path => meshes.TryGetValue(path, out var bytes) ? new MemoryStream(bytes) : throw new FileNotFoundException(path), [cup, beside, gone], [table], 3f);
+        while (!settling.Advance(5.0))
+        {
+        }
+        Assert.Same(gone, Assert.Single(settling.Failed).Object);
+        var rests = settling.Result();
+        Assert.Equal(ground + 0.8f, rests.Single(r => r.Object == cup).Position.Y, 0.01f);
+        Assert.Equal(ground, rests.Single(r => r.Object == beside).Position.Y, 0.02f);
+        Assert.All(rests, r => Assert.True(r is { IsLost: false, StillMoves: false, Turned: < 1f }));
+    }
+
+    [Fact]
+    public void Painting_tells_what_it_painted_and_what_it_left()
+    {
+        var level = new Level { Generator = LevelGenerator.Flat };
+        var world = new World(1);
+        world.SetLevel(level);
+        var (dirt, stone) = (SurfaceMaterialTable.BuiltInDirt, SurfaceMaterialTable.BuiltInStone);
+        var under = world.QuerySurface(10f, 10f).MaterialId;
+        Assert.NotEqual(dirt, under);
+        var brush = new TerrainBrush();
+        brush.BeginStroke("Paint", 0f);
+        PaintEdit Square(float size) => new() { Rectangle = [10f, 10f, size, size], Feather = 0f };
+        var first = EditorScene.McpTools.Paint(brush, world, level, Square(8.5f), dirt, null, null);
+        Assert.Equal((81, 0), first);
+        // Sees what the edit before it painted, though that isn't in the level yet.
+        var second = EditorScene.McpTools.Paint(brush, world, level, Square(12.5f), stone, [under], null);
+        Assert.Equal((169 - 81, 81), second);
+        var patches = Square(60.5f);
+        (patches.PatchSize, patches.PatchCoverage) = (3f, 0.75f);
+        var third = EditorScene.McpTools.Paint(brush, world, level, patches, dirt, [under], null);
+        Assert.Equal(169, third.Kept);
+        Assert.InRange(third.Painted / (61f * 61f - 169f), 0.6f, 0.85f);
+        Assert.NotNull(brush.EndStroke(level));
+    }
+
+    [Fact]
+    public void Clients_that_end_without_a_word_leave_the_list()
+    {
+        var agents = new AgentActivity();
+        var later = Environment.TickCount64 + AgentActivity.IdleMs + 1000;
+        agents.Seen("listener", null, hasLeft: false, listens: true);
+        var listener = agents.Connect("listener", "Claude Code");
+        var busy = agents.Connect("busy", "Script");
+        var call = agents.Begin(busy, "create_model", false, null);
+        for (var i = 0; i < 10; i++) agents.End(agents.Begin(agents.Connect($"{i}", "Script"), "level_info", true, null), null);
+        agents.LeaveIdle(Environment.TickCount64);
+        Assert.Equal(12, agents.Snapshot().Connections.Length);
+        agents.LeaveIdle(later);
+        var (left, _) = agents.Snapshot();
+        Assert.Equal(4, left.Length);
+        Assert.Equal([listener, busy], left.Where(c => !c.HasLeft));
+        agents.End(call, null);
+
+        // It's back with its next request, and stays without one while its stream is open.
+        agents.Seen("busy", null, hasLeft: false);
+        Assert.False(busy.HasLeft);
+        agents.Seen("listener", null, hasLeft: true);
+        Assert.True(listener.HasLeft);
+
+        // Runs of one script under the same name are one client.
+        agents.Seen("run 1", "gardener", hasLeft: false);
+        var gardener = agents.Connect("run 1", "Script");
+        agents.Seen("run 2", "gardener", hasLeft: false);
+        Assert.Same(gardener, agents.Connect("run 2", "Script"));
+        agents.Seen("run 2", null, hasLeft: false, listens: true);
+        agents.Seen("run 3", "gardener", hasLeft: false);
+        Assert.NotSame(gardener, agents.Connect("run 3", "Script"));
+    }
+
+    [Fact]
+    public void A_site_that_refuses_says_for_how_long()
+    {
+        Assert.Contains("for 23 hours", Cc0Library.TooMany("api.openverse.org", TimeSpan.FromSeconds(82504)));
+        Assert.Contains("OPENVERSE_CLIENT_ID", Cc0Library.TooMany("api.openverse.org", null));
+        Assert.Equal("ambientcg.com takes no more requests for 2 minutes.", Cc0Library.TooMany("ambientcg.com", TimeSpan.FromSeconds(90)));
+    }
 }

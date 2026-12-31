@@ -367,12 +367,14 @@ public sealed record MediaRule(MediaCondition Condition, Dictionary<string, ISty
 /// <summary>
 ///     <c>min-width = 640px, max-height = 320px</c>: every part must hold. Sizes are in UI units, the
 ///     viewport the UI is laid out in. <c>reduced-motion</c> holds while the reader asks for less motion
-///     (CSS <c>prefers-reduced-motion: reduce</c>).
+///     (CSS <c>prefers-reduced-motion: reduce</c>), and <c>pointer-coarse</c> or <c>pointer-fine</c> while the
+///     pointer is a finger or a mouse.
 /// </summary>
 public sealed class MediaCondition
 {
     private readonly List<(string Feature, float Value)> _parts = [];
     private bool _reducedMotion;
+    private bool? _coarse;
 
     public static MediaCondition Parse(string text)
     {
@@ -385,9 +387,15 @@ public sealed class MediaCondition
                 continue;
             }
 
+            if (part.Trim() is "pointer-coarse" or "pointer-fine")
+            {
+                condition._coarse = part.Trim() == "pointer-coarse";
+                continue;
+            }
+
             var pieces = part.Split('=', 2, StringSplitOptions.TrimEntries);
             if (pieces.Length != 2)
-                throw new FormatException($"'{part}' isn't a media feature: write min-width = 640px, or reduced-motion.");
+                throw new FormatException($"'{part}' isn't a media feature: write min-width = 640px, reduced-motion, pointer-coarse or pointer-fine.");
             var number = pieces[1].EndsWith("px", StringComparison.OrdinalIgnoreCase) ? pieces[1][..^2] : pieces[1];
             var feature = pieces[0];
             if (feature is not ("min-width" or "max-width" or "min-height" or "max-height"))
@@ -398,9 +406,9 @@ public sealed class MediaCondition
         return condition;
     }
 
-    public bool Holds(float width, float height, bool reducedMotion = false)
+    public bool Holds(float width, float height, bool reducedMotion = false, bool coarsePointer = false)
     {
-        if (_reducedMotion && !reducedMotion) return false;
+        if (_reducedMotion && !reducedMotion || _coarse is { } coarse && coarse != coarsePointer) return false;
         foreach (var (feature, value) in _parts)
         {
             var holds = feature switch

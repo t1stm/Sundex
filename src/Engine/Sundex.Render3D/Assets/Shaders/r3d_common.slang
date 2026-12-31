@@ -157,16 +157,25 @@ public uint LoadInstanceId(uint slot) { return ((uint*)Geo.InstanceIds)[slot] & 
 public uint DrawnInstance(uint drawn) { return drawn & 0xFFFFFFu; }
 public float DrawnMorph(uint drawn) { return float(drawn >> 24u) / 255.0; }
 
-// Normals transform by the cofactor matrix, which stays right under non-uniform scale.
+// Normals transform by the signed cofactor matrix, staying outward under non-uniform scale and mirrored transforms.
 public float3 TransformNormal(float3 n, float4x4 m)
 {
     float3 r0 = m[0].xyz, r1 = m[1].xyz, r2 = m[2].xyz;
-    return normalize(mul(n, float3x3(cross(r1, r2), cross(r2, r0), cross(r0, r1))));
+    float3 c0 = cross(r1, r2);
+    float s = dot(r0, c0) < 0.0 ? -1.0 : 1.0;
+    return normalize(mul(n, float3x3(c0 * s, cross(r2, r0) * s, cross(r0, r1) * s)));
 }
 
 public float3 TransformDirection(float3 d, float4x4 m)
 {
     return normalize(mul(d, (float3x3)m));
+}
+
+// Transforms a tangent and flips its bitangent handedness sign under negative-determinant (mirrored) transforms.
+public float4 TransformTangent(float4 t, float4x4 m)
+{
+    float s = dot(m[0].xyz, cross(m[1].xyz, m[2].xyz)) < 0.0 ? -1.0 : 1.0;
+    return float4(TransformDirection(t.xyz, m), (t.w >= 0.0 ? 1.0 : -1.0) * s);
 }
 
 public float4 SampleBindless(uint texture, float2 uv)
@@ -229,6 +238,65 @@ public float MaterialAlpha(MaterialRecord mat, float2 uv)
     float alpha = mat.BaseColorFactor.a;
     if (mat.BaseColorTex != NoTexture) alpha *= SampleBindless(mat.BaseColorTex, uv).a;
     return alpha;
+}
+
+public float WeatherHash31(float3 p)
+{
+    p = frac(p * float3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + 33.33);
+    return frac((p.x + p.y) * p.z);
+}
+
+public float WeatherNoise3D(float3 p)
+{
+    float3 i = floor(p);
+    float3 f = frac(p);
+    float3 u = f * f * (3.0 - 2.0 * f);
+    float n000 = WeatherHash31(i + float3(0.0, 0.0, 0.0));
+    float n100 = WeatherHash31(i + float3(1.0, 0.0, 0.0));
+    float n010 = WeatherHash31(i + float3(0.0, 1.0, 0.0));
+    float n110 = WeatherHash31(i + float3(1.0, 1.0, 0.0));
+    float n001 = WeatherHash31(i + float3(0.0, 0.0, 1.0));
+    float n101 = WeatherHash31(i + float3(1.0, 0.0, 1.0));
+    float n011 = WeatherHash31(i + float3(0.0, 1.0, 1.0));
+    float n111 = WeatherHash31(i + float3(1.0, 1.0, 1.0));
+    float nx00 = lerp(n000, n100, u.x);
+    float nx10 = lerp(n010, n110, u.x);
+    float nx01 = lerp(n001, n101, u.x);
+    float nx11 = lerp(n011, n111, u.x);
+    return lerp(lerp(nx00, nx10, u.y), lerp(nx01, nx11, u.y), u.z);
+}
+
+// Multi-scale macro roughness breakup driven by cavity/occlusion, upward slope, and broad world-space octaves.
+// Shared by forward, visibility-buffer, and depth-normal prepasses so G-buffer and RT reflections stay in sync.
+public float WeatheredRoughness(float roughness, float metallic, uint alphaMode, float3 normal, float3 worldPos,
+    float materialOcclusion = 1.0)
+{
+    float userScale = Frame.AmbientGround.w;
+    if (SimpleShading || userScale <= 0.001 || alphaMode != 0u || metallic > 0.25 || roughness < 0.28)
+        return roughness;
+
+    float strength = smoothstep(0.28, 0.55, roughness) * (1.0 - smoothstep(0.05, 0.25, metallic)) * min(userScale, 2.0);
+    // Broad world-space octaves + subtle vertical streaking (keeps plaster smooth and avoids blotchiness).
+    float broad = WeatherNoise3D(worldPos * 0.11);
+    float medium = WeatherNoise3D(worldPos * 0.34 + float3(17.3, 9.1, 23.7));
+    float streak = WeatherNoise3D(float3(worldPos.x * 0.45, worldPos.y * 0.11, worldPos.z * 0.45) + float3(41.2, 5.7, 13.4));
+    float wearField = saturate(broad * 0.62 + medium * 0.26 + streak * 0.12);
+
+    // Exposed high-AO crowns wear smoother; recessed crevices/mortar gather dust and stay matte.
+    float occ = saturate(materialOcclusion);
+    float cavity = 1.0 - occ;
+    float exposed = smoothstep(0.42, 0.96, occ);
+    float upMask = smoothstep(0.32, 0.85, normal.y);
+
+    // Matte surfaces (0.85-1.0) clip upward, so bias breakup downward on worn/exposed zones while cavities stay matte.
+    float matteFactor = smoothstep(0.55, 0.92, roughness);
+    float wornPull = -smoothstep(0.26, 0.82, wearField) * lerp(0.18, 0.32, upMask) * exposed * lerp(0.65, 1.0, matteFactor);
+    float broadWave = (broad - 0.5) * lerp(0.12, 0.18, upMask);
+    float cavityDust = cavity * 0.16;
+
+    float delta = (wornPull + broadWave + cavityDust) * strength;
+    return clamp(roughness + delta, max(roughness * 0.48, 0.22), 0.98);
 }
 
 public bool ShouldDitherDiscard(float ditherFade, float2 fragPos)

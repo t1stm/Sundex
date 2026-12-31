@@ -60,6 +60,8 @@ Each client gets a number, or the name at the end of its URL, such as `http://12
 
 Agents can sculpt and paint terrain, lay roads and water, place and change everything in a level, build models, grow trees and garden plants, author and test node graphs, import CC0 models and textures from [Poly Haven](https://polyhaven.com) and [ambientCG](https://ambientcg.com) and CC0 sounds from [Openverse](https://openverse.org), change the environment and the graphics settings, and take screenshots. Several agents can work at the same time and leave each other notes. They have a camera of their own, so your view, selection and tool stay as they are. Their edits are in the same undo history as yours.
 
+Openverse allows few sound searches a day without an account. To raise that, [register](https://docs.openverse.org/api/reference/authentication_and_throttling.html) and set `OPENVERSE_CLIENT_ID` and `OPENVERSE_CLIENT_SECRET` for the editor.
+
 The Agents tab shows the last picture and the latest calls of each client. Click a client to open its picture and list only its calls, and click **Follow** to look where it looks, in the view mode of its pictures, until you move the camera. Click a call to go to its place, and right-click an edit to undo it. The view marks where agents look and what they change, which **View > Hide what agents do** turns off.
 
 ## People

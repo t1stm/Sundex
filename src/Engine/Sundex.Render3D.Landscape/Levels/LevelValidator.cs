@@ -1,6 +1,8 @@
+using System.Globalization;
 using System.Text.Json;
 using OpenTK.Mathematics;
 using Sundex.Engine.Renderer.Assets;
+using Sundex.Physics;
 
 namespace Sundex.Render3D.Landscape.Levels;
 
@@ -31,6 +33,9 @@ public sealed class LevelValidationReport
 public static class LevelValidator
 {
     private const long HighVramWarningBytes = 256L * 1024 * 1024;
+
+    // How much of a mesh's level surfaces may lack collision, in square metres before an object's scale.
+    private const float MaxGapArea = 0.1f;
 
     public static LevelValidationReport Validate(
         Level level,
@@ -68,6 +73,9 @@ public static class LevelValidator
             var referencedLocalFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var checkedMeshes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var checkedTextures = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var colliders = level.Objects.Where(o => o.Collider is ColliderMode.Convex or ColliderMode.TriMesh)
+                .ToLookup(o => o.Mesh, o => (o.Collider, o.Static), StringComparer.OrdinalIgnoreCase);
+            var collidingMeshes = new List<(string Path, CookedMesh Mesh)>();
 
             void CheckAssetRef(string assetPath, string context)
             {
@@ -122,6 +130,7 @@ public static class LevelValidator
                 {
                     CookedMesh mesh;
                     using (var s = resolver.OpenRead(meshPath)) mesh = CookedMesh.Read(s);
+                    if (colliders.Contains(meshPath)) collidingMeshes.Add((meshPath, mesh));
                     foreach (var mat in mesh.Materials)
                     {
                         foreach (var uri in mat.Textures)
@@ -286,6 +295,10 @@ public static class LevelValidator
                         $"Prefab instance '{inst.Name}' has non-finite transform."));
             }
 
+            // Large models take long, so all cores help.
+            foreach (var issues in collidingMeshes.AsParallel().AsOrdered().Select(m => CheckColliders(m.Path, m.Mesh, colliders[m.Path])))
+                report.Issues.AddRange(issues);
+
             // 7. Spawns (outside void = Error; colliding or out of height range = Warning)
             if (level.Spawns.Count == 0)
                 report.Issues.Add(new ValidationIssue(ValidationSeverity.Error, "Spawn", "Level has no spawn points."));
@@ -362,6 +375,78 @@ public static class LevelValidator
         }
 
         return report;
+    }
+
+    private static List<ValidationIssue> CheckColliders(string path, CookedMesh mesh, IEnumerable<(ColliderMode Mode, bool Static)> uses)
+    {
+        var issues = new List<ValidationIssue>();
+        var used = uses.GroupBy(u => u).ToDictionary(g => g.Key, g => g.Count());
+        int Count(ColliderMode mode, bool isStatic) => used.GetValueOrDefault((mode, isStatic));
+
+        if (Count(ColliderMode.Convex, true) + Count(ColliderMode.Convex, false) + Count(ColliderMode.TriMesh, false) > 0)
+        {
+            using var hull = LevelPhysics.CollisionAsset.HullOf(mesh);
+            if (hull is null && Count(ColliderMode.Convex, true) is > 0 and var solid)
+                Add(ValidationSeverity.Error, $"{solid} object(s) with collider Convex have no collision: '{path}' is too flat or thin for a hull. Use Box or TriMesh.");
+            if (hull is null && Count(ColliderMode.Convex, false) + Count(ColliderMode.TriMesh, false) is > 0 and var boxes)
+                Add(ValidationSeverity.Warning, $"{boxes} moving object(s) collide as a box: '{path}' is too flat or thin for a hull.");
+            if (hull is not null && Count(ColliderMode.TriMesh, false) is > 0 and var hulls)
+                Add(ValidationSeverity.Warning, $"{hulls} moving object(s) with collider TriMesh collide as their convex hull: '{path}'.");
+        }
+        if (Count(ColliderMode.TriMesh, true) is not (> 0 and var meshes)) return issues;
+        using var triangles = LevelPhysics.CollisionAsset.MeshOf(mesh);
+        if (triangles is null) Add(ValidationSeverity.Error, $"{meshes} object(s) with collider TriMesh have no collision: '{path}' has no triangles.");
+        else if (FindGaps(mesh, triangles) is { Area: > MaxGapArea } gaps)
+            Add(ValidationSeverity.Warning, string.Create(CultureInfo.InvariantCulture,
+                $"{gaps.Area:0.0} m² of the level surfaces of '{path}' have no collision, such as at [{gaps.At.X:0.##}, {gaps.At.Y:0.##}, {gaps.At.Z:0.##}] of the mesh. Cook it again, for models of create_model with change_model."));
+        return issues;
+
+        void Add(ValidationSeverity severity, string message) => issues.Add(new ValidationIssue(severity, "Collider", message));
+    }
+
+    /// <summary>
+    ///     How much of the level surfaces of <paramref name="mesh" /> with free space above them isn't in its collider, which has
+    ///     fewer triangles, and the middle of the largest triangle that's missing.
+    /// </summary>
+    internal static (float Area, Vector3 At) FindGaps(CookedMesh mesh, PhysicsMesh collider)
+    {
+        const float above = 0.05f, reach = 0.12f, levelNormal = 0.95f, smallest = 0.001f, spacing = 0.3f, room = 0.25f, skin = 0.01f;
+        var triangles = LevelPhysics.CollisionAsset.Triangles(mesh);
+        if (collider.TriangleCount * 3 >= triangles.Length) return default;
+        var vertices = LevelPhysics.CollisionAsset.Vertices(mesh);
+        using var shown = PhysicsMesh.Create(vertices, triangles);
+        if (shown is null) return default;
+        using var physics = new PhysicsWorld();
+        using var visible = new PhysicsWorld();
+        physics.AddMesh(physics.CreateBody(BodyType.Static, Vector3d.Zero), collider, Vector3.One, new ShapeOptions());
+        visible.AddMesh(visible.CreateBody(BodyType.Static, Vector3d.Zero), shown, Vector3.One, new ShapeOptions());
+        var (missing, largest, at) = (0f, 0f, Vector3.Zero);
+        for (var t = 0; t < triangles.Length; t += 3)
+        {
+            var (a, b, c) = (vertices[triangles[t]], vertices[triangles[t + 1]], vertices[triangles[t + 2]]);
+            var cross = Vector3.Cross(b - a, c - a);
+            var area = cross.Length * 0.5f;
+            if (area < smallest || cross.Y < levelNormal * 2f * area) continue;
+            // Places spread evenly over the triangle.
+            var rows = Math.Clamp((int)MathF.Ceiling(MathF.Sqrt(area) / spacing), 1, 12);
+            var gaps = 0;
+            var places = 0;
+            for (var i = 0; i < rows; i++)
+            for (var j = 0; j < rows - i; j++, places++)
+            {
+                var (u, v) = ((i + 1f / 3f) / rows, (j + 1f / 3f) / rows);
+                var place = (Vector3d)(a + (b - a) * u + (c - a) * v);
+                if (physics.CastRay(place + new Vector3d(0, above, 0), new Vector3(0f, -reach, 0f), out _)) continue;
+                // Beams under a floor have nothing free above them. Rays only hit front faces, so it takes both ways.
+                if (visible.CastRay(place + new Vector3d(0, skin, 0), new Vector3(0f, room, 0f), out _)
+                    || visible.CastRay(place + new Vector3d(0, room, 0), new Vector3(0f, skin - room, 0f), out _)) continue;
+                gaps++;
+            }
+            var gone = area * gaps / places;
+            missing += gone;
+            if (gone > largest) (largest, at) = (gone, (a + b + c) / 3f);
+        }
+        return (missing, at);
     }
 
     private static bool IsFinite(Vector3 v) => float.IsFinite(v.X) && float.IsFinite(v.Y) && float.IsFinite(v.Z);

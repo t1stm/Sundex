@@ -263,25 +263,32 @@ public struct TexturedGroundMacro
 // Low-frequency world-space mottling and wear/dampness variation for textured ground (breaks up plaza/road repetition).
 public TexturedGroundMacro texturedGroundMacro(float2 xz)
 {
+    float plaza = valueNoise2D(xz * 0.032 + float2(7.1, 13.9));
     float broad = valueNoise2D(xz * 0.085);
     float medium = valueNoise2D(xz * 0.27 + float2(19.4, 37.8));
-    float damp = smoothstep(0.54, 0.84, broad * 0.62 + medium * 0.38);
+    float field = plaza * 0.44 + broad * 0.36 + medium * 0.20;
+    float damp = smoothstep(0.46, 0.80, field);
     TexturedGroundMacro m;
     m.Damp = damp;
-    m.AlbedoMul = lerp(float3(0.93, 0.94, 0.97), float3(1.06, 1.04, 0.99), broad)
+    m.AlbedoMul = lerp(float3(0.92, 0.93, 0.97), float3(1.06, 1.04, 0.98), plaza * 0.5 + broad * 0.5)
                 * (0.93 + 0.14 * medium);
     return m;
 }
 
-// Enhances natural crown-vs-crevice roughness contrast on worn stone, cobbles and mud while leaving dry matte grounds untouched.
+// Enhances natural crown-vs-crevice and macro wear/dampness roughness contrast on worn stone, cobbles and mud.
 public float texturedGroundRoughness(float baseRough, float ormAo, float heightVal, bool hasHeight, float damp)
 {
-    float sheenEligible = smoothstep(0.92, 0.65, baseRough);
-    if (sheenEligible <= 0.001) return clamp(baseRough, 0.05, 1.0);
-    float crown = hasHeight ? smoothstep(0.38, 0.78, heightVal) : smoothstep(0.55, 0.92, ormAo);
-    float polished = max(baseRough * lerp(0.70, 0.48, damp), 0.26);
-    float rough = lerp(baseRough, polished, crown * sheenEligible);
-    rough = lerp(rough, min(rough + 0.12, 0.98), (1.0 - crown) * sheenEligible * 0.7);
+    float scale = Frame.AmbientGround.w;
+    if (scale <= 0.001) return clamp(baseRough, 0.05, 1.0);
+    // Keep a floor for high-roughness paving maps (0.92-1.0) so pale cobble/stone patches still show wear & crown contrast.
+    float sheenEligible = lerp(0.55, 1.0, smoothstep(0.98, 0.72, baseRough));
+    float s = min(scale, 1.5);
+    float crown = hasHeight ? smoothstep(0.34, 0.76, heightVal) : smoothstep(0.48, 0.92, ormAo);
+    float polished = max(baseRough * lerp(0.74, 0.42, damp), 0.24);
+    float rough = lerp(baseRough, polished, crown * sheenEligible * s);
+    // Broad wear/damp patches also modulate the overall surface so plazas break up at multi-metre scale.
+    rough = lerp(rough, max(rough * 0.70, 0.30), damp * sheenEligible * 0.50 * s);
+    rough = lerp(rough, min(rough + 0.14, 0.98), (1.0 - crown) * sheenEligible * 0.75);
     return clamp(rough, 0.05, 1.0);
 }
 

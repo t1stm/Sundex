@@ -200,7 +200,9 @@ public sealed partial class ScriptHost
     internal void PlaySound(Guid id, string clip, float volume, float pitch, bool looping)
     {
         var runtime = Running;
-        if (clip.Length == 0 || runtime.Audio is not { } audio || runtime.FindObject(id) is not { } live) return;
+        if (clip.Length == 0 || runtime.FindObject(id) is not { } live) return;
+        SoundPlayed?.Invoke(id, clip);
+        if (runtime.Audio is not { } audio) return;
         var voice = audio.Play(clip, live.WorldMatrix.Row3.Xyz, volume, pitch, looping)
                     ?? throw new ArgumentException($"There's no sound '{clip}', or it can't be read.");
         _sounds.Add(new Sound(id, clip, voice));

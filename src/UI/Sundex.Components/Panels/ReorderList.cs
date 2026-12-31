@@ -2,6 +2,7 @@ using Sundex.Components.Abstractions;
 using Sundex.Components.Attributes;
 using Sundex.Components.Inputs;
 using Sundex.Components.Labels;
+using Sundex.Reactive;
 
 namespace Sundex.Components.Panels;
 
@@ -12,6 +13,7 @@ namespace Sundex.Components.Panels;
 ///     row it would land next to carries <c>drop-before</c> or <c>drop-after</c>. Letting go fires
 ///     <see cref="OnMove" /> with the rows' positions. A press that doesn't move is an ordinary click
 ///     on whatever was pressed, and a press on a button, a field or a slider inside a row stays theirs.
+///     Near the top or the bottom of what scrolls the list, the row being carried scrolls it.
 /// </summary>
 [MarkupTag("reorder-list")]
 public sealed class ReorderList : FlexPanel
@@ -19,8 +21,14 @@ public sealed class ReorderList : FlexPanel
     /// <summary>How far the pointer moves before a press becomes a drag.</summary>
     private const float Threshold = 6;
 
+    // How deep the edges that scroll are, and how fast they do at the deepest, in pixels per millisecond.
+    private const float Edge = 56, EdgeSpeed = 0.8f;
+
     private UIElement? _row, _pressed, _marked;
-    private float _downY;
+    private FlexPanel? _scroller;
+    private float _downY, _y, _scrolledFrom, _scrollLimit;
+    private double _scrolledAt;
+    private bool _scrolls;
     private bool _dragging;
     private int _from, _to;
 
@@ -37,6 +45,16 @@ public sealed class ReorderList : FlexPanel
     /// <summary>Turns dragging off without taking the list apart: a read-only view of the same rows.</summary>
     [NamedSetting("reorderable")]
     public bool Reorderable { get; set; } = true;
+
+    /// <summary>
+    ///     The class of the part of a row that a finger lifts it by. The rest of the row is left to scroll the list. Empty,
+    ///     the default, is the whole row. A mouse can take a row anywhere.
+    /// </summary>
+    [NamedSetting("grip")]
+    public string Grip { get; set; } = "";
+
+    /// <summary>The row was lifted, or passed another one.</summary>
+    public Action? OnStep { get; set; }
 
     /// <summary>The rows, in order: children in the flow, with regions' children in their place.</summary>
     public List<UIElement> Rows()
@@ -56,9 +74,22 @@ public sealed class ReorderList : FlexPanel
         }
     }
 
+    public override bool TakesFingerDrag(UIElement hit, bool vertical) => Reorderable && OnMove != null && Grip != "" && InGrip(hit);
+
+    private bool InGrip(UIElement? element)
+    {
+        for (; element != null && element != this; element = element.Parent)
+            if (element.Classes.Contains(Grip)) return true;
+        return false;
+    }
+
+    private bool HoldsGrip(UIElement element) =>
+        Grip != "" && (element.Classes.Contains(Grip) || element is Panel panel && panel.Children.Any(HoldsGrip));
+
     public override bool HandlePress(float x, float y)
     {
         if (!Reorderable || OnMove == null) return false;
+        if (Context.CoarsePointer && Grip != "" && !InGrip(Context.HoverTarget)) return false;
         var rows = Rows();
         var target = Context.HoverTarget;
         UIElement? row = null;
@@ -70,15 +101,23 @@ public sealed class ReorderList : FlexPanel
                 break;
             }
 
-            // A control inside the row keeps its own press.
-            if (element is Button or TextInput or Slider or Checkbox) return false;
+            // A control inside the row keeps its own press. One around the grip is the row's own.
+            if (element is Button or TextInput or Slider or Checkbox && !HoldsGrip(element)) return false;
         }
 
         if (row == null) return false;
         _row = row;
         _pressed = target;
-        _downY = y;
+        _downY = _y = y;
         _dragging = false;
+        // The limit is from before the drag: the row being carried adds to what there is to scroll.
+        for (UIElement? element = this; element != null; element = element.Parent)
+            if (element is FlexPanel { ScrollsY: true } panel)
+            {
+                (_scroller, _scrolledFrom, _scrollLimit) = (panel, panel.ScrollY, panel.MaxScrollY);
+                break;
+            }
+
         _from = _to = rows.IndexOf(row);
         return true;
     }
@@ -86,6 +125,7 @@ public sealed class ReorderList : FlexPanel
     public override void HandlePointerDrag(float x, float y)
     {
         if (_row == null) return;
+        _y = y;
         switch (_dragging)
         {
             case false when Math.Abs(y - _downY) < Threshold:
@@ -94,12 +134,53 @@ public sealed class ReorderList : FlexPanel
                 _dragging = true;
                 _row.SetClass("dragging", true);
                 _row.ZIndex = 1;
+                OnStep?.Invoke();
                 break;
         }
 
-        _row.TranslateY = y - _downY;
+        Place();
+        if (_scrolls || _scroller == null) return;
+        _scrolls = true;
+        _scrolledAt = Frame.Now;
+        Frame.Tick(ScrollAtEdge);
+    }
+
+    // On its own ticks: a pointer held still at the edge goes on scrolling.
+    private bool ScrollAtEdge()
+    {
+        _scrolls = false;
+        if (!_dragging || _scroller is not { IsDisposed: false } scroller) return false;
+        var now = Frame.Now;
+        var step = SpeedAt(_y, scroller.Computed.AbsoluteY, scroller.Computed.AbsoluteY + scroller.Computed.Height) * (float)Math.Min(now - _scrolledAt, 100);
+        _scrolledAt = now;
+        var to = Math.Clamp(scroller.ScrollY + step, 0, _scrollLimit);
+        if (to != scroller.ScrollY)
+        {
+            scroller.ScrollY = to;
+            Place();
+        }
+
+        return _scrolls = step != 0;
+    }
+
+    /// <summary>Nothing in the middle, and faster the deeper <paramref name="y" /> is in either edge.</summary>
+    internal static float SpeedAt(float y, float top, float bottom)
+    {
+        // A short list still has a middle to hold still in.
+        var zone = Math.Min(Edge, (bottom - top) / 4);
+        if (zone <= 0) return 0;
+        var depth = y < top + zone ? y - top - zone : y > bottom - zone ? y - bottom + zone : 0;
+        return Math.Clamp(depth / zone, -1, 1) * EdgeSpeed;
+    }
+
+    private void Place()
+    {
+        // The row moves with the list, so what the list has scrolled is put back.
+        _row!.TranslateY = _y - _downY + (_scroller == null ? 0 : _scroller.ScrollY - _scrolledFrom);
         var rows = Rows();
-        _to = Landing(rows, y);
+        var to = Landing(rows, _y);
+        if (to != _to) OnStep?.Invoke();
+        _to = to;
         var marked = _to == _from ? null : rows[_to];
         if (ReferenceEquals(marked, _marked)) return;
         Unmark();
@@ -127,6 +208,7 @@ public sealed class ReorderList : FlexPanel
         var pressed = _pressed;
         var dragging = _dragging;
         _row = _pressed = null;
+        _scroller = null;
         _dragging = false;
         if (row == null) return false;
 

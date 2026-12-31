@@ -3,6 +3,7 @@ using OpenTK.Mathematics;
 using Sundex.Components.Abstractions;
 using Sundex.Components.Abstractions.Values;
 using Sundex.Components.Attributes;
+using Sundex.Reactive;
 using Sundex.Components.Scroll;
 using Sundex.Core.Renderer.Planes;
 using Sundex.Engine.Renderer.Abstract.Extensions;
@@ -31,9 +32,10 @@ namespace Sundex.Components.Panels;
 ///     </para>
 /// </summary>
 [MarkupTag("flex")]
-public class FlexPanel : Panel, IPositioningElement
+public partial class FlexPanel : Panel, IPositioningElement
 {
     private const float ThumbWidth = 5;
+    private const float FingerThumbWidth = 4;
     private const float ThumbMinLength = 24;
 
     /// <summary>
@@ -55,7 +57,8 @@ public class FlexPanel : Panel, IPositioningElement
     private BoxPlane? _arrowUp;
     private BoxPlane? _arrowDown;
     private bool _thumbDrag;
-    private float _thumbGrab;
+    // Where the drag is measured from: the pointer, the scroll it had there, and how far there was to scroll.
+    private float _grabAt, _grabScroll, _grabMax, _dragAt;
 
     public FlexPanel(UIContext context) : base(context)
     {
@@ -236,7 +239,8 @@ public class FlexPanel : Panel, IPositioningElement
     ///     The classic scrollbar's width: while the content overflows downwards, the bar takes this much from
     ///     the right, between the border and the padding, as Chrome's does (15 px on Linux and Windows). It
     ///     draws Chrome's thumb there: a pill 3 px in from every side of the track, which leaves room for an
-    ///     arrow button at each end. 0, the default, lays a thin thumb over the content and reserves nothing.
+    ///     arrow button at each end. 0, the default, lays a thin thumb over the content and reserves nothing. So does
+    ///     every bar while <see cref="UIContext.CoarsePointer" /> is on, and it shows only during a scroll.
     /// </summary>
     [NamedSetting("scrollbar-width")]
     public float ScrollbarWidth
@@ -258,11 +262,23 @@ public class FlexPanel : Panel, IPositioningElement
         set
         {
             field = value;
-            _thumb?.Color = value;
+            PaintThumb();
             _arrowUp?.Color = value;
             _arrowDown?.Color = value;
         }
     } = new(1, 1, 1, 0.3f);
+
+    /// <summary>
+    ///     Whether this box's contents are laid out and drawn while it is far outside the scroller it is in
+    ///     (CSS <c>content-visibility</c>). <c>auto</c> suits the rows of a long list: an off-screen one
+    ///     keeps its place and size, and costs next to nothing. It works in a <see cref="FlexPanel" /> parent.
+    /// </summary>
+    [NamedSetting("content-visibility")]
+    public ContentVisibility ContentVisibility
+    {
+        get;
+        set => UpdateSetPosition(ref field, value);
+    }
 
     /// <summary>Runs after each layout pass: how a page learns a row scrolled into reach.</summary>
     public Action? AfterLayout { get; set; }
@@ -315,6 +331,7 @@ public class FlexPanel : Panel, IPositioningElement
         var clamped = Math.Clamp(value, 0, MaxScrollY);
         if (_scrollY == clamped) return;
         _scrollY = clamped;
+        ShowThumb();
         InvalidateLayout();
     }
 
@@ -324,8 +341,33 @@ public class FlexPanel : Panel, IPositioningElement
         var clamped = Math.Clamp(value, 0, MaxScrollX);
         if (_scrollX == clamped) return;
         _scrollX = clamped;
+        ShowThumb();
         InvalidateLayout();
     }
+
+    // Over a finger's content a thumb shows while it scrolls, and fades: as a mobile browser's.
+    private const double ThumbStaysMs = 300, ThumbFadesMs = 300;
+    private double _thumbShownAt = double.NegativeInfinity;
+    private bool _thumbFades;
+
+    private float ThumbOpacity =>
+        Context.CoarsePointer ? (float)Math.Clamp(1 - (Frame.Now - _thumbShownAt - ThumbStaysMs) / ThumbFadesMs, 0, 1) : 1;
+
+    private void ShowThumb()
+    {
+        if (!Context.CoarsePointer || !ShowScrollbar) return;
+        _thumbShownAt = Frame.Now;
+        if (_thumbFades) return;
+        _thumbFades = true;
+        Frame.Tick(() =>
+        {
+            if (IsDisposed) return false;
+            PaintThumb();
+            return _thumbFades = ThumbOpacity > 0;
+        });
+    }
+
+    private void PaintThumb() => _thumb?.Color = ScrollbarColor with { W = ScrollbarColor.W * ThumbOpacity };
 
     /// <summary>
     ///     Scrolls to <paramref name="y" />, gliding when <paramref name="smooth" /> (or, left out,
@@ -421,16 +463,20 @@ public class FlexPanel : Panel, IPositioningElement
             }
         }
 
+        // The press only anchors, on the thumb or off it: the view moves by how far the pointer goes from here.
         _thumbDrag = true;
-        if (ScrollsY && MaxScrollY > 0)
-        {
-            var (top, length, _, _) = ThumbRangeY();
-            _thumbGrab = y - Computed.AbsoluteY - top;
-            if (_thumbGrab < 0 || _thumbGrab > length) _thumbGrab = length / 2;
-        }
-
-        HandlePointerDrag(x, y);
+        if (ScrollsY && MaxScrollY > 0) Grab(y, _scrollY, MaxScrollY);
+        else Grab(x, _scrollX, MaxScrollX);
+        _smoothY?.Stop();
+        _smoothX?.Stop();
         return true;
+    }
+
+    private void Grab(float at, float scroll, float max)
+    {
+        _grabAt = _dragAt = at;
+        _grabScroll = scroll;
+        _grabMax = max;
     }
 
     public override void HandlePointerDrag(float x, float y)
@@ -444,20 +490,25 @@ public class FlexPanel : Panel, IPositioningElement
 
         if (ScrollsY && MaxScrollY > 0)
         {
-            var (_, _, start, travel) = ThumbRangeY();
-            if (travel > 0) ScrollY = (y - Computed.AbsoluteY - _thumbGrab - start) / travel * MaxScrollY;
+            // The content changed length mid-drag (a list loading its next rows): carry on from here, not
+            // from the same share of the new length, which would jump and load yet more.
+            if (MaxScrollY != _grabMax) Grab(_dragAt, _scrollY, MaxScrollY);
+            var travel = ThumbRangeY().Travel;
+            if (travel > 0) ScrollY = _grabScroll + (y - _grabAt) / travel * MaxScrollY;
+            _dragAt = y;
         }
         else if (ScrollsX && MaxScrollX > 0)
         {
-            var length = ThumbLengthX();
-            var travel = Computed.Width - length;
-            if (travel > 0) ScrollX = (x - Computed.AbsoluteX - length / 2) / travel * MaxScrollX;
+            if (MaxScrollX != _grabMax) Grab(_dragAt, _scrollX, MaxScrollX);
+            var travel = Computed.Width - ThumbLengthX();
+            if (travel > 0) ScrollX = _grabScroll + (x - _grabAt) / travel * MaxScrollX;
+            _dragAt = x;
         }
     }
 
     private bool ThumbHit(float x, float y)
     {
-        if (!ShowScrollbar) return false;
+        if (!ShowScrollbar || Context.CoarsePointer) return false;
         if (ScrollsY && MaxScrollY > 0)
             return x >= Computed.AbsoluteX + Computed.Width - BorderRight - (_gutter ? ScrollbarWidth : ThumbWidth + 3) &&
                    x <= Computed.AbsoluteX + Computed.Width;
@@ -500,6 +551,7 @@ public class FlexPanel : Panel, IPositioningElement
         if (_thumb == null)
         {
             _thumb = new BoxPlane { Color = ScrollbarColor, BorderRadius = ThumbWidth };
+            PaintThumb();
             if (Drawn) Context.QueueRender(_thumb, Index + ThumbDepth);
         }
 
@@ -509,9 +561,9 @@ public class FlexPanel : Panel, IPositioningElement
         if (vertical)
         {
             var (top, length, _, _) = ThumbRangeY();
-            var width = _gutter ? ScrollbarWidth - 2 * GutterInset : ThumbWidth;
+            var width = _gutter ? ScrollbarWidth - 2 * GutterInset : Context.CoarsePointer ? FingerThumbWidth : ThumbWidth;
             var right = _gutter ? BorderRight + GutterInset : 0;
-            _thumb.BorderRadius = width / 2;
+            _thumb.BorderRadius = Context.CoarsePointer ? 0 : width / 2;
             _thumb.SetPosition((Computed.AbsoluteX + Computed.Width - right - width, Computed.AbsoluteY + top, 0));
             _thumb.Scale = (width, length, 1);
 
@@ -608,6 +660,22 @@ public class FlexPanel : Panel, IPositioningElement
 
     protected override void DoLayout()
     {
+        var outer = Context.LayoutWindow;
+        if (Clips) Context.LayoutWindow = VisiblePart(outer);
+        try
+        {
+            LayOut();
+        }
+        finally
+        {
+            Context.LayoutWindow = outer;
+        }
+
+        AfterLayout?.Invoke();
+    }
+
+    private void LayOut()
+    {
         PlaceBackground();
 
         var (contentWidth, contentHeight) = Arrange(Computed.Width, Computed.Height, true);
@@ -615,7 +683,7 @@ public class FlexPanel : Panel, IPositioningElement
         _contentH = contentHeight;
         // A classic bar comes with overflow and goes with it. Neither flip can undo itself: narrower content
         // only grows taller, and content that fits beside the bar fits without it.
-        var gutter = ScrollbarWidth > 0 && ScrollsY && ShowScrollbar && MaxScrollY > 0.5f;
+        var gutter = ScrollbarWidth > 0 && !Context.CoarsePointer && ScrollsY && ShowScrollbar && MaxScrollY > 0.5f;
         if (gutter != _gutter)
         {
             _gutter = gutter;
@@ -637,7 +705,6 @@ public class FlexPanel : Panel, IPositioningElement
 
         PlaceThumb();
         ApplyClip(_inheritedClip);
-        AfterLayout?.Invoke();
     }
 
     /// <summary>
@@ -1308,7 +1375,9 @@ public class FlexPanel : Panel, IPositioningElement
                 new Vector4i(x, y, x + (int)Math.Ceiling(Computed.Width), y + (int)Math.Ceiling(Computed.Height)), clip);
         }
 
-        foreach (var child in Children) ClipChild(child, own);
+        foreach (var child in Children)
+            if (!child.IsSkipped)
+                ClipChild(child, own);
     }
 
     private static void ClipChild(UIElement child, Vector4i? own)
@@ -1335,7 +1404,7 @@ public class FlexPanel : Panel, IPositioningElement
     /// </summary>
     public override UIElement? HitTest(float x, float y)
     {
-        if (!Visible || PointerEvents == PointerEvents.None) return null;
+        if (!Visible || IsSkipped || PointerEvents == PointerEvents.None) return null;
         var inside = ContainsPoint(x, y);
         if (Clips && !inside) return null;
         if (ThumbHit(x, y)) return this;

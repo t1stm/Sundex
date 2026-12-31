@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using ModelContextProtocol.Server;
@@ -190,13 +191,17 @@ public sealed partial class EditorScene
                 : new { edit = Commit($"Remove graphs from {changes.Length} objects", [new ObjectsEditCommand(scene._runtime, "Remove graphs", changes)]), objects = changes.Length };
         });
 
-        [McpServerTool, Description("Runs the level's graphs for a number of seconds in one step, optionally pressing E on objects ('interact') and reporting poses, visibility, lights, variables and errors of objects ('watch'). Puts everything back afterwards without moving the user's view. Refuses while the user is walking or simulating.")]
-        public Task<string> run_graphs(float seconds = 1f, Guid[]? interact = null, Guid[]? watch = null) => Do(() =>
+        // Of real time, which the window stands still for.
+        private const double MostGraphSeconds = 10;
+
+        [McpServerTool, Description("Runs the level's graphs for a number of seconds in one step, optionally pressing E on objects ('interact') and reporting poses, visibility, lights, variables and errors of objects ('watch'), and the texts and sounds of all, each with the second it came at. Puts everything back afterwards without moving the user's view. Refuses while the user is walking or simulating.")]
+        public Task<string> run_graphs([Description("Up to 600. It stops early, and says so, when that takes more than 10 seconds of real time.")] float seconds = 1f, Guid[]? interact = null, Guid[]? watch = null,
+            [Description("Move objects by physics too. Off, long runs are much faster.")] bool physics = true) => Do(() =>
         {
             if (scene._walk is not null || scene._simulating || scene.Scripts is not null)
                 throw new InvalidOperationException("Stop Walk or Simulate before running graphs.");
-            if (!float.IsFinite(seconds) || seconds < 0f || seconds > 30f)
-                throw new ArgumentException("'seconds' must be between 0 and 30.");
+            if (!float.IsFinite(seconds) || seconds < 0f || seconds > 600f)
+                throw new ArgumentException("'seconds' must be between 0 and 600.");
             var interactObjects = interact is { Length: > 0 } ? ObjectsOf(interact) : [];
             var watchIds = watch is { Length: > 0 }
                 ? [.. ObjectsOf(watch).Select(o => o.Id)]
@@ -204,23 +209,26 @@ public sealed partial class EditorScene
             var runtime = scene._runtime;
             var logs = new List<object>();
             var texts = new List<object>();
+            var sounds = new List<object>();
+            var ran = 0f;
             var interacted = new Dictionary<Guid, bool>();
             const float dt = 1f / 60f;
             runtime.MoveObjects = true;
             try
             {
                 using var host = new ScriptHost(runtime, scene.Nodes);
-                host.Logged += (id, text) => logs.Add(new { id, text });
-                host.TextShown += (text, duration) => texts.Add(new { text, seconds = duration });
+                host.Logged += (id, text) => logs.Add(new { id, text, at = MathF.Round(ran, 2) });
+                host.TextShown += (text, duration) => texts.Add(new { text, seconds = duration, at = MathF.Round(ran, 2) });
+                host.SoundPlayed += (id, clip) => sounds.Add(new { id, clip, at = MathF.Round(ran, 2) });
                 host.Update(0f);
                 foreach (var obj in interactObjects) interacted[obj.Id] = host.Interact(obj.Id);
-                var remaining = seconds;
-                while (remaining > 0f)
+                var started = Stopwatch.GetTimestamp();
+                while (seconds - ran > 1e-4f && Stopwatch.GetElapsedTime(started).TotalSeconds < MostGraphSeconds)
                 {
-                    var step = MathF.Min(dt, remaining);
-                    runtime.Physics?.Update(step, []);
+                    var step = MathF.Min(dt, seconds - ran);
+                    if (physics) runtime.Physics?.Update(step, []);
+                    ran += step;
                     host.Update(step);
-                    remaining -= step;
                 }
                 var watched = watchIds.Select(id =>
                 {
@@ -256,11 +264,13 @@ public sealed partial class EditorScene
                 var errors = host.Errors.Select(e => new { objectId = e.ObjectId, e.ObjectName, graph = GraphName(e.Graph), e.Node, e.Message }).ToArray();
                 return new
                 {
-                    seconds,
+                    seconds = MathF.Round(ran, 2),
+                    stoppedEarly = seconds - ran > 1e-4f ? "It took too long. Ask for fewer seconds, or leave physics out." : null,
                     interacted = interactObjects.Length > 0 ? interacted : null,
                     watched,
                     logs = logs.Count > 0 ? logs : null,
                     texts = texts.Count > 0 ? texts : null,
+                    sounds = sounds.Count > 0 ? sounds : null,
                     errors
                 };
             }

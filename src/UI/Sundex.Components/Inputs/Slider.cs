@@ -60,7 +60,7 @@ public class Slider : ProgressBar
             if (field.Equals(clamped)) return;
             field = clamped;
             Progress = Max > Min ? (float)((clamped - Min) / (Max - Min)) : 0;
-            if (ThumbShown && IsPressed) InvalidateLayout();
+            if (ThumbShown && (ThumbStays || IsPressed)) InvalidateLayout();
             OnValueChanged?.Invoke(this);
         }
     }
@@ -85,7 +85,7 @@ public class Slider : ProgressBar
         set => SwapPart(ref _secondaryPanel, value);
     }
 
-    /// <summary>The dot, shown while the pointer is on the bar. 0 (the default) shows none.</summary>
+    /// <summary>The dot, shown while the pointer is on the bar (see <see cref="ThumbStays" />). 0 (the default) shows none.</summary>
     [NamedSetting("thumb-size")]
     public float ThumbSize
     {
@@ -98,6 +98,14 @@ public class Slider : ProgressBar
     {
         get => _thumbPanel;
         set => SwapPart(ref _thumbPanel, value);
+    }
+
+    /// <summary>Shows the dot at all times, as a browser's range input does.</summary>
+    [NamedSetting("thumb-stays")]
+    public bool ThumbStays
+    {
+        get;
+        set => UpdateSetDirty(ref field, value);
     }
 
     private Panel _secondaryPanel, _thumbPanel;
@@ -161,7 +169,9 @@ public class Slider : ProgressBar
         value.DrawTo(Context);
     }
 
-    private bool ThumbShown => ThumbSize > 0 && (IsHovered || IsPressed) && !Disabled;
+    private bool ThumbShown => ThumbSize > 0 && (ThumbStays || (IsHovered || IsPressed) && !Disabled);
+
+    public override bool TakesFingerDrag(UIElement hit, bool vertical) => !vertical;
 
     public override bool HandlePress(float x, float y)
     {
@@ -231,14 +241,15 @@ public class Slider : ProgressBar
     public override void Update(UIContext uiContext)
     {
         base.Update(uiContext);
-        if (!ThumbShown || IsPressed) return;
+        if (!ThumbShown || ThumbStays || IsPressed) return;
         if (Math.Abs(ThumbCentre() - _thumbAt) >= 0.5f) InvalidateLayout();
     }
 
-    /// <summary>Where the dot's centre goes, from the bar's left edge: the value while dragged, the pointer otherwise.</summary>
+    /// <summary>Where the dot's centre goes, from the bar's left edge: the value while dragged or if it stays, the pointer otherwise.</summary>
     private float ThumbCentre()
     {
         var width = Computed.Width;
+        if (ThumbStays) return ThumbSize / 2 + Progress * (width - ThumbSize);
         return IsPressed ? Progress * width : Math.Clamp(Context.PointerX - Computed.AbsoluteX, 0, width);
     }
 

@@ -362,6 +362,8 @@ public class TextInput : Panel
     /// </summary>
     public override UIElement? HitTest(float x, float y) => ContainsPoint(x, y) ? base.HitTest(x, y) : null;
 
+    public override bool TakesFingerDrag(UIElement hit, bool vertical) => !vertical;
+
     public override bool HandlePress(float x, float y)
     {
         _suppressDragSelection = false;

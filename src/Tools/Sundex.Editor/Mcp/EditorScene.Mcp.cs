@@ -162,7 +162,7 @@ public sealed partial class EditorScene
                 return;
             }
             var session = http.Request.Headers["Mcp-Session-Id"].ToString();
-            if (session.Length > 0) _agents.Seen(session, http.Request.Path.Value?.Split('/').ElementAtOrDefault(2), hasLeft: false);
+            if (session.Length > 0) _agents.Seen(session, http.Request.Path.Value?.Split('/').ElementAtOrDefault(2), hasLeft: false, listens: HttpMethods.IsGet(http.Request.Method));
             try
             {
                 await next(http);
@@ -291,7 +291,7 @@ public sealed partial class EditorScene
     private void UpdateMcp(float dt)
     {
         if (_mcpHost is { IsCompleted: true } starting && !_mcpListens) FinishMcpStart(starting);
-        if (_mcpHost is null && _mcpQueue.Count == 0) return;
+        if (_mcpHost is null && _mcpQueue.Count == 0 && _shots.Count == 0) return;
         _sinceMcpCall += dt;
         // An edit in the middle of the user's stroke or drag would end up inside it.
         if (_lmbStrokeActive || _lastPointer.IsButtonDown(MouseButton.Left)) return;
@@ -358,14 +358,14 @@ public sealed partial class EditorScene
             1. level_info, then screenshot from a person's height and with top_view. Look at your work often: you only see what you take a picture of. No call moves the user's view.
             2. describe(kind) lists every field of a kind of entity. The same create/update/delete/find tools work for all kinds.
             3. Order that works well: heights, then roads and water, then ground materials, then buildings, then props and vegetation, then lights, then environment and graphics.
-            4. Models: search_cc0 and import_cc0 bring in free photoscanned models and textures, create_model builds buildings, walls, roofs, fences and other shapes from parts with those textures.
+            4. Models: search_cc0 and import_cc0 bring in free photoscanned models and textures, create_model builds buildings, walls, roofs, fences and other shapes from parts with those textures. list_surfaces gives the floors, tables, shelves and window sills of a model to put things on, and settle_objects drops things onto them.
             5. Vegetation: plant_trees for single trees, create_plant for bushes, hedges, ivy, flowers, ferns and reeds, scatter to spread them, and ground materials for meadows, lawns ('grassHeight') and forests.
             6. Node graphs: list_graphs and list_node_types show existing graphs and nodes. attach_graph puts ready-made graphs ('door', 'lantern') or custom ones (write_graph, edit_graph) on objects; validate_graphs checks them and run_graphs tests them in place without moving the user's view.
 
             Working together
             - Other agents may be editing as well. Read list_notes before starting and post_note what area or part you take. Tag what you create, for example with your name, and only change your own things.
             - Every edit returns an 'edit' number. undo takes back edits by number, and leaves what others did since.
-            - Save with save_level now and then.
+            - Save with save_level now and then. validate_level finds broken colliders, and settle_objects without ids tells which moving objects don't stay where they are.
             """;
 
         private const string NotesFile = "agent-notes.json";

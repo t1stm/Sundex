@@ -53,6 +53,10 @@ internal sealed class AgentConnection(string session, string name, Vector4 color
     public string Name { get; } = name;
     public Vector4 Color { get; } = color;
     public bool HasLeft { get; set; }
+
+    /// <summary>When its last request came in or its last call ended.</summary>
+    public long LastSeen { get; set; } = Environment.TickCount64;
+
     public AgentCall? Latest { get; set; }
 
     /// <summary>Its latest call that has a place. Belongs to the main thread.</summary>
@@ -124,6 +128,9 @@ internal sealed class AgentActivity
     // Clients that left stay in the list while it's this short, to look at what they did.
     private const int KeptConnections = 4;
 
+    // A client that holds no stream open and asks for nothing for so long has ended without saying so. It's back with its next request.
+    internal const long IdleMs = 120_000;
+
     // Flagging tape: a colour for each client that reads on the dark glass, on the scene and under dark text.
     internal static readonly Vector4[] Colors =
     [
@@ -136,17 +143,23 @@ internal sealed class AgentActivity
     private readonly Lock _lock = new();
     private readonly List<AgentConnection> _connections = [];
     private readonly Dictionary<string, string> _names = []; // that a session has in its URL
+    private readonly HashSet<string> _listening = []; // sessions with a stream open
     private readonly LinkedList<AgentCall> _calls = [];
     private readonly Dictionary<string, int> _clients = []; // how many there were of each
     private int _lastCall;
 
-    /// <summary>Notes a request of a session: the name in its URL, if any, and whether it's there or has just left.</summary>
-    public void Seen(string session, string? name, bool hasLeft)
+    /// <summary>
+    ///     Notes a request of a session: the name in its URL, if any, and whether it's there or has just left. One that
+    ///     <paramref name="listens" /> holds a stream open until it leaves.
+    /// </summary>
+    public void Seen(string session, string? name, bool hasLeft, bool listens = false)
     {
         lock (_lock)
         {
+            if (listens) _listening.Add(session);
+            if (hasLeft) _listening.Remove(session);
             if (!string.IsNullOrWhiteSpace(name)) _names[session] = name.Trim() is { Length: > 24 } full ? full[..24] : name.Trim();
-            if (_connections.Find(c => c.Session == session) is { } connection) connection.HasLeft = hasLeft;
+            if (_connections.Find(c => c.Session == session) is { } connection) (connection.HasLeft, connection.LastSeen) = (hasLeft, Environment.TickCount64);
             if (hasLeft) Trim();
         }
     }
@@ -158,9 +171,9 @@ internal sealed class AgentActivity
         {
             if (_connections.Find(c => c.Session == session) is { } known) return known;
             var isNamed = _names.TryGetValue(session, out var name);
-            if (isNamed && _connections.Find(c => c.HasLeft && c.Name == name) is { } back)
+            if (isNamed && _connections.Find(c => c.Name == name && (c.HasLeft || IsQuiet(c))) is { } back)
             {
-                (back.Session, back.HasLeft) = (session, false);
+                (back.Session, back.HasLeft, back.LastSeen) = (session, false, Environment.TickCount64);
                 return back;
             }
 
@@ -179,6 +192,7 @@ internal sealed class AgentActivity
         {
             foreach (var connection in _connections) connection.HasLeft = true;
             _names.Clear();
+            _listening.Clear();
             Trim();
         }
     }
@@ -201,15 +215,32 @@ internal sealed class AgentActivity
         {
             call.Error = error;
             call.Arguments = null;
-            call.Ended = Environment.TickCount64;
+            call.Ended = call.By.LastSeen = Environment.TickCount64;
         }
     }
 
     /// <summary>Everyone in the order they came, and the calls of one of them or of all, newest first.</summary>
     public (AgentConnection[] Connections, AgentCall[] Calls) Snapshot(AgentConnection? of = null)
     {
-        lock (_lock) return ([.. _connections], [.. _calls.Where(c => of is null || c.By == of)]);
+        lock (_lock)
+        {
+            LeaveIdle(Environment.TickCount64);
+            return ([.. _connections], [.. _calls.Where(c => of is null || c.By == of)]);
+        }
     }
+
+    internal void LeaveIdle(long now)
+    {
+        lock (_lock)
+        {
+            foreach (var connection in _connections)
+                if (!connection.HasLeft && now - connection.LastSeen > IdleMs && IsQuiet(connection)) connection.HasLeft = true;
+            Trim();
+        }
+    }
+
+    // It may have ended: nothing is open and nothing runs.
+    private bool IsQuiet(AgentConnection connection) => !_listening.Contains(connection.Session) && !_calls.Any(c => c.By == connection && c.Ended == 0);
 
     /// <summary>What a call does in a few words, before it says so itself.</summary>
     public static string Describe(string tool, IDictionary<string, JsonElement>? arguments)

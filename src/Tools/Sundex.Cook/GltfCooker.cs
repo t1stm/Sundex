@@ -504,10 +504,14 @@ public static class GltfCooker
             }
             cm.NormalTexture = ResolveTexture(m, "normalTexture", srgb: false, isNormal: true);
             cm.EmissiveTexture = ResolveTexture(m, "emissiveTexture", srgb: true);
-            if (m.TryGetProperty("extras", out var extras) && extras.ValueKind == JsonValueKind.Object && extras.TryGetProperty("heightDepth", out var depth))
+            if (m.TryGetProperty("extras", out var extras) && extras.ValueKind == JsonValueKind.Object)
             {
-                cm.HeightTexture = ResolveTexture(extras, "heightTexture", srgb: false);
-                cm.HeightDepth = depth.GetSingle();
+                if (extras.TryGetProperty("heightDepth", out var depth))
+                {
+                    cm.HeightTexture = ResolveTexture(extras, "heightTexture", srgb: false);
+                    cm.HeightDepth = depth.GetSingle();
+                }
+                if (extras.TryGetProperty("collides", out var collides)) cm.Collides = collides.ValueKind != JsonValueKind.False;
             }
             if (m.TryGetProperty("emissiveFactor", out var ef) && ef.GetArrayLength() == 3)
                 cm.EmissiveFactor = new Vector3(ef[0].GetSingle(), ef[1].GetSingle(), ef[2].GetSingle());

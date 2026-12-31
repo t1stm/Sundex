@@ -18,7 +18,8 @@ public enum PresenceKind
 ///     An element's enter (<c>in</c>) or exit (<c>out</c>) transition: shape, optional offset or start
 ///     scale, duration, optional delay and easing curve. Examples:
 ///     <c>fade 150ms ease</c>, <c>scale 0.95 180ms ease-out</c>, <c>fly 0 16px 200ms cubic-bezier(0.2, 0.7, 0.3, 1)</c>,
-///     <c>slide 180ms ease-out</c>.
+///     <c>slide 180ms ease-out</c>. A <c>fly</c> fades from nothing unless a third number, before the
+///     duration, gives the opacity it starts from: <c>fly 0 100% 1 200ms</c> only moves.
 /// </summary>
 public readonly record struct PresenceTransition(
     PresenceKind Kind,
@@ -27,7 +28,8 @@ public readonly record struct PresenceTransition(
     Func<double, double> Curve,
     LiteralOrComputable OffsetX = default,
     LiteralOrComputable OffsetY = default,
-    float StartScale = 0.95f)
+    float StartScale = 0.95f,
+    float StartOpacity = 0)
 {
     private const double DefaultDurationMs = 200;
 
@@ -71,6 +73,7 @@ public readonly record struct PresenceTransition(
         var offsetX = new LiteralOrComputable(0, false);
         var offsetY = new LiteralOrComputable(0, false);
         var startScale = 0.95f;
+        var startOpacity = 0f;
 
         switch (kind)
         {
@@ -79,7 +82,11 @@ public readonly record struct PresenceTransition(
                 {
                     offsetX = ToLength(numbers[0]);
                     offsetY = ToLength(numbers[1]);
-                    if (duration is null && numbers.Count >= 3) duration = numbers[2].Value;
+                    if (numbers.Count >= 3)
+                    {
+                        if (duration is null) duration = numbers[2].Value;
+                        else startOpacity = numbers[2].Value;
+                    }
                 }
                 else if (numbers.Count == 1)
                 {
@@ -102,7 +109,7 @@ public readonly record struct PresenceTransition(
         }
 
         curve ??= Transitions.Curve(new StringValue("ease"));
-        return new PresenceTransition(kind, duration ?? DefaultDurationMs, delay, curve, offsetX, offsetY, startScale);
+        return new PresenceTransition(kind, duration ?? DefaultDurationMs, delay, curve, offsetX, offsetY, startScale, startOpacity);
     }
 
     private static LiteralOrComputable ToLength(NumberValue number) => number.Unit switch

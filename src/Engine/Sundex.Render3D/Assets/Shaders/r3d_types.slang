@@ -14,7 +14,7 @@ public struct FrameData
     public float4 SunDirIntensity;    // direction light travels, intensity
     public float4 SunColor;           // rgb, w = scale on the haze glow around the key light
     public float4 AmbientSky;         // rgb, intensity
-    public float4 AmbientGround;      // rgb
+    public float4 AmbientGround;      // rgb, w = surface weathering strength multiplier
     public float4 ScreenProj;         // width, height, P00, P11
     public float4 Cluster;            // far, 1 / log(far / near), tangent of the sun's angular radius for its shadows' penumbras or 0, bindless index plus one of the fog volume (volumetric_fog) or 0
     public uint4 Counts;              // light count, ShadingView, one in this many pixels has light shadows (1 or 2), bindless index plus one of the filtered sky (sky_env) or 0

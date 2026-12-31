@@ -52,6 +52,21 @@ public partial class UIContext : IGamePreloadable
         }
     } = Motion.SystemPrefersReduced();
 
+    /// <summary>
+    ///     The pointer is a finger (CSS <c>pointer: coarse</c>): <c>media[pointer-coarse]</c> blocks apply, and nothing is
+    ///     ever hovered, only pressed.
+    /// </summary>
+    public bool CoarsePointer
+    {
+        get;
+        set
+        {
+            if (field == value) return;
+            field = value;
+            foreach (var element in _mediaWatchers.ToArray()) element.RefreshMedia();
+        }
+    }
+
     private readonly HashSet<UIElement> _mediaWatchers = [];
     private (float Width, float Height) _mediaViewport;
 
@@ -62,6 +77,7 @@ public partial class UIContext : IGamePreloadable
     /// </summary>
     public void MoveFocus(UIElement root, bool backwards)
     {
+        _lastInputWasFinger = false;
         var order = CollectFocusableElements(root);
         if (order.Count == 0) return;
         var at = FocusedElement == null ? -1 : order.IndexOf(FocusedElement);
@@ -111,7 +127,8 @@ public partial class UIContext : IGamePreloadable
     {
         if (!element.Visible || element.Disabled) return;
         if (element.Focusable) order.Add(element);
-        if (element is not Panel panel) return;
+        // A skipped row takes the focus itself; what's in it has no place yet.
+        if (element is not Panel panel || element.IsSkipped) return;
         foreach (var child in panel.Children) CollectFocusable(child, order);
     }
 
@@ -259,6 +276,12 @@ public partial class UIContext : IGamePreloadable
     {
         _updatingElements.Remove(element);
     }
+
+    /// <summary>
+    ///     The part of the innermost scroller (or clipping panel) being laid out that shows, as (x1, y1, x2, y2);
+    ///     null outside one. What <c>content-visibility = auto</c> is decided against.
+    /// </summary>
+    internal Vector4? LayoutWindow { get; set; }
 
     private ViewTransitionManager? _viewTransitions;
     private ViewTransitionManager ViewTransitions => _viewTransitions ??= new(this);
@@ -538,6 +561,9 @@ public partial class UIContext : IGamePreloadable
     /// <summary>The element receiving keyboard/text input. One per context.</summary>
     public UIElement? FocusedElement { get; private set; }
 
+    internal bool FocusedByFinger { get; private set; }
+    private bool _lastInputWasFinger;
+
     public float PointerX { get; private set; }
     public float PointerY { get; private set; }
     public bool PointerDown { get; private set; }
@@ -633,6 +659,7 @@ public partial class UIContext : IGamePreloadable
             CapturedElement = pressHandler ?? winner;
             _pressHandled = pressHandler != null;
 
+            _lastInputWasFinger = CoarsePointer;
             UIElement? focusable = null;
             for (var element = winner; element != null; element = element.Parent)
                 if (element.Focusable)
@@ -641,7 +668,11 @@ public partial class UIContext : IGamePreloadable
                     break;
                 }
 
-            if (focusable != null) Focus(focusable);
+            if (focusable != null)
+            {
+                if (!ReferenceEquals(FocusedElement, focusable)) FocusedByFinger = CoarsePointer;
+                SetFocus(focusable);
+            }
             else if (FocusedElement != null && ReferenceEquals(RootOf(FocusedElement), root)) Blur();
 
             var now = Environment.TickCount64;
@@ -712,7 +743,7 @@ public partial class UIContext : IGamePreloadable
     private void ApplyPointerState()
     {
         _newHoverCache.Clear();
-        for (var element = HoverTarget; element != null; element = element.Parent)
+        for (var element = CoarsePointer ? null : HoverTarget; element != null; element = element.Parent)
             if (element.ContainsPoint(PointerX, PointerY))
                 _newHoverCache.Add(element);
 
@@ -806,6 +837,14 @@ public partial class UIContext : IGamePreloadable
     public void Focus(UIElement element)
     {
         if (ReferenceEquals(FocusedElement, element)) return;
+        // As :focus-visible: what a tap opens takes the focus without showing it.
+        FocusedByFinger = _lastInputWasFinger;
+        SetFocus(element);
+    }
+
+    private void SetFocus(UIElement element)
+    {
+        if (ReferenceEquals(FocusedElement, element)) return;
         Blur();
         FocusedElement = element;
         element.NotifyFocusGained();
@@ -836,6 +875,7 @@ public partial class UIContext : IGamePreloadable
     /// <returns>True when the event was consumed by the UI.</returns>
     public bool DispatchKeyDown(KeyboardKeyEventArgs args)
     {
+        _lastInputWasFinger = false;
         _keyFocus = (FocusedElement, true);
         if (FocusedElement == null) return false;
         if (FocusedElement.HandleKeyDown(args)) return true;

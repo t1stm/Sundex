@@ -96,7 +96,7 @@ public sealed partial class EditorScene
 
         // ---- Free assets ----
 
-        [McpServerTool(ReadOnly = true), Description("Searches free (CC0) photoscanned models, tiling textures and decals of Poly Haven and ambientCG, most popular first, and shows a sheet of pictures in the same order. Free sounds come from Openverse, without pictures. Use one or two plain words: \"bench\", \"roof tiles\", \"cobblestone\", \"fern\". An empty query lists all.")]
+        [McpServerTool(ReadOnly = true), Description("Searches free (CC0) photoscanned models, tiling textures and decals of Poly Haven and ambientCG, most popular first, and shows a sheet of pictures in the same order. Free sounds come from Openverse, without pictures; it allows few searches a day, so make each count. Use one or two plain words: \"bench\", \"roof tiles\", \"cobblestone\", \"fern\". An empty query lists all.")]
         public async Task<CallToolResult> search_cc0(
             [Description("model, texture, decal or sound")] string kind, string query = "", int limit = 16, int offset = 0, bool pictures = true, CancellationToken cancelled = default)
         {

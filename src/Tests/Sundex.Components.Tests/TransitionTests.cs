@@ -171,6 +171,30 @@ public class TransitionTests
     }
 
     [Fact]
+    public void PointerBlocks_FollowThePointer_AndAFingerHoversNothing()
+    {
+        var context = new TestUIContext();
+        var panel = new Panel(context) { Classes = ["dots"], Width = 10, Height = 10, OnClick = _ => { } };
+        panel.ApplyStyleSheet(Sheet("""
+            class dots {
+                opacity = 1;
+                state[hovered] = { opacity = 0.5; };
+                media[pointer-fine] = { opacity = 0; };
+                media[pointer-coarse, min-width = 1px] = { opacity = 0.35; };
+            }
+            """));
+        Assert.Equal(0, panel.Opacity);
+
+        context.CoarsePointer = true;
+        Assert.Equal(0.35f, panel.Opacity, 3);
+        panel.DrawTo(context);
+        panel.Layout();
+        context.UpdatePointer(panel, 5, 5, true, true, false, default);
+        Assert.True(panel.IsPressed);
+        Assert.False(panel.IsHovered);
+    }
+
+    [Fact]
     public void AHeldClock_HoldsATransition()
     {
         var context = new TestUIContext();

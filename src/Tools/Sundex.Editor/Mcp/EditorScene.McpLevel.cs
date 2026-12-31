@@ -89,7 +89,7 @@ public sealed partial class EditorScene
             return new { name };
         });
 
-        [McpServerTool(ReadOnly = true), Description("Checks the level for problems such as missing assets, and estimates the memory of its textures.")]
+        [McpServerTool(ReadOnly = true), Description("Checks the level for problems such as missing assets, colliders that don't work and floors without collision, and estimates the memory of its textures.")]
         public Task<string> validate_level([Description("List the unused assets too")] bool listUnused = false) => Do(() =>
         {
             var report = scene.RunPreflightValidation(showStatus: false);

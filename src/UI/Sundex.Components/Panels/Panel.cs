@@ -179,6 +179,7 @@ public partial class Panel(UIContext context) : UIElement(context), IColoredBack
     public override void InvalidateCoordinates()
     {
         base.InvalidateCoordinates();
+        if (IsSkipped) return;
         foreach (var child in Children) child.InvalidateCoordinates();
     }
 
@@ -251,7 +252,7 @@ public partial class Panel(UIContext context) : UIElement(context), IColoredBack
     protected override void HoverChanged(bool hovered)
     {
         base.HoverChanged(hovered);
-        if (Group) SetGroupHovered(this, hovered);
+        if (Group) SetGroupHovered(this, hovered && !Context.CoarsePointer);
     }
 
     private static void SetGroupHovered(Panel panel, bool hovered)
@@ -301,7 +302,7 @@ public partial class Panel(UIContext context) : UIElement(context), IColoredBack
             child.ApplyStyleSheet(sheet);
         // A row added under a group that is hovered right now (a list rebuilt under the pointer)
         // joins its hover, as CSS's .group:hover .child would; one moved out of a group leaves it.
-        var grouped = GroupHovered || Group && CurrentState is UIState.Hovered or UIState.Pressed;
+        var grouped = GroupHovered || Group && !Context.CoarsePointer && CurrentState is UIState.Hovered or UIState.Pressed;
         if (child.GroupHovered != grouped)
         {
             child.GroupHovered = grouped;

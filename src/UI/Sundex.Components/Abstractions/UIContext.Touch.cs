@@ -27,6 +27,7 @@ public partial class UIContext
         Waiting,
         Pressed,
         Scrolling,
+        Swiping,
 
         /// <summary>It did what it was for, and does nothing more until it's lifted.</summary>
         Done
@@ -36,10 +37,10 @@ public partial class UIContext
     private int? _pointerTouch;
 
     private Finger _finger;
-    private UIElement? _fingerRoot, _scrolled;
+    private UIElement? _fingerRoot, _scrolled, _swiped;
     private Vector2 _fingerStart, _fingerLast, _fingerSpeed;
     private double _fingerDownAt, _fingerMovedAt;
-    private bool _pressHandled;
+    private bool _pressHandled, _swipesVertically;
     private int _fling;
 
     /// <summary>
@@ -97,9 +98,9 @@ public partial class UIContext
             _fingerStart = _fingerLast = at;
             _fingerDownAt = _fingerMovedAt = now;
             _fingerSpeed = Vector2.Zero;
-            _scrolled = null;
+            _scrolled = _swiped = null;
             _finger = Finger.Waiting;
-            if (ScrollerFrom(hit, vertical: true) is null && ScrollerFrom(hit, vertical: false) is null) PressFinger(root, at);
+            if (DragTaker(hit, vertical: true) is null && DragTaker(hit, vertical: false) is null || OwnsDrags(hit)) PressFinger(root, at);
             return;
         }
 
@@ -114,6 +115,7 @@ public partial class UIContext
             // Off the screen the system took the finger, and it presses nothing.
             if (_finger == Finger.Waiting && at.X >= 0f) PressFinger(root, _fingerStart);
             if (_finger == Finger.Pressed) UpdatePointer(root, at.X, at.Y, false, false, true, Vector2.Zero);
+            if (_finger == Finger.Swiping) _swiped!.Swipe?.Ended?.Invoke(new SwipeEnd(AlongSwipe(_fingerLast), now - _fingerDownAt, at.X < 0f));
             if (_finger == Finger.Scrolling && now - _fingerMovedAt < 60) Fling(_scrolled!, _fingerSpeed);
             _finger = Finger.Up;
             _fingerRoot = null;
@@ -124,15 +126,19 @@ public partial class UIContext
         var isDrag = moved.Length > TouchSlop;
         if (_finger == Finger.Waiting || _finger == Finger.Pressed && !_pressHandled && isDrag)
         {
-            if (isDrag && ScrollerFrom(root.HitTest(_fingerStart.X, _fingerStart.Y), Math.Abs(moved.Y) >= Math.Abs(moved.X)) is { } scroller)
+            var vertical = Math.Abs(moved.Y) >= Math.Abs(moved.X);
+            if (isDrag && DragTaker(root.HitTest(_fingerStart.X, _fingerStart.Y), vertical) is { } taker)
             {
                 CapturedElement = null;
                 PointerDown = false;
                 HoverTarget = null;
                 ApplyPointerState();
-                _scrolled = scroller;
-                _finger = Finger.Scrolling;
-                _fingerLast = at;
+                var swipes = taker.Swipe?.Takes(vertical) == true && !taker.CanPan(vertical);
+                _scrolled = swipes ? null : taker;
+                _swiped = swipes ? taker : null;
+                _finger = swipes ? Finger.Swiping : Finger.Scrolling;
+                _swipesVertically = vertical;
+                _fingerLast = swipes ? _fingerStart : at;
                 _fingerMovedAt = now;
             }
             else if (_finger == Finger.Waiting && (isDrag || now - _fingerDownAt > PressDelayMs))
@@ -142,6 +148,12 @@ public partial class UIContext
         }
 
         if (_finger == Finger.Scrolling) ScrollWithFinger(at, now);
+        if (_finger == Finger.Swiping && at != _fingerLast)
+        {
+            _fingerLast = at;
+            _swiped!.Swipe?.Dragged?.Invoke(AlongSwipe(at));
+        }
+
         if (_finger != Finger.Pressed) return;
         UpdatePointer(root, at.X, at.Y, true, false, false, Vector2.Zero);
         if (!_pressHandled && !isDrag && now - _fingerDownAt > LongPressMs) LongPress();
@@ -168,11 +180,25 @@ public partial class UIContext
         }
     }
 
-    private static UIElement? ScrollerFrom(UIElement? element, bool vertical)
+    private Vector2 AlongSwipe(Vector2 at) => _swipesVertically ? new Vector2(0, at.Y - _fingerStart.Y) : new Vector2(at.X - _fingerStart.X, 0);
+
+    // What scrolls or swipes under a finger that drags that way. Null when the press is to have it.
+    private static UIElement? DragTaker(UIElement? hit, bool vertical)
     {
-        for (; element != null; element = element.Parent)
-            if (element.CanPan(vertical)) return element;
+        for (var element = hit; element != null; element = element.Parent)
+        {
+            if (element.TakesFingerDrag(hit!, vertical)) return null;
+            if (element.CanPan(vertical) || element.Swipe?.Takes(vertical) == true) return element;
+        }
+
         return null;
+    }
+
+    private static bool OwnsDrags(UIElement hit)
+    {
+        for (var element = hit; element != null; element = element.Parent)
+            if (element.TakesFingerDrag(hit, vertical: true) && element.TakesFingerDrag(hit, vertical: false)) return true;
+        return false;
     }
 
     private void ScrollWithFinger(Vector2 at, double now)
@@ -207,8 +233,8 @@ public partial class UIContext
     {
         foreach (var (id, owner) in _touchOwners)
             if (IsInSubtree(owner, subtreeRoot)) _touchOwners.Remove(id);
-        if (!IsInSubtree(_scrolled, subtreeRoot)) return;
-        _scrolled = null;
-        if (_finger == Finger.Scrolling) _finger = Finger.Done;
+        if (!IsInSubtree(_scrolled ?? _swiped, subtreeRoot)) return;
+        _scrolled = _swiped = null;
+        if (_finger is Finger.Scrolling or Finger.Swiping) _finger = Finger.Done;
     }
 }

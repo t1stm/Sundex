@@ -72,7 +72,7 @@ public sealed class LevelView : IDisposable
     ///     source renderer.
     /// </summary>
     public void Render(ICommandList commands, PerspectiveCamera camera, GPUTexture target, float dt,
-        Action<ReferenceRenderer3D>? tune = null)
+        Action<ReferenceRenderer3D>? tune = null, float exposureStops = 0f)
     {
         if (!ReferenceEquals(_level, _runtime.Level))
         {
@@ -93,6 +93,8 @@ public sealed class LevelView : IDisposable
         _world.BeginVistaFrame(_runtime.VistaFeatures, camera.Position);
         // The horizon belongs to the scene, so the runtime's own isn't touched.
         _runtime.PrepareCamera(camera.Position, _world, _renderer, _scene, ref _hadExposureOverride, ref _savedExposure);
+        // On top of what a volume there sets.
+        _renderer.Exposure *= MathF.Pow(2f, exposureStops);
         _renderer.RenderFrame(commands, _scene, camera, target.Width, target.Height, dt, target);
     }
 

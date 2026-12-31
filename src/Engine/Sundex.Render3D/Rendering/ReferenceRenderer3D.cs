@@ -64,6 +64,8 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private readonly ComputePipeline? _rtDebug;
     private readonly ComputePipeline? _rtPathTracer;
     private RtGiQuality _rtGiQuality;
+    private bool _rtUseShadowMapForBounceSun = true;
+    private bool _rtUseShadowMapExplicit;
     private GPUTexture? _rtPathAccum;
     private uint _rtPathFrameCount;
     private Matrix4 _rtPathLastVP;
@@ -180,7 +182,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             _rtDebug = new ComputePipeline(_shaders.RtDebug);
             _rtPathTracer = new ComputePipeline(_shaders.RtPathTracer) { FixedSubgroupSize = true };
         }
-        if (SundexEnvironment.RtGi is { } rtGi) _rtGiQuality = ParseRtGiQualityEnv(rtGi, _rtSupported);
+        if (SundexEnvironment.RtGi is { } rtGi) RtGiQuality = ParseRtGiQualityEnv(rtGi, _rtSupported);
         if (SundexEnvironment.RtPath is { } rtPath) RtPath = RtPathSettings.Parse(rtPath);
         if (SundexEnvironment.RtGiFinalGatherDistance is { } fgDist) RtFinalGatherMaxDistance = (float)fgDist;
         if (SundexEnvironment.RtGiFinalGatherRayMax is { } fgTMax) RtFinalGatherRayMaxDistance = (float)fgTMax;
@@ -326,7 +328,12 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     public RtGiQuality RtGiQuality
     {
         get => _rtGiQuality;
-        set => _rtGiQuality = value;
+        set
+        {
+            _rtGiQuality = value;
+            if (!_rtUseShadowMapExplicit)
+                _rtUseShadowMapForBounceSun = value != RtGiQuality.PathTraced;
+        }
     }
 
     /// <summary>
@@ -346,9 +353,18 @@ public sealed partial class ReferenceRenderer3D : IDisposable
 
     /// <summary>
     ///     Uses the 4-cascade shadow map for real-time RTGI bounce-hit sun visibility with automatic ray fallback
-    ///     outside the cascades (overridable via <c>SUNDEX_RTGI_SHADOWMAP=0|1</c>). Reference path tracer always rays.
+    ///     outside the cascades (overridable via <c>SUNDEX_RTGI_SHADOWMAP=0|1</c>). Defaults to <see langword="false" />
+    ///     when <see cref="RtGiQuality" /> is <see cref="RtGiQuality.PathTraced" />. Reference path tracer always rays.
     /// </summary>
-    public bool RtUseShadowMapForBounceSun { get; set; } = true;
+    public bool RtUseShadowMapForBounceSun
+    {
+        get => _rtUseShadowMapForBounceSun;
+        set
+        {
+            _rtUseShadowMapForBounceSun = value;
+            _rtUseShadowMapExplicit = true;
+        }
+    }
 
     /// <summary>
     ///     Bounced light takes the sun and lamp light on what it bounces off from the radiance cache instead of tracing
@@ -546,6 +562,9 @@ public sealed partial class ReferenceRenderer3D : IDisposable
 
     public float CloudShadowContrast { get; set; }
     public uint CustomLightingFeatures { get; set; }
+
+    /// <summary>Strength multiplier for world-space macro roughness and weathering breakup on opaque surfaces (0 disables).</summary>
+    public float SurfaceWeatheringStrength { get; set; } = 1f;
 
     /// <summary>Receives the culling statistics each frame in development builds.</summary>
     public ILogger? Logger { get; set; }
@@ -827,7 +846,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
             SunDirIntensity = new Vector4(lights.SunDirection, lights.SunIntensity),
             SunColor = new Vector4(lights.SunColor, hazeGlow),
             AmbientSky = new Vector4(atmoEnabled ? Vector3.Lerp(lights.AmbientSky, horizonCol * 0.55f + zenithCol * 0.55f, 0.25f) : lights.AmbientSky, ambientIntensity),
-            AmbientGround = new Vector4(lights.AmbientGround, 0f),
+            AmbientGround = new Vector4(lights.AmbientGround, Math.Clamp(SurfaceWeatheringStrength, 0f, 2f)),
             ScreenProj = new Vector4(width, height, _proj.X, _proj.Y),
             Cluster = new Vector4(far, 1f / MathF.Log(far / near), Math.Clamp(SunShadowSoftness, 0f, 2f) * ShadowCascades.SunRadius, FogTexture),
             LightCount = (uint)lights.Count,

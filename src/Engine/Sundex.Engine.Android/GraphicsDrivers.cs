@@ -86,7 +86,11 @@ internal sealed partial class GraphicsDrivers
     }
 
     /// <summary>Says that the driver got the game on the screen. Without that, the next start uses the phone's own.</summary>
-    public void Works() => File.Delete(_starting);
+    public void Works()
+    {
+        // Without a driver of its own, the app has no such folder, and to delete in it throws.
+        if (File.Exists(_starting)) File.Delete(_starting);
+    }
 
     /// <summary>Whether the phone has an Adreno 8xx.</summary>
     public static bool IsAdreno8()

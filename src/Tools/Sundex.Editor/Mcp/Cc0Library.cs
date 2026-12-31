@@ -1,6 +1,10 @@
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO.Compression;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
@@ -34,6 +38,15 @@ internal sealed partial class Cc0Library(string folder) : IDisposable
     private const string Openverse = "openverse";
     private const long MaxDownload = 400L * 1024 * 1024;
 
+    // Openverse lets anonymous users search 10 times a day, so what it answered is kept. An account's key, which it gives
+    // for free, allows more.
+    private static readonly TimeSpan OpenverseKept = TimeSpan.FromDays(30);
+    private const string OpenverseApi = "https://api.openverse.org/v1/";
+    private const string OpenverseIdVariable = "OPENVERSE_CLIENT_ID";
+    private const string OpenverseSecretVariable = "OPENVERSE_CLIENT_SECRET";
+    private readonly SemaphoreSlim _signingIn = new(1);
+    private (string Token, DateTime Until) _openverseToken;
+
     private static readonly string[] Hosts = ["api.polyhaven.com", "dl.polyhaven.org", "cdn.polyhaven.com", "ambientcg.com", "acg-media.struffelproductions.com", "acg-download.struffelproductions.com",
         "api.openverse.org", "cdn.freesound.org", "upload.wikimedia.org"];
 
@@ -49,7 +62,11 @@ internal sealed partial class Cc0Library(string folder) : IDisposable
         return http;
     }
 
-    public void Dispose() => _http.Dispose();
+    public void Dispose()
+    {
+        _http.Dispose();
+        _signingIn.Dispose();
+    }
 
     /// <summary>Those whose name, tags or categories have all the words of a query, most downloaded first.</summary>
     public async Task<List<Cc0Asset>> SearchAsync(string kind, string query, CancellationToken cancelled)
@@ -409,7 +426,7 @@ internal sealed partial class Cc0Library(string folder) : IDisposable
 
     private async Task<JsonObject> JsonAt(string url)
     {
-        var fetch = _json.GetOrAdd(url, u => new Lazy<Task<JsonObject>>(async () => JsonNode.Parse(await BytesAt(u, CancellationToken.None))!.AsObject()));
+        var fetch = _json.GetOrAdd(url, u => new Lazy<Task<JsonObject>>(async () => JsonNode.Parse(await (u.StartsWith(OpenverseApi, StringComparison.Ordinal) ? KeptBytesAt(u) : BytesAt(u, CancellationToken.None)))!.AsObject()));
         try
         {
             return await fetch.Value;
@@ -420,6 +437,45 @@ internal sealed partial class Cc0Library(string folder) : IDisposable
             throw new InvalidOperationException($"Couldn't get {url}: {ex.Message}");
         }
     }
+
+    private async Task<byte[]> KeptBytesAt(string url)
+    {
+        var file = Path.Combine(folder, Openverse, "answers", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(url)))[..24] + ".json");
+        if (File.Exists(file) && DateTime.UtcNow - File.GetLastWriteTimeUtc(file) < OpenverseKept) return await File.ReadAllBytesAsync(file);
+        var bytes = await BytesAt(url, CancellationToken.None);
+        using (JsonDocument.Parse(bytes)) Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        // Under a name of its own, as other editors keep theirs here too.
+        var part = $"{file}.{Guid.NewGuid():N}";
+        await File.WriteAllBytesAsync(part, bytes);
+        File.Move(part, file, overwrite: true);
+        return bytes;
+    }
+
+    // The key of the user's account, or null without one.
+    private async Task<string?> OpenverseToken(CancellationToken cancelled)
+    {
+        if (Environment.GetEnvironmentVariable(OpenverseIdVariable) is not { Length: > 0 } id || Environment.GetEnvironmentVariable(OpenverseSecretVariable) is not { Length: > 0 } secret) return null;
+        await _signingIn.WaitAsync(cancelled);
+        try
+        {
+            if (_openverseToken.Until > DateTime.UtcNow) return _openverseToken.Token;
+            using var form = new FormUrlEncodedContent([new("grant_type", "client_credentials"), new("client_id", id), new("client_secret", secret)]);
+            using var response = await _http.PostAsync($"{OpenverseApi}auth_tokens/token/", form, cancelled);
+            if (!response.IsSuccessStatusCode) throw new HttpRequestException($"Openverse didn't take the key in {OpenverseIdVariable} and {OpenverseSecretVariable} ({(int)response.StatusCode}).");
+            var answer = JsonNode.Parse(await response.Content.ReadAsStringAsync(cancelled))!;
+            _openverseToken = (answer["access_token"]!.ToString(), DateTime.UtcNow.AddSeconds((double)answer["expires_in"]! * 0.9));
+            return _openverseToken.Token;
+        }
+        finally
+        {
+            _signingIn.Release();
+        }
+    }
+
+    /// <summary>Why a site that got too many requests says no, and what to do.</summary>
+    internal static string TooMany(string host, TimeSpan? wait) =>
+        $"{host} takes no more requests{(wait is { } time ? time.TotalMinutes < 90 ? $" for {Math.Ceiling(time.TotalMinutes):0} minutes" : $" for {Math.Ceiling(time.TotalHours):0} hours" : " for now")}."
+        + (host == "api.openverse.org" ? $" Without an account it allows 10 searches a day. Searches made before still work. The user can register for free (docs.openverse.org/api/reference/authentication_and_throttling.html) and set {OpenverseIdVariable} and {OpenverseSecretVariable} for the editor." : "");
 
     private async Task DownloadTo(string url, string path, CancellationToken cancelled)
     {
@@ -437,7 +493,10 @@ internal sealed partial class Cc0Library(string folder) : IDisposable
         await _downloads.WaitAsync(cancelled);
         try
         {
-            using var response = await _http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, cancelled);
+            using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+            if (url.StartsWith(OpenverseApi, StringComparison.Ordinal) && await OpenverseToken(cancelled) is { } token) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancelled);
+            if (response.StatusCode == HttpStatusCode.TooManyRequests) throw new HttpRequestException(TooMany(uri.Host, response.Headers.RetryAfter?.Delta));
             response.EnsureSuccessStatusCode();
             if (response.Content.Headers.ContentLength > MaxDownload) throw new InvalidDataException($"{url} is too large.");
             return await response.Content.ReadAsByteArrayAsync(cancelled);

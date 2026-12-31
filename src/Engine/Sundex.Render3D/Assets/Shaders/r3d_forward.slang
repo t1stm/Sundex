@@ -38,7 +38,7 @@ public ForwardVertex BuildForwardVertex(MorphVertex vertex, uint instance)
     o.WorldPos = worldPos.xyz;
     o.Normal = TransformNormal(a.Normal, world);
     // Simple shading has no normal maps. An output that is always 0 costs nothing.
-    o.Tangent = SimpleShading ? float4(0.0) : float4(TransformDirection(a.Tangent.xyz, world), a.Tangent.w);
+    o.Tangent = SimpleShading ? float4(0.0) : TransformTangent(a.Tangent, world);
     o.Uv = a.Uv;
     o.CurrClip = ViewClipNoJitter(worldPos.xyz);
     o.PrevClip = PrevViewClip(prevWorld.xyz);
@@ -64,7 +64,7 @@ public ForwardOutput ShadeForward(ForwardVertex i, bool alphaMask, bool allowPom
     float materialAo = 1.0;
     Surface s = LoadSurfaceGrad(mat, uv, duvdx, duvdy, i.Normal, i.Tangent, materialAo);
     if (alphaMask && (s.Alpha < mat.AlphaCutoff || ShouldDitherDiscard(mat.DitherFade, i.Pos.xy))) discard;
-    ApplySurfaceWeathering(s, mat, i.WorldPos);
+    ApplySurfaceWeathering(s, mat, i.WorldPos, materialAo);
     ApplyClusteredDecals(s, i.WorldPos, i.Pos, dpdxW, dpdyW);
 
     float2 curr = i.CurrClip.xy / max(i.CurrClip.w, 1e-4);

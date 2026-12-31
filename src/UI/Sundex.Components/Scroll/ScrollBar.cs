@@ -10,7 +10,8 @@ namespace Sundex.Components.Scroll;
 ///     Vertical scroll bar: a draggable thumb on a track, self-positioned at the right
 ///     edge of its parent. Only reports <see cref="Percentage" /> (0..1) - the consumer
 ///     moves its own content (<see cref="ScrollView" /> does this). Dragging uses the
-///     capture hooks; clicking the track jumps the thumb.
+///     capture hooks: a press anchors, wherever on the bar it lands, and the thumb moves
+///     by how far the pointer goes from there.
 /// </summary>
 public sealed class ScrollBar : Panel
 {
@@ -37,6 +38,9 @@ public sealed class ScrollBar : Panel
         BorderRadius = 4;
         Children = [ScrollBlock];
     }
+
+    // From the thumb's top to the pointer that pressed the bar; outside the thumb when the press was.
+    private float _grab;
 
     public float Percentage { get; private set; }
 
@@ -90,7 +94,7 @@ public sealed class ScrollBar : Panel
 
     public override bool HandlePress(float x, float y)
     {
-        MoveThumbTo(y);
+        _grab = y - Computed.AbsoluteY - Percentage * (Computed.Height - ThumbHeight);
         return true;
     }
 
@@ -104,7 +108,7 @@ public sealed class ScrollBar : Panel
         var track = Computed.Height - ThumbHeight;
         if (track <= 0) return;
 
-        var percentage = Math.Clamp((y - Computed.AbsoluteY - ThumbHeight / 2) / track, 0, 1);
+        var percentage = Math.Clamp((y - Computed.AbsoluteY - _grab) / track, 0, 1);
         if (Math.Abs(Percentage - percentage) < 0.0001f) return;
 
         Percentage = percentage;

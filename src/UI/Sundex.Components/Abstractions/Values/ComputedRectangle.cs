@@ -35,7 +35,8 @@ public class ComputedRectangle
 
         // Ask element for desired size (used when Auto is set)
         // Pass inner dimensions so that percentages and Auto resolve relative to the padded area.
-        var (desiredW, desiredH) = current.Measure(innerWidth, innerHeight);
+        // A skipped box isn't asked: its parent gave it both sides, and measuring its contents is what it is spared.
+        var (desiredW, desiredH) = current.IsSkipped ? (0, 0) : current.Measure(innerWidth, innerHeight);
 
         // A flex parent may dictate the main-axis size of a percent child (its share of
         // the free space); the declared Width/Height stay untouched so they re-resolve

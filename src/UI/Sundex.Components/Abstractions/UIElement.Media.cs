@@ -5,7 +5,8 @@ namespace Sundex.Components.Abstractions;
 
 /// <summary>
 ///     <c>media[min-width = 640px] = { … }</c> in a rule: applied while the viewport (or, for
-///     <c>media[reduced-motion]</c>, <see cref="UIContext.ReducedMotion" />) matches, and re-styled when it
+///     <c>media[reduced-motion]</c>, <see cref="UIContext.ReducedMotion" />, and for <c>media[pointer-coarse]</c>,
+///     <see cref="UIContext.CoarsePointer" />) matches, and re-styled when it
 ///     stops or starts matching. Only elements whose rules have such a block are
 ///     watched for it.
 /// </summary>
@@ -84,7 +85,7 @@ public abstract partial class UIElement
         {
             foreach (var rule in sheet.GetMediaRulesForTag(name))
             {
-                if (rule.Condition.Holds(width, height, Context.ReducedMotion) && bit < 64) key |= 1L << bit;
+                if (rule.Condition.Holds(width, height, Context.ReducedMotion, Context.CoarsePointer) && bit < 64) key |= 1L << bit;
                 bit++;
             }
         }
@@ -104,7 +105,7 @@ public abstract partial class UIElement
     private bool MediaSets(StyleSheet sheet, string name, string setting)
     {
         foreach (var rule in sheet.GetMediaRulesForTag(name))
-            if (rule.Properties.ContainsKey(setting) && rule.Condition.Holds(Context.ViewportWidth, Context.ViewportHeight, Context.ReducedMotion))
+            if (rule.Properties.ContainsKey(setting) && rule.Condition.Holds(Context.ViewportWidth, Context.ViewportHeight, Context.ReducedMotion, Context.CoarsePointer))
                 return true;
         return false;
     }
@@ -119,7 +120,7 @@ public abstract partial class UIElement
         var matched = false;
         foreach (var rule in rules)
         {
-            if (!rule.Condition.Holds(Context.ViewportWidth, Context.ViewportHeight, Context.ReducedMotion)) continue;
+            if (!rule.Condition.Holds(Context.ViewportWidth, Context.ViewportHeight, Context.ReducedMotion, Context.CoarsePointer)) continue;
             if (!rule.Properties.TryGetValue(setting, out var value)) continue;
             ApplyStyleValue(sheet, value, property);
             matched = true;

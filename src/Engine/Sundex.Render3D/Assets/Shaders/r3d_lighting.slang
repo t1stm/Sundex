@@ -120,59 +120,37 @@ Surface ReadSurface<U : IMaterialUv>(MaterialRecord mat, U uv, float3 normal, fl
     return s;
 }
 
-float WeatherHash31(float3 p)
+// Subtle low-frequency world-space mottling and multi-scale roughness breakup for opaque dielectric surfaces
+// (plaster, stone, roofs, stalls, fountains). Set keepRoughness when the prepass already applied WeatheredRoughness.
+public void ApplySurfaceWeathering(inout Surface s, MaterialRecord mat, float3 worldPos,
+    float materialOcclusion = 1.0, bool keepRoughness = false)
 {
-    p = frac(p * float3(0.1031, 0.1030, 0.0973));
-    p += dot(p, p.yxz + 33.33);
-    return frac((p.x + p.y) * p.z);
-}
-
-float WeatherNoise3D(float3 p)
-{
-    float3 i = floor(p);
-    float3 f = frac(p);
-    float3 u = f * f * (3.0 - 2.0 * f);
-    float n000 = WeatherHash31(i + float3(0.0, 0.0, 0.0));
-    float n100 = WeatherHash31(i + float3(1.0, 0.0, 0.0));
-    float n010 = WeatherHash31(i + float3(0.0, 1.0, 0.0));
-    float n110 = WeatherHash31(i + float3(1.0, 1.0, 0.0));
-    float n001 = WeatherHash31(i + float3(0.0, 0.0, 1.0));
-    float n101 = WeatherHash31(i + float3(1.0, 0.0, 1.0));
-    float n011 = WeatherHash31(i + float3(0.0, 1.0, 1.0));
-    float n111 = WeatherHash31(i + float3(1.0, 1.0, 1.0));
-    float nx00 = lerp(n000, n100, u.x);
-    float nx10 = lerp(n010, n110, u.x);
-    float nx01 = lerp(n001, n101, u.x);
-    float nx11 = lerp(n011, n111, u.x);
-    return lerp(lerp(nx00, nx10, u.y), lerp(nx01, nx11, u.y), u.z);
-}
-
-// Subtle low-frequency world-space mottling and roughness breakup for textured rough opaque surfaces (plaster, stone, roofs).
-public void ApplySurfaceWeathering(inout Surface s, MaterialRecord mat, float3 worldPos)
-{
-    if (SimpleShading || mat.BaseColorTex == NoTexture || mat.AlphaMode != 0u || s.Metallic > 0.2 || s.Roughness < 0.35)
+    float userScale = Frame.AmbientGround.w;
+    if (SimpleShading || userScale <= 0.001 || mat.AlphaMode != 0u || s.Metallic > 0.25 || s.Roughness < 0.28)
         return;
 
-    float strength = smoothstep(0.35, 0.65, s.Roughness) * (1.0 - smoothstep(0.05, 0.2, s.Metallic));
-    float broad = WeatherNoise3D(worldPos * 0.16);
-    float medium = WeatherNoise3D(worldPos * 0.55 + float3(17.3, 9.1, 23.7));
-    float streak = WeatherNoise3D(float3(worldPos.x * 0.9, worldPos.y * 0.22, worldPos.z * 0.9) + float3(41.2, 5.7, 13.4));
+    if (!keepRoughness)
+        s.Roughness = WeatheredRoughness(s.Roughness, s.Metallic, mat.AlphaMode, s.Normal, worldPos, materialOcclusion);
 
-    float mottle = (broad - 0.5) * 0.18 + (medium - 0.5) * 0.14 + (streak - 0.5) * 0.10;
-    float3 toneShift = lerp(float3(0.95, 0.97, 1.03), float3(1.04, 1.00, 0.94), broad);
-    s.BaseColor *= lerp(float3(1.0), max(1.0 + mottle, 0.65) * toneShift, strength);
+    if (mat.BaseColorTex == NoTexture)
+        return;
+
+    float strength = smoothstep(0.35, 0.65, s.Roughness) * (1.0 - smoothstep(0.05, 0.25, s.Metallic)) * min(userScale, 1.5);
+    float broad = WeatherNoise3D(worldPos * 0.12);
+    float medium = WeatherNoise3D(worldPos * 0.36 + float3(17.3, 9.1, 23.7));
+    float streak = WeatherNoise3D(float3(worldPos.x * 0.55, worldPos.y * 0.14, worldPos.z * 0.55) + float3(41.2, 5.7, 13.4));
+
+    float mottle = (broad - 0.5) * 0.14 + (medium - 0.5) * 0.09 + (streak - 0.5) * 0.08;
+    float3 toneShift = lerp(float3(0.96, 0.98, 1.02), float3(1.03, 1.00, 0.95), broad);
+    s.BaseColor *= lerp(float3(1.0), max(1.0 + mottle, 0.70) * toneShift, strength);
 
     // Gentle patina/weathering variation on upward-facing surfaces (roof tiles, stone ledges, sills).
     float upMask = smoothstep(0.45, 0.85, s.Normal.y) * strength;
     if (upMask > 0.001)
     {
-        float patina = smoothstep(0.56, 0.82, broad * 0.65 + medium * 0.35);
+        float patina = smoothstep(0.56, 0.84, broad * 0.70 + medium * 0.30);
         s.BaseColor *= lerp(float3(1.0), float3(0.90, 0.94, 0.84), patina * upMask * 0.45);
     }
-
-    // Subtle micro-sheen variation so large plaster/stone/roof planes don't sit at one flat roughness.
-    float roughDelta = ((medium - 0.5) * 0.12 - (broad - 0.5) * 0.08) * strength;
-    s.Roughness = clamp(s.Roughness + roughDelta, 0.045, 1.0);
 }
 
 // Parallax occlusion mapping and heightfield sun self-shadowing for meshes whose material carries a height map.
@@ -310,14 +288,16 @@ float3 Brdf(Surface s, float3 v, float3 l, float3 radiance, DirectSurfaceLightin
     float a = roughness * roughness;
     a = sqrt(saturate(a * a + specAaVariance));
     float3 specular = DistributionGgx(nh, a) * VisibilitySmithGgx(nv, specNl, a) * f;
-    // Bounds fireflies on flat sub-pixel geometry, where the derivatives see no normal variance.
+    // Bounds fireflies on flat sub-pixel rough geometry while preserving crisp grazing highlights on smooth windows/stone.
     // specNl equals nl without a separate specular normal.
-    float3 specContrib = min(specular * specNl, float3(0.5)) * (1.0 - direct.SpecularDim);
+    float specCap = lerp(2.5, 0.5, roughness);
+    float3 specContrib = min(specular * specNl, float3(specCap)) * (1.0 - direct.SpecularDim);
     return (diffuse * nl + specContrib) * radiance;
 }
 
 static const uint LastSunCascade = 3u;
 static const float ShadowUvMargin = 0.01;
+static const float CascadeBlendFraction = 0.14;
 
 float2 ShadowUv(float3 shadowClip)
 {
@@ -329,12 +309,17 @@ bool ContainsShadowReceiver(float2 uv, float depth)
     return all(uv > ShadowUvMargin) && all(uv < 1.0 - ShadowUvMargin) && depth > 0.0 && depth < 1.0;
 }
 
-float LastCascadeWeight(float3 shadowClip)
+float CascadeEdgeWeight(float3 shadowClip, float fadeFraction)
 {
     float2 xy = abs(shadowClip.xy) / (1.0 - 2.0 * ShadowUvMargin);
     float z = abs(shadowClip.z * 2.0 - 1.0);
     float edge = max(max(xy.x, xy.y), z);
-    return 1.0 - smoothstep(1.0 - Frame.LastCascadeFadeFraction, 1.0, edge);
+    return 1.0 - smoothstep(1.0 - fadeFraction, 1.0, edge);
+}
+
+float LastCascadeWeight(float3 shadowClip)
+{
+    return CascadeEdgeWeight(shadowClip, Frame.LastCascadeFadeFraction);
 }
 
 public float DistantSunWeight(float3 worldPos)
@@ -406,10 +391,74 @@ float SunPenumbra(float2 uv, float depth, float2 gradient, uint cascade, float b
     return count > 0.0 ? sum / count * rsqrt(dot(z, z)) * Frame.Cluster.z : 0.0;
 }
 
-// Select the first valid cascade. The last cascade blends into the caller's distant sun visibility.
-float CascadeSunShadow(float3 worldPos, float3 receiverNormal, float2 fragPos, float distantVisibility)
+// Evaluates one shadow cascade with world-space normalized PCF (or PCSS when soft edges are enabled).
+float SampleSunCascade(uint c, float3 sc, float2 uv, float3 receiverNormal, float baseAngle)
 {
     static const float GoldenAngle = 2.39996323;
+    if (SimpleShading)
+        return ShadowMap.SampleCmpLevelZero(float3(uv, float(c)), sc.z + Frame.CascadeBias[c]);
+
+    uint w, h, layers;
+    ShadowMap.GetDimensions(w, h, layers);
+    float2 texel = 1.0 / float2(w, h);
+    float3 x = float3(Frame.CascadeVP[c][0][0], Frame.CascadeVP[c][1][0], Frame.CascadeVP[c][2][0]);
+    float texelsPerMeter = 0.5 * length(x) * float(w);
+    // Keep PCF filter footprint consistent in world meters across cascades so penumbras don't jump at split borders.
+    float filterRadius = clamp(0.055 * texelsPerMeter, NarrowestPenumbra, WidestPenumbra);
+    float reference = sc.z + Frame.CascadeBias[c];
+    bool softEdges = Frame.Cluster.z > 0.0 && c < LastSunCascade;
+    bool planeBias = c < LastSunCascade || Frame.LastCascadePlaneBias > 0.0;
+    float2 gradient = float2(0.0);
+    float limit = 0.0;
+    if (planeBias)
+    {
+        gradient = ReceiverPlaneDepthGradient(receiverNormal, Frame.CascadeVP[c]);
+        limit = c < LastSunCascade ? 2.0 * Frame.CascadeBias[c] : Frame.LastCascadePlaneBias;
+        // The comparison sampler also filters between texel centers.
+        reference += min(0.5 * dot(abs(gradient), texel), limit * 0.35);
+    }
+    // A tile whose casters are all behind the receiver, or all in front of it, settles the filter in one read.
+    float lit = ShadowTileVisibility(uv, c, reference - limit, reference + limit) * 9.0;
+    if (lit < 0.0 && softEdges)
+    {
+        float penumbra = SunPenumbra(uv, sc.z, gradient, c, baseAngle, float(w));
+        float radius = penumbra * texelsPerMeter;
+        // The few reads of the search are noisy, so they may only choose a width. Choosing a cascade by them made
+        // shadows under trees flicker.
+        filterRadius = clamp(radius, NarrowestPenumbra, WidestPenumbra);
+    }
+    if (lit < 0.0 && planeBias)
+    {
+        lit = 0.0;
+        [unroll]
+        for (int k = 0; k < 9; k++)
+        {
+            float r = sqrt((float(k) + 0.5) * (1.0 / 9.0)) * filterRadius;
+            float theta = float(k) * GoldenAngle + baseAngle;
+            float2 offset = float2(cos(theta), sin(theta)) * (r * texel);
+            float correction = clamp(dot(gradient, offset), -limit, limit);
+            lit += ShadowMap.SampleCmpLevelZero(float3(uv + offset, float(c)), reference + correction);
+        }
+    }
+    else if (lit < 0.0)
+    {
+        lit = 0.0;
+        [unroll]
+        for (int k = 0; k < 9; k++)
+        {
+            float r = sqrt((float(k) + 0.5) * (1.0 / 9.0)) * filterRadius;
+            float theta = float(k) * GoldenAngle + baseAngle;
+            float2 offset = float2(cos(theta), sin(theta)) * (r * texel);
+            lit += ShadowMap.SampleCmpLevelZero(float3(uv + offset, float(c)), reference);
+        }
+    }
+    return lit * (1.0 / 9.0);
+}
+
+// Select the first valid cascade with smooth inter-cascade blending across split borders.
+// The last cascade blends into the caller's distant sun visibility.
+float CascadeSunShadow(float3 worldPos, float3 receiverNormal, float2 fragPos, float distantVisibility)
+{
     float ign = frac(52.9829189 * frac(dot(fragPos, float2(0.06711056, 0.00583715))));
     float baseAngle = ign * 6.2831853;
 
@@ -419,65 +468,30 @@ float CascadeSunShadow(float3 worldPos, float3 receiverNormal, float2 fragPos, f
         float2 uv = ShadowUv(sc.xyz);
         if (!ContainsShadowReceiver(uv, sc.z)) continue;
 
-        float weight = c == LastSunCascade && Frame.LastCascadeFadeFraction > 0.0 ? LastCascadeWeight(sc.xyz) : 1.0;
-        if (weight <= 0.0) return distantVisibility;
-
-        if (SimpleShading)
-            return lerp(distantVisibility, ShadowMap.SampleCmpLevelZero(float3(uv, float(c)), sc.z + Frame.CascadeBias[c]), weight);
-
-        uint w, h, layers;
-        ShadowMap.GetDimensions(w, h, layers);
-        float2 texel = 1.0 / float2(w, h);
-        float filterRadius = 1.65;
-        float reference = sc.z + Frame.CascadeBias[c];
-        bool softEdges = Frame.Cluster.z > 0.0 && c < LastSunCascade;
-        bool planeBias = softEdges || (c == LastSunCascade && Frame.LastCascadePlaneBias > 0.0);
-        float2 gradient = float2(0.0);
-        float limit = 0.0;
-        if (planeBias)
+        if (c == LastSunCascade)
         {
-            gradient = ReceiverPlaneDepthGradient(receiverNormal, Frame.CascadeVP[c]);
-            limit = softEdges ? 2.0 * Frame.CascadeBias[c] : Frame.LastCascadePlaneBias;
-            // The comparison sampler also filters between texel centers.
-            reference += min(0.5 * dot(abs(gradient), texel), limit * 0.35);
+            float weight = Frame.LastCascadeFadeFraction > 0.0 ? LastCascadeWeight(sc.xyz) : 1.0;
+            if (weight <= 0.0) return distantVisibility;
+            float lit = SampleSunCascade(c, sc.xyz, uv, receiverNormal, baseAngle);
+            return weight >= 1.0 ? lit : lerp(distantVisibility, lit, weight);
         }
-        // A tile whose casters are all behind the receiver, or all in front of it, settles the filter in one read.
-        float lit = ShadowTileVisibility(uv, c, reference - limit, reference + limit) * 9.0;
-        if (lit < 0.0 && softEdges)
+
+        float lit = SampleSunCascade(c, sc.xyz, uv, receiverNormal, baseAngle);
+        if (!SimpleShading)
         {
-            float penumbra = SunPenumbra(uv, sc.z, gradient, c, baseAngle, float(w));
-            float3 x = float3(Frame.CascadeVP[c][0][0], Frame.CascadeVP[c][1][0], Frame.CascadeVP[c][2][0]);
-            float radius = penumbra * 0.5 * length(x) * float(w); // meters to texels
-            // The few reads of the search are noisy, so they may only choose a width. Choosing a cascade by them made
-            // shadows under trees flicker.
-            filterRadius = clamp(radius, NarrowestPenumbra, WidestPenumbra);
-        }
-        if (lit < 0.0 && planeBias)
-        {
-            lit = 0.0;
-            [unroll]
-            for (int k = 0; k < 9; k++)
+            float edgeW = CascadeEdgeWeight(sc.xyz, CascadeBlendFraction);
+            if (edgeW < 0.999)
             {
-                float r = sqrt((float(k) + 0.5) * (1.0 / 9.0)) * filterRadius;
-                float theta = float(k) * GoldenAngle + baseAngle;
-                float2 offset = float2(cos(theta), sin(theta)) * (r * texel);
-                float correction = clamp(dot(gradient, offset), -limit, limit);
-                lit += ShadowMap.SampleCmpLevelZero(float3(uv + offset, float(c)), reference + correction);
+                float4 scNext = mul(float4(worldPos, 1.0), Frame.CascadeVP[c + 1u]);
+                float2 uvNext = ShadowUv(scNext.xyz);
+                if (ContainsShadowReceiver(uvNext, scNext.z))
+                {
+                    float litNext = SampleSunCascade(c + 1u, scNext.xyz, uvNext, receiverNormal, baseAngle);
+                    lit = lerp(litNext, lit, edgeW);
+                }
             }
         }
-        else if (lit < 0.0)
-        {
-            lit = 0.0;
-            [unroll]
-            for (int k = 0; k < 9; k++)
-            {
-                float r = sqrt((float(k) + 0.5) * (1.0 / 9.0)) * filterRadius;
-                float theta = float(k) * GoldenAngle + baseAngle;
-                float2 offset = float2(cos(theta), sin(theta)) * (r * texel);
-                lit += ShadowMap.SampleCmpLevelZero(float3(uv + offset, float(c)), reference);
-            }
-        }
-        return weight >= 1.0 ? lit * (1.0 / 9.0) : lerp(distantVisibility, lit * (1.0 / 9.0), weight);
+        return lit;
     }
     return distantVisibility;
 }
@@ -1030,7 +1044,25 @@ public float3 DebugShading(uint view, Surface s, float3 worldPos)
         for (uint c = 0u; c < 4u; c++)
         {
             float4 sc = mul(float4(worldPos, 1.0), Frame.CascadeVP[c]);
-            if (ContainsShadowReceiver(ShadowUv(sc.xyz), sc.z)) return tints[c] * shade;
+            if (ContainsShadowReceiver(ShadowUv(sc.xyz), sc.z))
+            {
+                float3 tint = tints[c];
+                if (c < LastSunCascade)
+                {
+                    float edgeW = CascadeEdgeWeight(sc.xyz, CascadeBlendFraction);
+                    if (edgeW < 0.999)
+                    {
+                        float4 scNext = mul(float4(worldPos, 1.0), Frame.CascadeVP[c + 1u]);
+                        if (ContainsShadowReceiver(ShadowUv(scNext.xyz), scNext.z))
+                            tint = lerp(tints[c + 1u], tint, edgeW);
+                    }
+                }
+                else if (Frame.LastCascadeFadeFraction > 0.0)
+                {
+                    tint = lerp(float3(0.3), tint, LastCascadeWeight(sc.xyz));
+                }
+                return tint * shade;
+            }
         }
         return float3(0.3) * shade;
     }
@@ -1132,7 +1164,7 @@ public float3 ShadeWithDirectLighting(Surface s, float3 worldPos, float4 fragCoo
     PixelDerivatives pixel;
     pixel.SpecularVariance = SimpleShading ? 0.0 : GeometricSpecularAaVariance(aaNormal);
     pixel.PlaneNormal = s.Normal;
-    if (!SimpleShading && (Frame.LastCascadePlaneBias > 0.0 || Frame.Cluster.z > 0.0))
+    if (!SimpleShading)
     {
         float3 planeNormal = cross(ddx(worldPos), ddy(worldPos));
         float normalLengthSq = dot(planeNormal, planeNormal);

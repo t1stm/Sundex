@@ -58,6 +58,31 @@ public class PresenceTransitionTests
     }
 
     [Fact]
+    public void FlyWithAFullStartOpacityOnlyMoves()
+    {
+        var context = new TestUIContext();
+        var panel = new Panel(context)
+        {
+            Width = 100, Height = 40,
+            In = PresenceTransition.Parse("fly 0 100% 1 160ms linear"),
+            Out = PresenceTransition.Parse("fly 0 100% 1 160ms linear")
+        };
+        panel.Layout();
+        panel.DrawTo(context);
+
+        panel.PlayEnter();
+        Assert.Equal(40f, panel.ShownTranslateY, 2);
+        Assert.Equal(1f, panel.EffectiveOpacity, 3);
+        Run(400);
+        Assert.Equal(0f, panel.ShownTranslateY, 2);
+
+        Assert.True(panel.PlayExit(() => { }));
+        Run(80);
+        Assert.InRange(panel.ShownTranslateY, 3f, 37f);
+        Assert.Equal(1f, panel.EffectiveOpacity, 3);
+    }
+
+    [Fact]
     public void FlyEnterAndExitAnimateWithoutFightingPropertyTransitions()
     {
         var context = new TestUIContext();

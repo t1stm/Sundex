@@ -594,7 +594,7 @@ public sealed partial class LevelPhysics : IDisposable
     private static Vector3 Abs(Vector3 v) => new(MathF.Abs(v.X), MathF.Abs(v.Y), MathF.Abs(v.Z));
 
     /// <summary>A cooked mesh's collision shapes, before an object's scale. The hull and mesh are made on first use.</summary>
-    private sealed class CollisionAsset : IDisposable
+    internal sealed class CollisionAsset : IDisposable
     {
         private readonly Func<CookedMesh> _read;
 
@@ -628,8 +628,7 @@ public sealed partial class LevelPhysics : IDisposable
             {
                 if (_hullBuilt) return _hull;
                 _hullBuilt = true;
-                var source = Source();
-                return _hull = PhysicsHull.Create(source.ColliderHullVertices.Length > 0 ? source.ColliderHullVertices : Vertices(source));
+                return _hull = HullOf(Source());
             }
         }
 
@@ -639,13 +638,20 @@ public sealed partial class LevelPhysics : IDisposable
             {
                 if (_meshBuilt) return _mesh;
                 _meshBuilt = true;
-                var source = Source();
-                if (source.ColliderVertices.Length == 0 || source.ColliderIndices.Length < 3)
-                    return _mesh = PhysicsMesh.Create(Vertices(source), Triangles(source));
-                var idx = new int[source.ColliderIndices.Length];
-                for (var i = 0; i < idx.Length; i++) idx[i] = (int)source.ColliderIndices[i];
-                return _mesh = PhysicsMesh.Create(source.ColliderVertices, idx);
+                return _mesh = MeshOf(Source());
             }
+        }
+
+        public static PhysicsHull? HullOf(CookedMesh source) =>
+            PhysicsHull.Create(source.ColliderHullVertices.Length > 0 ? source.ColliderHullVertices : Vertices(source));
+
+        public static PhysicsMesh? MeshOf(CookedMesh source)
+        {
+            if (source.ColliderVertices.Length == 0 || source.ColliderIndices.Length < 3)
+                return PhysicsMesh.Create(Vertices(source), Triangles(source));
+            var idx = new int[source.ColliderIndices.Length];
+            for (var i = 0; i < idx.Length; i++) idx[i] = (int)source.ColliderIndices[i];
+            return PhysicsMesh.Create(source.ColliderVertices, idx);
         }
 
         public void Dispose()
@@ -654,7 +660,7 @@ public sealed partial class LevelPhysics : IDisposable
             _mesh?.Dispose();
         }
 
-        private static Vector3[] Vertices(CookedMesh source)
+        internal static Vector3[] Vertices(CookedMesh source)
         {
             var vertices = new Vector3[source.VertexCount];
             for (var i = 0; i < vertices.Length; i++) vertices[i] = source.DequantizePosition(i);
@@ -662,7 +668,7 @@ public sealed partial class LevelPhysics : IDisposable
         }
 
         // The finest level of detail's triangles, every submesh's.
-        private static int[] Triangles(CookedMesh source)
+        internal static int[] Triangles(CookedMesh source)
         {
             var (first, count) = source.Lods.Length > 0
                 ? ((int)source.Lods[0].SubmeshOffset, (int)source.Lods[0].SubmeshCount)

@@ -10,20 +10,22 @@ using Android.Views;
 using Android.Widget;
 using Android.Window;
 using Serilog;
+using Sundex.Engine.Renderer;
 using Sundex.Engine.Renderer.Assets;
 using Sundex.Reactive;
 using Activity = Android.App.Activity;
 using AlertDialog = Android.App.AlertDialog;
 using AndroidResource = Android.Resource;
+using Color = Android.Graphics.Color;
 using Environment = System.Environment;
 using JavaObject = Java.Lang.Object;
 
 namespace Sundex.Engine.Android;
 
 /// <summary>
-///     The one activity of a Sundex app: a full-screen surface in landscape that a <see cref="GameRuntime" /> draws to.
+///     The one activity of a Sundex app: a full-screen surface that a <see cref="GameRuntime" /> draws to.
 ///     Derive from it, and give the derived class an <c>[Activity]</c> attribute with
-///     <see cref="HandledChanges" />.
+///     <see cref="HandledChanges" />. Its settings start as a 3D game wants them.
 /// </summary>
 public abstract class SundexActivity : Activity
 {
@@ -50,6 +52,23 @@ public abstract class SundexActivity : Activity
     /// <summary>The assemblies with the app's assets.</summary>
     protected abstract Assembly[] Assemblies { get; }
 
+    /// <summary>Whether a start after a crash shows what is known about it before the app goes on.</summary>
+    protected virtual bool ReportsCrashes => true;
+
+    /// <summary>What the app needs of the graphics device.</summary>
+    protected internal virtual DeviceRequirements Requirements => DeviceRequirements.Renderer3D;
+
+    /// <summary>Whether the status and navigation bars stay, transparent, over the app. It draws under them either way.</summary>
+    protected virtual bool ShowsSystemBars => false;
+
+    /// <summary>Whether the screen stays on while the app is open.</summary>
+    protected virtual bool KeepsScreenOn => true;
+
+    /// <summary>
+    ///     Whether the display runs at the mode the app started with. Otherwise Android picks one for the frames that it gets.
+    /// </summary>
+    protected virtual bool HoldsDisplayMode => true;
+
     /// <summary>Queues the first scene. It runs on the game's thread, once there is something to draw on.</summary>
     protected abstract void Start(GameRuntime runtime);
 
@@ -66,10 +85,10 @@ public abstract class SundexActivity : Activity
         ReadVariables();
         PublishLaunchOptionsShortcut();
         Environment.CurrentDirectory = FilesDir!.AbsolutePath;
-        Window!.AddFlags(WindowManagerFlags.KeepScreenOn);
+        if (KeepsScreenOn) Window!.AddFlags(WindowManagerFlags.KeepScreenOn);
         if (OperatingSystem.IsAndroidVersionAtLeast(28))
         {
-            Window.Attributes!.LayoutInDisplayCutoutMode = OperatingSystem.IsAndroidVersionAtLeast(30)
+            Window!.Attributes!.LayoutInDisplayCutoutMode = OperatingSystem.IsAndroidVersionAtLeast(30)
                 ? LayoutInDisplayCutoutMode.Always
                 : LayoutInDisplayCutoutMode.ShortEdges;
         }
@@ -79,7 +98,7 @@ public abstract class SundexActivity : Activity
         SetContentView(_layout);
         HideSystemBars();
         _crashes = new CrashReport(this);
-        if (_crashes.TakeLast() is { } report) ShowReport(report);
+        if (ReportsCrashes && _crashes.TakeLast() is { } report) ShowReport(report);
         else StartGame();
     }
 
@@ -88,6 +107,7 @@ public abstract class SundexActivity : Activity
     // A limited game gets the slowest one that shows each of its frames for as long as the next.
     internal void HoldDisplayMode(int frameRate)
     {
+        if (!HoldsDisplayMode) return;
         var display = OperatingSystem.IsAndroidVersionAtLeast(30) ? Display : WindowManager!.DefaultDisplay;
         if (display?.GetMode() is not { } mode) return;
         _firstMode ??= mode;
@@ -110,8 +130,25 @@ public abstract class SundexActivity : Activity
         _layout.AddView(_loading, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WrapContent, ViewGroup.LayoutParams.WrapContent, GravityFlags.Center));
         if (OperatingSystem.IsAndroidVersionAtLeast(33))
             OnBackInvokedDispatcher.RegisterOnBackInvokedCallback(IOnBackInvokedDispatcher.PriorityDefault, new BackCallback(_game));
+        _game.SetRunsInBackground(_runsInBackground);
         if (_isResumed) SetActive(true);
     }
+
+    /// <summary>
+    ///     Whether the game goes on while the app is off the screen: it updates without drawing. Android lets an app do so
+    ///     for long only with a foreground service. Set it from any thread.
+    /// </summary>
+    public bool RunsInBackground
+    {
+        get => _runsInBackground;
+        set
+        {
+            _runsInBackground = value;
+            _game?.SetRunsInBackground(value);
+        }
+    }
+
+    private volatile bool _runsInBackground;
 
     private void SetActive(bool isActive)
     {
@@ -246,9 +283,23 @@ public abstract class SundexActivity : Activity
         if (OperatingSystem.IsAndroidVersionAtLeast(30))
         {
             Window!.SetDecorFitsSystemWindows(false);
+            if (ShowsSystemBars)
+            {
+                Window.SetStatusBarColor(Color.Transparent);
+                Window.SetNavigationBarColor(Color.Transparent);
+                Window.StatusBarContrastEnforced = Window.NavigationBarContrastEnforced = false;
+                return;
+            }
             if (Window.InsetsController is not { } insets) return;
             insets.SystemBarsBehavior = (int)WindowInsetsControllerBehavior.ShowTransientBarsBySwipe;
             insets.Hide(WindowInsets.Type.SystemBars());
+            return;
+        }
+        if (ShowsSystemBars)
+        {
+            Window!.DecorView.SystemUiFlags = SystemUiFlags.LayoutFullscreen | SystemUiFlags.LayoutHideNavigation | SystemUiFlags.LayoutStable;
+            Window.SetStatusBarColor(Color.Transparent);
+            Window.SetNavigationBarColor(Color.Transparent);
             return;
         }
         Window!.DecorView.SystemUiFlags = SystemUiFlags.ImmersiveSticky | SystemUiFlags.Fullscreen | SystemUiFlags.HideNavigation |

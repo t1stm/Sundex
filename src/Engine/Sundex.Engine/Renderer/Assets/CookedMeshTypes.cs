@@ -88,6 +88,9 @@ public sealed class CookedMaterial
     /// <summary>What white in <see cref="HeightTexture" /> stands for, in metres.</summary>
     public float HeightDepth { get; set; }
 
+    /// <summary>Whether its triangles go into the mesh's collider. Only cooking uses it, so it isn't saved.</summary>
+    public bool Collides { get; set; } = true;
+
     /// <summary>Its textures, null where it has none.</summary>
     public string?[] Textures => [BaseColorTexture, NormalTexture, MetallicRoughnessTexture, EmissiveTexture, HeightTexture];
 }

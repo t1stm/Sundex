@@ -72,7 +72,7 @@ public abstract partial class UIElement
                 case PresenceKind.Fly:
                     var ox = enter.OffsetX.Resolve(Computed.Width);
                     var oy = enter.OffsetY.Resolve(Computed.Height);
-                    SetShownOpacity(targetOpacity * t);
+                    SetShownOpacity(targetOpacity * (enter.StartOpacity + (1f - enter.StartOpacity) * t));
                     SetShownTranslate(targetTranslateX + ox * (1f - t), targetTranslateY + oy * (1f - t));
                     break;
                 case PresenceKind.Slide:
@@ -149,7 +149,7 @@ public abstract partial class UIElement
                 case PresenceKind.Fly:
                     var ox = exit.OffsetX.Resolve(Computed.Width);
                     var oy = exit.OffsetY.Resolve(Computed.Height);
-                    SetShownOpacity(startOpacity * inv);
+                    SetShownOpacity(startOpacity * (inv + exit.StartOpacity * t));
                     SetShownTranslate(startTranslateX + ox * t, startTranslateY + oy * t);
                     break;
                 case PresenceKind.Slide:

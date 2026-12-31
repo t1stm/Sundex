@@ -17,6 +17,12 @@ public static class MeshOptimizer
     private const float ShownError = 0.4f;
     private const int MaxColliderTriangles = 2048;
 
+    // Larger colliders are simplified only as far as this moves no surface by more, in metres, and takes no floor, shelf or
+    // step away. What still has too many triangles then, such as a scanned tree, is simplified without that.
+    private const float MaxColliderError = 0.02f;
+    private const float ColliderKeptArea = 0.98f;
+    private const int MaxCloseColliderTriangles = 32_768;
+
     // Of the surface of each connected part, how much a level keeps from the one before. Planes alone let bars that are thinner
     // than the error shrink to nothing, such as the legs of a bench. Only for materials with at least MainShare of the mesh's
     // surface: what else is that thin lies on something bigger, such as the trims of a house. And only for solid shapes, since
@@ -258,24 +264,36 @@ public static class MeshOptimizer
         var positions = new Vector3[mesh.VertexCount];
         for (var i = 0; i < positions.Length; i++) positions[i] = mesh.DequantizePosition(i);
 
-        // Convex hull extreme-point set (up to 64 extremal points over 62 directions for Box3D convex hulls).
-        mesh.ColliderHullVertices = ExtractExtremeHullPoints(positions, maxPoints: 64);
-
         // Gather LOD0 triangles.
         var (subOffset, subCount) = mesh.Lods.Length > 0
             ? ((int)mesh.Lods[0].SubmeshOffset, (int)mesh.Lods[0].SubmeshCount)
             : (0, mesh.Submeshes.Length);
         var rawTris = new List<uint>();
+        var hasSoftParts = false;
         for (var s = subOffset; s < subOffset + subCount; s++)
         {
             var sub = mesh.Submeshes[s];
+            if (sub.MaterialIndex < mesh.Materials.Length && !mesh.Materials[(int)sub.MaterialIndex].Collides)
+            {
+                hasSoftParts = true;
+                continue;
+            }
             for (var i = 0; i < sub.IndexCount; i++)
                 rawTris.Add(mesh.Indices[sub.IndexOffset + i]);
         }
 
-        var colIndices = rawTris.Count / 3 > MaxColliderTriangles
-            ? SimplifySubmesh(positions, rawTris.ToArray(), mesh.BoundsMin, mesh.BoundsMax, MaxColliderTriangles)
-            : rawTris.ToArray();
+        // Convex hull extreme-point set (up to 64 extremal points over 62 directions for Box3D convex hulls).
+        var solid = hasSoftParts && rawTris.Count > 0 ? rawTris.Distinct().Select(i => positions[(int)i]).ToArray() : positions;
+        mesh.ColliderHullVertices = ExtractExtremeHullPoints(solid, maxPoints: 64);
+
+        var colIndices = rawTris.ToArray();
+        if (colIndices.Length / 3 > MaxColliderTriangles)
+        {
+            var error = MathF.Min(MaxColliderError, (mesh.BoundsMax - mesh.BoundsMin).Length * 0.01f);
+            var close = SimplifySubmesh(positions, colIndices, mesh.BoundsMin, mesh.BoundsMax, MaxColliderTriangles, error, keptArea: ColliderKeptArea);
+            colIndices = close.Length / 3 <= MaxCloseColliderTriangles ? close
+                : SimplifySubmesh(positions, colIndices, mesh.BoundsMin, mesh.BoundsMax, MaxCloseColliderTriangles);
+        }
 
         // Compact only referenced vertices into ColliderVertices/ColliderIndices.
         var remap = new Dictionary<uint, uint>();

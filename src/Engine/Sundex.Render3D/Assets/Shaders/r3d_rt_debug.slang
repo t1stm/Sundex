@@ -1,11 +1,13 @@
-// Primary-ray RayQuery debug visualizer: renders interpolated world-space normals or GeometryKind colors
-// directly from SceneTlas + RtGeometryRecord via buffer device addresses.
+// Primary-ray RayQuery debug visualizer: renders normal-mapped world-space shading normals or GeometryKind colors
+// directly from SceneTlas + RtGeometryRecord + MaterialRecord via FetchHitSurface for G-buffer parity.
 import sundex_bindless;
 import r3d_rt_common;
+import r3d_rt_hit;
 
 [[vk::binding(0, 0)]] RaytracingAccelerationStructure SceneTlas;
 [[vk::binding(1, 0)]] StructuredBuffer<RtGeometryRecord> RtRecords;
 [[vk::binding(2, 0)]] RWTexture2D<float4> OutColor;
+[[vk::binding(3, 0)]] StructuredBuffer<MaterialRecord> Materials;
 
 struct RtDebugPush
 {
@@ -45,77 +47,34 @@ void computeMain(uint3 tid : SV_DispatchThreadID)
     float4 farP  = mul(float4(ndc, 0.5, 1.0), Push.InvViewProj);
     float3 dir = normalize(farP.xyz / farP.w - nearP.xyz / nearP.w);
 
-    RayDesc ray;
-    ray.Origin = Push.CameraPosNear.xyz;
-    ray.Direction = dir;
-    ray.TMin = max(Push.CameraPosNear.w, 0.001);
-    ray.TMax = 10000.0;
-
-    RayQuery<RAY_FLAG_NONE> q;
-    q.TraceRayInline(SceneTlas, RAY_FLAG_NONE, RT_MASK_ALL, ray);
-    while (q.Proceed())
-    {
-        if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE)
-        {
-            uint candIdx = q.CandidateInstanceID() + q.CandidateGeometryIndex();
-            if (candIdx < Push.RecordCount)
-            {
-                RtGeometryRecord candRec = RtRecords[candIdx];
-                if (RtRecordHasFlag(candRec, RT_FLAG_ALPHA_TESTED) && RtRecordKind(candRec) == RT_KIND_TREE_LEAF)
-                {
-                    float2 candUv = RtInterpolateHitUV(candRec, q.CandidatePrimitiveIndex(), q.CandidateTriangleBarycentrics());
-                    uint texSlot = candRec.MaterialId & 0xFFFFu;
-                    // sxSamplers[0] = Sampler.LinearClamp
-                    float alpha = sxTextures[NonUniformResourceIndex(texSlot)].SampleLevel(sxSamplers[0], candUv, 0.0).a;
-                    if (alpha >= 0.5)
-                        q.CommitNonOpaqueTriangleHit();
-                }
-                else
-                {
-                    q.CommitNonOpaqueTriangleHit();
-                }
-            }
-            else
-            {
-                q.CommitNonOpaqueTriangleHit();
-            }
-        }
-    }
-
     float3 outRgb;
-    if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
+    RtClosestHit hitInfo;
+    if (Push.RecordCount > 0u && TraceRtClosestHit(
+            SceneTlas, RtRecords, Push.RecordCount, Materials,
+            Push.CameraPosNear.xyz, dir, max(Push.CameraPosNear.w, 0.001), 10000.0,
+            RT_MASK_ALL, hitInfo, RAY_FLAG_NONE, false))
     {
-        uint recIdx = q.CommittedInstanceID() + q.CommittedGeometryIndex();
-        if (recIdx >= Push.RecordCount)
+        RtGeometryRecord rec = RtRecords[hitInfo.RecordIndex];
+        // Estimate primary-ray pixel footprint so distant normal maps pick the same mip level as the G-buffer.
+        float4 nextFar = mul(float4(ndc + float2(2.0 / float(Push.Width), 0.0), 0.5, 1.0), Push.InvViewProj);
+        float3 nextDir = normalize(nextFar.xyz / nextFar.w - nearP.xyz / nearP.w);
+        float coneWidth = length(nextDir - dir) * hitInfo.T;
+        RtHitSurface hit = FetchHitSurface(rec, hitInfo, Materials, coneWidth, true);
+        float3 worldN = hit.Normal;
+        if (!hitInfo.FrontFace && RtRecordHasFlag(rec, RT_FLAG_DOUBLE_SIDED))
+            worldN = -worldN;
+
+        if (Push.Mode == 2u)
         {
-            outRgb = float3(1.0, 0.0, 1.0);
+            float3 baseCol = GeometryKindPalette(RtRecordKind(rec));
+            float ndotl = saturate(dot(worldN, normalize(float3(0.45, 0.80, 0.35))));
+            outRgb = baseCol * (0.28 + 0.72 * ndotl);
         }
         else
         {
-            RtGeometryRecord rec = RtRecords[recIdx];
-            float3 worldPos;
-            float3 worldN = RtInterpolateHitNormal(
-                rec,
-                q.CommittedPrimitiveIndex(),
-                q.CommittedTriangleBarycentrics(),
-                q.CommittedObjectToWorld3x4(),
-                worldPos);
-
-            if (!q.CommittedTriangleFrontFace() && RtRecordHasFlag(rec, RT_FLAG_DOUBLE_SIDED))
-                worldN = -worldN;
-
-            if (Push.Mode == 2u)
-            {
-                float3 baseCol = GeometryKindPalette(RtRecordKind(rec));
-                float ndotl = saturate(dot(worldN, normalize(float3(0.45, 0.80, 0.35))));
-                outRgb = baseCol * (0.28 + 0.72 * ndotl);
-            }
-            else
-            {
-                // Encode world normal [-1, 1] -> [0, 1], linearized so ACES/sRGB tonemapping preserves RGB balance.
-                float3 enc = saturate(worldN * 0.5 + 0.5);
-                outRgb = pow(enc, 2.2);
-            }
+            // Encode world normal [-1, 1] -> [0, 1], linearized so sRGB output preserves RGB balance.
+            float3 enc = saturate(worldN * 0.5 + 0.5);
+            outRgb = pow(enc, 2.2);
         }
     }
     else

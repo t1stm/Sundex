@@ -204,4 +204,27 @@ public sealed class PhysicsWorldTests
         for (var step = 0; step < 300; step++) world.Step(1f / 60f);
         return bodies.ConvertAll(world.GetPosition);
     }
+
+    // Box3D takes 256 half edges, and a round hull of 64 corners has 372.
+    [Fact]
+    public void A_hull_with_too_many_edges_gets_a_simpler_one()
+    {
+        var points = new Vector3[64];
+        for (var i = 0; i < points.Length; i++)
+        {
+            var y = 1f - (2f * i + 1f) / points.Length;
+            var (sin, cos) = MathF.SinCos(2.3999632f * i);
+            points[i] = new Vector3(cos * MathF.Sqrt(1f - y * y), y, sin * MathF.Sqrt(1f - y * y));
+        }
+        using var hull = PhysicsHull.Create(points);
+        Assert.NotNull(hull);
+        using var world = new PhysicsWorld();
+        world.AddHull(world.CreateBody(BodyType.Static, Vector3d.Zero), hull, Vector3.One, new ShapeOptions());
+        foreach (var point in points)
+        {
+            Assert.True(world.CastRay((Vector3d)point * 3.0, point * -3f, out var hit));
+            Assert.InRange(hit.Point.Length, 0.8, 1.001);
+        }
+        Assert.Null(PhysicsHull.Create([.. points.Select(p => new Vector3(p.X, 0f, p.Z))]));
+    }
 }

@@ -461,7 +461,7 @@ internal sealed class ViewTransitionManager(UIContext context)
     {
         if (!element.Visible || element.IsExiting) return;
         if (NormalizeName(element.ViewTransitionName) is { } name) result.Add((name, element));
-        if (element is not Panel panel) return;
+        if (element is not Panel panel || element.IsSkipped) return;
         foreach (var child in panel.Children) CollectNamed(child, result);
     }
 

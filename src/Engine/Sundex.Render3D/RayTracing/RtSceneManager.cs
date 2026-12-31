@@ -68,7 +68,7 @@ public sealed class RtSceneManager : IDisposable
     public ulong MaxScratchBytesPerFrame { get; set; } = 8UL * 1024UL * 1024UL;
 
     /// <summary>Whether instances from <see cref="Scene3DData.TransparentScene" /> are also emitted into the TLAS.</summary>
-    public bool IncludeTransparentScene { get; set; }
+    public bool IncludeTransparentScene { get; set; } = true;
 
     public int InstanceCount { get; private set; }
     public int LightInstanceCount { get; private set; }
@@ -247,6 +247,9 @@ public sealed class RtSceneManager : IDisposable
             var matId = materialIndices[i];
             var rtFlags = RtGeometryFlags.None;
             var instFlags = GeometryInstanceFlags.None;
+            ref readonly var world = ref transforms[i];
+            if (Vector3.Dot(world.Row0.Xyz, Vector3.Cross(world.Row1.Xyz, world.Row2.Xyz)) < 0f)
+                instFlags |= GeometryInstanceFlags.TriangleFlipFacing;
             if ((int)matId < materials.Count)
             {
                 var alphaMode = materials[(int)matId].AlphaMode;
@@ -263,7 +266,7 @@ public sealed class RtSceneManager : IDisposable
             }
 
             var tlasInst = RtGeometryRecord.CreateTlasInstance(
-                in transforms[i],
+                in world,
                 blas.DeviceAddress,
                 customIndex: 0u,
                 mask: rayMask,

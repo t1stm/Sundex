@@ -74,19 +74,22 @@ float4 fragmentMain(RoadDepthVertex i) : SV_Target0
 
     if (isRoadway && (Info.Flags & DepthFlagCracks) == 0u && (i.Extra > 0.5 || i.EdgeX > 0.0))
     {
-        float sheenEligible = smoothstep(0.92, 0.65, rough);
-        if (sheenEligible > 0.001)
+        float scale = Frame.AmbientGround.w;
+        if (scale > 0.001)
         {
+            float sheenEligible = lerp(0.55, 1.0, smoothstep(0.98, 0.72, rough));
+            float s = min(scale, 1.5);
             float heightVal = t.Height != NoTexture
                 ? sxTextures[NonUniformResourceIndex(t.Height - 1u)].Sample(sxSamplers[RepeatSampler], uv).r
                 : (t.Color != NoTexture ? sxTextures[NonUniformResourceIndex(t.Color - 1u)].Sample(sxSamplers[RepeatSampler], uv).a : 0.5);
             float broad = surfacePerlinSlope(at * 0.17 + 3.1).x * 2.0 - 1.0;
             float medium = surfacePerlinSlope(at * 0.9 - 11.7).x * 2.0 - 1.0;
-            float damp = smoothstep(0.10, 0.72, broad * 0.62 + medium * 0.38);
-            float crown = smoothstep(0.38, 0.78, heightVal);
-            float polished = max(rough * lerp(0.70, 0.48, damp), 0.26);
-            rough = lerp(rough, polished, crown * sheenEligible);
-            rough = lerp(rough, min(rough + 0.12, 0.98), (1.0 - crown) * sheenEligible * 0.7);
+            float damp = smoothstep(0.0, 0.65, broad * 0.65 + medium * 0.35);
+            float crown = smoothstep(0.34, 0.76, heightVal);
+            float polished = max(rough * lerp(0.74, 0.42, damp), 0.24);
+            rough = lerp(rough, polished, crown * sheenEligible * s);
+            rough = lerp(rough, max(rough * 0.70, 0.30), damp * sheenEligible * 0.50 * s);
+            rough = lerp(rough, min(rough + 0.14, 0.98), (1.0 - crown) * sheenEligible * 0.75);
         }
     }
 

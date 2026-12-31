@@ -186,13 +186,16 @@ float roadHeightRelief(RoadTextures t, inout Place p, float3 toCamera, float3 su
 
 float roadCrownRoughness(float baseRough, float heightVal, float broad, float medium)
 {
-    float sheenEligible = smoothstep(0.92, 0.65, baseRough);
-    if (sheenEligible <= 0.001) return clamp(baseRough, 0.05, 1.0);
-    float damp = smoothstep(0.10, 0.72, broad * 0.62 + medium * 0.38);
-    float crown = smoothstep(0.38, 0.78, heightVal);
-    float polished = max(baseRough * lerp(0.70, 0.48, damp), 0.26);
-    float rough = lerp(baseRough, polished, crown * sheenEligible);
-    rough = lerp(rough, min(rough + 0.12, 0.98), (1.0 - crown) * sheenEligible * 0.7);
+    float scale = Frame.AmbientGround.w;
+    if (scale <= 0.001) return clamp(baseRough, 0.05, 1.0);
+    float sheenEligible = lerp(0.55, 1.0, smoothstep(0.98, 0.72, baseRough));
+    float s = min(scale, 1.5);
+    float damp = smoothstep(0.0, 0.65, broad * 0.65 + medium * 0.35);
+    float crown = smoothstep(0.34, 0.76, heightVal);
+    float polished = max(baseRough * lerp(0.74, 0.42, damp), 0.24);
+    float rough = lerp(baseRough, polished, crown * sheenEligible * s);
+    rough = lerp(rough, max(rough * 0.70, 0.30), damp * sheenEligible * 0.50 * s);
+    rough = lerp(rough, min(rough + 0.14, 0.98), (1.0 - crown) * sheenEligible * 0.75);
     return clamp(rough, 0.05, 1.0);
 }
 
@@ -552,6 +555,7 @@ Layer shadeSidewalk(Place p, float footprint)
     float joint = (1.0 - smoothstep(0.25, 0.55, l.Alpha)) * (0.4 + 0.6 * Info.Wear);
     l.Color = lerp(l.Color, lerp(float3(0.050, 0.046, 0.036), float3(0.036, 0.052, 0.020), smoothstep(0.0, 0.4, medium + broad)), joint * 0.6);
     l.Occlusion *= lerp(1.0, 0.72 + 0.28 * l.Alpha, 0.8);
+    l.Roughness = clamp(lerp(l.Roughness - 0.10 * smoothstep(0.0, 0.6, broad), 0.96, joint * 0.7), 0.25, 0.98);
     return l;
 }
 
@@ -643,9 +647,10 @@ Layer shadeCurb(Place p, float2 footprint)
     float joint = coverage(0.005 - abs(frac(p.At.y + 0.5) - 0.5), 0.010, footprint.y);
     l.Color *= 1.0 - 0.75 * joint;
     l.Occlusion *= 1.0 - 0.5 * joint;
-    // Splashed dirt low on the face.
+    // Splashed dirt low on the face; worn top edge shines slightly more than dusty lower face.
     float low = 1.0 - smoothstep(0.0, 0.07, p.At.x + 0.03 * medium);
     l.Color = lerp(l.Color, float3(0.16, 0.135, 0.10), low * 0.45);
+    l.Roughness = clamp(lerp(l.Roughness - 0.08 * (1.0 - joint), 0.96, max(low * 0.7, joint)), 0.25, 0.98);
     return l;
 }
 

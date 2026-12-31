@@ -17,6 +17,8 @@ internal sealed class GameView : SurfaceView, ISurfaceHolderCallback2
         _game = game;
         Focusable = true;
         FocusableInTouchMode = true;
+        // Android lays a pale highlight over a focused view after a key press, and here that is the whole game.
+        if (OperatingSystem.IsAndroidVersionAtLeast(26)) DefaultFocusHighlightEnabled = false;
         Holder!.AddCallback(this);
     }
 
@@ -42,9 +44,15 @@ internal sealed class GameView : SurfaceView, ISurfaceHolderCallback2
 
     public override WindowInsets? OnApplyWindowInsets(WindowInsets? insets)
     {
-        if (OperatingSystem.IsAndroidVersionAtLeast(28) && insets?.DisplayCutout is { } cutout)
-            _game.SetSafeArea(cutout.SafeInsetLeft, cutout.SafeInsetTop, cutout.SafeInsetRight, cutout.SafeInsetBottom);
-        else _game.SetSafeArea(0, 0, 0, 0);
+        if (OperatingSystem.IsAndroidVersionAtLeast(30) && insets is not null)
+        {
+            // Bars that are hidden take no room.
+            var area = insets.GetInsets(WindowInsets.Type.SystemBars() | WindowInsets.Type.DisplayCutout());
+            _game.SetSafeArea(area.Left, area.Top, area.Right, area.Bottom, insets.GetInsets(WindowInsets.Type.Ime()).Bottom);
+        }
+        else if (OperatingSystem.IsAndroidVersionAtLeast(28) && insets?.DisplayCutout is { } cutout)
+            _game.SetSafeArea(cutout.SafeInsetLeft, cutout.SafeInsetTop, cutout.SafeInsetRight, cutout.SafeInsetBottom, 0);
+        else _game.SetSafeArea(0, 0, 0, 0, 0);
         return base.OnApplyWindowInsets(insets);
     }
 

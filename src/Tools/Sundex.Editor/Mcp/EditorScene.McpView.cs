@@ -25,7 +25,7 @@ public sealed partial class EditorScene
     private const float FarJump = 60f; // metres that the ground around the camera has to load again for
 
     private sealed record Shot(PerspectiveCamera Camera, ShadingView Mode, bool IsMap, Action<DebugDraw3D>? Lines, bool IsPng,
-        TaskCompletionSource<(byte[] Bytes, bool Settled)> Done, AgentCall? For);
+        TaskCompletionSource<(byte[] Bytes, bool Settled)> Done, AgentCall? For, float Exposure = 0f);
 
     private readonly Queue<Shot> _shots = new();
     private LevelView? _shotView;
@@ -89,7 +89,7 @@ public sealed partial class EditorScene
             var done = false;
             try
             {
-                _shotView.Render(commands, shot.Camera, _shotTarget, 1f / 60f, renderer => Tune(renderer, shot));
+                _shotView.Render(commands, shot.Camera, _shotTarget, 1f / 60f, renderer => Tune(renderer, shot), shot.Exposure);
                 _shotFrames++;
                 _shotCalmFrames = Streaming.Pending == 0 && _shotView.Renderer.IsRtSettled ? _shotCalmFrames + 1 : 0;
                 var seconds = Stopwatch.GetElapsedTime(_shotStarted).TotalSeconds;
@@ -161,6 +161,7 @@ public sealed partial class EditorScene
             int width = 1280, int height = 720,
             [Description("Lit, or to check surfaces: Albedo, Normals, Roughness")] ShadingView mode = ShadingView.Lit,
             [Description("PNG instead of JPEG")] bool png = false,
+            [Description("Stops brighter (or darker, below 0) than the eye would see it, -8 to 8. 2 to 4 shows dark rooms.")] float exposure = 0f,
             CancellationToken cancelled = default)
         {
             var what = await scene.OnMainThread(() =>
@@ -193,7 +194,7 @@ public sealed partial class EditorScene
                     camera.UpdateMatrix();
                 }
                 var note = $"Camera at [{at.X:0.#}, {at.Y:0.#}, {at.Z:0.#}], {at.Y - ground:0.#} m above the ground." + (at.Y < ground ? " It's under the ground!" : "");
-                return (Shot: Queue(camera, mode, false, null, png), Note: note);
+                return (Shot: Queue(camera, mode, false, null, png, Math.Clamp(exposure, -8f, 8f)), Note: note);
             });
             return await Taken(what.Shot, what.Note, png, cancelled);
         }
@@ -223,15 +224,17 @@ public sealed partial class EditorScene
             return await Taken(what.Shot, what.Note, false, cancelled);
         }
 
-        [McpServerTool(ReadOnly = true), Description("What a ray from one place towards another hits first: ground or an object, where, and how far. For sight lines, and for heights of roofs and floors: aim straight down.")]
-        public Task<string> raycast(float[] from, float[] to) => Do(() =>
+        [McpServerTool(ReadOnly = true), Description("What lies between one place and another: the first ground or object that a ray hits on the way, where, and how far. For sight lines, and for heights of roofs and floors: aim straight down.")]
+        public Task<string> raycast(float[] from, float[] to, [Description("Go on past 'to', which then only gives the direction")] bool beyond = false) => Do(() =>
         {
             var (origin, end) = (ToVector3(from, "from"), ToVector3(to, "to"));
             if (origin == end) throw new ArgumentException("'from' and 'to' are the same place.");
             var direction = Vector3.Normalize(end - origin);
-            var hitsObject = scene._picker.Pick(scene._runtime, origin, direction, null, out var hit);
+            var reach = beyond ? float.PositiveInfinity : (end - origin).Length;
+            var hitsObject = scene._picker.Pick(scene._runtime, origin, direction, null, out var hit) && hit.Distance <= reach;
             var hitsGround = EditorCamera.RayMarchTerrain(scene._runtime.World, origin, direction, out var ground);
             var distance = (ground - origin).Length;
+            hitsGround &= distance <= reach;
             if (hitsObject && (!hitsGround || hit.Distance < distance))
                 return new { hits = "object", id = (Guid?)hit.Id, name = scene._runtime.FindObject(hit.Id)?.Data.Name, point = (float[])[hit.Point.X, hit.Point.Y, hit.Point.Z], hit.Distance };
             return hitsGround
@@ -260,11 +263,11 @@ public sealed partial class EditorScene
             return new Vector3(x, ground + above, z);
         }
 
-        private Task<(byte[] Bytes, bool Settled)> Queue(PerspectiveCamera camera, ShadingView mode, bool isMap, Action<DebugDraw3D>? lines, bool png)
+        private Task<(byte[] Bytes, bool Settled)> Queue(PerspectiveCamera camera, ShadingView mode, bool isMap, Action<DebugDraw3D>? lines, bool png, float exposure = 0f)
         {
             if (scene._shots.Count >= 32) throw new InvalidOperationException("Too many screenshots are waiting. Try again in a while.");
             var done = new TaskCompletionSource<(byte[] Bytes, bool Settled)>(TaskCreationOptions.RunContinuationsAsynchronously);
-            scene._shots.Enqueue(new Shot(camera, mode, isMap, lines, png, done, scene._acting));
+            scene._shots.Enqueue(new Shot(camera, mode, isMap, lines, png, done, scene._acting, exposure));
             if (scene._acting is { } call) call.Places = [new AgentPlace(PlaceShape.Camera, camera.Position, camera.Position) { Camera = camera, Mode = mode }];
             return done.Task;
         }

@@ -64,6 +64,26 @@ public interface IGameHost
     /// </summary>
     Vector4 SafeArea => Vector4.Zero;
 
+    /// <summary>How much of the window's bottom the on-screen keyboard covers, in logical pixels.</summary>
+    float KeyboardHeight => 0;
+
+    /// <summary>
+    ///     Skips drawing and waits for events when nothing is moving or waiting to run. Games that redraw every frame leave
+    ///     it off. UI apps turn it on and set <see cref="Busy" />.
+    /// </summary>
+    bool RenderOnDemand
+    {
+        get => false;
+        set { }
+    }
+
+    /// <summary>Returns true while the scene still needs frames, such as while a <c>UIContext.IsBusy</c>.</summary>
+    Func<bool>? Busy
+    {
+        get => null;
+        set { }
+    }
+
     /// <summary>Shows or hides the on-screen keyboard, where the system has one.</summary>
     void ShowKeyboard(bool show) { }
 }

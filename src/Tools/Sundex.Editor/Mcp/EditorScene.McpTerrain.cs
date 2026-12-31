@@ -103,37 +103,55 @@ public sealed partial class EditorScene
             scene.ApplyRampWithSplines(ToVector3(start, "start"), ToVector3(end, "end"), halfWidth, strength, BrushFalloff.Smooth, hardness) is { } command
                 ? new { edit = Commit("Sculpt ramp", [command]) } : throw new ArgumentException("The ramp changes nothing."));
 
-        [McpServerTool, Description("Paints ground materials, any number of edits in order. Grass and trees grow by the material: paint 'Forest floor' for woods, 'Grass' for meadow, 'Dirt' for bare soil. Patches ('patchSize') make it look natural. It also covers squares and painted paths there: name them in 'except'.")]
+        [McpServerTool, Description("Paints ground materials, any number of edits in order. Grass and trees grow by the material: paint 'Forest floor' for woods, 'Grass' for meadow, 'Dirt' for bare soil. Patches ('patchSize') make it look natural. It also covers squares and painted paths there: name them in 'except'. Gives for each edit how many square metres show the material now ('painted') and how many 'onlyOn' or 'except' left alone ('kept').")]
         public Task<string> paint(PaintEdit[] edits) => Do(() =>
         {
             var brush = new TerrainBrush();
             brush.BeginStroke("Paint ground", 0f);
-            foreach (var edit in edits)
+            var materials = edits.Select(edit =>
             {
+                Checked(edit);
                 var material = MaterialNamed(edit.Material);
-                if (!material.Paintable) throw new ArgumentException($"'{material.Name}' can't be painted on the ground.");
-                var (min, max) = Checked(edit);
-                var (only, except) = (edit.OnlyOn?.Select(m => MaterialNamed(m).Id).ToArray(), edit.Except?.Select(m => MaterialNamed(m).Id).ToArray());
-                EachSample(min, max, (x, z) =>
-                {
-                    var weight = edit.WeightAt(new Vector2(x, z)) * edit.Strength;
-                    if (weight <= 0.002f) return;
-                    if (only is not null || except is not null)
-                    {
-                        var there = scene._runtime.QuerySurface(x, z).MaterialId;
-                        if (only?.Contains(there) == false || except?.Contains(there) == true) return;
-                    }
-                    if (edit.PatchSize > 0f)
-                    {
-                        // The noise is mostly between 0.2 and 0.8.
-                        var at = 0.8f - 0.6f * Math.Clamp(edit.PatchCoverage, 0f, 1f);
-                        weight *= Smooth((Noise(x / edit.PatchSize, z / edit.PatchSize) - at) / 0.12f + 0.5f);
-                    }
-                    brush.PaintSample(Level, x, z, material.Id, weight);
-                });
-            }
-            return new { edit = Commit("Paint ground", brush.EndStroke(Level) is { } command ? [command] : []) };
+                return material.Paintable ? (material.Id, Ids(edit.OnlyOn), Ids(edit.Except)) : throw new ArgumentException($"'{material.Name}' can't be painted on the ground.");
+            }).ToArray();
+            var done = edits.Zip(materials, (edit, m) => Paint(brush, scene._runtime.World, Level, edit, m.Id, m.Item2, m.Item3)).Select(d => new { d.Painted, d.Kept }).ToArray();
+            return new { edit = Commit("Paint ground", brush.EndStroke(Level) is { } command ? [command] : []), edits = done };
+
+            byte[]? Ids(string[]? names) => names?.Select(m => MaterialNamed(m).Id).ToArray();
         });
+
+        /// <summary>Paints one edit inside a stroke: how many samples show the material after it, and how many it had to leave as they are.</summary>
+        internal static (int Painted, int Kept) Paint(TerrainBrush brush, World world, Level level, PaintEdit edit, byte material, byte[]? only, byte[]? except)
+        {
+            // What the edits before painted counts too.
+            if (only is not null || except is not null) brush.FlushFrame(level);
+            var (min, max) = edit.Bounds();
+            var (painted, kept) = (0, 0);
+            EachSample(min, max, (x, z) =>
+            {
+                var weight = edit.WeightAt(new Vector2(x, z)) * edit.Strength;
+                if (weight <= 0.002f) return;
+                if (only is not null || except is not null)
+                {
+                    var there = world.QuerySurface(x, z).MaterialId;
+                    if (only?.Contains(there) == false || except?.Contains(there) == true)
+                    {
+                        kept++;
+                        return;
+                    }
+                }
+                if (edit.PatchSize > 0f)
+                {
+                    // The noise is mostly between 0.2 and 0.8.
+                    var at = 0.8f - 0.6f * Math.Clamp(edit.PatchCoverage, 0f, 1f);
+                    weight *= Smooth((Noise(x / edit.PatchSize, z / edit.PatchSize) - at) / 0.12f + 0.5f);
+                }
+                if (!brush.PaintSample(level, x, z, material, weight)) return;
+                var (matA, matB, blendB, cover) = LevelChunk.UnpackSurface(brush.Read(level, x, z).Surface);
+                if (cover >= 128 && (blendB >= 128 ? matB : matA) == material) painted++;
+            });
+            return (painted, kept);
+        }
 
         [McpServerTool, Description("Paints by slope, altitude and curvature, such as rock on steep ground, around a place or over a whole level with fixed bounds. Rules apply in order: {material, minSlopeDeg, maxSlopeDeg, minAltitude, maxAltitude, minCurvature, maxCurvature, noiseScale, noiseThreshold, strength, feather}.")]
         public Task<string> auto_paint(Dictionary<string, JsonElement>[] rules, float[]? center = null, float radius = 0f) => Do(() =>

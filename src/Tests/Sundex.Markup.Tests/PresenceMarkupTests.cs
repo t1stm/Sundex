@@ -60,6 +60,37 @@ public class PresenceMarkupTests
     }
 
     [Fact]
+    public void WhatIsNestedInAnExitingBranchLeavesWithIt()
+    {
+        using var scope = Scope.Root();
+        var context = new TestUIContext();
+        var root = new FlexPanel(context) { Width = 200, Height = 200 };
+        root.DrawTo(context);
+
+        var open = State(true);
+        Panel? outer = null, inner = null;
+        scope.Run(() => MarkupRuntime.If(root, () => open.Value ? 0 : -1, false, region =>
+        {
+            outer = new FlexPanel(context) { Width = 100, Height = 40, Out = PresenceTransition.Parse("fade 120ms linear") };
+            region.AddChild(outer);
+            MarkupRuntime.If(outer, () => 0, false, nested =>
+            {
+                inner = new Panel(context) { Width = 10, Height = 10 };
+                nested.AddChild(inner);
+            });
+        }));
+
+        open.Value = false;
+        Run(40);
+        Assert.False(outer!.IsDisposed);
+        Assert.False(inner!.IsDisposed);
+
+        Run(120);
+        Assert.True(outer.IsDisposed);
+        Assert.True(inner.IsDisposed);
+    }
+
+    [Fact]
     public void EachRowPlaysEnterAndKeepsRemovedRowUntilExitFinishes()
     {
         using var scope = Scope.Root();

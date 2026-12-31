@@ -15,8 +15,9 @@ public sealed partial class ReferenceRenderer3D
     public bool ScreenSpaceReflections { get; set; }
 
     /// <summary>
-    ///     Makes surfaces reflect the sky above them, sharp or blurred by their roughness, instead of one ambient color. Does
-    ///     nothing with ray-traced lighting, without <see cref="Atmosphere" /> or with <see cref="SimpleShading" />.
+    ///     Makes surfaces reflect the sky above them, sharp or blurred by their roughness, instead of one ambient color.
+    ///     Also serves as the directional rough-specular fallback when ray-traced lighting is active. Does nothing without
+    ///     <see cref="Atmosphere" /> or with <see cref="SimpleShading" />.
     /// </summary>
     public bool SkyReflections { get; set; }
 
@@ -49,7 +50,7 @@ public sealed partial class ReferenceRenderer3D
     private ComputePipeline? _ssrDepthPipeline, _ssr, _skyReflectionPipeline;
 
     private bool SsrActive => ScreenSpaceReflections && _ssgiActive;
-    private bool SkyReflectionsActive => SkyReflections && Atmosphere.Enabled && !SimpleShading && !RtCacheActive && !RtOverridesHdr;
+    private bool SkyReflectionsActive => SkyReflections && Atmosphere.Enabled && !SimpleShading && !RtOverridesHdr;
 
     /// <summary>The size of the depth pyramid's first mip: half of the picture, up to where all of its mips halve exactly.</summary>
     internal static Vector2i SsrPyramidSize(int width, int height)

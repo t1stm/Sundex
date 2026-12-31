@@ -60,24 +60,25 @@ public static class MarkupRuntime
         {
             // The effect reruns only when the computed's answer changes, and each run's own scope
             // is what the branch is built in. Each branch lives in its own holder so an exiting
-            // branch can stay drawn and inert while its replacement enters.
+            // branch can stay drawn and inert while its replacement enters. When the scope around
+            // it ends instead, the branch stays where it is: whatever holds it is going, and takes
+            // it along when its own exit is over.
+            Region? holder = null;
             Rx.Effect(() =>
             {
                 var index = picked.Value;
-                Region? holder = null;
-                Rx.OnCleanup(() =>
+                if (holder is { } leaving)
                 {
-                    if (holder == null) return;
-                    var leaving = holder;
+                    holder = null;
                     leaving.Leave(() =>
                     {
                         if (!leaving.IsDisposed) leaving.Dispose();
                     });
-                });
+                }
+
                 if (index < 0 || index >= branches.Length) return;
-                holder = new Region(parent.Context);
-                region.AddChild(holder);
-                var current = holder;
+                var current = holder = new Region(parent.Context);
+                region.AddChild(current);
                 Rx.Untrack(() =>
                 {
                     branches[index](current);

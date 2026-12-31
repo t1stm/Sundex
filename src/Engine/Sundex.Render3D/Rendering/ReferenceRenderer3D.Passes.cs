@@ -261,6 +261,7 @@ public sealed partial class ReferenceRenderer3D
         cmd.SetAccelerationStructure(0, res.GetAccelerationStructure(_hRtTlas));
         cmd.SetStorageBuffer(1, res.GetBuffer(_hRtRecords), writable: false);
         cmd.SetStorageTexture(2, dst);
+        cmd.SetStorageBuffer(3, _scene.Materials.Buffer, writable: false);
         cmd.PushConstants(new RtDebugPush
         {
             InvViewProj = _invViewProj,

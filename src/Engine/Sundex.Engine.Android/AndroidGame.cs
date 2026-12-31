@@ -43,7 +43,10 @@ internal sealed partial class AndroidGame : IGameHost
     private readonly object _state = new();
     private nint _wantedWindow, _usedWindow;
     private Vector2i _wantedSize;
-    private bool _isActive, _isStopping, _wasActive;
+    private bool _isActive, _isStopping, _wasActive, _runsInBackground;
+
+    /// <summary>Something happened that an app resting between frames has to see. Guarded by _state.</summary>
+    private bool _woken;
 
     private KeySet _held, _pressed, _released;
     private uint _gamepadButtons, _previousGamepadButtons;
@@ -53,6 +56,13 @@ internal sealed partial class AndroidGame : IGameHost
 
     /// <summary>The first scene builds in the first frame, and the next ones have it on the screen.</summary>
     private const int LoadingFrames = 4;
+
+    /// <summary>What an update changed can take a frame or two to settle, such as a layout that asks for another.</summary>
+    private const int QuietFramesBeforeRest = 3;
+
+    // The game's thread only.
+    private bool _rests;
+    private int _quietFrames;
 
     private int _frame, _loggedFrames;
     private double _loggedTime, _worstFrame;
@@ -107,6 +117,9 @@ internal sealed partial class AndroidGame : IGameHost
     public MouseCursor Cursor { get; set; } = MouseCursor.Default;
     public bool HasTouchScreen => true;
     public Vector4 SafeArea { get; private set; }
+    public float KeyboardHeight { get; private set; }
+    public bool RenderOnDemand { get; set; }
+    public Func<bool>? Busy { get; set; }
 
     public string ClipboardString
     {
@@ -145,6 +158,32 @@ internal sealed partial class AndroidGame : IGameHost
         if (!isActive) _touch.CancelAll();
     }
 
+    /// <summary>Whether the game updates, without drawing, while the app is off the screen.</summary>
+    public void SetRunsInBackground(bool runs)
+    {
+        lock (_state)
+        {
+            _runsInBackground = runs;
+            Monitor.PulseAll(_state);
+        }
+    }
+
+    private void Wake()
+    {
+        lock (_state)
+        {
+            if (_woken) return;
+            _woken = true;
+            Monitor.PulseAll(_state);
+        }
+    }
+
+    private void Enqueue(Action<GameRuntime> action)
+    {
+        _events.Enqueue(action);
+        Wake();
+    }
+
     /// <summary>Gives the game a surface or takes it away, and waits until the game has let go of the last one.</summary>
     public void SetSurface(Surface? surface, int width, int height)
     {
@@ -162,12 +201,13 @@ internal sealed partial class AndroidGame : IGameHost
         }
     }
 
-    public void SetSafeArea(int left, int top, int right, int bottom) =>
-        _events.Enqueue(runtime =>
+    public void SetSafeArea(int left, int top, int right, int bottom, int keyboard) =>
+        Enqueue(runtime =>
         {
             var area = new Vector4(left, top, right, bottom) / _density;
-            if (area == SafeArea) return;
+            if (area == SafeArea && keyboard / _density == KeyboardHeight) return;
             SafeArea = area;
+            KeyboardHeight = keyboard / _density;
             runtime.Resize(FramebufferSize);
         });
 
@@ -200,6 +240,7 @@ internal sealed partial class AndroidGame : IGameHost
                 _touch.CancelAll();
                 break;
         }
+        Wake();
         return true;
 
         Vector2 Position(int pointer) => new Vector2(e.GetX(pointer), e.GetY(pointer)) / _density;
@@ -213,7 +254,7 @@ internal sealed partial class AndroidGame : IGameHost
         var isDown = e.Action == KeyEventActions.Down;
         if (e.Source.HasFlag(InputSourceType.Gamepad) && AndroidKeys.ToGamepadButton(e.KeyCode) is { } button)
         {
-            _events.Enqueue(_ =>
+            Enqueue(_ =>
             {
                 _hasGamepad = true;
                 _gamepadButtons = isDown ? _gamepadButtons | 1u << button : _gamepadButtons & ~(1u << button);
@@ -225,7 +266,7 @@ internal sealed partial class AndroidGame : IGameHost
         if (key == Keys.Unknown) return false;
         // Android reuses the event once this returns.
         var (modifiers, scanCode, isRepeat, typed) = (Modifiers(e.MetaState), e.ScanCode, e.RepeatCount > 0, isDown ? e.UnicodeChar : 0);
-        _events.Enqueue(runtime =>
+        Enqueue(runtime =>
         {
             if (!isDown)
             {
@@ -241,7 +282,7 @@ internal sealed partial class AndroidGame : IGameHost
         return true;
     }
 
-    public void OnText(string text) => _events.Enqueue(runtime =>
+    public void OnText(string text) => Enqueue(runtime =>
     {
         foreach (var rune in text.EnumerateRunes())
             if (rune.Value == '\n') Tap(runtime, Keys.Enter);
@@ -249,9 +290,9 @@ internal sealed partial class AndroidGame : IGameHost
     });
 
     /// <summary>Back leaves menus as Escape does.</summary>
-    public void OnBack() => _events.Enqueue(runtime => Tap(runtime, Keys.Escape));
+    public void OnBack() => Enqueue(runtime => Tap(runtime, Keys.Escape));
 
-    public void OnBackspace() => _events.Enqueue(runtime => Tap(runtime, Keys.Backspace));
+    public void OnBackspace() => Enqueue(runtime => Tap(runtime, Keys.Backspace));
 
     public bool OnMotion(MotionEvent e)
     {
@@ -262,7 +303,7 @@ internal sealed partial class AndroidGame : IGameHost
         var leftTrigger = Math.Max(e.GetAxisValue(Axis.Ltrigger), e.GetAxisValue(Axis.Brake));
         var rightTrigger = Math.Max(e.GetAxisValue(Axis.Rtrigger), e.GetAxisValue(Axis.Gas));
         var (hatX, hatY) = (e.GetAxisValue(Axis.HatX), e.GetAxisValue(Axis.HatY));
-        _events.Enqueue(_ =>
+        Enqueue(_ =>
         {
             _hasGamepad = true;
             (_leftStick, _rightStick, _leftTrigger, _rightTrigger) = (left, right, leftTrigger, rightTrigger);
@@ -351,7 +392,17 @@ internal sealed partial class AndroidGame : IGameHost
                 (window, size, isActive) = (_wantedWindow, _wantedSize, _isActive);
                 if (window == _usedWindow && size == _window.FramebufferSize && isActive == _wasActive && (!isActive || window == 0))
                 {
+                    if (_runsInBackground && _runtime is not null)
+                    {
+                        RestUntilDue();
+                        return !_isStopping;
+                    }
                     Monitor.Wait(_state);
+                    continue;
+                }
+                if (isActive && _rests)
+                {
+                    RestUntilDue();
                     continue;
                 }
                 // The activity's thread frees a window that isn't in use, so it's in use from here on. The last one goes first.
@@ -375,6 +426,28 @@ internal sealed partial class AndroidGame : IGameHost
         }
     }
 
+    // Waits for the next timer, input or posted work. The caller holds _state.
+    private void RestUntilDue()
+    {
+        _rests = false;
+        if (!_woken && Frame.PostedCount == 0 && !_runtime!.HasEnqueued)
+        {
+            var wait = Frame.NextDue - Frame.Now;
+            if (double.IsPositiveInfinity(wait)) Monitor.Wait(_state);
+            else if (wait > 0) Monitor.Wait(_state, Math.Clamp((int)Math.Ceiling(wait), 1, int.MaxValue));
+        }
+        _woken = false;
+    }
+
+    // As Game.UpdateDemandState: an app that draws on demand rests once a few frames had nothing to show.
+    private void UpdateDemandState(bool hadInput)
+    {
+        var active = hadInput || Frame.LastPumpActive || Frame.TickerCount > 0 || Frame.PostedCount > 0 || Rx.PendingCount > 0 ||
+                     _runtime!.LastUpdateDequeued || _runtime.HasEnqueued || Busy?.Invoke() == true;
+        _quietFrames = active ? 0 : _quietFrames + 1;
+        _rests = RenderOnDemand && _quietFrames >= QuietFramesBeforeRest;
+    }
+
     private void UseSurface(nint window, Vector2i size)
     {
         _window.SetNativeWindow(window, size);
@@ -395,7 +468,7 @@ internal sealed partial class AndroidGame : IGameHost
 
     private void CreateRuntime()
     {
-        var backend = new VulkanBackend(DeviceRequirements.Renderer3D);
+        var backend = new VulkanBackend(_activity.Requirements);
         if (!backend.Probe(_window, out var reason)) throw new PlatformNotSupportedException(reason);
         _device = backend.CreateDevice(_window, _logger);
         _runtime = new GameRuntime(_logger, _assemblies, _device, this);
@@ -405,6 +478,7 @@ internal sealed partial class AndroidGame : IGameHost
         foreach (var (name, value) in SundexEnvironment.Set) _logger.Information("{Variable}={Value}", name, value);
         foreach (var warning in SundexEnvironment.Warnings) _logger.Warning("{Warning}", warning);
         _runtime.Initialize();
+        Frame.Wake = Wake;
         _start(_runtime);
     }
 
@@ -425,13 +499,18 @@ internal sealed partial class AndroidGame : IGameHost
     private void DrawFrame(GameRuntime runtime, double delta)
     {
         (_pressed, _released) = (default, default);
+        var hadInput = !_events.IsEmpty;
         while (_events.TryDequeue(out var action)) action(runtime);
 
         var touch = _touch.Next();
+        hadInput |= !touch.IsEmpty || !_held.IsEmpty || !_released.IsEmpty;
         var gamepad = new GamepadInput(new GamepadSlot(_hasGamepad, _gamepadButtons, _previousGamepadButtons, _leftStick, _rightStick,
             _leftTrigger, _rightTrigger), default, default, default);
         _previousGamepadButtons = _gamepadButtons;
         runtime.Update(delta, _touch.Pointer, new KeyboardInput(_held, _pressed, _released), gamepad, touch);
+        UpdateDemandState(hadInput);
+        // Off the screen there is nothing to draw on.
+        if (_usedWindow == 0 || !_wasActive || _rests) return;
         runtime.Render(delta);
     }
 

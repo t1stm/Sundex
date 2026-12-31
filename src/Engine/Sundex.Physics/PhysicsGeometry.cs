@@ -9,8 +9,40 @@ public sealed unsafe class PhysicsHull : IDisposable
 
     internal nint Handle { get; private set; }
 
-    /// <summary>The hull of <paramref name="points" />, or null when they're too few, flat, or too thin to make one.</summary>
-    public static PhysicsHull? Create(ReadOnlySpan<Vector3> points)
+    // Box3D takes 256 half edges, which a hull of so many corners can't go over.
+    private const int MostCorners = 44;
+
+    /// <summary>
+    ///     The hull of <paramref name="points" />, or null when they're too few, flat, or too thin to make one. A hull with
+    ///     more edges than Box3D takes gets a simpler one from its farthest points.
+    /// </summary>
+    public static PhysicsHull? Create(ReadOnlySpan<Vector3> points) =>
+        CreateExact(points) ?? (points.Length > MostCorners ? CreateExact(Farthest(points, MostCorners)) : null);
+
+    // Each is the one farthest from those before it, so they're spread over the whole shape.
+    private static Vector3[] Farthest(ReadOnlySpan<Vector3> points, int count)
+    {
+        var center = Vector3.Zero;
+        foreach (var point in points) center += point / points.Length;
+        var picked = new Vector3[count];
+        var distances = new float[points.Length];
+        Array.Fill(distances, float.PositiveInfinity);
+        var next = 0;
+        for (var i = 1; i < points.Length; i++)
+            if ((points[i] - center).LengthSquared > (points[next] - center).LengthSquared) next = i;
+        for (var n = 0; n < count; n++)
+        {
+            var last = picked[n] = points[next];
+            for (var i = 0; i < points.Length; i++)
+            {
+                distances[i] = MathF.Min(distances[i], (points[i] - last).LengthSquared);
+                if (distances[i] > distances[next]) next = i;
+            }
+        }
+        return picked;
+    }
+
+    private static PhysicsHull? CreateExact(ReadOnlySpan<Vector3> points)
     {
         fixed (Vector3* p = points)
         {

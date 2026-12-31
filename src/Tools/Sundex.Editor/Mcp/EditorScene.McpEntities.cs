@@ -47,24 +47,43 @@ public sealed partial class EditorScene
             int limit = 50, int offset = 0, bool full = false) => Do(() =>
         {
             var of = EntityKind.Named(kind);
-            var found = new List<(object Item, float Distance)>();
-            Vector2? center = near is null ? null : ToVector2(near, nameof(near));
-            foreach (var item in of.All(Level))
-            {
-                if (name is not null && !NameOf(item).Contains(name, StringComparison.OrdinalIgnoreCase)) continue;
-                if (tag is not null && !TagsOf(item).Contains(tag, StringComparer.OrdinalIgnoreCase)) continue;
-                if (mesh is not null && item is LevelObject o && !o.Mesh.Contains(mesh, StringComparison.OrdinalIgnoreCase)) continue;
-                if (parentId is not null && (item as LevelObject)?.ParentId?.ToString() != parentId) continue;
-                var distance = center is { } at ? DistanceTo(item, at) : 0f;
-                if (distance <= radius) found.Add((item, distance));
-            }
-            if (center is not null) found.Sort((a, b) => a.Distance.CompareTo(b.Distance));
+            var found = Matching(of, new EntityFilter { Name = name, Tag = tag, Mesh = mesh, Near = near, Radius = radius, ParentId = parentId });
             return new
             {
                 total = found.Count,
                 items = found.Skip(offset).Take(Math.Clamp(limit, 1, 1000)).Select(f => full ? McpJson.ToNode(f.Item) : Brief(of, f.Item))
             };
         });
+
+        /// <summary>Which entities of a kind to take. Everything that's given has to fit.</summary>
+        internal sealed class EntityFilter
+        {
+            [Description("Only those whose name contains this")] public string? Name { get; set; }
+            public string? Tag { get; set; }
+            [Description("Only objects whose mesh path contains this")] public string? Mesh { get; set; }
+            [Description("[x, z] to look around")] public float[]? Near { get; set; }
+            public float Radius { get; set; } = 1e6f;
+            public string? ParentId { get; set; }
+
+            public bool IsEmpty => Name is null && Tag is null && Mesh is null && Near is null && ParentId is null;
+        }
+
+        private List<(object Item, float Distance)> Matching(EntityKind of, EntityFilter filter)
+        {
+            var found = new List<(object Item, float Distance)>();
+            Vector2? center = filter.Near is null ? null : ToVector2(filter.Near, "near");
+            foreach (var item in of.All(Level))
+            {
+                if (filter.Name is not null && !NameOf(item).Contains(filter.Name, StringComparison.OrdinalIgnoreCase)) continue;
+                if (filter.Tag is not null && !TagsOf(item).Contains(filter.Tag, StringComparer.OrdinalIgnoreCase)) continue;
+                if (filter.Mesh is not null && item is LevelObject o && !o.Mesh.Contains(filter.Mesh, StringComparison.OrdinalIgnoreCase)) continue;
+                if (filter.ParentId is not null && (item as LevelObject)?.ParentId?.ToString() != filter.ParentId) continue;
+                var distance = center is { } at ? DistanceTo(item, at) : 0f;
+                if (distance <= filter.Radius) found.Add((item, distance));
+            }
+            if (center is not null) found.Sort((a, b) => a.Distance.CompareTo(b.Distance));
+            return found;
+        }
 
         [McpServerTool(ReadOnly = true), Description("All fields of entities by id, of any kind.")]
         public Task<string> get_entities(string[] ids) => Do(() => ids.Select(id =>
@@ -101,31 +120,44 @@ public sealed partial class EditorScene
             };
         });
 
-        [McpServerTool, Description("Changes entities by id. Each item has the 'id' and the fields to change; null clears one. Children move along with an object. Works for all kinds, splines included (then 'points' is the whole list of {position, tangentIn, tangentOut}).")]
-        public Task<string> update_entities(Dictionary<string, JsonElement>[] items) => Do(() =>
+        [McpServerTool, Description("Changes entities by id. Each item has the 'id' and the fields to change; null clears one. Children move along with an object. Works for all kinds, splines included (then 'points' is the whole list of {position, tangentIn, tangentOut}). To change many the same way give 'where' and 'set' instead of items: {\"where\":{\"mesh\":\"barrel_01\"},\"set\":{\"collider\":\"Convex\",\"static\":false}}.")]
+        public Task<string> update_entities(Dictionary<string, JsonElement>[]? items = null,
+            [Description("Instead of items: which ones to change. All that's given has to fit.")] EntityFilter? where = null,
+            [Description("With 'where': the fields to change on each")] Dictionary<string, JsonElement>? set = null,
+            [Description("With 'where': the kind of entity")] string kind = "object") => Do(() =>
         {
+            if (where is null != set is null || where is null == items is null) throw new ArgumentException("Give 'items', or 'where' and 'set'.");
+            if (where is not null)
+            {
+                if (where.IsEmpty) throw new ArgumentException("'where' needs a name, tag, mesh, near or parentId.");
+                if (set!.Keys.Any(k => k.Equals("id", StringComparison.OrdinalIgnoreCase))) throw new ArgumentException("'set' can't change ids.");
+                var of = EntityKind.Named(kind);
+                items = [.. Matching(of, where).Select(m => new Dictionary<string, JsonElement>(set) { ["id"] = JsonSerializer.SerializeToElement(of.IdOf(m.Item)) })];
+                if (items.Length == 0) throw new ArgumentException($"No {of.Name} fits 'where'.");
+            }
+
             // Everything is read before anything changes, so a mistake in one item changes nothing.
             var changes = new List<(EntityKind Kind, object Before, object After)>();
-            foreach (var (item, i) in Items(items).Select((item, i) => (item, i)))
+            foreach (var (item, i) in Items(items!).Select((item, i) => (item, i)))
             {
                 var key = item.FirstOrDefault(p => p.Key.Equals("id", StringComparison.OrdinalIgnoreCase)).Key ?? throw new ArgumentException($"Item {i} has no 'id'.");
-                var (kind, before) = Find(item[key]!.ToString());
+                var (its, before) = Find(item[key]!.ToString());
                 item.Remove(key);
-                changes.Add((kind, before, Checked(kind, i, () => McpJson.Patched(before, kind.Type, Placed(item, before)))));
+                changes.Add((its, before, Checked(its, i, () => McpJson.Patched(before, its.Type, Placed(item, before)))));
             }
 
             var steps = new List<IUndoCommand>();
             var command = new EntitiesCommand(scene._runtime, $"Edit {(changes.Count > 0 ? changes[0].Kind.Counted(changes.Count) : "")}", Stale);
             var listed = changes.Select(c => c.Kind.IdOf(c.Before)).ToHashSet();
-            foreach (var (kind, before, after) in changes)
+            foreach (var (its, before, after) in changes)
             {
-                if (kind.Name == EntityKind.SplineName)
+                if (its.Name == EntityKind.SplineName)
                 {
                     EditSpline((LevelSpline)before, (LevelSpline)after, steps);
                     continue;
                 }
                 if (after is LevelObject moved) CheckObject(moved);
-                command.Apply(kind, before, after);
+                command.Apply(its, before, after);
                 RecordOverride(after);
                 if (before is LevelObject from && after is LevelObject to) CarryChildren(command, from, to, listed);
             }

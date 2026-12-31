@@ -86,7 +86,7 @@ void computeMain(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         // As ViewClip.
         clip[i] = mul(float4(position[i] - Frame.CameraPosNear.xyz, 0.0), VisGeo.ViewProj);
         normal[i] = TransformNormal(a.Normal, world);
-        tangent[i] = float4(TransformDirection(a.Tangent.xyz, world), a.Tangent.w);
+        tangent[i] = TransformTangent(a.Tangent, world);
         uv[i] = a.Uv;
     }
     Barycentrics b = PixelBarycentrics(clip[0], clip[1], clip[2], at, Frame.ScreenProj.xy, Frame.CameraPosNear.w);
@@ -116,9 +116,9 @@ void computeMain(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
 #ifdef EMIT
     d.SpecularVariance = 0.0;
     bool needsVariance = KeepVariance;
-    // Of the textures, only the normal and the roughness.
+    // Of the textures, only the normal, roughness, and ORM occlusion.
     mat.BaseColorTex = mat.EmissiveTex = NoTexture;
-    s = LoadSurfaceGrad(mat, uvAt, uvDx, uvDy, normalAt, tangentAt);
+    s = LoadSurfaceGrad(mat, uvAt, uvDx, uvDy, normalAt, tangentAt, materialAo);
 #else
     if (mat.HeightTex != NoTexture && mat.HeightDepth > 0.001)
     {
@@ -150,8 +150,10 @@ void computeMain(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
     d.DepthWidth = b.DepthWidth;
     // Masked geometry shows both sides, and the back faces the other way.
     if (AlphaMask && !known && (vis.x & VisFrontFace) == 0u) s.Normal = -s.Normal;
-#ifndef EMIT
-    ApplySurfaceWeathering(s, mat, worldPos);
+#ifdef EMIT
+    s.Roughness = WeatheredRoughness(s.Roughness, s.Metallic, mat.AlphaMode, s.Normal, worldPos, materialAo);
+#else
+    ApplySurfaceWeathering(s, mat, worldPos, materialAo, known);
 #endif
     ApplyClusteredDecals(s, worldPos, fragCoord, dpdxW, dpdyW, known);
 

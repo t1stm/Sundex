@@ -85,6 +85,9 @@ public sealed partial class ScriptHost : IDisposable
     /// <summary>Raised by debug/showText with the text and how many seconds to show it.</summary>
     public event Action<string, float>? TextShown;
 
+    /// <summary>Raised when a graph plays a sound, with the object and the clip.</summary>
+    public event Action<Guid, string>? SoundPlayed;
+
     private static float SunAltitude(LevelRuntime runtime) => Ephemeris.Altitude(runtime.DayNight.Sky.TowardSun);
 
     /// <summary>Runs what happened since the last frame, and goes on with nodes that take time.</summary>

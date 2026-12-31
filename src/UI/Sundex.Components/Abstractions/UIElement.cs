@@ -5,6 +5,7 @@ using OpenTK.Windowing.Common;
 using OpenTK.Windowing.GraphicsLibraryFramework;
 using Sundex.Components.Abstractions.Values;
 using Sundex.Components.Attributes;
+using Sundex.Components.Inputs;
 using Sundex.Core.Animations;
 using Sundex.Engine.Renderer.Abstract;
 using Sundex.Style.DSL;
@@ -353,6 +354,12 @@ public abstract partial class UIElement
 
     public bool IsFocused => ReferenceEquals(Context.FocusedElement, this);
 
+    /// <summary>
+    ///     Whether the focus is one to show, which the <c>focused</c> state follows (CSS <c>:focus-visible</c>): not one that
+    ///     a finger's tap left behind, unless it's on a text field.
+    /// </summary>
+    public bool IsFocusVisible => IsFocused && (!Context.FocusedByFinger || this is TextInput);
+
     internal void NotifyFocusGained()
     {
         FocusGained();
@@ -403,6 +410,15 @@ public abstract partial class UIElement
     {
         return false;
     }
+
+    /// <summary>What this element does with a finger that drags across it. Null, the default, leaves it to those around.</summary>
+    public Swipe? Swipe { get; set; }
+
+    /// <summary>
+    ///     Whether a drag that starts on <paramref name="hit" />, this element or one in it, is this element's press, so
+    ///     that nothing around scrolls or swipes. One that takes both ways is pressed at once.
+    /// </summary>
+    public virtual bool TakesFingerDrag(UIElement hit, bool vertical) => false;
 
     /// <summary>Whether a finger that drags across this element scrolls it that way.</summary>
     public virtual bool CanPan(bool vertical)
@@ -618,7 +634,7 @@ public abstract partial class UIElement
             : Errored ? UIState.Errored
             : IsPressed ? UIState.Pressed
             : IsHovered ? UIState.Hovered
-            : IsFocused ? UIState.Focused
+            : IsFocusVisible ? UIState.Focused
             : UIState.None;
     }
 
@@ -958,7 +974,7 @@ public abstract partial class UIElement
             _ => null
         };
 
-        if (IsFocused && !Disabled && !Errored && stateName != "focused")
+        if (IsFocusVisible && !Disabled && !Errored && stateName != "focused")
             ApplyStateOverride(StoredStyleSheet, "focused");
         if (stateName is not null)
             ApplyStateOverride(StoredStyleSheet, stateName);

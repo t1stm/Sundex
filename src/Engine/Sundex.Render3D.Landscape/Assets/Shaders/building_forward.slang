@@ -71,7 +71,7 @@ ForwardOutput fragmentMain(BuildingVertex i)
     s.Normal = normalize(i.Normal);
     bool isRoof = s.Normal.y > 0.5;
     s.BaseColor = i.Color * lerp(1.0, isRoof ? 0.6 : 0.85, Info.Wet);
-    s.Roughness = isRoof ? 0.85 - 0.4 * Info.Wet : 0.85;
+    s.Roughness = WeatheredRoughness(isRoof ? 0.85 - 0.4 * Info.Wet : 0.85, 0.0, 0u, s.Normal, i.WorldPos, 1.0);
     float snow = 0.9 * seasonGroundSnowCover(Info.Season, i.WorldPos.y, s.Normal.y, 0.0, 0.5, Info.SnowLine);
     s.BaseColor = lerp(s.BaseColor, SnowAlbedo, snow);
 

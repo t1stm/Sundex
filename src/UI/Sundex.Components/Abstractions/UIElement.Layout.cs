@@ -1,5 +1,6 @@
 using Sundex.Components.Abstractions.Values;
 using Sundex.Components.Attributes;
+using Sundex.Components.Panels;
 
 namespace Sundex.Components.Abstractions;
 
@@ -277,7 +278,14 @@ public abstract partial class UIElement
     /// </summary>
     public void InvalidateMeasure()
     {
-        for (var element = this; element != null; element = element.Parent) element.OnMeasureInvalidated();
+        for (var element = this; element != null; element = element.Parent)
+        {
+            element.OnMeasureInvalidated();
+            // Nothing in a skipped box is laid out, so what's in it stays marked and passes no mark up. Its
+            // size may have changed all the same, and that is its parent's to act on.
+            if (element.IsSkipped) element.Parent?.InvalidateLayout();
+        }
+
         InvalidateLayout();
     }
 
@@ -296,9 +304,46 @@ public abstract partial class UIElement
     /// <summary>Places and sizes a child from inside this element's layout pass, and lays it out.</summary>
     protected internal static void PlaceChild(UIElement child, float x, float y, float width, float height)
     {
+        if (child is FlexPanel box)
+        {
+            if (box.PlaceSkipped(x, y, width, height)) return;
+            if (box.IsSkipped)
+            {
+                box.PlaceUnskipped(x, y, width, height);
+                return;
+            }
+        }
+
         child.X = x;
         child.Y = y;
         child.ParentAssignedWidth = width;
         child.ParentAssignedHeight = height;
         child.Layout();
-    }}
+    }
+
+    /// <summary>
+    ///     True while this box is far outside its scroller and its contents are left alone (see
+    ///     <see cref="FlexPanel.ContentVisibility" />). Its own <see cref="Computed" /> is right; those of
+    ///     what's in it are from when it was last on screen.
+    /// </summary>
+    public bool IsSkipped { get; private protected set; }
+
+    /// <summary>Places this element without laying out what's in it, nor marking anything for layout.</summary>
+    private protected void PlaceBoxOnly(float x, float y, float width, float height)
+    {
+        _laying = true;
+        try
+        {
+            X = x;
+            Y = y;
+            ParentAssignedWidth = width;
+            ParentAssignedHeight = height;
+            Computed.UpdateAbsoluteBasedOnParent(this, Parent);
+        }
+        finally
+        {
+            _laying = false;
+            NeedsLayout = false;
+        }
+    }
+}

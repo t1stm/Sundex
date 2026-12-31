@@ -27,7 +27,9 @@ public static class LandscapeRenderer
             // tree records the depth prepass leaves out cost about what retesting them in the late prepass costs.
             CustomOcclusionCulling = CustomOcclusion.Forward,
             // GpuTrees leaves out of the near cascades the trees whose shadows the camera can't see.
-            ShadowReceiverCulling = true
+            ShadowReceiverCulling = true,
+            SkyReflections = true,
+            ContactShadows = true
             // ShadowTiles measured even here: the forest's dappled light leaves few tiles fully lit or shadowed.
         };
         if (SundexEnvironment.RtGi is null)
