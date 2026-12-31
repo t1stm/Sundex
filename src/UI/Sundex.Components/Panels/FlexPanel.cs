@@ -936,15 +936,16 @@ public partial class FlexPanel : Panel, IPositioningElement
                     sizes[index] = natW;
                     used += gap + margin + natW;
                     remaining -= gap + margin + natW;
-                    if (childLabel is not null) lastLabelIndex = index;
+                    lastLabelIndex = childLabel is not null ? index : -1;
                 }
                 else
                 {
                     truncated = true;
                     var room = MathF.Max(0f, remaining - gap - margin);
-                    if (childLabel is not null && room >= childLabel.EllipsisWidth)
+                    if (FirstRunLabel(child) is { } first && room >= first.EllipsisWidth)
                     {
-                        childLabel.SetRunTruncate(true, false);
+                        // A part that is a run itself cuts its own parts.
+                        childLabel?.SetRunTruncate(true, false);
                         sizes[index] = room;
                         used += gap + margin + room;
                     }
@@ -1048,6 +1049,18 @@ public partial class FlexPanel : Panel, IPositioningElement
     {
         if (element is Labels.Label label) return label;
         if (element is Panel { Children.Count: 1 } panel) return FindSingleLabel(panel.Children[0]);
+        return null;
+    }
+
+    /// <summary>The label a part of a run starts with: its only one, or the first of a part that is a run itself.</summary>
+    private static Labels.Label? FirstRunLabel(UIElement element)
+    {
+        if (element is Labels.Label label) return label;
+        if (element is not Panel panel) return null;
+        if (panel is not (Region or FlexPanel { TruncateRun: true }) && panel.Children.Count != 1) return null;
+        foreach (var child in panel.Children)
+            if (child.Visible && FirstRunLabel(child) is { } first) return first;
+
         return null;
     }
 

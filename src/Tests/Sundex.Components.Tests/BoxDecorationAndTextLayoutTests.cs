@@ -151,6 +151,38 @@ public class BoxDecorationAndTextLayoutTests
     }
 
     [Fact]
+    public void ARunInsideARunIsCutWhereTheRoomEnds()
+    {
+        var context = new TestUIContext();
+        var row = new FlexPanel(context) { Width = 140, Height = 24, TruncateRun = true };
+        var artists = new FlexPanel(context) { TruncateRun = true };
+        var first = new Label(context, "D.J. One") { FontSizePx = 14 };
+        var comma = new Label(context, ", ") { FontSizePx = 14 };
+        var second = new Label(context, "Somebody Else") { FontSizePx = 14 };
+        // As markup nests them: an <each> with an <if> that shows nothing for the first name.
+        var each = new Region(context);
+        each.AddChild(new Region(context));
+        each.AddChild(first);
+        each.AddChild(comma);
+        each.AddChild(second);
+        artists.AddChild(each);
+        var album = new Label(context, " · Album") { FontSizePx = 14 };
+        row.AddChild(artists);
+        row.AddChild(album);
+        row.Layout();
+
+        Assert.Equal("D.J. One", first.Shown);
+        Assert.EndsWith("…", second.Shown);
+        Assert.True(second.Shown.Length > 1);
+        Assert.Equal(string.Empty, album.Shown);
+
+        row.Width = 600;
+        row.Layout();
+        Assert.Equal("Somebody Else", second.Shown);
+        Assert.Equal(" · Album", album.Shown);
+    }
+
+    [Fact]
     public void TextWrapBalanceAndPrettyAdjustLineBreaks()
     {
         var context = new TestUIContext();
