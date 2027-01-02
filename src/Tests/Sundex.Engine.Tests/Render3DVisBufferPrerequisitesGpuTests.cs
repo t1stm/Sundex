@@ -205,13 +205,13 @@ public class Render3DVisBufferPrerequisitesGpuTests
             Usage = TextureUsage.DepthTarget | TextureUsage.Sampled, MipLevels = 1, MipmapMode = MipmapMode.Disabled
         };
 
-        // Which way the camera looks. It turns until it sees both rows, so phase 1 draws one and phase 2 the other.
-        CheckFrame(new Vector3(0f, 0f, -1f), wantPhase1: false);
-        CheckFrame(new Vector3(0f, 0f, -1f), wantPhase1: true, wantPhase2: false);
-        CheckFrame(new Vector3(-1f, 0f, -1f), wantPhase1: true);
+        // Which way the camera looks. It turns until it sees both rows, so one is previously visible and the other newly visible.
+        CheckFrame(new Vector3(0f, 0f, -1f), wantPrevVisible: false);
+        CheckFrame(new Vector3(0f, 0f, -1f), wantPrevVisible: true, wantNewlyVisible: false);
+        CheckFrame(new Vector3(-1f, 0f, -1f), wantPrevVisible: true);
         var capacity = culling.InstanceFrameMeta!.Capacity;
         AddInstances(1200);
-        CheckFrame(new Vector3(-1f, 0f, 0f), wantPhase1: false);
+        CheckFrame(new Vector3(-1f, 0f, 0f), wantPrevVisible: false);
         Assert.True(culling.InstanceFrameMeta!.Capacity > capacity);
 
         var commands = device.BeginFrame();
@@ -219,7 +219,7 @@ public class Render3DVisBufferPrerequisitesGpuTests
         device.EndFrame();
         Assert.Null(culling.InstanceFrameMeta);
 
-        void CheckFrame(Vector3 front, bool wantPhase1, bool wantPhase2 = true)
+        void CheckFrame(Vector3 front, bool wantPrevVisible, bool wantNewlyVisible = true)
         {
             var camera = new PerspectiveCamera(Vector3.Zero, new Vector2i(32, 32)) { NearPlane = 0.1f, FieldOfViewY = MathHelper.DegreesToRadians(100f) };
             camera.LookAt(front);
@@ -240,20 +240,20 @@ public class Render3DVisBufferPrerequisitesGpuTests
             scene.TransparentScene.SyncToGpu(commands);
             culling.Prepare(commands, scene, 32, 32, instanceFrameMeta: true);
             culling.ResetLists(commands);
-            culling.Cull(commands, CullingPipeline3D.CullPhase1, scene.OpaqueScene, culling.Opaque, culling.Phase1, view);
+            culling.Cull(commands, CullingPipeline3D.CullPrevVisible, scene.OpaqueScene, culling.Opaque, culling.PrevVisible, view);
             culling.Cull(commands, CullingPipeline3D.CullFrustum, scene.OpaqueScene, culling.Opaque, culling.Cascades[0], shadow);
             // Nothing drawn, so nothing is hidden.
             commands.BeginPass(new PassDescription { Depth = new DepthAttachment(depth, Clear: 0f) });
             commands.EndPass();
             culling.BuildHiZ(commands, depth);
             view.HiZ = new Vector4(culling.HiZ!.Width, culling.HiZ.Height, culling.HiZ.MipLevels, 0f);
-            culling.Cull(commands, CullingPipeline3D.CullPhase2, scene.OpaqueScene, culling.Opaque, culling.Phase2, view);
+            culling.Cull(commands, CullingPipeline3D.CullNewlyVisible, scene.OpaqueScene, culling.Opaque, culling.NewlyVisible, view);
             culling.Cull(commands, CullingPipeline3D.CullFrustumAndHiZ, scene.TransparentScene, culling.TransparentBatches, culling.Transparent, view);
 
             using var meta = Copy(commands, culling.InstanceFrameMeta!);
             using var batches = Copy(commands, culling.Opaque.Batches, culling.Opaque.BatchCount * 4 * sizeof(uint));
             using var transparentCount = Copy(commands, culling.Transparent.Counters!);
-            DrawList[] lists = [culling.Phase1, culling.Phase2, culling.Cascades[0]];
+            DrawList[] lists = [culling.PrevVisible, culling.NewlyVisible, culling.Cascades[0]];
             var ids = lists.Select(list => Copy(commands, list.InstanceIds!)).ToArray();
             var counters = lists.Select(list => Copy(commands, list.Counters!)).ToArray();
             device.EndFrame();
@@ -281,8 +281,8 @@ public class Render3DVisBufferPrerequisitesGpuTests
                 counters[list].Dispose();
             }
 
-            Assert.Equal(wantPhase1, drawn[0].Count > 0);
-            Assert.Equal(wantPhase2, drawn[1].Count > 0);
+            Assert.Equal(wantPrevVisible, drawn[0].Count > 0);
+            Assert.Equal(wantNewlyVisible, drawn[1].Count > 0);
             Assert.Empty(drawn[0].Keys.Intersect(drawn[1].Keys));
             Assert.True(Read(transparentCount)[0] > 0 || front.Z >= 0f, "Expected transparent instances in view.");
             var main = drawn[0].Concat(drawn[1]).ToDictionary();

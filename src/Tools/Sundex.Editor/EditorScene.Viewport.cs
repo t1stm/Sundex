@@ -304,7 +304,7 @@ public sealed partial class EditorScene
         _hudTimer = seconds;
     }
 
-    private void RefreshGpuTimings(double cpuFrameMs)
+    private void RefreshGpuTimings(double totalMs)
     {
         var scene = _runtime.Scene;
         var instanceCount = scene.OpaqueScene.InstanceCount + scene.TransparentScene.InstanceCount;
@@ -315,7 +315,7 @@ public sealed partial class EditorScene
             foreach (var sub in live.Asset.Submeshes)
                 triCount += sub.Handle.IndexCount / 3;
         }
-        _state.ProfilerSnapshot.Value = _profilerRecorder.Record(Runtime.Device, cpuFrameMs, instanceCount, triCount);
+        _state.ProfilerSnapshot.Value = _profilerRecorder.Record(Runtime.Device, totalMs, instanceCount, triCount);
     }
 
     public override void Mouse(PointerInput mouseState, KeyboardInput keyboardState)

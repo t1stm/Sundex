@@ -43,6 +43,11 @@ public interface IGraphicsDevice : IDisposable
     bool IsResident(GPUTexture texture) => true;
     IReadOnlyList<GpuPassTiming> LastPassTimings => [];
     double LastFrameGpuMs => 0.0;
+
+    /// <summary>
+    ///     The time the CPU took to record and submit the last frame, without waits for the GPU or the display. Zero on GL.
+    /// </summary>
+    double LastFrameCpuMs => 0.0;
 }
 
 public enum GpuPassQueue

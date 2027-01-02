@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using OpenTK.Graphics.Vulkan;
 using OpenTK.Windowing.Common;
@@ -76,6 +77,7 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
     public ReadOnlySpan<MemoryHeapStats> MemoryStats => Allocator?.QueryMemoryStats();
     public IReadOnlyList<GpuPassTiming> LastPassTimings => RenderGraph.LastPassTimings;
     public double LastFrameGpuMs => RenderGraph.LastFrameGpuMs;
+    public double LastFrameCpuMs { get; private set; }
 
     internal VkDevice Device => _device;
     internal VkPhysicalDevice PhysicalDevice { get; private set; }
@@ -292,12 +294,14 @@ public sealed unsafe partial class VkGraphicsDevice : IGraphicsDevice
     internal void WaitForTimeline(ulong value)
     {
         if (value == 0) return;
-        if (_usesSubmitFences)
-        {
-            WaitForSubmitFences(value);
-            return;
-        }
+        var start = Stopwatch.GetTimestamp();
+        if (_usesSubmitFences) WaitForSubmitFences(value);
+        else WaitForTimelineSemaphore(value);
+        _frameWaitTicks += Stopwatch.GetTimestamp() - start;
+    }
 
+    private void WaitForTimelineSemaphore(ulong value)
+    {
         var tl = _timeline;
         var waitInfo = new VkSemaphoreWaitInfo
         {

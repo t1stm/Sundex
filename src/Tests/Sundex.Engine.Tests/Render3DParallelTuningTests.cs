@@ -103,6 +103,8 @@ public class Render3DParallelTuningTests
             var recorder = new FrameProfilerRecorder();
             var snap = recorder.Record(device, 8.0, scene.OpaqueScene.InstanceCount, 1000);
             Assert.True(snap.FrameGpuMs > 0.0);
+            Assert.Equal(device.LastFrameCpuMs, snap.FrameCpuMs);
+            Assert.Equal(8.0, snap.TotalMs);
             Assert.Equal(timings.Count, snap.Passes.Count);
             Assert.Single(snap.HistoryMs);
 

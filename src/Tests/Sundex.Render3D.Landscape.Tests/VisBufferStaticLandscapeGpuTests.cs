@@ -12,7 +12,7 @@ namespace Sundex.Render3D.Landscape.Tests;
 public sealed class VisBufferStaticLandscapeGpuTests(ITestOutputHelper output)
 {
     /// <summary>
-    ///     Phase 5E: <see cref="GpuRoads" />, <see cref="GpuBuildings" />, and <see cref="GpuWallRelief" /> stay on
+    ///     <see cref="GpuRoads" />, <see cref="GpuBuildings" />, and <see cref="GpuWallRelief" /> stay on
     ///     ForwardFallback in visibility-buffer frames and must match Forward+ in color, normals, and motion with clean sync validation.
     /// </summary>
     [Theory]

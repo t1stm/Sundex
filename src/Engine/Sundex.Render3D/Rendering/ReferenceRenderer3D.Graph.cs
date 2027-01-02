@@ -94,8 +94,8 @@ public sealed partial class ReferenceRenderer3D
         _hProbeClusterCounts = _graph.Import(scene.Probes.ClusterCountsBuffer);
         _hProbeClusterIndices = _graph.Import(scene.Probes.ClusterIndicesBuffer);
         _hParticles = scene.Particles is null ? default : _graph.Import(scene.Particles.ParticleBuffer);
-        _hPhase1 = _graph.Import(_culling.Phase1.Commands!);
-        _hPhase2 = _graph.Import(_culling.Phase2.Commands!);
+        _hPrevVisible = _graph.Import(_culling.PrevVisible.Commands!);
+        _hNewlyVisible = _graph.Import(_culling.NewlyVisible.Commands!);
         _hTransparent = _graph.Import(_culling.Transparent.Commands!);
         _hTransparentVisible = _graph.Import(_culling.Transparent.VisibleEntries!);
         for (var c = 0; c < ShadowCascades.CascadeCount; c++)
@@ -165,17 +165,17 @@ public sealed partial class ReferenceRenderer3D
 
         if (hasOpaque)
         {
-            _graph.AddPass("CullPhase1", state,
+            _graph.AddPass("CullPrevVisible", state,
                 static (ref b, in s) =>
                 {
                     var r = s.Renderer;
-                    b.Write(r._hPhase1);
-                    b.Write(r._hPhase2);
+                    b.Write(r._hPrevVisible);
+                    b.Write(r._hNewlyVisible);
                     b.Write(r._hTransparentVisible);
                     for (var c = 0; c < ShadowCascades.CascadeCount; c++)
                         if ((r._drawnCascades & (1u << c)) != 0) b.Write(r._hCascades[c]);
                 },
-                static (cmd, in _, in s) => s.Renderer.CullPhase1(cmd));
+                static (cmd, in _, in s) => s.Renderer.CullPrevVisible(cmd));
         }
 
         if (scene.CustomGeometry.Count > 0)
@@ -227,8 +227,8 @@ public sealed partial class ReferenceRenderer3D
                 static (cmd, in _, in s) => s.Renderer.BuildRtTlas(cmd));
         }
 
-        if (VisBufferActive) AddVisBufferPass("VisBufferPhase1", 0);
-        else _graph.AddPass("DepthPrepass1", state,
+        if (VisBufferActive) AddVisBufferPass("VisBufferPrevVisible", late: false);
+        else _graph.AddPass("DepthPrepassPrevVisible", state,
             static (ref b, in s) =>
             {
                 var r = s.Renderer;
@@ -239,7 +239,7 @@ public sealed partial class ReferenceRenderer3D
                     b.Color(r._hNormalRoughness, Vector4.Zero);
                     if (r.Multisampled) b.Color(r._hNormalRoughnessResolved);
                 }
-                if (r._hasOpaqueGeometry) b.Read(r._hPhase1, BufferAccess.Indirect);
+                if (r._hasOpaqueGeometry) b.Read(r._hPrevVisible, BufferAccess.Indirect);
             },
             static (cmd, in res, in s) =>
             {
@@ -247,7 +247,7 @@ public sealed partial class ReferenceRenderer3D
                 var resolve = r.Multisampled ? res.GetTexture(r._hHiZDepth) : null;
                 var nr = r.IndirectGiActive ? res.GetTexture(r._hNormalRoughness) : null;
                 var nrResolve = r.IndirectGiActive && r.Multisampled ? res.GetTexture(r._hNormalRoughnessResolved) : null;
-                r.DepthPrepass(cmd, res.GetTexture(r._hDepth), r._culling.Phase1, clear: true, resolve, nr, nrResolve);
+                r.DepthPrepass(cmd, res.GetTexture(r._hDepth), r._culling.PrevVisible, clear: true, resolve, nr, nrResolve);
             });
 
         if (hasGenericGeometry || _customOcclusion)
@@ -264,14 +264,14 @@ public sealed partial class ReferenceRenderer3D
 
         if (hasGenericGeometry)
         {
-            _graph.AddPass("CullPhase2", state,
+            _graph.AddPass("CullNewlyVisible", state,
                 static (ref b, in s) =>
                 {
                     var r = s.Renderer;
-                    if (r._hasOpaqueGeometry) b.Write(r._hPhase2);
+                    if (r._hasOpaqueGeometry) b.Write(r._hNewlyVisible);
                     if (r._hasTransparentGeometry) b.Write(r._hTransparentVisible);
                 },
-                static (cmd, in _, in s) => s.Renderer.CullPhase2(cmd));
+                static (cmd, in _, in s) => s.Renderer.CullNewlyVisible(cmd));
         }
 
         if (hasTransparent)
@@ -288,8 +288,8 @@ public sealed partial class ReferenceRenderer3D
 
         if (hasOpaque || _customTwoPhase)
         {
-            if (VisBufferActive) AddVisBufferPass("VisBufferPhase2", 1);
-            else _graph.AddPass("DepthPrepass2", state,
+            if (VisBufferActive) AddVisBufferPass("VisBufferNewlyVisible", late: true);
+            else _graph.AddPass("DepthPrepassNewlyVisible", state,
                 static (ref b, in s) =>
                 {
                     var r = s.Renderer;
@@ -300,7 +300,7 @@ public sealed partial class ReferenceRenderer3D
                         b.Color(r._hNormalRoughness);
                         if (r.Multisampled) b.Color(r._hNormalRoughnessResolved);
                     }
-                    if (r._hasOpaqueGeometry) b.Read(r._hPhase2, BufferAccess.Indirect);
+                    if (r._hasOpaqueGeometry) b.Read(r._hNewlyVisible, BufferAccess.Indirect);
                 },
                 static (cmd, in res, in s) =>
                 {
@@ -308,7 +308,7 @@ public sealed partial class ReferenceRenderer3D
                     var resolve = r.Multisampled ? res.GetTexture(r._hHiZDepth) : null;
                     var nr = r.IndirectGiActive ? res.GetTexture(r._hNormalRoughness) : null;
                     var nrResolve = r.IndirectGiActive && r.Multisampled ? res.GetTexture(r._hNormalRoughnessResolved) : null;
-                    r.DepthPrepass(cmd, res.GetTexture(r._hDepth), r._culling.Phase2, clear: false, resolve, nr, nrResolve);
+                    r.DepthPrepass(cmd, res.GetTexture(r._hDepth), r._culling.NewlyVisible, clear: false, resolve, nr, nrResolve);
                 });
         }
 
@@ -705,8 +705,8 @@ public sealed partial class ReferenceRenderer3D
                     if (r._shadingRateActive) b.Read(r._hShadingRates);
                     if (r._hasOpaqueGeometry)
                     {
-                        b.Read(r._hPhase1, BufferAccess.Indirect);
-                        b.Read(r._hPhase2, BufferAccess.Indirect);
+                        b.Read(r._hPrevVisible, BufferAccess.Indirect);
+                        b.Read(r._hNewlyVisible, BufferAccess.Indirect);
                     }
                     r.ReadLighting(ref b);
                 },

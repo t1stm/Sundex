@@ -1,8 +1,8 @@
 // GPU instance culling. Each mode tests every instance and appends the survivors to a draw list: per batch
 // (one mesh in one bucket) an instance counter and a run of instance IDs.
-//   0: phase 1, instances visible last frame that are in the frustum.
-//   1: phase 2, every instance against the frustum and the Hi-Z built from phase 1; records visibility and
-//      appends the visible ones phase 1 didn't draw.
+//   0: previously visible, instances visible last frame that are in the frustum.
+//   1: newly visible, every instance against the frustum and the Hi-Z built from what mode 0 drew; records
+//      visibility and appends the visible ones mode 0 didn't draw.
 //   2: frustum only, for a shadow cascade.
 //   3: frustum and Hi-Z, for transparent instances.
 import r3d_shadow_receivers;
@@ -26,13 +26,13 @@ struct CullData
 [[vk::binding(9, 0)]] RWStructuredBuffer<uint> InstanceIds;
 [[vk::binding(10, 0)]] RWStructuredBuffer<uint> Counters;
 [[vk::binding(11, 0)]] Sampler2D HiZ;
-[[vk::binding(12, 0)]] RWStructuredBuffer<uint> Stats;  // tested, frustum culled, occlusion culled, phase 1 drawn, phase 2 drawn
+[[vk::binding(12, 0)]] RWStructuredBuffer<uint> Stats;  // tested, frustum culled, occlusion culled, previously visible drawn, newly visible drawn
 [[vk::binding(13, 0)]] StructuredBuffer<float> LodSizes; // per batch, the smallest screen size it draws at; 0 for its last level
 [[vk::binding(14, 0)]] StructuredBuffer<uint> Flags;     // low 23 bits: instanceId, bit 23: noShadow, high 8 bits: rayMask
 
 [[vk::binding(15, 0)]] RWStructuredBuffer<uint> InstanceFrameMeta; // CullingPipeline3D.InstanceFrameMeta
 
-// Whether to write InstanceFrameMeta: true only in the main view's opaque phases, 0 and 1, and only for the visibility buffer.
+// Whether to write InstanceFrameMeta: true only in the main view's opaque modes, 0 and 1, and only for the visibility buffer.
 [SpecializationConstant] const bool WriteFrameMeta = false;
 
 struct CullPush

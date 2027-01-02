@@ -5,6 +5,10 @@ namespace Sundex.Engine.Backends.Vulkan;
 
 public unsafe partial class VkGraphicsDevice
 {
+    // When this frame's recording started, and how long it has waited for the GPU or the display since.
+    private long _frameStart;
+    private long _frameWaitTicks;
+
     public ICommandList BeginFrame()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -19,6 +23,8 @@ public unsafe partial class VkGraphicsDevice
         ApplyMipLodBias();
         var frame = CurrentFrame;
         WaitForTimeline(frame.TimelineValue);
+        _frameStart = Stopwatch.GetTimestamp();
+        _frameWaitTicks = 0;
         frame.Reset();
         BlasCompactor?.OnFrameSlotCompleted(CurrentFrameIndex);
         AsScratchPool?.BeginFrame(CurrentFrameIndex);
@@ -57,6 +63,7 @@ public unsafe partial class VkGraphicsDevice
         }
 
         SubmitCurrentCommandBuffers();
+        LastFrameCpuMs = Stopwatch.GetElapsedTime(_frameStart + _frameWaitTicks).TotalMilliseconds;
 
         if (HasAcquiredSwapchainImage && Swapchain.IsValid)
         {

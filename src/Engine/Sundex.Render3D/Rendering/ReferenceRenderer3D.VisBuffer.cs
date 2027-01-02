@@ -173,9 +173,9 @@ public sealed partial class ReferenceRenderer3D
         _hVisEdgePool = _graph.CreateBuffer(new TransientBuffer(BufferUsage.Storage, _visEdgeSamples * 2 * sizeof(uint)));
     }
 
-    // Takes the place of a depth prepass: the early one (0) or the late one (1).
-    private void AddVisBufferPass(string name, int phase) =>
-        _graph.AddPass(name, new PassState(this, phase),
+    // Takes the place of a depth prepass: the one of what was visible last frame, or the late one of what became visible.
+    private void AddVisBufferPass(string name, bool late) =>
+        _graph.AddPass(name, new PassState(this, late ? 1 : 0),
             static (ref b, in s) =>
             {
                 var r = s.Renderer;
@@ -183,7 +183,7 @@ public sealed partial class ReferenceRenderer3D
                 if (r.Multisampled) b.Depth(r._hHiZDepth);
                 b.Color(r._hVisBuffer, s.Index == 0 ? Vector4.Zero : null);
                 if (r.IndirectGiActive && r._scene.CustomGeometry.Count > 0) b.Color(r._hNormalRoughness, s.Index == 0 ? Vector4.Zero : null);
-                if (r._hasOpaqueGeometry) b.Read(s.Index == 0 ? r._hPhase1 : r._hPhase2, BufferAccess.Indirect);
+                if (r._hasOpaqueGeometry) b.Read(s.Index == 0 ? r._hPrevVisible : r._hNewlyVisible, BufferAccess.Indirect);
             },
             static (cmd, in res, in s) => s.Renderer.DrawVisBuffer(cmd, res, late: s.Index == 1));
 
@@ -195,7 +195,7 @@ public sealed partial class ReferenceRenderer3D
         VisDepthTexture = depth.Texture;
         // Custom geometry's depth shaders have no id to write, so it can't share a pass with the visibility buffer. It comes
         // first, so that only the glTF in front of it gets into the buffer.
-        // ponytail: its late geometry leaves the early phase's glTF behind it in there. That is shaded for nothing, and the
+        // ponytail: its late geometry leaves the earlier pass's glTF behind it in there. That is shaded for nothing, and the
         // forward pass draws over it. It ends when custom geometry writes the buffer itself. Multisampled, vis_classify_msaa
         // tells such samples by their depth.
         if (_scene.CustomGeometry.Count > 0 && (!late || _customTwoPhase))
@@ -227,7 +227,7 @@ public sealed partial class ReferenceRenderer3D
         }
         _visBuffer ??= [VisBufferPipeline(masked: false), VisBufferPipeline(masked: true)];
         for (var bucket = 0; bucket < 2; bucket++)
-            DrawGeometry(cmd, _scene.OpaqueScene, _culling.Opaque, late ? _culling.Phase2 : _culling.Phase1, bucket, _visBuffer[bucket], NoCascade);
+            DrawGeometry(cmd, _scene.OpaqueScene, _culling.Opaque, late ? _culling.NewlyVisible : _culling.PrevVisible, bucket, _visBuffer[bucket], NoCascade);
         cmd.EndPass();
     }
 
@@ -486,7 +486,7 @@ public sealed partial class ReferenceRenderer3D
     private void BindVisGeometry(ICommandList cmd)
     {
         cmd.PushUniforms(8, _frameData);
-        cmd.PushUniforms(9, Geometry(_scene.OpaqueScene, _culling.Opaque, _culling.Phase1));
+        cmd.PushUniforms(9, Geometry(_scene.OpaqueScene, _culling.Opaque, _culling.PrevVisible));
         cmd.PushUniforms(10, new VisGeometryData
         {
             ViewProj = _viewProj,

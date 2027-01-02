@@ -10,15 +10,15 @@ using BufferUsage = Sundex.Engine.Renderer.Buffers.BufferUsage;
 namespace Sundex.Render3D;
 
 /// <summary>
-///     Two-phase GPU occlusion culling. Phase 1 draws what was visible last frame; the Hi-Z pyramid is built
-///     from its depth; phase 2 tests every instance against it, records visibility for the next frame, and draws
-///     what became visible. The cull writes indirect draws per batch, one mesh in one bucket, so each bucket
+///     Two-phase GPU occlusion culling. <see cref="CullPrevVisible" /> draws what was visible last frame; the Hi-Z pyramid
+///     is built from its depth; <see cref="CullNewlyVisible" /> tests every instance against it, records visibility for the
+///     next frame, and draws what became visible. The cull writes indirect draws per batch, one mesh in one bucket, so each bucket
 ///     draws with one indirect-count call.
 /// </summary>
 internal sealed class CullingPipeline3D : IDisposable
 {
-    public const int CullPhase1 = 0;
-    public const int CullPhase2 = 1;
+    public const int CullPrevVisible = 0;
+    public const int CullNewlyVisible = 1;
     public const int CullFrustum = 2;
     public const int CullFrustumAndHiZ = 3;
 
@@ -112,8 +112,8 @@ internal sealed class CullingPipeline3D : IDisposable
         _hizReduce = new ComputePipeline(shaders.HiZReduce);
         Opaque = new SceneBatches(2);
         TransparentBatches = new SceneBatches(1);
-        Phase1 = new DrawList();
-        Phase2 = new DrawList();
+        PrevVisible = new DrawList();
+        NewlyVisible = new DrawList();
         Transparent = new DrawList();
         for (var c = 0; c < Cascades.Length; c++) Cascades[c] = new DrawList();
     }
@@ -122,8 +122,8 @@ internal sealed class CullingPipeline3D : IDisposable
     public CullingStats LastStats { get; private set; }
     public SceneBatches Opaque { get; }
     public SceneBatches TransparentBatches { get; }
-    public DrawList Phase1 { get; }
-    public DrawList Phase2 { get; }
+    public DrawList PrevVisible { get; }
+    public DrawList NewlyVisible { get; }
     public DrawList Transparent { get; }
     public DrawList[] Cascades { get; } = new DrawList[ShadowCascades.CascadeCount];
     public GPUTexture? HiZ { get; private set; }
@@ -144,8 +144,8 @@ internal sealed class CullingPipeline3D : IDisposable
 
     /// <summary>
     ///     What the main view draws each opaque instance with this frame: its level of detail's batch in the high 24 bits, and
-    ///     how far that has taken the shape of the next level in the low 8. Holds only for instances in <see cref="Phase1" />
-    ///     or <see cref="Phase2" />, and is null unless <see cref="Prepare" /> was asked for it.
+    ///     how far that has taken the shape of the next level in the low 8. Holds only for instances in <see cref="PrevVisible" />
+    ///     or <see cref="NewlyVisible" />, and is null unless <see cref="Prepare" /> was asked for it.
     /// </summary>
     public GpuOnlyBuffer? InstanceFrameMeta { get; private set; }
 
@@ -163,8 +163,8 @@ internal sealed class CullingPipeline3D : IDisposable
         _frame++;
         if (Opaque.Update(commands, scene.OpaqueScene, scene.MeshPool, scene.Materials, scene.Lods, transparent: false))
         {
-            Phase1.Resize(commands, Opaque, MeshShaders);
-            Phase2.Resize(commands, Opaque, MeshShaders);
+            PrevVisible.Resize(commands, Opaque, MeshShaders);
+            NewlyVisible.Resize(commands, Opaque, MeshShaders);
             foreach (var list in Cascades) list.Resize(commands, Opaque, MeshShaders);
             EnsureFinalizeBlocks(Opaque.BatchCount);
         }
@@ -277,8 +277,8 @@ internal sealed class CullingPipeline3D : IDisposable
     public void ResetLists(ICommandList commands)
     {
         commands.FillBuffer(_stats, 0, 32, 0);
-        Phase1.Reset(commands, Opaque);
-        Phase2.Reset(commands, Opaque);
+        PrevVisible.Reset(commands, Opaque);
+        NewlyVisible.Reset(commands, Opaque);
         foreach (var list in Cascades) list.Reset(commands, Opaque);
         Transparent.Reset(commands, TransparentBatches);
     }
@@ -288,7 +288,7 @@ internal sealed class CullingPipeline3D : IDisposable
     {
         if (scene.InstanceCount == 0 || batches.BatchCount == 0) return;
         // Shadow cascades and transparent instances keep out of the main view's records.
-        var meta = mode is CullPhase1 or CullPhase2 ? InstanceFrameMeta : null;
+        var meta = mode is CullPrevVisible or CullNewlyVisible ? InstanceFrameMeta : null;
         commands.SetComputePipeline(meta is null
             ? _cull
             : _cullMainView ??= new ComputePipeline(_cull.Shader, default(ShaderConstants).With("WriteFrameMeta", true)));
@@ -522,8 +522,8 @@ internal sealed class CullingPipeline3D : IDisposable
     {
         Opaque.Dispose();
         TransparentBatches.Dispose();
-        Phase1.Dispose();
-        Phase2.Dispose();
+        PrevVisible.Dispose();
+        NewlyVisible.Dispose();
         Transparent.Dispose();
         foreach (var list in Cascades) list.Dispose();
         foreach (var buffer in _visibility) buffer?.Dispose();

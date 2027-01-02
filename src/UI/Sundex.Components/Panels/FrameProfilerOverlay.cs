@@ -14,7 +14,13 @@ namespace Sundex.Components.Panels;
 public sealed class FrameProfilerSnapshot
 {
     public double FrameGpuMs { get; init; }
-    public double CpuFrameMs { get; init; }
+
+    /// <summary>The time the CPU took to record and submit the frame; see <see cref="IGraphicsDevice.LastFrameCpuMs" />.</summary>
+    public double FrameCpuMs { get; init; }
+
+    /// <summary>The time from one frame to the next, waits included.</summary>
+    public double TotalMs { get; init; }
+
     public double Fps { get; init; }
     public long VramUsedBytes { get; init; }
     public long VramBudgetBytes { get; init; }
@@ -38,7 +44,7 @@ public sealed class FrameProfilerRecorder
 
     public FrameProfilerSnapshot Record(
         IGraphicsDevice device,
-        double cpuFrameMs,
+        double totalMs,
         int instanceCount = 0,
         long triangleCount = 0)
     {
@@ -50,7 +56,7 @@ public sealed class FrameProfilerRecorder
                 frameGpuMs += passes[i].GpuMs;
         }
 
-        var sampleMs = frameGpuMs > 0.0 ? frameGpuMs : cpuFrameMs;
+        var sampleMs = frameGpuMs > 0.0 ? frameGpuMs : totalMs;
         _historyRing[_head] = sampleMs;
         _head = (_head + 1) % HistoryCapacity;
         if (_count < HistoryCapacity) _count++;
@@ -69,14 +75,15 @@ public sealed class FrameProfilerRecorder
             vramBudget += heap.Budget > 0 ? heap.Budget : heap.Size;
         }
 
-        var fps = cpuFrameMs > 0.001 ? 1000.0 / cpuFrameMs : 0.0;
+        var fps = totalMs > 0.001 ? 1000.0 / totalMs : 0.0;
         var passCopy = new GpuPassTiming[passes.Count];
         for (var i = 0; i < passes.Count; i++) passCopy[i] = passes[i];
 
         return new FrameProfilerSnapshot
         {
             FrameGpuMs = frameGpuMs,
-            CpuFrameMs = cpuFrameMs,
+            FrameCpuMs = device.LastFrameCpuMs,
+            TotalMs = totalMs,
             Fps = fps,
             VramUsedBytes = vramUsed,
             VramBudgetBytes = vramBudget,
@@ -97,7 +104,7 @@ public sealed class FrameProfilerRecorder
 }
 
 /// <summary>
-///     Reusable Markup 2.0 frame profiler HUD panel displaying whole-frame GPU/CPU times, FPS,
+///     Reusable Markup 2.0 frame profiler HUD panel displaying CPU, GPU and total frame times, FPS,
 ///     a rolling 120-frame sparkline bar graph, queue-colored per-pass timing bars, and VRAM/scene counters.
 /// </summary>
 [MarkupTag("frame-profiler")]
@@ -142,7 +149,7 @@ public sealed class FrameProfilerOverlay : FlexPanel
         Background = new ColoredPlane { Color = PanelBg };
         PointerEvents = PointerEvents.None;
 
-        _headerLabel = new Label(context, "GPU 0.00 ms | CPU 0.00 ms | 0 fps")
+        _headerLabel = new Label(context, "CPU 0.00 ms | GPU 0.00 ms | Total 0.00 ms | 0 fps")
         {
             FontSizePx = 12f,
             Color = TextInk,
@@ -278,7 +285,7 @@ public sealed class FrameProfilerOverlay : FlexPanel
     {
         _snapshot = snapshot;
         _headerLabel.Value = string.Create(CultureInfo.InvariantCulture,
-            $"GPU {snapshot.FrameGpuMs:F2} ms  |  CPU {snapshot.CpuFrameMs:F2} ms  |  {snapshot.Fps:F0} fps");
+            $"CPU {snapshot.FrameCpuMs:F2} ms | GPU {snapshot.FrameGpuMs:F2} ms | Total {snapshot.TotalMs:F2} ms | {snapshot.Fps:F0} fps");
 
         var usedMb = snapshot.VramUsedBytes / (1024.0 * 1024.0);
         var budgetMb = snapshot.VramBudgetBytes / (1024.0 * 1024.0);

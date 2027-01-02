@@ -8,6 +8,6 @@ public struct CullingStats
     public uint Tested;
     public uint FrustumCulled;
     public uint OcclusionCulled;
-    public uint Phase1Drawn;
-    public uint Phase2Drawn;
+    public uint PrevVisibleDrawn;
+    public uint NewlyVisibleDrawn;
 }

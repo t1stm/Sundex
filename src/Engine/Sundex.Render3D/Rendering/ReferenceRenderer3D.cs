@@ -130,7 +130,7 @@ public sealed partial class ReferenceRenderer3D : IDisposable
     private TextureHandle _hSceneDepthCopy, _hHdrPostPing, _hHdrPostPong, _hHdrShaded;
     private TextureHandle _hNormalRoughness, _hNormalRoughnessResolved, _hIndirectGi;
     private readonly TextureHandle[] _hBloom = new TextureHandle[BloomLevels];
-    private BufferHandle _hClusterCounts, _hClusterIndices, _hClusterDepthBounds, _hParticles, _hPhase1, _hPhase2, _hTransparent, _hTransparentVisible;
+    private BufferHandle _hClusterCounts, _hClusterIndices, _hClusterDepthBounds, _hParticles, _hPrevVisible, _hNewlyVisible, _hTransparent, _hTransparentVisible;
     private BufferHandle _hDecalClusterCounts, _hDecalClusterIndices, _hProbeClusterCounts, _hProbeClusterIndices;
     private BufferHandle _hMeshPositions, _hMeshPrevPositions, _hMeshAttributes;
     private readonly BufferHandle[] _hCascades = new BufferHandle[ShadowCascades.CascadeCount];
@@ -777,8 +777,8 @@ public sealed partial class ReferenceRenderer3D : IDisposable
         if (_culling.TryUpdateStats() && Logger is not null && SundexDevelopment.Enabled)
         {
             var s = _culling.LastStats;
-            Logger.Debug("Culling: {Tested} tested, {Frustum} frustum-culled, {Occlusion} occlusion-culled, {Drawn} drawn ({Phase1} + {Phase2})",
-                s.Tested, s.FrustumCulled, s.OcclusionCulled, s.Phase1Drawn + s.Phase2Drawn, s.Phase1Drawn, s.Phase2Drawn);
+            Logger.Debug("Culling: {Tested} tested, {Frustum} frustum-culled, {Occlusion} occlusion-culled, {Drawn} drawn ({PrevVisible} + {NewlyVisible})",
+                s.Tested, s.FrustumCulled, s.OcclusionCulled, s.PrevVisibleDrawn + s.NewlyVisibleDrawn, s.PrevVisibleDrawn, s.NewlyVisibleDrawn);
         }
 
         WarmCustomPipelines(scene);

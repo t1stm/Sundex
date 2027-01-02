@@ -65,10 +65,10 @@ public sealed partial class ReferenceRenderer3D
         }
     }
 
-    private void CullPhase1(ICommandList cmd)
+    private void CullPrevVisible(ICommandList cmd)
     {
         _culling.ResetLists(cmd);
-        _culling.Cull(cmd, CullingPipeline3D.CullPhase1, _scene.OpaqueScene, _culling.Opaque, _culling.Phase1, _cullCamera);
+        _culling.Cull(cmd, CullingPipeline3D.CullPrevVisible, _scene.OpaqueScene, _culling.Opaque, _culling.PrevVisible, _cullCamera);
         for (var c = 0; c < ShadowCascades.CascadeCount; c++)
         {
             if ((_drawnCascades & (1u << c)) == 0) continue;
@@ -76,11 +76,11 @@ public sealed partial class ReferenceRenderer3D
         }
     }
 
-    private void CullPhase2(ICommandList cmd)
+    private void CullNewlyVisible(ICommandList cmd)
     {
         if (!_hasOpaqueGeometry)
             _culling.ResetLists(cmd);
-        _culling.Cull(cmd, CullingPipeline3D.CullPhase2, _scene.OpaqueScene, _culling.Opaque, _culling.Phase2, _cullCamera);
+        _culling.Cull(cmd, CullingPipeline3D.CullNewlyVisible, _scene.OpaqueScene, _culling.Opaque, _culling.NewlyVisible, _cullCamera);
         _culling.Cull(cmd, CullingPipeline3D.CullFrustumAndHiZ, _scene.TransparentScene, _culling.TransparentBatches, _culling.Transparent, _cullCamera);
         _culling.ReadStats(cmd);
     }
@@ -379,7 +379,7 @@ public sealed partial class ReferenceRenderer3D
         cmd.EndPass();
     }
 
-    // With visBuffer, without what goes into the visibility buffer in this phase.
+    // With visBuffer, without what goes into the visibility buffer in the same pass.
     private void DrawCustomDepth(ICommandList cmd, bool late, bool visBuffer = false)
     {
         foreach (var custom in _scene.CustomGeometry)
@@ -490,8 +490,8 @@ public sealed partial class ReferenceRenderer3D
             cmd.PushUniforms(8, _frameData);
         for (var bucket = VisBufferActive ? 2 : 0; bucket < 2; bucket++)
         {
-            DrawGeometry(cmd, _scene.OpaqueScene, _culling.Opaque, _culling.Phase1, bucket, _forward[bucket].For(in _customContext), NoCascade);
-            DrawGeometry(cmd, _scene.OpaqueScene, _culling.Opaque, _culling.Phase2, bucket, _forward[bucket].For(in _customContext), NoCascade);
+            DrawGeometry(cmd, _scene.OpaqueScene, _culling.Opaque, _culling.PrevVisible, bucket, _forward[bucket].For(in _customContext), NoCascade);
+            DrawGeometry(cmd, _scene.OpaqueScene, _culling.Opaque, _culling.NewlyVisible, bucket, _forward[bucket].For(in _customContext), NoCascade);
         }
         if (_scene.CustomGeometry.Count > 0)
         {

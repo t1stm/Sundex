@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using OpenTK.Mathematics;
 using OpenTK.Windowing.Desktop;
@@ -96,16 +97,21 @@ public class Render3DCullingMeshletTests
             Assert.Equal((uint)scene.OpaqueScene.InstanceCount, stats.Tested);
             Assert.True(stats.FrustumCulled > 0, $"Expected frustum culling, got {stats.FrustumCulled}");
             Assert.True(stats.OcclusionCulled > 0, $"Expected occlusion culling, got {stats.OcclusionCulled}");
-            Assert.True(stats.Phase1Drawn + stats.Phase2Drawn > 0, "Expected drawn instances");
+            Assert.True(stats.PrevVisibleDrawn + stats.NewlyVisibleDrawn > 0, "Expected drawn instances");
 
-            // Turn around in one frame. The ball was never visible, so only phase 2 can draw it.
+            // Turn around in one frame. The ball was never visible, so only the newly visible list can draw it.
             camera.LookAt(new Vector3(0f, 6f, 6f));
             var pixels = new byte[size * size * 4];
             {
+                var start = Stopwatch.GetTimestamp();
                 var cmd = device.BeginFrame();
                 renderer.RenderFrame(cmd, scene, camera, size, size);
+                var beforeWait = Stopwatch.GetTimestamp();
                 device.ReadPixels(new Box2i(0, 0, size, size), pixels);
+                var wait = Stopwatch.GetElapsedTime(beforeWait).TotalMilliseconds;
                 device.EndFrame();
+                // ReadPixels waits for the GPU to draw the frame, which is no work of the CPU's.
+                Assert.InRange(device.LastFrameCpuMs, double.Epsilon, Stopwatch.GetElapsedTime(start).TotalMilliseconds - wait / 2);
             }
 
             var center = (size / 2 * size + size / 2) * 4;

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using OpenTK.Graphics.Vulkan;
 
 namespace Sundex.Engine.Backends.Vulkan;
@@ -40,14 +41,14 @@ public unsafe partial class VkGraphicsDevice
         // Everything before the first pass that draws on it goes ahead.
         if (OperatingSystem.IsAndroid()) FlushGraphicsMidFrame();
 
-        var res = Swapchain.AcquireNextImage(CurrentFrame.AcquireSemaphore, out var idx);
+        var res = AcquireNextImage(out var idx);
         if (res == VkResult.ErrorOutOfDateKhr || (res == VkResult.SuboptimalKhr && !Swapchain.IsRotated))
         {
             Vk.DeviceWaitIdle(_device);
             Swapchain.Recreate(Width, Height, _vsync);
             _swapchainDirty = false;
             if (!Swapchain.IsValid) return false;
-            res = Swapchain.AcquireNextImage(CurrentFrame.AcquireSemaphore, out idx);
+            res = AcquireNextImage(out idx);
         }
 
         if (res != VkResult.Success && res != VkResult.SuboptimalKhr)
@@ -56,6 +57,14 @@ public unsafe partial class VkGraphicsDevice
         AcquiredImageIndex = idx;
         HasAcquiredSwapchainImage = true;
         return true;
+    }
+
+    private VkResult AcquireNextImage(out uint index)
+    {
+        var start = Stopwatch.GetTimestamp();
+        var result = Swapchain.AcquireNextImage(CurrentFrame.AcquireSemaphore, out index);
+        _frameWaitTicks += Stopwatch.GetTimestamp() - start;
+        return result;
     }
 
     private void TransitionSwapchainToPresent(VkCommandBuffer cmd)
